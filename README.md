@@ -1,0 +1,55 @@
+# RTX Remix for GTNH
+
+这个客户端移植将 NVIDIA RTX Remix 的路径追踪地形合成到 Minecraft 1.7.10 Forge。当前实测环境是 GTNH 2.9.0、LWJGL3ify 3.0.42、Windows x64、RTX 5070。可以关闭 Angelica，使用 Forge 的区块渲染器。安装 Angelica 时适配的版本是 2.2.43。
+
+## 安装和使用
+
+1. 关闭目标实例，将 `build/libs/rtxremixgtnh-0.1.0-alpha.1.jar` 放进客户端的 `mods` 目录。
+2. 从 NVIDIA v0.1.1 发行页取得 Windows 原生运行时所在的发行 JAR，以及可选的 `RTX-Remix-Materials-0.61.0.zip`。在仓库目录运行以下脚本，把路径换成实际位置。脚本校验官方文件的 SHA-256，并将材质安装到实例的 `.minecraft/rtx-materials.zip`。[NVIDIA 发行文件](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/releases/tag/v0.1.1)
+
+```powershell
+.\tools\Stage-RemixRuntime.ps1 -GameDirectory "路径\到\.minecraft" `
+    -RemixReleaseJar "路径\到\rtx-remix-renderer-0.1.1-202611060211-7d2ba9f.jar" `
+    -MaterialsZip "路径\到\RTX-Remix-Materials-0.61.0.zip"
+```
+
+3. 进入世界后执行 `/rtxremix on`。首次开启需要等待着色器准备和附近区块上传。`/rtxremix status` 显示当前方块光源数，出现 `ray-traced terrain visible` 表示已检测到与当前场景深度吻合的光追像素。`/rtxremix off` 可在同一场景恢复原画面作对照。要在启动游戏后首次进世界时自动开启，可添加 JVM 参数 `-Drtxremix.gtnh.startOnJoin=true`。
+4. 游戏设置中可打开「RTX Remix 设置」，也可在世界里输入 `/rtxremix settings`。保存后写入实例的 `config/rtxremixgtnh-graphics.properties`，启动光追时载入。会话内可用 `/rtxremix preset medium` 临时切换画质。`/rtxremix status` 显示运行时实际采用的画质、超分辨率方式和输入输出尺寸。[NVIDIA RTX Remix 画质设置](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/docs/SETTINGS.md)
+
+调整「间接光反弹上限」会进入自定义预设，可设为 3、4、6 或 8 次。自定义反弹上限时，随机提前终止前的最少间接反弹数设为 3。低光适应默认使用增强档，为已经进入洞内的微弱光照保留曝光空间，也可手动恢复标准档。「局部对比度」可切换到增强档，饱和度可以单独调节。
+
+进入世界并启用 RTX 后，设置面板右侧会保留实时游戏画面。左上箭头切换画质、光照、色彩和后期、天空和云雾、水面、材质和植被六页。滑块及开关即时预览，「保存」写入实例配置，「取消」或 Esc 恢复打开时的效果。「本页默认」只重置正在查看的分类，保存前仍可取消。随渲染后端而异的选项会显示为灰色。
+
+「白天阴影补光」控制主世界白天的散射天光强度，默认 300%，100% 对应旧版，0% 关闭补光。补光参与光追的遮挡计算。「暗部亮度」调节色调映射对暗部的提亮幅度，默认 2。「色彩饱和度」默认 120%，100% 保留色调映射后的原始饱和度。切换画质预设时保留这三项。
+
+设置页右侧显示光追内部尺寸和输出尺寸。Minecraft 帧缓冲尺寸不同时会另外显示。用 2560×1440 显示器全屏测试时，DLSS 自动档使用 1485×835 内部渲染，质量档使用 1707×960，DLAA 原分辨率档使用 2560×1440。档位的内部尺寸取决于 GPU 和输出尺寸。开着光追时可用 F11 切换全屏或调整窗口尺寸，Remix 会按游戏帧缓冲的尺寸重建输出。
+
+默认使用 Minecraft 的 OpenGL 窗口。要试用原生 Vulkan 输出，在实例的 `config/lwjgl3ify.cfg` 中把 `window` 段的 `B:borderless` 设为 `true`，再添加 JVM 参数 `-Drtxremix.gtnh.nativePresent=true`。进世界开启光追后，「RTX Remix 设置 → DLSS 帧生成」可选择关闭或 2× 到 6×，并会保存到该实例的画质设置。旧版的 2× 开关会自动读取为 2× 档。GPU 和驱动决定可生效的倍率。RTX 5070 的测试房中，2× 到 6× 均实测到对应的 Vulkan 提交比率，验证覆盖窗口、2560×1440 无边框全屏、切回窗口和退出。[NVIDIA 帧生成参数](https://github.com/NVIDIAGameWorks/dxvk-remix/blob/main/RtxOptions.md)
+
+仅在客户端安装。使用 Angelica 时，`/rtxremix on` 会暂停正在运行的 Iris 光影包，`/rtxremix off` 会按 Iris 保存的配置恢复光影。切换保留 Angelica 的字体和 FPS Reducer。红蓝立体显示需要关闭。运行时使用 NVIDIA 驱动的 Win32 外部内存与时间线信号量扩展。[NVIDIA 运行时要求](https://docs.omniverse.nvidia.com/kit/docs/rtx_remix/latest/docs/changelog/remix-releasenotes.html)
+
+## 当前渲染范围
+
+- 关闭 Angelica 时，从 Forge 的区块网格采集不透明与镂空地形。Angelica 路径读取 Celeritas 的 Compact 和 Vanilla-like 格式。光追覆盖客户端已经建立网格的区块，近处优先上传。网格上传完成前用游戏画面补齐，合成时按深度验证对应的光追像素。
+- 地形使用游戏当前的方块颜色图集。草和树叶的生物群系颜色来自区块顶点，提交时与贴图颜色相乘，并保留旧版镂空贴图的透明裁切。可选材质包提供 LabPBR 法线、粗糙度、金属度和自发光。安装官方材质后，适配器为有对应贴图的旧版方块载入 64× 配色和附加贴图，玩家选择的资源包仍具优先级。RTX Remix Materials 的作者为 NVIDIA，按 CC BY 4.0 提供。移植在内存中为旧版贴图名和图集布局做映射。[上游材质文档](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/docs/RESOURCE_PACKS.md)
+- Forge 的树叶、薄植被和藤蔓会使用单独的散射材质。树叶区块段离相机至少 72 格时使用实心轮廓，靠近至 64 格时恢复镂空。草和藤蔓采用镂空纹理。已在 GTNH Continents 生成的神圣之泉、北方森林和雨林检查过群系着色与镂空渲染。[上游地形散射](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java)
+- 主世界使用 NVIDIA 的大气散射模型绘制昼夜天空。太阳轨迹倾斜 35°，天空、直射光与反射使用同一方向。白天的天空散射光参与场景照明，并受方块遮挡。开启 Minecraft 的「云」选项后，主世界会将社区版体积积云、卷云和雨云合成到 512×256 的天空贴图，并将同一张贴图异步传给 RTX Remix，用于环境光和水面反射。云层遮住背景中的太阳、月亮和星点。专用维度天空、云渲染器和原版降水保留原有兼容路径。[社区版云层](https://github.com/CuteEthanLeo/rtx-remix-minecraft-ce/blob/main/COMMUNITY.md)
+- 太阳高度超过约 8° 时，主世界按体积云密度生成随风移动的遮挡网格，附近加载地形的云影由 RTX 光线计算。关闭 Minecraft 的「云」选项会同时关闭云层和云影。
+- 已上传的区块最多提交 256 个方块光源，优先保留玩家附近的光源，其余名额分散到不同区域。火把与熔岩使用暖光。
+- 主世界露天视角下，远处的光追地形和水面随距离向对应方向的天空颜色过渡。雨雾更浓，近处表面和没有天空光的洞穴保留原有照明。
+- 关闭 Angelica 时，从水面上方看原版静水和流水可见 RTX 反射、折射。常见水域保留较清澈的浅滩，寒冷与沼泽群系采用各自的透光材质。使用地形深度保护前景玻璃和水中实体。潜水、其他模组流体和 Angelica 的透明层沿用游戏水面。需要单独关闭 RTX 水面时，可以添加 JVM 参数 `-Drtxremix.gtnh.disableWater=true`。
+- 采集区域所用的动画颜色贴图会随方块图集更新。LabPBR 附加贴图仍使用图集载入时的版本。部分原版石材和木材、GT 机器外壳及 AE2 面板缺少附加贴图时，使用从当前方块贴图生成的浅表面法线和相应的粗糙度。普通箱、末影箱和不透明 Iron Chests 按其表面材质设置粗糙度。
+- Forge 路径下的 GT 和 AE2 机器参与光追表面照明，重叠的面板贴图保留原有叠层顺序。普通箱子、末影箱和 Iron Chests 不透明箱子的盖子、箱体和锁扣也使用光追表面照明。测试房用前后火把对照验证了 LV 磨粉机、组装机、卷板机、AE2 控制器、普通箱子、末影箱、铁箱和金箱的受光，同时检查了机器图标和铁箱开盖。水晶箱及其陈列物品、玻璃、通用实体、手持物、粒子和界面继续使用游戏渲染。
+- GregTech 机器的彩色发光叠图和 AE2 控制器的指示灯贴图提供自发光，颜色来自当前贴图的发光像素。内置遮罩随动画帧更新。材质包提供镜面附加贴图时按其 LabPBR 自发光通道处理。[LabPBR 材质标准](https://shaderlabs.org/wiki/LabPBR_Material_Standard)
+
+## 构建
+
+使用 JDK 25 启动 Gradle。构建使用 JDK 21 和 Azul JDK 8，模组输出 Java 17 字节码。
+
+```powershell
+.\gradlew.bat build
+```
+
+可以通过 `-PgtnhGameDir` 和 `-PprismLibraries` 指定本机 GTNH 游戏目录和 Prism 的 LWJGL 库。单元测试覆盖 Forge 及两种 Celeritas 顶点布局转换。
+
+NVIDIA v0.1.1 的 Java facade 来自提交 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`。`GlInterop.java` 在该版本基础上适配了 Forge 的日志与 LWJGL3 API。许可证和上游声明见 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`。

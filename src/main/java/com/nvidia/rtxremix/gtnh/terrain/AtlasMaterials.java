@@ -1,0 +1,545 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.TextureFormat;
+import com.nvidia.rtxremix.TextureFromMemoryInfo;
+import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.util.ResourceLocation;
+import org.apache.logging.log4j.LogManager;
+import org.lwjgl.system.MemoryUtil;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** Maps LabPBR sidecars to the same UV space as Minecraft's block atlas. */
+@Lwjgl3Aware
+final class AtlasMaterials implements AutoCloseable {
+    private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
+    private static final int INDICATOR_STRENGTH = 40;
+    private final RemixAPI api;
+    private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
+    private static final int ATLAS_CELL = 32;
+    private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
+    private final Map<Long, List<FoliageSprite>> foliage = new HashMap<>();
+    private int atlasWidth;
+    private int atlasHeight;
+    private long normal;
+    private long roughness;
+    private long metallic;
+    private long emission;
+
+    AtlasMaterials(RemixAPI api) {
+        this.api = api;
+    }
+
+    void load(Minecraft game, int atlasWidth, int atlasHeight, long hash, ByteBuffer albedo) {
+        this.atlasWidth = atlasWidth;
+        this.atlasHeight = atlasHeight;
+        var accessor = (TextureMapAccessor) game.getTextureMapBlocks();
+        int width = Math.min(atlasWidth, 4096);
+        int height = Math.min(atlasHeight, 4096);
+        try (var pixels = new Channels(width, height)) {
+            int authored = 0;
+            int generated = 0;
+            int indicators = 0;
+            int lampSprites = 0;
+            int paddedLeafPixels = 0;
+            for (var sprite : accessor.remixGtnh$sprites().values()) {
+                var id = new ResourceLocation(sprite.getIconName());
+                var layer = foliageLayer(id.getResourceDomain(), id.getResourcePath());
+                if (layer != null) indexFoliage(sprite, layer);
+                var normalMap = read(game, id, "_n");
+                var specular = read(game, id, "_s");
+                var relief = fallback(id);
+                boolean indicator = specular == null && isMachineIndicator(id.getResourceDomain(), id.getResourcePath());
+                boolean whiteIndicator = indicator && isAssemblerFront(id.getResourceDomain(), id.getResourcePath());
+                if (normalMap == null && specular == null && relief == null && !indicator) continue;
+                boolean animated = indicator && sprite.getFrameCount() > 1;
+                BufferedImage indicatorImage = indicator && !animated ? read(game, id, "") : null;
+                paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, albedo, relief, indicator,
+                        whiteIndicator, indicatorImage);
+                if (indicator) {
+                    indicators++;
+                    if (animated) {
+                        var tile = IndicatorTile.of(sprite, atlasWidth, atlasHeight, width, height);
+                        if (tile.width() > 0 && tile.height() > 0) {
+                            animatedIndicators.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), tile);
+                        }
+                    } else {
+                        var sources = measureLamps(sprite, albedo, indicatorImage, whiteIndicator);
+                        if (!sources.isEmpty()) {
+                            indexLamps(sprite, sources);
+                            lampSprites++;
+                        }
+                        if (whiteIndicator) {
+                            LogManager.getLogger("RTXRemixGTNH").info("RTX Remix measured {} luminous regions on {}.",
+                                    sources.size(), id);
+                        }
+                    }
+                }
+                if (normalMap != null || specular != null) authored++;
+                if (relief != null && (normalMap == null || specular == null)) generated++;
+            }
+            if (authored == 0 && generated == 0 && indicators == 0) return;
+            if (pixels.normal != null) {
+                normal = upload(pixels.normal, width, height, hash, TextureFormat.RGBA8_UNORM, TexturePurpose.NORMAL_DX);
+            }
+            if (pixels.roughness != null) {
+                roughness = upload(pixels.roughness, width, height, hash + 1, TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                metallic = upload(pixels.metallic, width, height, hash + 2, TextureFormat.R8_UNORM, TexturePurpose.DATA);
+            }
+            if (pixels.emission != null) {
+                emission = upload(pixels.emission, width, height, hash + 3, TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
+            }
+            LogManager.getLogger("RTXRemixGTNH").info("RTX Remix atlas materials: {} authored LabPBR sprites, {} with generated surface detail.",
+                    authored, generated);
+            if (paddedLeafPixels != 0) {
+                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix filled RGB behind {} transparent leaf pixels.", paddedLeafPixels);
+            }
+            if (indicators != 0) {
+                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix prepared {} machine indicator masks ({} animated, {} static lights).",
+                        indicators, animatedIndicators.size(), lampSprites);
+            }
+        }
+    }
+
+    static boolean isMachineIndicator(String domain, String path) {
+        String name = path.toLowerCase(Locale.ROOT);
+        if (domain.equals("gregtech")) {
+            return (name.startsWith("basicmachines/") || name.startsWith("iconsets/")) && name.endsWith("_glow");
+        }
+        if (!domain.equals("appliedenergistics2")) return false;
+        return switch (name) {
+            case "blockcontrollerlights", "blockcontrollercolumnlights", "blockcreativeenergycontrollerlights",
+                    "blockcreativeenergycontrollercolumnlights" -> true;
+            default -> false;
+        };
+    }
+
+    static int indicatorBrightness(int red, int green, int blue, int alpha) {
+        int highest = Math.max(red, Math.max(green, blue));
+        int lowest = Math.min(red, Math.min(green, blue));
+        // GregTech glow layers include neutral screws and panel trim as well as the lamps.
+        if (alpha < 26 || highest < 48 || highest - lowest < Math.max(24, highest / 4)) return 0;
+        return Math.max(1, INDICATOR_STRENGTH * alpha / 255);
+    }
+
+    static boolean isAssemblerFront(String domain, String path) {
+        return domain.equals("gregtech") && (path.equalsIgnoreCase("basicmachines/assembler/OVERLAY_FRONT_GLOW")
+                || path.equalsIgnoreCase("basicmachines/assembler/OVERLAY_FRONT_ACTIVE_GLOW"));
+    }
+
+    static boolean isWhiteLamp(int red, int green, int blue, int alpha, int x, int y, int width, int height) {
+        int column = x * 16 / width;
+        int row = y * 16 / height;
+        // The separate 3x4 white display on the assembler's authored glow sheet.
+        return column >= 10 && column <= 12 && row >= 4 && row <= 7 && alpha >= 26
+                && red >= 110 && Math.abs(red - green) <= 24 && Math.abs(red - blue) <= 24;
+    }
+
+    List<IndicatorLamp> lampsAt(float u, float v) {
+        float x = u * atlasWidth;
+        float y = v * atlasHeight;
+        var cell = lamps.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
+        if (cell != null) {
+            for (var sprite : cell) {
+                if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
+                    return sprite.lamps();
+                }
+            }
+        }
+        return List.of();
+    }
+
+    private void indexLamps(TextureAtlasSprite sprite, List<IndicatorLamp> sources) {
+        int left = sprite.getOriginX(), top = sprite.getOriginY();
+        int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
+        var entry = new LampSprite(left, top, right, bottom, sources);
+        for (int y = top / ATLAS_CELL; y <= (bottom - 1) / ATLAS_CELL; y++) {
+            for (int x = left / ATLAS_CELL; x <= (right - 1) / ATLAS_CELL; x++) {
+                lamps.computeIfAbsent(tileKey(x, y), key -> new ArrayList<>()).add(entry);
+            }
+        }
+    }
+
+    static TerrainScene.Layer foliageLayer(String domain, String path) {
+        String name = path.toLowerCase(Locale.ROOT);
+        if (domain.equals("minecraft") && (name.equals("tallgrass") || name.equals("fern"))) {
+            return TerrainScene.Layer.TALL_GRASS;
+        }
+        boolean leaves = switch (domain) {
+            case "minecraft", "biomesoplenty" -> name.startsWith("leaves_");
+            case "natura" -> name.contains("_leaves");
+            case "forestry" -> name.startsWith("leaves/") && !name.startsWith("leaves/fruits.");
+            default -> false;
+        };
+        return leaves ? TerrainScene.Layer.LEAVES : null;
+    }
+
+    private void indexFoliage(TextureAtlasSprite sprite, TerrainScene.Layer layer) {
+        int left = sprite.getOriginX(), top = sprite.getOriginY();
+        int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
+        var entry = new FoliageSprite(left, top, right, bottom, layer);
+        for (int y = top / ATLAS_CELL; y <= (bottom - 1) / ATLAS_CELL; y++) {
+            for (int x = left / ATLAS_CELL; x <= (right - 1) / ATLAS_CELL; x++) {
+                foliage.computeIfAbsent(tileKey(x, y), key -> new ArrayList<>()).add(entry);
+            }
+        }
+    }
+
+    TerrainScene.Layer foliageAt(float u, float v) {
+        float x = u * atlasWidth;
+        float y = v * atlasHeight;
+        var cell = foliage.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
+        if (cell != null) {
+            for (var sprite : cell) {
+                if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
+                    return sprite.layer();
+                }
+            }
+        }
+        return null;
+    }
+
+    private record FoliageSprite(int left, int top, int right, int bottom, TerrainScene.Layer layer) {}
+
+    private List<IndicatorLamp> measureLamps(TextureAtlasSprite sprite, ByteBuffer albedo, BufferedImage indicatorImage,
+            boolean whiteIndicator) {
+        int left = Math.round(sprite.getMinU() * atlasWidth);
+        int top = Math.round(sprite.getMinV() * atlasHeight);
+        int width = Math.round(sprite.getMaxU() * atlasWidth) - left;
+        int height = Math.round(sprite.getMaxV() * atlasHeight) - top;
+        if (width <= 0 || height <= 0) return List.of();
+        int[] colors = new int[256];
+        byte[] mask = new byte[256];
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                int sourceX = left + x * width / 16;
+                int sourceY = top + y * height / 16;
+                if (sourceX >= atlasWidth || sourceY >= atlasHeight) continue;
+                int argb = indicatorImage != null
+                        ? sample(indicatorImage, x, y, 16, 16) : atlasArgb(albedo, atlasWidth, sourceX, sourceY);
+                int red = argb >>> 16 & 255, green = argb >>> 8 & 255, blue = argb & 255, alpha = argb >>> 24;
+                int pixel = y * 16 + x;
+                if (whiteIndicator && isWhiteLamp(red, green, blue, alpha, x, y, 16, 16)) {
+                    mask[pixel] = 2;
+                } else if (indicatorBrightness(red, green, blue, alpha) != 0) {
+                    mask[pixel] = 1;
+                }
+                colors[pixel] = red << 16 | green << 8 | blue;
+            }
+        }
+        var sources = new ArrayList<IndicatorLamp>(2);
+        int[] queue = new int[256];
+        for (int seed = 0; seed < mask.length; seed++) {
+            byte kind = mask[seed];
+            if (kind == 0) continue;
+            var lamp = new LampPixels();
+            int size = enqueue(mask, queue, 0, seed, kind);
+            for (int head = 0; head < size; head++) {
+                int pixel = queue[head];
+                int x = pixel & 15, y = pixel >>> 4;
+                lamp.add(x, y, colors[pixel]);
+                if (x > 0) size = enqueue(mask, queue, size, pixel - 1, kind);
+                if (x < 15) size = enqueue(mask, queue, size, pixel + 1, kind);
+                if (y > 0) size = enqueue(mask, queue, size, pixel - 16, kind);
+                if (y < 15) size = enqueue(mask, queue, size, pixel + 16, kind);
+            }
+            if (lamp.count >= 2) sources.add(toLamp(lamp, sprite));
+        }
+        return sources;
+    }
+
+    private static int enqueue(byte[] mask, int[] queue, int size, int pixel, byte kind) {
+        if (mask[pixel] != kind) return size;
+        mask[pixel] = 0;
+        queue[size] = pixel;
+        return size + 1;
+    }
+
+    private static IndicatorLamp toLamp(LampPixels lamp, TextureAtlasSprite sprite) {
+        int lampWidth = lamp.right - lamp.left + 1;
+        int lampHeight = lamp.bottom - lamp.top + 1;
+        float scale = 54f / (lampWidth * lampHeight);
+        float u = sprite.getMinU(), v = sprite.getMinV();
+        float du = sprite.getMaxU() - u, dv = sprite.getMaxV() - v;
+        return new IndicatorLamp(u + du * (lamp.left + 0.5f * lampWidth) / 16f,
+                v + dv * (lamp.top + 0.5f * lampHeight) / 16f,
+                du * lampWidth / 16f, dv * lampHeight / 16f,
+                scale * lamp.red, scale * lamp.green, scale * lamp.blue);
+    }
+
+    record IndicatorLamp(float u, float v, float width, float height, float red, float green, float blue) {}
+    private record LampSprite(int left, int top, int right, int bottom, List<IndicatorLamp> lamps) {}
+
+    private static final class LampPixels {
+        private int count;
+        private int left = 15, top = 15, right, bottom;
+        private float red, green, blue;
+
+        private void add(int x, int y, int rgb) {
+            left = Math.min(left, x);
+            top = Math.min(top, y);
+            right = Math.max(right, x);
+            bottom = Math.max(bottom, y);
+            red += linear(rgb >>> 16 & 255);
+            green += linear(rgb >>> 8 & 255);
+            blue += linear(rgb & 255);
+            count++;
+        }
+    }
+
+    private static float linear(int channel) {
+        float srgb = channel / 255f;
+        return srgb <= 0.04045f ? srgb / 12.92f : (float) Math.pow((srgb + 0.055f) / 1.055f, 2.4);
+    }
+
+    private static int sample(BufferedImage image, int x, int y, int width, int height) {
+        return image.getRGB(x * image.getWidth() / width, y * image.getHeight() / height);
+    }
+
+    private static int atlasArgb(ByteBuffer albedo, int stride, int x, int y) {
+        int offset = (y * stride + x) * 4;
+        return Byte.toUnsignedInt(albedo.get(offset + 3)) << 24 | Byte.toUnsignedInt(albedo.get(offset)) << 16
+                | Byte.toUnsignedInt(albedo.get(offset + 1)) << 8 | Byte.toUnsignedInt(albedo.get(offset + 2));
+    }
+
+    private static byte emissionChannel(int input, int brightness) {
+        return LINEAR_EMISSION_TO_SRGB[(brightness << 8) | input];
+    }
+
+    static void writeAnimatedIndicator(ByteBuffer output, int argb) {
+        int red = argb >>> 16 & 255;
+        int green = argb >>> 8 & 255;
+        int blue = argb & 255;
+        int brightness = indicatorBrightness(red, green, blue, argb >>> 24);
+        output.put(emissionChannel(red, brightness)).put(emissionChannel(green, brightness))
+                .put(emissionChannel(blue, brightness)).put(brightness == 0 ? (byte) 0 : (byte) 255);
+    }
+
+    static long tileKey(int x, int y) { return (long) x << 32 | (y & 0xffffffffL); }
+
+    Map<Long, IndicatorTile> animatedIndicators() { return animatedIndicators; }
+
+    record IndicatorTile(int x, int y, int width, int height, int sourceWidth, int sourceHeight) {
+        private static IndicatorTile of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, int width, int height) {
+            int sourceX = sprite.getOriginX();
+            int sourceY = sprite.getOriginY();
+            int left = sourceX * width / atlasWidth;
+            int top = sourceY * height / atlasHeight;
+            int right = Math.min(atlasWidth, sourceX + sprite.getIconWidth()) * width / atlasWidth;
+            int bottom = Math.min(atlasHeight, sourceY + sprite.getIconHeight()) * height / atlasHeight;
+            return new IndicatorTile(left, top, right - left, bottom - top, sprite.getIconWidth(), sprite.getIconHeight());
+        }
+    }
+
+    private static SurfaceRelief fallback(ResourceLocation sprite) {
+        String path = sprite.getResourcePath().toLowerCase(Locale.ROOT);
+        if (path.contains("leaves")) return SurfaceRelief.LEAVES;
+        return switch (sprite.getResourceDomain()) {
+            case "minecraft" -> {
+                if (path.startsWith("planks_") || path.startsWith("log_")) yield SurfaceRelief.WOOD;
+                if (path.equals("grass_top") || path.equals("grass_side_overlay")) yield SurfaceRelief.GRASS;
+                if (path.equals("dirt") || path.equals("grass_side") || path.equals("gravel")
+                        || path.equals("sand") || path.equals("red_sand")) yield SurfaceRelief.EARTH;
+                if (path.startsWith("quartz_block")) yield SurfaceRelief.POLISHED_STONE;
+                if (path.equals("stone") || path.equals("cobblestone") || path.startsWith("stonebrick")
+                        || path.startsWith("nether_brick") || path.equals("brick")) {
+                    yield SurfaceRelief.STONE;
+                }
+                yield null;
+            }
+            case "gregtech" -> path.startsWith("iconsets/")
+                    && (path.startsWith("iconsets/machine_") || path.contains("casing"))
+                    && !path.contains("overlay") && !path.endsWith("_glow") && !path.contains("glass")
+                    ? SurfaceRelief.MACHINE : null;
+            case "appliedenergistics2" -> switch (path) {
+                case "blockcontroller", "blockcontrollercolumn", "blockdrive", "blockdrivebottom", "blockdrivefront",
+                        "blockdriveside", "blockenergycell" -> SurfaceRelief.MACHINE;
+                default -> null;
+            };
+            default -> null;
+        };
+    }
+
+    static int padTransparentLeafColors(ByteBuffer albedo, int stride, int left, int top, int right, int bottom) {
+        long red = 0, green = 0, blue = 0;
+        int opaque = 0;
+        for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
+            int pixel = 4 * (y * stride + x);
+            if (Byte.toUnsignedInt(albedo.get(pixel + 3)) < 128) continue;
+            red += Byte.toUnsignedInt(albedo.get(pixel));
+            green += Byte.toUnsignedInt(albedo.get(pixel + 1));
+            blue += Byte.toUnsignedInt(albedo.get(pixel + 2));
+            opaque++;
+        }
+        if (opaque == 0) return 0;
+        // Leave a darker shade between leaves when this sprite is drawn as solid at a distance.
+        byte r = (byte) Math.round(0.78 * red / opaque);
+        byte g = (byte) Math.round(0.78 * green / opaque);
+        byte b = (byte) Math.round(0.78 * blue / opaque);
+        int filled = 0;
+        for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) {
+            int pixel = 4 * (y * stride + x);
+            if (albedo.getInt(pixel) != 0) continue;
+            albedo.put(pixel, r).put(pixel + 1, g).put(pixel + 2, b);
+            filled++;
+        }
+        return filled;
+    }
+
+    private static BufferedImage read(Minecraft game, ResourceLocation sprite, String suffix) {
+        var resource = new ResourceLocation(sprite.getResourceDomain(), "textures/blocks/" + sprite.getResourcePath() + suffix + ".png");
+        try (var stream = game.getResourceManager().getResource(resource).getInputStream()) {
+            var image = ImageIO.read(stream);
+            if (image != null) return image;
+        } catch (IOException ignored) {
+            // Sidecars are optional.
+        }
+        return null;
+    }
+
+    private long upload(ByteBuffer pixels, int width, int height, long hash, int format, int purpose) {
+        return api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(hash).size(width, height)
+                .format(format).purpose(purpose).pixelData(pixels).build());
+    }
+
+    private static byte[] emissionSamples() {
+        byte[] samples = new byte[255 * 256];
+        for (int channel = 0; channel < 256; channel++) {
+            double linear = linear(channel);
+            for (int brightness = 1; brightness < 255; brightness++) {
+                double radiant = linear * brightness / 254.0;
+                double encoded = radiant <= 0.0031308 ? radiant * 12.92
+                        : 1.055 * Math.pow(radiant, 1.0 / 2.4) - 0.055;
+                samples[(brightness << 8) | channel] = (byte) Math.round(255.0 * encoded);
+            }
+        }
+        return samples;
+    }
+
+    long normal() { return normal; }
+    long roughness() { return roughness; }
+    long metallic() { return metallic; }
+    long emission() { return emission; }
+
+    @Override
+    public void close() {
+        animatedIndicators.clear();
+        lamps.clear();
+        foliage.clear();
+        if (emission != 0) { api.destroyTexture(emission); emission = 0; }
+        if (normal != 0) { api.destroyTexture(normal); normal = 0; }
+        if (roughness != 0) { api.destroyTexture(roughness); roughness = 0; }
+        if (metallic != 0) { api.destroyTexture(metallic); metallic = 0; }
+    }
+
+    @Lwjgl3Aware
+    private static final class Channels implements AutoCloseable {
+        private final int width;
+        private final int height;
+        private ByteBuffer normal;
+        private ByteBuffer roughness;
+        private ByteBuffer metallic;
+        private ByteBuffer emission;
+
+        private Channels(int width, int height) {
+            this.width = width;
+            this.height = height;
+        }
+
+        int blit(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
+                ByteBuffer albedo, SurfaceRelief relief, boolean indicator, boolean whiteIndicator,
+                BufferedImage indicatorImage) {
+            // Minecraft can add eight texels around each sprite for anisotropic filtering.
+            int originX = Math.round(sprite.getMinU() * atlasWidth);
+            int originY = Math.round(sprite.getMinV() * atlasHeight);
+            int endX = Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth));
+            int endY = Math.min(atlasHeight, Math.round(sprite.getMaxV() * atlasHeight));
+            int left = originX * width / atlasWidth;
+            int top = originY * height / atlasHeight;
+            int right = endX * width / atlasWidth;
+            int bottom = endY * height / atlasHeight;
+            if (left < 0 || top < 0 || right <= left || bottom <= top) return 0;
+            int paddedLeafPixels = relief == SurfaceRelief.LEAVES && sprite.getFrameCount() <= 1
+                    ? padTransparentLeafColors(albedo, atlasWidth, originX, originY, endX, endY) : 0;
+            if ((n != null || relief != null) && normal == null) {
+                normal = MemoryUtil.memAlloc(width * height * 4);
+                for (int pixel = 0; pixel < width * height; pixel++) {
+                    normal.putInt(0xffff8080);
+                }
+                normal.flip();
+            }
+            if ((s != null || relief != null) && roughness == null) {
+                roughness = MemoryUtil.memAlloc(width * height);
+                metallic = MemoryUtil.memCalloc(width * height);
+                MemoryUtil.memSet(roughness, 230);
+            }
+            if (indicator && emission == null) emission = MemoryUtil.memCalloc(width * height * 4);
+            for (int y = top; y < bottom; y++) {
+                for (int x = left; x < right; x++) {
+                    int offset = y * width + x;
+                    int brightness = 0;
+                    if (n != null) {
+                        int argb = sample(n, x - left, y - top, right - left, bottom - top);
+                        SurfaceRelief.writeAuthoredNormal(normal, offset * 4, argb);
+                    } else if (relief != null) {
+                        int sourceX = Math.max(originX, x * atlasWidth / width);
+                        int sourceY = Math.max(originY, y * atlasHeight / height);
+                        relief.writeNormal(normal, offset * 4, albedo, atlasWidth,
+                                sourceX, sourceY, originX, originY, endX, endY);
+                    }
+                    if (s != null) {
+                        int argb = sample(s, x - left, y - top, right - left, bottom - top);
+                        roughness.put(offset, SurfaceRelief.authoredRoughness(argb));
+                        metallic.put(offset, (byte) (((argb >>> 8) & 255) >= 230 ? 255 : 0));
+                        brightness = argb >>> 24;
+                    } else if (relief != null) {
+                        roughness.put(offset, (byte) Math.round(relief.roughness() * 255f));
+                    }
+                    if ((brightness > 0 && brightness < 255) || indicator) {
+                        int sourceX = Math.max(originX, x * atlasWidth / width);
+                        int sourceY = Math.max(originY, y * atlasHeight / height);
+                        int argb = indicatorImage != null ? sample(indicatorImage, x - left, y - top, right - left, bottom - top)
+                                : atlasArgb(albedo, atlasWidth, sourceX, sourceY);
+                        int red = argb >>> 16 & 255, green = argb >>> 8 & 255, blue = argb & 255;
+                        if (indicator) {
+                            int alpha = argb >>> 24;
+                            brightness = whiteIndicator && isWhiteLamp(red, green, blue, alpha, sourceX - originX,
+                                    sourceY - originY, endX - originX, endY - originY)
+                                    ? INDICATOR_STRENGTH : indicatorBrightness(red, green, blue, alpha);
+                        }
+                        if (brightness == 0) continue;
+                        if (emission == null) emission = MemoryUtil.memCalloc(width * height * 4);
+                        int target = offset * 4;
+                        // Scale light in linear space then encode it in the emission texture's sRGB format.
+                        emission.put(target, emissionChannel(red, brightness));
+                        emission.put(target + 1, emissionChannel(green, brightness));
+                        emission.put(target + 2, emissionChannel(blue, brightness));
+                        emission.put(target + 3, (byte) 255);
+                    }
+                }
+            }
+            return paddedLeafPixels;
+        }
+
+        @Override
+        public void close() {
+            MemoryUtil.memFree(normal);
+            MemoryUtil.memFree(roughness);
+            MemoryUtil.memFree(metallic);
+            MemoryUtil.memFree(emission);
+        }
+    }
+}

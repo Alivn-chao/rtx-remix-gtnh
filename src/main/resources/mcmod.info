@@ -1,0 +1,10 @@
+[
+  {
+    "modid": "rtxremixgtnh",
+    "name": "RTX Remix for GTNH",
+    "description": "Experimental RTX Remix terrain renderer for GTNH.",
+    "version": "0.1.0-alpha.1",
+    "mcversion": "1.7.10",
+    "url": "https://github.com/NVIDIAGameWorks/rtx-remix-minecraft"
+  }
+]

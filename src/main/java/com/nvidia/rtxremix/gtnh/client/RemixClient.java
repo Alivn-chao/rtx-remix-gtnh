@@ -1,0 +1,490 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.TickEvent;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
+import me.eigenraven.lwjgl3ify.api.DisplayEvents;
+import net.coderbot.iris.Iris;
+import net.irisshaders.iris.api.v0.IrisApi;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiOptions;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.model.ModelChest;
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.util.Vec3;
+import net.minecraftforge.client.ClientCommandHandler;
+import net.minecraftforge.client.event.GuiScreenEvent;
+import net.minecraftforge.client.event.TextureStitchEvent;
+import net.minecraftforge.common.MinecraftForge;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.function.IntSupplier;
+
+public final class RemixClient {
+    static final Logger LOG = LogManager.getLogger("RTXRemixGTNH");
+    private static RemixSession session;
+    private static WorldClient world;
+    private static boolean requested;
+    private static boolean irisSuppressed;
+    private static boolean irisRestorePending;
+    private static boolean terrainHookSeen;
+    private static boolean opaqueHookSeen;
+    private static boolean translucentHookSeen;
+    private static boolean presentHookSeen;
+    private static int worldRenderDepth;
+    private static TileEntity renderingChest;
+    private static String failure;
+    private static boolean startOnJoin;
+    private static boolean runtimeProbe;
+    private static boolean blockAtlasAnimation;
+    private static GraphicsSettings graphicsSettings;
+    private static boolean graphicsMenuRequested;
+    private static final int GRAPHICS_MENU_BUTTON = 0x52545801;
+    private static final boolean WATER_ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableWater");
+
+    private RemixClient() {}
+
+    public static void register() {
+        startOnJoin = Boolean.getBoolean("rtxremix.gtnh.startOnJoin");
+        runtimeProbe = Boolean.getBoolean("rtxremix.gtnh.runtimeProbe");
+        var events = new RemixClient();
+        FMLCommonHandler.instance().bus().register(events);
+        MinecraftForge.EVENT_BUS.register(events);
+        ClientCommandHandler.instance.registerCommand(new RemixCommand());
+        if (compatiblePack()) {
+            DisplayEvents.addPreSwapchainInvalidatingChangeListener(change -> beforeWindowChange());
+        }
+        LOG.info("RTX Remix is available through /rtxremix on.");
+    }
+
+    static String enable() {
+        if (failure != null) return status();
+        var mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null) return "RTX Remix: join a world first.";
+        if (!compatiblePack()) return "RTX Remix requires LWJGL3ify 3.0.42 with Forge terrain or Angelica 2.2.43.";
+        if (!opaqueHookSeen || !terrainHookSeen) return "RTX Remix: waiting for terrain hooks.";
+        if (requested) return status();
+        try {
+            if (shadersActive()) {
+                irisSuppressed = true;
+                Iris.reload();
+                if (shadersActive()) throw new IllegalStateException("Unable to suspend the Angelica shader pack");
+                LOG.info("RTX Remix suspended the Angelica shader pack for this session.");
+            }
+            if (session == null) {
+                session = RemixSession.open(mc.mcDataDir.toPath(), presentHookSeen);
+            }
+            session.queueGraphicsSettings(graphicsSettings().values());
+            world = mc.theWorld;
+            requested = true;
+            mc.renderGlobal.loadRenderers();
+        } catch (IOException | RuntimeException | LinkageError error) {
+            fail(error);
+        }
+        return status();
+    }
+
+    static String disable() {
+        boolean restoreIris = irisSuppressed || irisRestorePending;
+        requested = false;
+        if (session != null) {
+            try {
+                // The offscreen bridge is process-scoped. Release the scene and reuse the
+                // device on the next switch instead of trying to start it a second time.
+                session.suspendFrameGeneration();
+                session.clearWorld();
+                session.terrain.atlasChanged();
+            } catch (RuntimeException | LinkageError error) {
+                fail(error);
+            }
+        }
+        if (restoreIris) {
+            irisSuppressed = false;
+            irisRestorePending = false;
+            if (!restoreIrisShaders()) return "RTX Remix off. Angelica shader reload failed. See the client log.";
+        }
+        return status();
+    }
+
+    static String status() {
+        if (failure != null) return "RTX Remix disabled for this launch: " + failure;
+        if (!requested || session == null) return "RTX Remix off. Terrain hooks: "
+                + (opaqueHookSeen ? "Minecraft ready" : "waiting for Minecraft") + ", "
+                + (terrainHookSeen ? "terrain ready" : "waiting for terrain") + ".";
+        return "RTX Remix on: " + session.status() + ".";
+    }
+
+    static String preset(String name, int profile) {
+        if (!wantsTerrain()) return "RTX Remix: turn on ray tracing first.";
+        try {
+            session.setGraphicsPreset(profile);
+            return "RTX Remix requested the " + name + " graphics preset.";
+        } catch (RuntimeException | LinkageError error) {
+            LOG.warn("Unable to change the RTX Remix graphics preset.", error);
+            return "RTX Remix: could not change the graphics preset. See the client log.";
+        }
+    }
+
+    static String graphicsStatus() {
+        if (!wantsTerrain()) return "";
+        try {
+            return " " + session.graphicsStatus() + ".";
+        } catch (RuntimeException | LinkageError error) {
+            LOG.debug("Unable to read the RTX Remix graphics settings.", error);
+            return "";
+        }
+    }
+
+    static GraphicsSettings graphicsSettings() {
+        if (graphicsSettings == null) graphicsSettings = new GraphicsSettings(Minecraft.getMinecraft().mcDataDir.toPath());
+        return graphicsSettings;
+    }
+
+    static void saveGraphics(Map<GraphicsSettings.Option, String> values) throws IOException {
+        graphicsSettings().save(values);
+        if (session != null) session.queueGraphicsSettings(values);
+    }
+
+    static boolean previewGraphics(Map<GraphicsSettings.Option, String> values) {
+        if (!wantsTerrain()) return false;
+        session.queueGraphicsSettings(values);
+        return true;
+    }
+
+    static String effectiveGraphics(GraphicsSettings.Option option) {
+        if (session != null) {
+            try {
+                String value = option.validValue(session.graphicsValue(option));
+                if (value != null) return value;
+            } catch (RuntimeException | LinkageError error) {
+                LOG.debug("Unable to read {} from RTX Remix.", option.key, error);
+            }
+        }
+        return option.defaultValue;
+    }
+
+    static boolean frameGenerationAvailable() {
+        return wantsTerrain() && session.usesNativePresentation();
+    }
+
+    static String graphicsResolution() {
+        var framebuffer = Minecraft.getMinecraft().getFramebuffer();
+        if (framebuffer == null || framebuffer.framebufferWidth <= 0 || framebuffer.framebufferHeight <= 0) return "";
+        int width = framebuffer.framebufferWidth, height = framebuffer.framebufferHeight;
+        return wantsTerrain() ? session.graphicsResolution(width, height) : "MC " + width + "×" + height;
+    }
+
+    static void openGraphics(GuiScreen parent) {
+        Minecraft.getMinecraft().displayGuiScreen(new GuiRemixGraphics(parent));
+    }
+
+    static void requestGraphicsMenu() {
+        graphicsMenuRequested = true;
+    }
+
+    @SubscribeEvent
+    @SuppressWarnings("unchecked")
+    public void addGraphicsButton(GuiScreenEvent.InitGuiEvent.Post event) {
+        if (!(event.gui instanceof GuiOptions) || event.gui.width < 310) return;
+        for (Object control : event.buttonList) {
+            if (control instanceof GuiButton stage && stage.id == 200) {
+                stage.xPosition = event.gui.width / 2 - 155;
+                stage.width = 150;
+                event.buttonList.add(new GuiButton(GRAPHICS_MENU_BUTTON, event.gui.width / 2 + 5,
+                        stage.yPosition, 150, 20, I18n.format("rtxremix.gui.open")));
+                return;
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public void onGraphicsButton(GuiScreenEvent.ActionPerformedEvent.Pre event) {
+        if (event.gui instanceof GuiOptions && event.button.id == GRAPHICS_MENU_BUTTON) {
+            event.setCanceled(true);
+            openGraphics(event.gui);
+        }
+    }
+
+    public static void markTerrainHook() {
+        if (!terrainHookSeen) LOG.info("RTX Remix detected the {} terrain hook.", angelicaLoaded() ? "Angelica" : "Forge");
+        terrainHookSeen = true;
+    }
+
+    public static boolean angelicaLoaded() { return Loader.isModLoaded("angelica"); }
+
+    public static boolean suppressesIrisShaders() { return irisSuppressed; }
+
+    public static boolean wantsTerrain() { return requested && session != null; }
+
+    public static boolean wantsWater() { return WATER_ENABLED; }
+
+    public static void capture(TerrainScene.Section section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
+        var mc = Minecraft.getMinecraft();
+        if (!wantsTerrain() || mc.theWorld != world || mc.renderViewEntity == null) return;
+        try {
+            session.terrain.accept(section, buildTime, surfaces);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void afterOpaqueTerrain(float partialTicks) {
+        if (!opaqueHookSeen) LOG.info("RTX Remix detected the Minecraft opaque terrain hook.");
+        opaqueHookSeen = true;
+        if (!wantsTerrain() || worldRenderDepth != 1) return;
+        var mc = Minecraft.getMinecraft();
+        if (mc.theWorld != world || mc.renderViewEntity == null || mc.gameSettings.anaglyph) return;
+        try {
+            if (shadersActive() || (angelicaLoaded() && IrisApi.getInstance().isRenderingShadowPass())) return;
+            session.render(mc, partialTicks, WATER_ENABLED && translucentHookSeen);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static int renderTranslucent(IntSupplier draw) {
+        translucentHookSeen = true;
+        return wantsTerrain() && worldRenderDepth == 1
+                ? session.renderTranslucent(Minecraft.getMinecraft(), draw) : draw.getAsInt();
+    }
+
+    public static int renderOpaqueTerrain(float partialTicks, IntSupplier draw) {
+        var game = Minecraft.getMinecraft();
+        if (wantsTerrain() && worldRenderDepth == 1 && game.theWorld != null && game.theWorld == world
+                && game.renderViewEntity != null && !game.gameSettings.anaglyph && !angelicaLoaded()) {
+            return session.renderHorizonFog(game, partialTicks, draw);
+        }
+        return draw.getAsInt();
+    }
+
+    public static TileEntity beginChestRender(TileEntity tile) {
+        var previous = renderingChest;
+        renderingChest = wantsTerrain() && worldRenderDepth == 1 && tile.getWorldObj() == world
+                && isOpaqueChest(tile) ? tile : null;
+        return previous;
+    }
+
+    public static void endChestRender(TileEntity previous) {
+        renderingChest = previous;
+    }
+
+    private static boolean isOpaqueChest(TileEntity tile) {
+        if (tile instanceof TileEntityChest || tile instanceof TileEntityEnderChest) return true;
+        // Iron Chests is optional. Its crystal variant uses a translucent model and draws its contents separately.
+        String type = tile.getClass().getName();
+        return type.startsWith("cpw.mods.ironchest.TileEntity")
+                && !type.equals("cpw.mods.ironchest.TileEntityCrystalChest");
+    }
+
+    public static void captureChest(ModelChest model) {
+        var chest = renderingChest;
+        if (chest == null || !wantsTerrain()) return;
+        try {
+            session.captureChest(chest, model);
+        } catch (RuntimeException | LinkageError error) {
+            session.disableChests(error);
+        }
+    }
+
+    public static void afterEntities() {
+        if (!wantsTerrain() || worldRenderDepth != 1) return;
+        try {
+            session.afterEntities(Minecraft.getMinecraft());
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void beginWorldFrame() {
+        if (++worldRenderDepth == 1 && wantsTerrain()) synchronizeWorld(Minecraft.getMinecraft().theWorld);
+    }
+
+    public static void finishWorldFrame() {
+        if (--worldRenderDepth != 0 || session == null) return;
+        try {
+            session.finishWorldFrame();
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void presentFrame(Minecraft minecraft) {
+        presentHookSeen = true;
+        if (session == null) return;
+        try {
+            session.presentFrame(minecraft);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    private static void beforeWindowChange() {
+        if (session == null) return;
+        try {
+            session.beforeWindowChange();
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void afterSky(float partialTicks) {
+        if (!wantsTerrain() || worldRenderDepth != 1) return;
+        var mc = Minecraft.getMinecraft();
+        if (mc.theWorld != world || mc.renderViewEntity == null || mc.gameSettings.anaglyph) return;
+        try {
+            if (!shadersActive()) session.renderSky(mc, partialTicks);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static Vec3 cloudColor(Vec3 color, float partialTicks) {
+        if (!wantsTerrain()) return color;
+        var mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null || mc.theWorld != world || mc.gameSettings.anaglyph || shadersActive()) return color;
+        return session.cloudColor(mc, color, partialTicks);
+    }
+
+    public static void renderClouds(float partialTicks, Runnable draw) {
+        var mc = Minecraft.getMinecraft();
+        if (wantsTerrain() && mc.theWorld != null && mc.theWorld == world
+                && mc.renderViewEntity != null && !mc.gameSettings.anaglyph && !angelicaLoaded()) {
+            session.renderClouds(mc, partialTicks, draw);
+        } else {
+            draw.run();
+        }
+    }
+
+    public static void animateAtlas(TextureMap atlas, Runnable animate) {
+        boolean previous = blockAtlasAnimation;
+        blockAtlasAnimation = wantsTerrain() && atlas == Minecraft.getMinecraft().getTextureMapBlocks();
+        try {
+            animate.run();
+        } finally {
+            blockAtlasAnimation = previous;
+        }
+    }
+
+    public static void atlasPixelsUploaded(int[][] levels, int width, int height, int x, int y) {
+        if (blockAtlasAnimation && wantsTerrain() && levels.length > 0) {
+            session.terrain.recordAtlasUpload(levels[0], width, height, x, y);
+        }
+    }
+
+    private static void synchronizeWorld(WorldClient current) {
+        if (world == current) return;
+        try {
+            session.clearWorld();
+            world = current;
+            if (current != null) LOG.info("RTX Remix reset its scene for dimension {}.", current.provider.dimensionId);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    @SubscribeEvent
+    public void atlasRestitched(TextureStitchEvent.Post event) {
+        if (session != null && event.map == Minecraft.getMinecraft().getTextureMapBlocks()) {
+            try {
+                session.atlasRestitched();
+            } catch (RuntimeException | LinkageError error) {
+                fail(error);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        var mc = Minecraft.getMinecraft();
+        if (irisRestorePending) {
+            irisRestorePending = false;
+            restoreIrisShaders();
+        }
+        if (graphicsMenuRequested) {
+            graphicsMenuRequested = false;
+            openGraphics(mc.currentScreen);
+        }
+        if (runtimeProbe) {
+            runtimeProbe = false;
+            if (compatiblePack()) {
+                try {
+                    session = RemixSession.open(mc.mcDataDir.toPath(), presentHookSeen);
+                    LOG.info("RTX Remix native runtime probe initialized successfully.");
+                } catch (RuntimeException | LinkageError error) {
+                    fail(error);
+                }
+            }
+        }
+        if (startOnJoin && mc.theWorld != null && opaqueHookSeen && terrainHookSeen) {
+            startOnJoin = false;
+            LOG.info(enable());
+        }
+        if (!wantsTerrain()) return;
+        try {
+            synchronizeWorld(mc.theWorld);
+            if (shadersActive() || mc.gameSettings.anaglyph) {
+                LOG.info("RTX Remix paused because a shader pack or anaglyph mode was enabled.");
+                disable();
+            }
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void shutdown() {
+        requested = false;
+        irisSuppressed = false;
+        irisRestorePending = false;
+        if (session == null) return;
+        var closing = session;
+        session = null;
+        try {
+            closing.close();
+        } catch (RuntimeException | LinkageError error) {
+            LOG.error("RTX Remix shutdown failed", error);
+        }
+    }
+
+    private static boolean compatiblePack() {
+        var mods = Loader.instance().getIndexedModList();
+        var angelica = mods.get("angelica");
+        var lwjgl3ify = mods.get("lwjgl3ify");
+        return (angelica == null || "2.2.43".equals(angelica.getVersion()))
+                && lwjgl3ify != null && "3.0.42".equals(lwjgl3ify.getVersion());
+    }
+
+    private static boolean shadersActive() {
+        return angelicaLoaded() && IrisApi.getInstance().isShaderPackInUse();
+    }
+
+    private static boolean restoreIrisShaders() {
+        try {
+            Iris.reload();
+            LOG.info("RTX Remix restored Angelica's configured shader pipeline.");
+            return true;
+        } catch (IOException | RuntimeException | LinkageError error) {
+            LOG.warn("RTX Remix could not reload Angelica shaders.", error);
+            return false;
+        }
+    }
+
+    private static void fail(Throwable error) {
+        failure = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
+        LOG.error("RTX Remix disabled; Minecraft will keep its normal renderer.", error);
+        boolean restoreIris = irisSuppressed || irisRestorePending;
+        shutdown();
+        irisRestorePending = restoreIris;
+    }
+}

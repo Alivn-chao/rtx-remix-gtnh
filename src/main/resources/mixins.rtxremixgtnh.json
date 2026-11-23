@@ -1,0 +1,10 @@
+{
+  "required": false,
+  "minVersion": "0.8.5",
+  "package": "com.nvidia.rtxremix.gtnh.mixin",
+  "refmap": "mixins.rtxremixgtnh.refmap.json",
+  "compatibilityLevel": "JAVA_17",
+  "client": ["EntityRendererMixin", "MinecraftMixin", "RenderGlobalMixin", "TextureMapAccessor", "TextureMapMixin",
+    "TextureUtilMixin", "TessellatorAccessor", "WorldRendererMixin", "ModelBoxAccessor", "ModelChestMixin",
+    "TileEntityRendererDispatcherMixin", "IrisShaderLoadMixin"]
+}

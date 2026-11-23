@@ -1,0 +1,63 @@
+package com.nvidia.rtxremix.gtnh.mixin;
+
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import net.minecraft.client.renderer.EntityRenderer;
+import net.minecraft.client.renderer.RenderGlobal;
+import net.minecraft.entity.EntityLivingBase;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(EntityRenderer.class)
+public abstract class EntityRendererMixin {
+    @WrapMethod(method = "renderWorld")
+    private void remixGtnh$worldFrame(float partialTicks, long finishTimeNano, Operation<Void> original) {
+        RemixClient.beginWorldFrame();
+        try {
+            original.call(partialTicks, finishTimeNano);
+        } finally {
+            RemixClient.finishWorldFrame();
+        }
+    }
+
+    @WrapOperation(method = "renderWorld", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/RenderGlobal;sortAndRender(Lnet/minecraft/entity/EntityLivingBase;ID)I"),
+            require = 0)
+    private int remixGtnh$renderTerrainPass(RenderGlobal renderer, EntityLivingBase viewer, int pass,
+            double partialTicks, Operation<Integer> original) {
+        if (pass == 0) return RemixClient.renderOpaqueTerrain((float) partialTicks,
+                () -> original.call(renderer, viewer, pass, partialTicks));
+        if (pass != 1) return original.call(renderer, viewer, pass, partialTicks);
+        return RemixClient.renderTranslucent(() -> original.call(renderer, viewer, pass, partialTicks));
+    }
+
+    @WrapOperation(method = "renderCloudsCheck", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/RenderGlobal;renderClouds(F)V"), require = 0)
+    private void remixGtnh$renderClouds(RenderGlobal renderer, float partialTicks, Operation<Void> original) {
+        RemixClient.renderClouds(partialTicks, () -> original.call(renderer, partialTicks));
+    }
+
+    @Inject(method = "renderWorld", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
+            target = "Lnet/minecraft/client/renderer/RenderGlobal;renderSky(F)V"), require = 0)
+    private void remixGtnh$afterSky(float partialTicks, long finishTimeNano, CallbackInfo ci) {
+        RemixClient.afterSky(partialTicks);
+    }
+
+    @Inject(method = "renderWorld", at = @At(value = "INVOKE", ordinal = 0, shift = At.Shift.AFTER,
+            target = "Lnet/minecraft/client/renderer/RenderGlobal;sortAndRender(Lnet/minecraft/entity/EntityLivingBase;ID)I"),
+            require = 0)
+    private void remixGtnh$afterOpaqueTerrain(float partialTicks, long finishTimeNano, CallbackInfo ci) {
+        RemixClient.afterOpaqueTerrain(partialTicks);
+    }
+
+    @Inject(method = "renderWorld", at = @At(value = "INVOKE", ordinal = 0, shift = At.Shift.AFTER,
+            target = "Lnet/minecraft/client/renderer/RenderGlobal;renderEntities(Lnet/minecraft/entity/EntityLivingBase;Lnet/minecraft/client/renderer/culling/ICamera;F)V"),
+            require = 0)
+    private void remixGtnh$afterEntities(float partialTicks, long finishTimeNano, CallbackInfo ci) {
+        RemixClient.afterEntities();
+    }
+}

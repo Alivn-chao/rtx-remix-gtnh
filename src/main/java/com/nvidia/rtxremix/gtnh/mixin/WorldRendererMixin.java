@@ -1,0 +1,307 @@
+package com.nvidia.rtxremix.gtnh.mixin;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockGrass;
+import net.minecraft.block.material.Material;
+import net.minecraft.client.renderer.RenderBlocks;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.WorldRenderer;
+import net.minecraft.client.shader.TesselatorVertexState;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.init.Blocks;
+import net.minecraft.util.IIcon;
+import net.minecraftforge.common.BiomeDictionary;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+
+@Mixin(WorldRenderer.class)
+public abstract class WorldRendererMixin {
+    @Unique private ArrayList<TerrainScene.RawSurface> remixGtnh$surfaces;
+    @Unique private final ArrayList<int[]> remixGtnh$specialRanges = new ArrayList<>();
+    @Unique private static final Map<Block, TerrainScene.Layer> remixGtnh$blockLayers = new IdentityHashMap<>();
+    @Unique private static final Map<Block, Boolean> remixGtnh$standardAlbedo = new IdentityHashMap<>();
+    @Unique private static final TerrainScene.Layer[] remixGtnh$layers = TerrainScene.Layer.values();
+    @Unique private int remixGtnh$pass;
+    @Unique private boolean remixGtnh$trackedTranslucentBlocks;
+
+    @Inject(method = "updateRenderer", at = @At("HEAD"))
+    private void remixGtnh$startCapture(EntityLivingBase viewer, CallbackInfo ci) {
+        remixGtnh$surfaces = RemixClient.wantsTerrain() && !RemixClient.angelicaLoaded()
+                && ((WorldRenderer) (Object) this).needsUpdate ? new ArrayList<>(3) : null;
+        remixGtnh$specialRanges.clear();
+    }
+
+    @Inject(method = "preRenderBlocks", at = @At("HEAD"), require = 0)
+    private void remixGtnh$trackRenderPass(int pass, CallbackInfo ci) {
+        remixGtnh$pass = pass;
+        remixGtnh$specialRanges.clear();
+        remixGtnh$trackedTranslucentBlocks = false;
+    }
+
+    @WrapOperation(method = "updateRenderer", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/RenderBlocks;renderBlockByRenderType(Lnet/minecraft/block/Block;III)Z"),
+            require = 0)
+    private boolean remixGtnh$trackSpecialLayer(RenderBlocks renderer, Block block, int x, int y, int z,
+            Operation<Boolean> draw) {
+        if (remixGtnh$surfaces == null) return draw.call(renderer, block, x, y, z);
+        boolean waterPass = remixGtnh$pass == 1;
+        TerrainScene.Layer layer;
+        boolean captureAlbedo = false;
+        if (waterPass) {
+            remixGtnh$trackedTranslucentBlocks = true;
+            if (!RemixClient.wantsWater() || (block != Blocks.water && block != Blocks.flowing_water)) {
+                return draw.call(renderer, block, x, y, z);
+            }
+            layer = remixGtnh$waterLayer(renderer, x, z);
+        } else {
+            layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
+            captureAlbedo = !renderer.hasOverrideBlockTexture()
+                    && remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo);
+            if (layer == TerrainScene.Layer.CUTOUT && !captureAlbedo) return draw.call(renderer, block, x, y, z);
+        }
+        var tessellator = (TessellatorAccessor) Tessellator.instance;
+        int start = tessellator.remixGtnh$usedInts();
+        boolean drew = draw.call(renderer, block, x, y, z);
+        int end = tessellator.remixGtnh$usedInts();
+        if (end > start && start % 32 == 0 && end % 32 == 0) {
+            int tint = captureAlbedo ? block.colorMultiplier(renderer.blockAccess, x, y, z) & 0xffffff : -1;
+            int count = remixGtnh$specialRanges.size();
+            int[] previous = count == 0 ? null : remixGtnh$specialRanges.get(count - 1);
+            if (previous != null && previous[1] == start && previous[2] == layer.ordinal() && previous[3] == tint) {
+                previous[1] = end;
+            } else {
+                remixGtnh$specialRanges.add(new int[]{start, end, layer.ordinal(), tint});
+            }
+        }
+        return drew;
+    }
+
+    @Unique
+    private static boolean remixGtnh$usesStandardAlbedo(Block block) {
+        int type = block.getRenderType();
+        String name = Block.blockRegistry.getNameForObject(block);
+        return name != null && name.startsWith("minecraft:") && (type == 0 || type == 31 || type == 39);
+    }
+
+    @Unique
+    private static TerrainScene.Layer remixGtnh$waterLayer(RenderBlocks renderer, int x, int z) {
+        var biome = renderer.blockAccess.getBiomeGenForCoords(x, z);
+        if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return TerrainScene.Layer.WATER_SWAMP;
+        if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.COLD)) return TerrainScene.Layer.WATER_COLD;
+        return TerrainScene.Layer.WATER;
+    }
+
+    @Unique
+    private static TerrainScene.Layer remixGtnh$layer(Block block) {
+        // Forge emits each tinted grass-side overlay on the same plane as its base quad.
+        if (block == Blocks.grass) return TerrainScene.Layer.GRASS_BLOCK;
+        if (block == Blocks.tallgrass) return TerrainScene.Layer.TALL_GRASS;
+        Material material = block.getMaterial();
+        if (material == Material.leaves) return TerrainScene.Layer.LEAVES;
+        if (material == Material.plants || material == Material.vine) {
+            return TerrainScene.Layer.FOLIAGE;
+        }
+        String id = Block.blockRegistry.getNameForObject(block);
+        if ("gregtech:gt.blockmachines".equalsIgnoreCase(id)
+                || (id != null && id.startsWith("appliedenergistics2:tile.") && block.hasTileEntity(0))) {
+            return TerrainScene.Layer.MACHINE;
+        }
+        return TerrainScene.Layer.CUTOUT;
+    }
+
+    @WrapOperation(method = "postRenderBlocks", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/Tessellator;getVertexState(FFF)Lnet/minecraft/client/shader/TesselatorVertexState;"),
+            require = 0)
+    private TesselatorVertexState remixGtnh$sortTranslucentVertices(Tessellator tessellator, float x, float y, float z,
+            Operation<TesselatorVertexState> sort) {
+        // An enclosed liquid may report a draw without emitting any faces.
+        // The legacy sorter builds a PriorityQueue with the raw buffer length as capacity.
+        if (((TessellatorAccessor) tessellator).remixGtnh$usedInts() == 0) return null;
+        return sort.call(tessellator, x, y, z);
+    }
+
+    @Inject(method = "postRenderBlocks", at = @At("HEAD"), require = 0)
+    private void remixGtnh$captureForgeTerrain(int pass, EntityLivingBase viewer, CallbackInfo ci) {
+        if (RemixClient.angelicaLoaded()) return;
+        RemixClient.markTerrainHook();
+        if (remixGtnh$surfaces == null || (pass != 0 && !RemixClient.wantsWater())) return;
+
+        var source = (TessellatorAccessor) Tessellator.instance;
+        int size = source.remixGtnh$usedInts();
+        // Forge's chunk mesher emits quads with eight 32-bit fields per vertex.
+        if (source.remixGtnh$primitive() != 7 || !source.remixGtnh$hasTexture()
+                || size <= 0 || size > 1_048_576 || size % 32 != 0) return;
+
+        int[] raw = source.remixGtnh$vertices();
+        if (pass == 0) {
+            remixGtnh$addOpaque(raw, size, source.remixGtnh$hasColor());
+        } else if (remixGtnh$trackedTranslucentBlocks) {
+            remixGtnh$addWater(raw, size);
+        } else {
+            // A replacement Forge mesher may bypass RenderBlocks and provide only atlas quads.
+            var vertices = ByteBuffer.allocate(size * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            IIcon still = Blocks.water.getIcon(1, 0);
+            IIcon flowing = Blocks.water.getIcon(2, 0);
+            for (int offset = 0; offset < size; offset += 32) {
+                float minU = Float.POSITIVE_INFINITY, minV = Float.POSITIVE_INFINITY;
+                float maxU = Float.NEGATIVE_INFINITY, maxV = Float.NEGATIVE_INFINITY;
+                for (int vertex = offset; vertex < offset + 32; vertex += 8) {
+                    float u = Float.intBitsToFloat(raw[vertex + 3]);
+                    float v = Float.intBitsToFloat(raw[vertex + 4]);
+                    minU = Math.min(minU, u);
+                    maxU = Math.max(maxU, u);
+                    minV = Math.min(minV, v);
+                    maxV = Math.max(maxV, v);
+                }
+                if (remixGtnh$contains(still, minU, minV, maxU, maxV)
+                        || remixGtnh$contains(flowing, minU, minV, maxU, maxV)) {
+                    vertices.asIntBuffer().put(raw, offset, 32);
+                    vertices.position(vertices.position() + 32 * Integer.BYTES);
+                }
+            }
+            vertices.flip();
+            if (!vertices.hasRemaining()) return;
+            remixGtnh$surfaces.add(new TerrainScene.RawSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.WATER, vertices));
+        }
+    }
+
+    @Unique
+    private void remixGtnh$addWater(int[] raw, int size) {
+        if (remixGtnh$specialRanges.isEmpty()) return;
+        int[] sizes = new int[remixGtnh$layers.length];
+        int cursor = 0;
+        for (int[] range : remixGtnh$specialRanges) {
+            if (range[0] < cursor || range[1] > size || !remixGtnh$layers[range[2]].isWater()) return;
+            sizes[range[2]] += range[1] - range[0];
+            cursor = range[1];
+        }
+        var buffers = new ByteBuffer[sizes.length];
+        var vertices = new IntBuffer[sizes.length];
+        for (int layer = 0; layer < sizes.length; layer++) {
+            if (sizes[layer] == 0) continue;
+            buffers[layer] = ByteBuffer.allocate(sizes[layer] * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            vertices[layer] = buffers[layer].asIntBuffer();
+        }
+        for (int[] range : remixGtnh$specialRanges) vertices[range[2]].put(raw, range[0], range[1] - range[0]);
+        for (int layer = 0; layer < buffers.length; layer++) {
+            if (buffers[layer] != null) remixGtnh$surfaces.add(new TerrainScene.RawSurface(
+                    TerrainVertexFormat.FORGE, remixGtnh$layers[layer], buffers[layer]));
+        }
+    }
+
+    @Unique
+    private void remixGtnh$addOpaque(int[] raw, int size, boolean hasColor) {
+        if (remixGtnh$specialRanges.isEmpty()) {
+            var bytes = ByteBuffer.allocate(size * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            bytes.asIntBuffer().put(raw, 0, size);
+            remixGtnh$addLayer(bytes, hasColor, TerrainScene.Layer.CUTOUT);
+            return;
+        }
+        int base = TerrainScene.Layer.CUTOUT.ordinal();
+        int[] sizes = new int[remixGtnh$layers.length];
+        sizes[base] = size;
+        List<int[]> ranges = remixGtnh$specialRanges;
+        int cursor = 0;
+        for (var range : ranges) {
+            if (range[0] < cursor || range[1] > size) {
+                ranges = List.of();
+                Arrays.fill(sizes, 0);
+                sizes[base] = size;
+                break;
+            }
+            int count = range[1] - range[0];
+            sizes[base] -= count;
+            sizes[range[2]] += count;
+            cursor = range[1];
+        }
+        var bytes = new ByteBuffer[sizes.length];
+        var vertices = new IntBuffer[sizes.length];
+        for (int layer = 0; layer < sizes.length; layer++) {
+            if (sizes[layer] == 0 && layer != base) continue;
+            bytes[layer] = ByteBuffer.allocate(sizes[layer] * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            vertices[layer] = bytes[layer].asIntBuffer();
+        }
+        cursor = 0;
+        for (var range : ranges) {
+            vertices[base].put(raw, cursor, range[0] - cursor);
+            var target = vertices[range[2]];
+            int start = target.position();
+            target.put(raw, range[0], range[1] - range[0]);
+            if (range[3] >= 0) {
+                remixGtnh$restoreAlbedo(target, start, range[3],
+                        remixGtnh$layers[range[2]] == TerrainScene.Layer.GRASS_BLOCK);
+            }
+            cursor = range[1];
+        }
+        vertices[base].put(raw, cursor, size - cursor);
+        for (int layer = 0; layer < sizes.length; layer++) {
+            if (sizes[layer] != 0) remixGtnh$addLayer(bytes[layer], hasColor, remixGtnh$layers[layer]);
+        }
+    }
+
+    @Unique
+    private static void remixGtnh$restoreAlbedo(IntBuffer vertices, int start, int rgb, boolean grass) {
+        int tint = 0xff000000 | (rgb & 255) << 16 | (rgb & 0xff00) | rgb >>> 16;
+        IIcon grassTop = grass ? Blocks.grass.getIcon(1, 0) : null;
+        IIcon grassOverlay = grass ? BlockGrass.getIconSideOverlay() : null;
+        // Remove Forge's directional shade and corner AO from the snapshot only.
+        // Grass dirt sides and undersides are uncoloured. The top and overlay carry biome tint.
+        for (int quad = start; quad < vertices.position(); quad += 32) {
+            int color = tint;
+            if (grass) {
+                float u = (Float.intBitsToFloat(vertices.get(quad + 3))
+                        + Float.intBitsToFloat(vertices.get(quad + 19))) * 0.5f;
+                float v = (Float.intBitsToFloat(vertices.get(quad + 4))
+                        + Float.intBitsToFloat(vertices.get(quad + 20))) * 0.5f;
+                if (!remixGtnh$contains(grassTop, u, v, u, v) && !remixGtnh$contains(grassOverlay, u, v, u, v)) color = -1;
+            }
+            for (int vertex = quad + 5; vertex < quad + 32; vertex += 8) vertices.put(vertex, color);
+        }
+    }
+
+    @Unique
+    private void remixGtnh$addLayer(ByteBuffer vertices, boolean hasColor, TerrainScene.Layer layer) {
+        if (!vertices.hasRemaining()) return;
+        if (!hasColor) {
+            for (int offset = 20; offset < vertices.limit(); offset += 32) vertices.putInt(offset, -1);
+        }
+        remixGtnh$surfaces.add(new TerrainScene.RawSurface(TerrainVertexFormat.FORGE, layer, vertices));
+    }
+
+    @Unique
+    private static boolean remixGtnh$contains(IIcon sprite, float minU, float minV, float maxU, float maxV) {
+        return sprite != null && minU >= sprite.getMinU() && maxU <= sprite.getMaxU()
+                && minV >= sprite.getMinV() && maxV <= sprite.getMaxV();
+    }
+
+    @Inject(method = "updateRenderer", at = @At("RETURN"))
+    private void remixGtnh$publishCapture(EntityLivingBase viewer, CallbackInfo ci) {
+        var surfaces = remixGtnh$surfaces;
+        remixGtnh$surfaces = null;
+        if (surfaces == null) return;
+        var renderer = (WorldRenderer) (Object) this;
+        int x = renderer.posX, y = renderer.posY, z = renderer.posZ;
+        var originWorld = renderer.worldObj;
+        var section = new TerrainScene.Section(x, y, z, renderer, () -> renderer.worldObj != originWorld
+                || renderer.posX != x || renderer.posY != y || renderer.posZ != z
+                || (renderer.skipRenderPass[0] && renderer.skipRenderPass[1]));
+        RemixClient.capture(section, 0, surfaces);
+    }
+}

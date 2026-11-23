@@ -1,0 +1,7 @@
+{
+  "required": false,
+  "minVersion": "0.8.5",
+  "package": "com.nvidia.rtxremix.gtnh.mixin",
+  "refmap": "mixins.rtxremixgtnh.refmap.json",
+  "compatibilityLevel": "JAVA_17"
+}

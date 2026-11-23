@@ -1,0 +1,154 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import com.nvidia.rtxremix.HardcodedVertex;
+import net.minecraft.init.Blocks;
+import net.minecraft.util.MathHelper;
+import net.minecraft.world.IBlockAccess;
+import org.joml.Vector3f;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.List;
+
+/** Preserves ordered overlays on Forge block faces and extracts machine panel lights. */
+final class TerrainFaceLayers {
+    private static final float LAYER_STEP = 1f / 2048;
+    private static final int STRIDE = HardcodedVertex.STRIDE;
+    private static final int QUAD_BYTES = STRIDE * 4;
+
+    private TerrainFaceLayers() {}
+
+    static void restoreGrassTint(ByteBuffer vertices, int count, TerrainScene.Section section, IBlockAccess world) {
+        for (int first = 0; first < count * STRIDE; first += QUAD_BYTES) {
+            float x = 0, y = 0, z = 0;
+            for (int vertex = first; vertex < first + QUAD_BYTES; vertex += STRIDE) {
+                x += vertices.getFloat(vertex);
+                y += vertices.getFloat(vertex + 4);
+                z += vertices.getFloat(vertex + 8);
+            }
+            int bx = section.x() + MathHelper.floor_float(x * 0.25f);
+            int by = section.y() + MathHelper.floor_float(y * 0.25f);
+            int bz = section.z() + MathHelper.floor_float(z * 0.25f);
+            if (world.getBlock(bx, by, bz) != Blocks.tallgrass) continue;
+            int tint = Blocks.tallgrass.colorMultiplier(world, bx, by, bz) | 0xff000000;
+            for (int vertex = first; vertex < first + QUAD_BYTES; vertex += STRIDE) {
+                vertices.putInt(vertex + 32, tint);
+            }
+        }
+    }
+
+    static int removeMirroredBackfaces(ByteBuffer vertices) {
+        var input = vertices.duplicate().order(vertices.order());
+        int write = 0;
+        for (int first = 0; first < input.limit(); first += QUAD_BYTES) {
+            int next = first + QUAD_BYTES;
+            boolean duplicate = next < input.limit() && isMirroredBackface(input, first, next);
+            if (write != first) vertices.put(write, input, first, QUAD_BYTES);
+            write += QUAD_BYTES;
+            if (duplicate) first = next;
+        }
+        vertices.limit(write);
+        return write / STRIDE;
+    }
+
+    private static boolean isMirroredBackface(ByteBuffer vertices, int front, int back) {
+        for (int i = 0; i < 4; i++) {
+            int a = front + i * STRIDE;
+            int b = back + (3 - i) * STRIDE;
+            for (int component = 0; component < 12; component += Float.BYTES) {
+                if (vertices.getFloat(a + component) != vertices.getFloat(b + component)) return false;
+            }
+            int sameTextureCorner = back + i * STRIDE;
+            if (vertices.getInt(a + 24) != vertices.getInt(sameTextureCorner + 24)
+                    || vertices.getInt(a + 28) != vertices.getInt(sameTextureCorner + 28)
+                    || vertices.getInt(a + 32) != vertices.getInt(b + 32)) return false;
+        }
+        return true;
+    }
+
+    static void separate(ByteBuffer vertices, int count) {
+        var layers = new HashMap<Face, Integer>();
+        for (int first = 0; first < count * STRIDE; first += 4 * STRIDE) {
+            Face face = face(vertices, first);
+            if (face == null) continue;
+            int layer = layers.merge(face, 1, Integer::sum) - 1;
+            if (layer == 0) continue;
+            int axis = (Math.abs(face.direction()) - 1) * Float.BYTES;
+            float bias = Math.copySign(Math.min(layer, 8) * LAYER_STEP, face.direction());
+            for (int vertex = first; vertex < first + 4 * STRIDE; vertex += STRIDE) {
+                vertices.putFloat(vertex + axis, vertices.getFloat(vertex + axis) + bias);
+            }
+        }
+    }
+
+    static void collectLamps(ByteBuffer vertices, int count, AtlasMaterials atlas,
+            TerrainScene.Section section, List<BlockLights.Source> sources) {
+        for (int first = 0; first < count * STRIDE; first += 4 * STRIDE) {
+            int opposite = first + 2 * STRIDE;
+            var lamps = atlas.lampsAt(0.5f * (vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24)),
+                    0.5f * (vertices.getFloat(first + 28) + vertices.getFloat(opposite + 28)));
+            if (lamps.isEmpty()) continue;
+            int second = first + STRIDE, fourth = first + 3 * STRIDE;
+            float u = vertices.getFloat(first + 24), v = vertices.getFloat(first + 28);
+            float du = vertices.getFloat(second + 24) - u, dv = vertices.getFloat(second + 28) - v;
+            float eu = vertices.getFloat(fourth + 24) - u, ev = vertices.getFloat(fourth + 28) - v;
+            float determinant = du * ev - dv * eu;
+            if (Math.abs(determinant) < 1e-12f) continue;
+            var origin = position(vertices, first);
+            var edgeA = position(vertices, second).sub(origin);
+            var edgeB = position(vertices, fourth).sub(origin);
+            var directionU = new Vector3f(edgeA).mul(ev).fma(-dv, edgeB).div(determinant);
+            var directionV = new Vector3f(edgeB).mul(du).fma(-eu, edgeA).div(determinant);
+            var outward = position(vertices, first + 12);
+            float metersPerU = directionU.length();
+            float metersPerV = directionV.length();
+            if (metersPerU < 1e-5f || metersPerV < 1e-5f) continue;
+            directionU.normalize();
+            // Build an orthonormal basis in the panel plane. The face normal controls which side emits.
+            outward.cross(directionU, directionV).normalize();
+            for (var lamp : lamps) {
+                float a = ((lamp.u() - u) * ev - (lamp.v() - v) * eu) / determinant;
+                float b = (du * (lamp.v() - v) - dv * (lamp.u() - u)) / determinant;
+                if (a < 0 || a > 1 || b < 0 || b > 1) continue;
+                var center = new Vector3f(origin).fma(a, edgeA).fma(b, edgeB).fma(0.008f, outward);
+                var source = new BlockLights.Lamp(section.x() + (double) center.x, section.y() + (double) center.y,
+                        section.z() + (double) center.z,
+                        lamp.width() * metersPerU, lamp.height() * metersPerV, directionU, directionV, outward,
+                        lamp.red(), lamp.green(), lamp.blue()).source();
+                if (!sources.contains(source)) sources.add(source);
+            }
+        }
+    }
+
+    private static Vector3f position(ByteBuffer vertices, int offset) {
+        return new Vector3f(vertices.getFloat(offset), vertices.getFloat(offset + 4), vertices.getFloat(offset + 8));
+    }
+
+    private static Face face(ByteBuffer vertices, int first) {
+        for (int axis = 0; axis < 3; axis++) {
+            float normal = vertices.getFloat(first + 12 + axis * Float.BYTES);
+            if (Math.abs(normal) < 0.9999f) continue;
+            int a = ((axis + 1) % 3) * Float.BYTES;
+            int b = ((axis + 2) % 3) * Float.BYTES;
+            int minimumA = Integer.MAX_VALUE, minimumB = Integer.MAX_VALUE;
+            int maximumA = Integer.MIN_VALUE, maximumB = Integer.MIN_VALUE;
+            for (int vertex = first; vertex < first + 4 * STRIDE; vertex += STRIDE) {
+                int firstCoord = grid(vertices.getFloat(vertex + a));
+                int secondCoord = grid(vertices.getFloat(vertex + b));
+                minimumA = Math.min(minimumA, firstCoord);
+                maximumA = Math.max(maximumA, firstCoord);
+                minimumB = Math.min(minimumB, secondCoord);
+                maximumB = Math.max(maximumB, secondCoord);
+            }
+            return new Face(normal > 0 ? axis + 1 : -axis - 1,
+                    grid(vertices.getFloat(first + axis * Float.BYTES)), minimumA, minimumB, maximumA, maximumB);
+        }
+        return null;
+    }
+
+    private static int grid(float position) {
+        return Math.round(position * 4096);
+    }
+
+    private record Face(int direction, int plane, int minimumA, int minimumB, int maximumA, int maximumB) {}
+}

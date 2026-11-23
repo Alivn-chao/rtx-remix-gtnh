@@ -1,0 +1,757 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import com.nvidia.rtxremix.CameraInfoParameterizedEXT;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+
+import static org.lwjgl.opengl.GL45C.*;
+
+@Lwjgl3Aware
+final class TerrainComposite implements AutoCloseable {
+    private static final String FRAGMENT = """
+            #version 330 core
+            uniform sampler2D remixColor;
+            uniform sampler2D remixDepth;
+            uniform sampler2D terrainDepth;
+            uniform sampler2D opaqueDepth;
+            uniform sampler2D waterMask;
+            uniform sampler2D terrainBeforeEntities;
+            uniform sampler2D rasterColor;
+            uniform sampler2D shapeDepth;
+            uniform sampler2D aerialSky;
+            uniform sampler2D solidLeafDepth;
+            uniform vec2 clipPlanes;
+            uniform vec2 projectionSpread;
+            uniform vec4 waterView;
+            uniform float waterScatteringScale;
+            uniform vec3 worldForward;
+            uniform vec3 worldRight;
+            uniform vec3 worldUp;
+            uniform float aerialDensity;
+            uniform bool translucent;
+            uniform bool specialOnly;
+            uniform bool preserveColor;
+            uniform bool repairEdges;
+            uniform bool legacyDepthCut;
+            uniform bool solidLeaves;
+            in vec2 uv;
+            out vec4 color;
+            float viewDepth(float depth) {
+                float n = clipPlanes.x, f = clipPlanes.y;
+                return n * f / (f - depth * (f - n));
+            }
+            vec3 applyAerialPerspective(vec3 surfaceColor, float distance) {
+                if (aerialDensity <= 0.0) return surfaceColor;
+                vec2 plane = (uv * 2.0 - 1.0) * projectionSpread;
+                float path = max(0.0, distance * length(vec3(plane, 1.0)) - 36.0);
+                if (path <= 0.0) return surfaceColor;
+                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
+                const float PI = 3.14159265359;
+                float azimuth = (atan(ray.z, -ray.x) + PI * 0.5) / (2.0 * PI);
+                float height = float(textureSize(aerialSky, 0).y);
+                // Match the sky's horizon color and display transform along this ray.
+                vec3 sky = texture(aerialSky, vec2(azimuth, 0.5 * (height - 1.0) / height)).rgb;
+                float extinction = 1.0 - exp(-aerialDensity * path * smoothstep(0.0, 48.0, path));
+                vec3 radiance = pow(max(surfaceColor, vec3(0.0)), vec3(2.2));
+                vec3 scattered = mix(radiance, sky / (0.65 + sky), extinction);
+                return pow(max(scattered, vec3(0.0)), vec3(1.0 / 2.2));
+            }
+            bool surface(float depth) {
+                return depth > 0.0 && depth < 1.0;
+            }
+            float terrainAt(vec2 point) {
+                float depth = texture(terrainDepth, point).r;
+                return solidLeaves ? min(depth, texture(solidLeafDepth, point).r) : depth;
+            }
+            float depthSlope(vec2 axis, float center) {
+                float before = terrainAt(uv - axis);
+                float after = terrainAt(uv + axis);
+                if (!surface(before) || !surface(after)) return 0.0;
+                float a = center - before, b = after - center;
+                // Bound the change on both sides so leaf silhouettes and terrain steps
+                // cannot turn neighboring sunlit geometry into a valid shadow sample.
+                float smaller = min(abs(a), abs(b));
+                float larger = max(abs(a), abs(b));
+                float distance = viewDepth(center);
+                return a * b > 0.0 && larger <= 2.5 * smaller
+                        && abs(viewDepth(before) - viewDepth(after)) <= 0.065 * distance ? smaller : 0.0;
+            }
+            float depthTolerance(float distance) {
+                return min(0.24, 0.035 + 0.004 * distance);
+            }
+            float depthConfidence(float traced, float raster, float slope) {
+                if (!surface(traced)) return 0.0;
+                float distance = viewDepth(raster);
+                float error = abs(viewDepth(traced) - distance);
+                float tolerance = depthTolerance(distance);
+                float exact = 1.0 - smoothstep(tolerance * 0.80, tolerance * 1.65, error);
+                if (slope <= 0.0) return exact;
+                float sloped = (1.0 - smoothstep(0.75 * slope, 1.65 * slope, abs(traced - raster)))
+                        * (1.0 - smoothstep(0.035 * distance, 0.065 * distance, error));
+                return max(exact, sloped);
+            }
+            bool depthMatches(float traced, float raster, float slope) {
+                if (!surface(traced)) return false;
+                float distance = viewDepth(raster);
+                float error = abs(viewDepth(traced) - distance);
+                return error <= depthTolerance(distance)
+                    || (abs(traced - raster) <= 1.1 * slope && error <= 0.06 * distance);
+            }
+            bool recoverEdge(vec2 rayUv, vec2 raySize, float raster, float slope, out vec2 recovered) {
+                float distance = viewDepth(raster);
+                float tolerance = depthTolerance(distance);
+                vec2 center = floor(rayUv * raySize) + 0.5;
+                float best = 1e6;
+                for (int y = -1; y <= 1; y++) {
+                    for (int x = -1; x <= 1; x++) {
+                        if (x == 0 && y == 0) continue;
+                        vec2 sampleUv = (center + vec2(x, y)) / raySize;
+                        if (any(lessThan(sampleUv, vec2(0))) || any(greaterThan(sampleUv, vec2(1)))) continue;
+                        vec2 rasterUv = vec2(sampleUv.x, 1.0 - sampleUv.y);
+                        float nearby = terrainAt(rasterUv);
+                        float candidate = texture(remixDepth, sampleUv).r;
+                        if (!surface(nearby) || !depthMatches(nearby, raster, slope)
+                                || !depthMatches(candidate, nearby, slope)
+                                || !depthMatches(candidate, raster, 1.5 * slope)) continue;
+                        // Prefer the closer depth match, using the pixel offset as a small tie-breaker.
+                        float score = abs(viewDepth(candidate) - distance) / tolerance + 0.25 * float(x*x + y*y);
+                        if (score < best) {
+                            best = score;
+                            recovered = sampleUv;
+                        }
+                    }
+                }
+                return best < 1e6;
+            }
+            float visibleWater(vec2 point) {
+                float water = texture(waterMask, point).r;
+                float nearest = texture(terrainDepth, point).r;
+                float opaque = texture(opaqueDepth, point).r;
+                if (!surface(water) || nearest >= opaque
+                        || opaque + 0.0000002 < texture(terrainBeforeEntities, point).r) return 1.0;
+                float distance = viewDepth(water);
+                if (abs(viewDepth(nearest) - distance) > max(0.006, distance * 0.0004)) return 1.0;
+                return water;
+            }
+            vec2 remixUv(vec2 screenUv) {
+                return vec2(screenUv.x, 1.0 - screenUv.y);
+            }
+            bool validWaterRay(vec2 screenUv, float water) {
+                float traced = texture(remixDepth, remixUv(screenUv)).r;
+                float distance = viewDepth(water);
+                return surface(traced) && viewDepth(traced) >= distance - depthTolerance(distance);
+            }
+            vec3 waterColor(float water) {
+                bool centerValid = validWaterRay(uv, water);
+                if (!repairEdges) {
+                    if (!centerValid) discard;
+                    return texture(remixColor, remixUv(uv)).rgb;
+                }
+                vec2 pixel = 1.0 / vec2(textureSize(terrainDepth, 0));
+                vec2 footprint = max(pixel, 1.0 / vec2(textureSize(remixDepth, 0)));
+                vec2 axes[4] = vec2[4](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
+                vec2 inward = vec2(0.0);
+                vec3 shoreline = vec3(0.0);
+                float shoreSamples = 0.0;
+                for (int index = 0; index < 4; index++) {
+                    vec2 axis = axes[index];
+                    if (!surface(visibleWater(uv + axis * footprint))) inward -= axis;
+                    vec2 neighbor = uv + axis * pixel;
+                    float neighborDepth = texture(opaqueDepth, neighbor).r;
+                    if (surface(neighborDepth) && neighborDepth <= water
+                            && !surface(visibleWater(neighbor))) {
+                        shoreline += texture(rasterColor, neighbor).rgb;
+                        shoreSamples += 1.0;
+                    }
+                }
+                vec2 samplePoint = uv;
+                if (dot(inward, inward) > 0.0 || !centerValid) {
+                    vec2 towardWater = clamp(inward, vec2(-1), vec2(1));
+                    vec2 candidate = uv + towardWater * footprint;
+                    float nearby = visibleWater(candidate);
+                    if (surface(nearby) && validWaterRay(candidate, nearby)) {
+                        samplePoint = candidate;
+                        centerValid = true;
+                    }
+                }
+                if (!centerValid) {
+                    for (int index = 0; index < 4; index++) {
+                        vec2 candidate = uv + axes[index] * footprint;
+                        float nearby = visibleWater(candidate);
+                        if (surface(nearby) && validWaterRay(candidate, nearby)) {
+                            samplePoint = candidate;
+                            centerValid = true;
+                            break;
+                        }
+                    }
+                }
+                if (!centerValid) discard;
+                vec3 result = texture(remixColor, remixUv(samplePoint)).rgb;
+                if (shoreSamples > 0.0) result = mix(result, shoreline / shoreSamples, 0.20);
+                return result;
+            }
+            vec3 scatterWater(vec3 rayColor, float water) {
+                if (waterView.w <= 0.0) return rayColor;
+                vec3 view = vec3((uv * 2.0 - 1.0) * projectionSpread, 1.0);
+                float rayLength = length(view);
+                float incidence = clamp(-dot(view, waterView.xyz) / rayLength, 0.0, 1.0);
+                float bottom = texture(opaqueDepth, uv).r;
+                float path = surface(bottom) ? max(0.0, viewDepth(bottom) - viewDepth(water)) * rayLength : 24.0;
+                // Accumulate scattered daylight through the water column and retain grazing reflections.
+                float scattering = 0.26 * waterScatteringScale * waterView.w * (1.0 - exp(-0.22 * path))
+                    * smoothstep(0.02, 0.52, incidence);
+                return mix(rayColor, vec3(0.29, 0.36, 0.42) * waterView.w, scattering);
+            }
+            void main() {
+                vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
+                float traced = texture(remixDepth, tracedUv).r;
+                float rasterDepth = texture(terrainDepth, uv).r;
+                gl_FragDepth = rasterDepth;
+                float raster = solidLeaves ? min(rasterDepth, texture(solidLeafDepth, uv).r) : rasterDepth;
+                if (!surface(raster)) discard;
+                if (specialOnly && raster + 0.0000002 >= texture(terrainBeforeEntities, uv).r) discard;
+                if (translucent) {
+                    float water = visibleWater(uv);
+                    if (!surface(water)) discard;
+                    color = vec4(applyAerialPerspective(scatterWater(waterColor(water), water), viewDepth(water)), 1.0);
+                    return;
+                }
+                float distance = viewDepth(raster);
+                bool matchesShape = false;
+                if (preserveColor) {
+                    float shape = texture(shapeDepth, uv).r;
+                    matchesShape = surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
+                }
+                if (specialOnly && !matchesShape) discard;
+                float confidence = 1.0;
+                float threshold = depthTolerance(distance) * (legacyDepthCut ? 1.0 : 0.80);
+                if (!surface(traced) || abs(viewDepth(traced) - distance) > threshold) {
+                    vec2 size = vec2(textureSize(terrainDepth, 0));
+                    vec2 raySize = vec2(textureSize(remixDepth, 0));
+                    vec2 rayPixel = max(vec2(1.0), size / raySize);
+                    // Remix jitters its rays for denoising. On a sloped plane, a subpixel
+                    // offset can move the sample further in depth than at a facing wall.
+                    float slope = rayPixel.x * depthSlope(vec2(1.0 / size.x, 0.0), raster)
+                                + rayPixel.y * depthSlope(vec2(0.0, 1.0 / size.y), raster);
+                    confidence = legacyDepthCut ? float(depthMatches(traced, raster, slope))
+                                                : depthConfidence(traced, raster, slope);
+                    if (confidence < 0.99 && repairEdges) {
+                        vec2 recovered;
+                        if (recoverEdge(tracedUv, raySize, raster, slope, recovered)) {
+                            tracedUv = recovered;
+                            confidence = legacyDepthCut ? 1.0 : max(confidence, 0.9);
+                        }
+                    }
+                    if (confidence <= 0.0) discard;
+                }
+                if (raster < rasterDepth) {
+                    if (confidence < 0.5) discard;
+                    // Store validated foliage depth so entities and water behind an opaque leaf stay hidden.
+                    gl_FragDepth = raster;
+                    confidence = 1.0;
+                }
+                vec3 result = texture(remixColor, tracedUv).rgb;
+                vec3 original = texture(rasterColor, uv).rgb;
+                if (matchesShape) {
+                    vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
+                    float rayLuma = dot(result, luminance);
+                    float originalLuma = dot(original, luminance);
+                    // Keep the texture readable when the path-traced face is in deep shadow.
+                    float blend = clamp((0.72 * originalLuma - rayLuma) / max(0.001, originalLuma - rayLuma),
+                                        0.0, 0.72);
+                    result = mix(result, original, blend);
+                }
+                color = vec4(mix(original, applyAerialPerspective(result, distance), confidence), 1.0);
+            }
+            """;
+
+    private static final int[] CAPABILITIES = {
+            GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST
+    };
+    private final boolean[] enabled = new boolean[CAPABILITIES.length];
+    private final int[] textureBindings = new int[10];
+    private final int[] samplerBindings = new int[10];
+    private final int[] viewport = new int[4];
+    private final int program;
+    private final int vao;
+    private final int clipPlanes;
+    private final int projectionSpread;
+    private final int waterView;
+    private final int waterScatteringScale;
+    private final int worldForward;
+    private final int worldRight;
+    private final int worldUp;
+    private final int aerialDensity;
+    private final int legacyDepthCut;
+    private final int translucent;
+    private final int repairEdges;
+    private final int specialOnly;
+    private final int preserveColor;
+    private final int solidLeaves;
+    private int depthCopy;
+    private int depthWidth;
+    private int depthHeight;
+    private int waterDepth;
+    private int waterFramebuffer;
+    private int terrainBeforeEntities;
+    private int rasterColor;
+    private int coverageQuery;
+    private boolean coveragePending;
+    private boolean matchedTerrain;
+    private int sampleCountdown;
+    private boolean loggedDepth;
+    private int waterQuery;
+    private boolean waterPending;
+    private boolean matchedWater;
+    private int waterCountdown;
+    private int waterFrames;
+    private int chestQuery;
+    private boolean chestPending;
+    private boolean matchedChest;
+    private boolean loggedChestDepth;
+    private float horizontalSpread;
+    private float verticalSpread;
+    private int aerialSky;
+    private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
+
+    TerrainComposite() {
+        program = GlProgram.fullscreen(FRAGMENT);
+        vao = glCreateVertexArrays();
+        clipPlanes = glGetUniformLocation(program, "clipPlanes");
+        projectionSpread = glGetUniformLocation(program, "projectionSpread");
+        waterView = glGetUniformLocation(program, "waterView");
+        waterScatteringScale = glGetUniformLocation(program, "waterScatteringScale");
+        worldForward = glGetUniformLocation(program, "worldForward");
+        worldRight = glGetUniformLocation(program, "worldRight");
+        worldUp = glGetUniformLocation(program, "worldUp");
+        aerialDensity = glGetUniformLocation(program, "aerialDensity");
+        legacyDepthCut = glGetUniformLocation(program, "legacyDepthCut");
+        translucent = glGetUniformLocation(program, "translucent");
+        repairEdges = glGetUniformLocation(program, "repairEdges");
+        specialOnly = glGetUniformLocation(program, "specialOnly");
+        preserveColor = glGetUniformLocation(program, "preserveColor");
+        solidLeaves = glGetUniformLocation(program, "solidLeaves");
+        glProgramUniform1i(program, glGetUniformLocation(program, "remixColor"), 0);
+        glProgramUniform1i(program, glGetUniformLocation(program, "remixDepth"), 1);
+        glProgramUniform1i(program, glGetUniformLocation(program, "terrainDepth"), 2);
+        glProgramUniform1i(program, glGetUniformLocation(program, "opaqueDepth"), 3);
+        glProgramUniform1i(program, glGetUniformLocation(program, "waterMask"), 4);
+        glProgramUniform1i(program, glGetUniformLocation(program, "terrainBeforeEntities"), 5);
+        glProgramUniform1i(program, glGetUniformLocation(program, "rasterColor"), 6);
+        glProgramUniform1i(program, glGetUniformLocation(program, "aerialSky"), 8);
+        glProgramUniform1i(program, glGetUniformLocation(program, "shapeDepth"), 7);
+        glProgramUniform1i(program, glGetUniformLocation(program, "solidLeafDepth"), 9);
+    }
+
+    void setProjection(float fovY, float aspect) {
+        verticalSpread = (float) Math.tan(Math.toRadians(fovY * 0.5));
+        horizontalSpread = verticalSpread * aspect;
+    }
+
+    void setAerialPerspective(CameraInfoParameterizedEXT camera, int skyTexture, float density) {
+        aerialSky = density > 0f ? skyTexture : 0;
+        glProgramUniform1f(program, aerialDensity, aerialSky == 0 ? 0f : density);
+        if (aerialSky == 0) return;
+        glProgramUniform3f(program, worldForward, camera.forward.x, camera.forward.y, camera.forward.z);
+        glProgramUniform3f(program, worldRight, camera.right.x, camera.right.y, camera.right.z);
+        glProgramUniform3f(program, worldUp, camera.up.x, camera.up.y, camera.up.z);
+    }
+
+    void draw(int framebuffer, int width, int height, int color, int depth, float near, float far,
+            boolean keepTerrainDepth, int machines, int leaves) {
+        draw(framebuffer, width, height, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves);
+    }
+
+    void drawWater(int framebuffer, int width, int height, int color, int depth, int mask,
+            CameraInfoParameterizedEXT camera, float daylight, float scattering) {
+        if (waterDepth != 0 && terrainBeforeEntities != 0 && depthWidth == width && depthHeight == height) {
+            glProgramUniform4f(program, waterView, camera.right.y, camera.up.y, camera.forward.y, daylight);
+            glProgramUniform1f(program, waterScatteringScale, scattering);
+            draw(framebuffer, width, height, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0);
+        }
+    }
+
+    void drawChest(int framebuffer, int width, int height, int color, int depth, float near, float far, int chest) {
+        if (chest != 0 && terrainBeforeEntities != 0 && depthWidth == width && depthHeight == height) {
+            draw(framebuffer, width, height, color, depth, near, far, 0, false, true, chest, 0);
+        }
+    }
+
+    private void draw(int framebuffer, int width, int height, int color, int depth, float near, float far,
+            int mask, boolean keepTerrainDepth, boolean special, int shape, int leaves) {
+        if (color == 0 || depth == 0 || width <= 0 || height <= 0) return;
+        resizeDepth(width, height);
+        boolean water = mask != 0;
+        int units = leaves != 0 ? 10 : aerialSky != 0 ? 9 : shape != 0 ? 8 : 7;
+        boolean checkCoverage = special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage();
+
+        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
+        int previousVao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
+        int previousDepthFunc = leaves == 0 ? 0 : glGetInteger(GL_DEPTH_FUNC);
+        boolean previousDepthMask = leaves != 0 && glGetBoolean(GL_DEPTH_WRITEMASK);
+        int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        for (int i = 0; i < enabled.length; i++) enabled[i] = glIsEnabled(CAPABILITIES[i]);
+
+        for (int i = 0; i < units; i++) {
+            glActiveTexture(GL_TEXTURE0 + i);
+            textureBindings[i] = glGetInteger(GL_TEXTURE_BINDING_2D);
+            samplerBindings[i] = glGetIntegeri(GL_SAMPLER_BINDING, i);
+        }
+        try {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+            glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
+            if (rasterColor == 0) {
+                rasterColor = glCreateTextures(GL_TEXTURE_2D);
+                glTextureStorage2D(rasterColor, 1, GL_RGBA8, width, height);
+                glTextureParameteri(rasterColor, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTextureParameteri(rasterColor, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTextureParameteri(rasterColor, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTextureParameteri(rasterColor, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
+            if (keepTerrainDepth) {
+                if (terrainBeforeEntities == 0) terrainBeforeEntities = makeDepthTexture(width, height);
+                if (leaves == 0) {
+                    glCopyImageSubData(depthCopy, GL_TEXTURE_2D, 0, 0, 0, 0,
+                            terrainBeforeEntities, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+                }
+            }
+            if (water && DIAGNOSTICS && ++waterFrames == 60) logWaterDepth(depth, width, height, mask);
+            if (special && DIAGNOSTICS && matchedTerrain && !loggedChestDepth) {
+                logChestDepth(depth, shape, width, height, near, far);
+                loggedChestDepth = true;
+            }
+            if (!water && DIAGNOSTICS && matchedTerrain && !loggedDepth) {
+                logDepth(depth, width, height, near, far);
+                loggedDepth = true;
+            }
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+            glViewport(0, 0, width, height);
+            for (int capability : CAPABILITIES) glDisable(capability);
+            if (leaves != 0) {
+                glEnable(GL_DEPTH_TEST);
+                glDepthFunc(GL_ALWAYS);
+                glDepthMask(true);
+            }
+            glUseProgram(program);
+            glProgramUniform2f(program, clipPlanes, near, far);
+            glProgramUniform2f(program, projectionSpread, horizontalSpread, verticalSpread);
+            boolean strictDepth = DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugLegacyComposite");
+            glProgramUniform1i(program, legacyDepthCut, strictDepth ? 1 : 0);
+            glProgramUniform1i(program, translucent, water ? 1 : 0);
+            glProgramUniform1i(program, specialOnly, special ? 1 : 0);
+            glProgramUniform1i(program, preserveColor, shape == 0 ? 0 : 1);
+            glProgramUniform1i(program, solidLeaves, leaves == 0 ? 0 : 1);
+            glProgramUniform1i(program, repairEdges,
+                    DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);
+            glBindVertexArray(vao);
+            for (int i = 0; i < units; i++) glBindSampler(i, 0);
+            glBindTextureUnit(0, color);
+            glBindTextureUnit(1, depth);
+            glBindTextureUnit(2, water ? waterDepth : depthCopy);
+            glBindTextureUnit(6, rasterColor);
+            if (leaves != 0) glBindTextureUnit(9, leaves);
+            if (aerialSky != 0) glBindTextureUnit(8, aerialSky);
+            if (water) {
+                glBindTextureUnit(3, depthCopy);
+                glBindTextureUnit(4, mask);
+                glBindTextureUnit(5, terrainBeforeEntities);
+            }
+            if (special) glBindTextureUnit(5, terrainBeforeEntities);
+            if (shape != 0) {
+                glBindTextureUnit(7, shape);
+            }
+            if (checkCoverage) glBeginQuery(GL_ANY_SAMPLES_PASSED, special ? chestQuery : water ? waterQuery : coverageQuery);
+            try {
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            } finally {
+                if (checkCoverage) {
+                    glEndQuery(GL_ANY_SAMPLES_PASSED);
+                    if (special) chestPending = true;
+                    else if (water) waterPending = true;
+                    else coveragePending = true;
+                }
+            }
+            if (leaves != 0 && keepTerrainDepth) {
+                glCopyTextureSubImage2D(terrainBeforeEntities, 0, 0, 0, 0, 0, width, height);
+            }
+        } finally {
+            for (int i = 0; i < units; i++) {
+                glActiveTexture(GL_TEXTURE0 + i);
+                glBindTexture(GL_TEXTURE_2D, textureBindings[i]);
+                glBindSampler(i, samplerBindings[i]);
+            }
+            glActiveTexture(activeTexture);
+            glBindVertexArray(previousVao);
+            glUseProgram(previousProgram);
+            if (leaves != 0) {
+                glDepthFunc(previousDepthFunc);
+                glDepthMask(previousDepthMask);
+                glDisable(GL_DEPTH_TEST);
+            }
+            for (int i = 0; i < enabled.length; i++) {
+                if (enabled[i]) glEnable(CAPABILITIES[i]);
+            }
+            glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
+        }
+    }
+
+    void captureTranslucentDepth(int framebuffer, int width, int height, Runnable draw) {
+        resizeDepth(width, height);
+        if (waterFramebuffer == 0) {
+            waterDepth = makeDepthTexture(width, height);
+            waterFramebuffer = glCreateFramebuffers();
+            glNamedFramebufferTexture(waterFramebuffer, GL_DEPTH_ATTACHMENT, waterDepth, 0);
+            glNamedFramebufferDrawBuffer(waterFramebuffer, GL_NONE);
+            glNamedFramebufferReadBuffer(waterFramebuffer, GL_NONE);
+            if (glCheckNamedFramebufferStatus(waterFramebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                throw new IllegalStateException("Translucent depth framebuffer is incomplete");
+            }
+        }
+        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        boolean depthWrite = glGetBoolean(GL_DEPTH_WRITEMASK);
+        try {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+            glCopyTextureSubImage2D(waterDepth, 0, 0, 0, 0, 0, width, height);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, waterFramebuffer);
+            glDepthMask(true);
+            draw.run();
+        } finally {
+            glDepthMask(depthWrite);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+        }
+    }
+
+    private boolean shouldCheckCoverage() {
+        if (matchedTerrain) return false;
+        if (coveragePending) {
+            if (glGetQueryObjecti(coverageQuery, GL_QUERY_RESULT_AVAILABLE) == GL_FALSE) return false;
+            coveragePending = false;
+            if (glGetQueryObjecti(coverageQuery, GL_QUERY_RESULT) != GL_FALSE) {
+                matchedTerrain = true;
+                RemixClient.LOG.info("RTX Remix confirmed ray-traced terrain pixels in the Minecraft framebuffer.");
+                return false;
+            }
+        }
+        if (sampleCountdown > 0) {
+            sampleCountdown--;
+            return false;
+        }
+        if (glGetQueryi(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY) != 0) return false;
+        if (coverageQuery == 0) coverageQuery = glGenQueries();
+        sampleCountdown = 30;
+        return true;
+    }
+
+    boolean matchedTerrain() {
+        return matchedTerrain;
+    }
+
+    boolean matchedWater() { return matchedWater; }
+
+    boolean matchedChest() { return matchedChest; }
+
+    private boolean shouldCheckChest() {
+        if (matchedChest) return false;
+        if (chestPending) {
+            if (glGetQueryObjecti(chestQuery, GL_QUERY_RESULT_AVAILABLE) == GL_FALSE) return false;
+            chestPending = false;
+            if (glGetQueryObjecti(chestQuery, GL_QUERY_RESULT) != GL_FALSE) {
+                matchedChest = true;
+                RemixClient.LOG.info("RTX Remix confirmed ray-traced chest pixels in the Minecraft framebuffer.");
+                return false;
+            }
+        }
+        if (glGetQueryi(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY) != 0) return false;
+        if (chestQuery == 0) chestQuery = glGenQueries();
+        return true;
+    }
+
+    private boolean shouldCheckWater() {
+        if (matchedWater) return false;
+        if (waterPending) {
+            if (glGetQueryObjecti(waterQuery, GL_QUERY_RESULT_AVAILABLE) == GL_FALSE) return false;
+            waterPending = false;
+            if (glGetQueryObjecti(waterQuery, GL_QUERY_RESULT) != GL_FALSE) {
+                matchedWater = true;
+                RemixClient.LOG.info("RTX Remix confirmed refractive water pixels in the Minecraft framebuffer.");
+                return false;
+            }
+        }
+        if (waterCountdown > 0) {
+            waterCountdown--;
+            return false;
+        }
+        if (glGetQueryi(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY) != 0) return false;
+        if (waterQuery == 0) waterQuery = glGenQueries();
+        waterCountdown = 30;
+        return true;
+    }
+
+    private void logDepth(int traced, int width, int height, float near, float far) {
+        int tw = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_WIDTH);
+        int th = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_HEIGHT);
+        int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        try (var stack = MemoryStack.stackPush()) {
+            var point = stack.mallocFloat(1);
+            for (int y = 1; y <= 3; y++) {
+                for (int x = 1; x <= 3; x++) {
+                    glGetTextureSubImage(depthCopy, 0, x * width / 4, y * height / 4, 0,
+                            1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, point);
+                    float raster = point.get(0);
+                    glGetTextureSubImage(traced, 0, x * tw / 4, th - 1 - y * th / 4, 0,
+                            1, 1, 1, GL_RED, GL_FLOAT, point);
+                    float ray = point.get(0);
+                    RemixClient.LOG.info("RTX depth {}/{} raster={} traced={} rasterMeters={} tracedMeters={}",
+                            x, y, raster, ray, viewDepth(raster, near, far), viewDepth(ray, near, far));
+                }
+            }
+        } finally {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+        }
+    }
+
+    private static float viewDepth(float value, float near, float far) {
+        return near * far / (far - value * (far - near));
+    }
+
+    private void logChestDepth(int traced, int shape, int width, int height, float near, float far) {
+        int tw = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_WIDTH);
+        int th = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_HEIGHT);
+        var covered = MemoryUtil.memAllocFloat(width * height);
+        var current = MemoryUtil.memAllocFloat(width * height);
+        var initial = MemoryUtil.memAllocFloat(width * height);
+        var ray = MemoryUtil.memAllocFloat(tw * th);
+        int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        try {
+            glGetTextureImage(shape, 0, GL_DEPTH_COMPONENT, GL_FLOAT, covered);
+            glGetTextureImage(depthCopy, 0, GL_DEPTH_COMPONENT, GL_FLOAT, current);
+            glGetTextureImage(terrainBeforeEntities, 0, GL_DEPTH_COMPONENT, GL_FLOAT, initial);
+            glGetTextureImage(traced, 0, GL_RED, GL_FLOAT, ray);
+            int geometry = 0, rasterized = 0, drawnAfterTerrain = 0, tracedPixels = 0;
+            float bestRasterDelta = Float.POSITIVE_INFINITY;
+            float bestTraceDelta = Float.POSITIVE_INFINITY;
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int offset = y * width + x;
+                    float model = covered.get(offset);
+                    if (model <= 0 || model >= 0.999999f) continue;
+                    geometry++;
+                    float raster = current.get(offset);
+                    float distance = viewDepth(raster, near, far);
+                    float delta = Math.abs(viewDepth(model, near, far) - distance);
+                    bestRasterDelta = Math.min(bestRasterDelta, delta);
+                    if (delta > Math.max(0.008f, 0.001f * distance)) continue;
+                    rasterized++;
+                    if (raster + 0.0000002f >= initial.get(offset)) continue;
+                    drawnAfterTerrain++;
+                    int tx = Math.min(tw - 1, (int) ((x + 0.5) * tw / width));
+                    int ty = Math.max(0, th - 1 - (int) ((y + 0.5) * th / height));
+                    float traceDelta = Math.abs(viewDepth(ray.get(ty * tw + tx), near, far) - distance);
+                    bestTraceDelta = Math.min(bestTraceDelta, traceDelta);
+                    if (traceDelta < 0.035f) tracedPixels++;
+                }
+            }
+            RemixClient.LOG.info("Chest depth diagnostics: shape={} raster={} drawnAfterTerrain={} traced={} bestRasterDelta={} bestTraceDelta={}",
+                    geometry, rasterized, drawnAfterTerrain, tracedPixels, bestRasterDelta, bestTraceDelta);
+        } finally {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+            MemoryUtil.memFree(covered);
+            MemoryUtil.memFree(current);
+            MemoryUtil.memFree(initial);
+            MemoryUtil.memFree(ray);
+        }
+    }
+
+    private void logWaterDepth(int traced, int width, int height, int mask) {
+        int tw = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_WIDTH);
+        int th = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_HEIGHT);
+        int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        try (var stack = MemoryStack.stackPush()) {
+            var value = stack.mallocFloat(1);
+            for (int y = 2; y < 6; y++) {
+                glGetTextureSubImage(depthCopy, 0, width / 2, y * height / 10, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, value);
+                float opaque = value.get(0);
+                glGetTextureSubImage(waterDepth, 0, width / 2, y * height / 10, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, value);
+                float transparent = value.get(0);
+                glGetTextureSubImage(mask, 0, width / 2, y * height / 10, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, value);
+                float water = value.get(0);
+                glGetTextureSubImage(traced, 0, tw / 2, th - 1 - y * th / 10, 0, 1, 1, 1, GL_RED, GL_FLOAT, value);
+                RemixClient.LOG.info("RTX water depth {} opaque={} transparent={} mask={} traced={}",
+                        y, opaque, transparent, water, value.get(0));
+            }
+        } finally {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+        }
+    }
+
+    void resetCoverage() {
+        if (coverageQuery != 0) glDeleteQueries(coverageQuery);
+        coverageQuery = 0;
+        coveragePending = false;
+        matchedTerrain = false;
+        sampleCountdown = 0;
+        loggedDepth = false;
+        if (waterQuery != 0) glDeleteQueries(waterQuery);
+        waterQuery = 0;
+        waterPending = false;
+        matchedWater = false;
+        waterCountdown = 0;
+        waterFrames = 0;
+        if (chestQuery != 0) glDeleteQueries(chestQuery);
+        chestQuery = 0;
+        chestPending = false;
+        matchedChest = false;
+        loggedChestDepth = false;
+    }
+
+    private void resizeDepth(int width, int height) {
+        if (depthWidth == width && depthHeight == height) return;
+        if (depthCopy != 0) glDeleteTextures(depthCopy);
+        releaseWaterDepth();
+        depthCopy = makeDepthTexture(width, height);
+        depthWidth = width;
+        depthHeight = height;
+    }
+
+    static int makeDepthTexture(int width, int height) {
+        int texture = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(texture, 1, GL_DEPTH_COMPONENT24, width, height);
+        glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        return texture;
+    }
+
+    private void releaseWaterDepth() {
+        if (waterFramebuffer != 0) glDeleteFramebuffers(waterFramebuffer);
+        if (waterDepth != 0) glDeleteTextures(waterDepth);
+        if (terrainBeforeEntities != 0) glDeleteTextures(terrainBeforeEntities);
+        if (rasterColor != 0) glDeleteTextures(rasterColor);
+        waterFramebuffer = 0;
+        waterDepth = 0;
+        terrainBeforeEntities = 0;
+        rasterColor = 0;
+    }
+
+    @Override
+    public void close() {
+        glDeleteVertexArrays(vao);
+        glDeleteProgram(program);
+        if (depthCopy != 0) glDeleteTextures(depthCopy);
+        releaseWaterDepth();
+        resetCoverage();
+    }
+}

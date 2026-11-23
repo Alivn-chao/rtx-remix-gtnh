@@ -1,0 +1,991 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import com.nvidia.rtxremix.gtnh.client.GraphicsSettings.Option;
+import com.nvidia.rtxremix.LightInfo;
+import com.nvidia.rtxremix.LightInfoDistantEXT;
+import com.nvidia.rtxremix.LightInfoDomeEXT;
+import com.nvidia.rtxremix.InteropInfo;
+import com.nvidia.rtxremix.PresentInfo;
+import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.StartupInfo;
+import com.nvidia.rtxremix.TextureBatchEntry;
+import com.nvidia.rtxremix.TextureFormat;
+import com.nvidia.rtxremix.TextureFromMemoryInfo;
+import com.nvidia.rtxremix.TexturePatch;
+import com.nvidia.rtxremix.TexturePatchInfo;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
+import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
+import com.nvidia.rtxremix.minecraft.gl.GlInterop;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import me.eigenraven.lwjgl3ify.client.MainThreadExec;
+import me.eigenraven.lwjgl3ify.core.Config;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.ModelChest;
+import net.minecraft.block.material.Material;
+import net.minecraft.util.MathHelper;
+import net.minecraft.util.Vec3;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.EnumSkyBlock;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.system.MemoryStack;
+
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.IntSupplier;
+
+import static org.lwjgl.opengl.GL45C.*;
+import static org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty;
+import static org.lwjgl.sdl.SDLVideo.*;
+
+@Lwjgl3Aware
+final class RemixSession implements AutoCloseable {
+    private static final float SUN_RADIANCE = 30f;
+    private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
+    private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
+    private static final float SKY_FILL_RADIANCE = 5f;
+    private static final float SKY_FILL_SIDE_XZ = (float) Math.sin(Math.toRadians(55));
+    private static final float SKY_FILL_SIDE_Y = -(float) Math.cos(Math.toRadians(55));
+    final TerrainScene terrain;
+    private final RemixAPI api;
+    private final GlInterop interop;
+    private final TerrainComposite composite;
+    private final ChestScene chests;
+    private final boolean nativePresent;
+    private final OffscreenResizeWindow resizeWindow;
+    private final WorldCamera camera = new WorldCamera();
+    private final PresentInfo present = new PresentInfo();
+    private int sunStep = Integer.MIN_VALUE;
+    private int rainStep = Integer.MIN_VALUE;
+    private float sunX;
+    private float sunY;
+    private float sunZ;
+    private SkyAtmosphere atmosphere;
+    private final CloudShadows cloudShadows;
+    private boolean cloudShadowsFailed;
+    private boolean atmosphereFailed;
+    private boolean drewClouds;
+    private long atmosphereTick = Long.MIN_VALUE;
+    private int atmosphereSunStep = Integer.MIN_VALUE;
+    private int atmosphereRainStep = Integer.MIN_VALUE;
+    private SkyCloudDome.Frame lastCloudFrame;
+    private long nextLightHash = 1L << 60;
+    private long sun;
+    private long sky;
+    private long skyTexture;
+    private final long[] skyFill = new long[5];
+    private final Map<Option, String> localGraphics = new EnumMap<>(Option.class);
+    private boolean skyFillDirty, skyFillUnavailable;
+    private long compositedFrames;
+    private int outputWidth;
+    private int outputHeight;
+    private int traceWidth;
+    private int traceHeight;
+    private Map<GraphicsSettings.Option, String> pendingGraphics = Map.of();
+    private int framesWaitingForPreset;
+    private int framesWaitingForFrameGeneration;
+    private int framesWaitingForBounceLimit;
+    private boolean framePending;
+    private boolean offscreenResizePending;
+    private boolean waterFailed;
+    private boolean loggedTranslucent;
+    private boolean loggedUnavailableFrame;
+    private boolean waterComposited;
+    private boolean waterSubmitted;
+    private boolean chestCaptureReady;
+    private boolean chestFailed;
+    private int chestParts;
+    private GeometryDepthMask specialMask;
+    private GeometryDepthMask machineMask;
+    private GeometryDepthMask leafMask;
+    private boolean leafMaskFailed;
+    private String[] roomBloomBaseline;
+    private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
+
+    static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
+        if (!System.getProperty("os.name").startsWith("Windows")
+                || !System.getProperty("os.arch").toLowerCase(Locale.ROOT).matches("amd64|x86_64")) {
+            throw new IllegalStateException("Windows x64 is required");
+        }
+        var capabilities = GL.getCapabilities();
+        if (!capabilities.OpenGL45 || !capabilities.GL_EXT_memory_object_win32
+                || !capabilities.GL_EXT_semaphore_win32 || !capabilities.GL_NV_timeline_semaphore) {
+            throw new IllegalStateException("OpenGL 4.5 and NVIDIA Win32 external-memory/timeline semaphore support are required");
+        }
+        long window = SDL_GL_GetCurrentWindow();
+        if (window == 0) throw new IllegalStateException("No active LWJGL3ify SDL window");
+        long hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0);
+        if (hwnd == 0) throw new IllegalStateException("LWJGL3ify did not expose a Win32 window");
+
+        Path runtime = gameDirectory.resolve("remix-sdk").toAbsolutePath();
+        if (!Files.isRegularFile(runtime.resolve("remixbridge.dll"))
+                || !Files.isRegularFile(runtime.resolve("d3d9.dll"))) {
+            throw new IllegalStateException("Run tools/Stage-RemixRuntime.ps1 for this game directory");
+        }
+        String dll = runtime.resolve("d3d9.dll").toString();
+        RemixAPI.redactCommandLineOptions(dll,
+                List.of("--username", "--accessToken", "--uuid", "--xuid", "--clientId", "--userProperties"));
+        RemixAPI api = RemixAPI.load(dll);
+        boolean requestedNativePresent = Boolean.getBoolean("rtxremix.gtnh.nativePresent");
+        boolean nativePresent = requestedNativePresent && presentHookSeen && Config.WINDOW_BORDERLESS_REPLACES_FULLSCREEN;
+        if (requestedNativePresent && !nativePresent) {
+            RemixClient.LOG.warn("Native Remix presentation needs the game-loop hook and LWJGL3ify borderless fullscreen.");
+        }
+        OffscreenResizeWindow resizeWindow = null;
+        if (!nativePresent) {
+            var framebuffer = Minecraft.getMinecraft().getFramebuffer();
+            try {
+                resizeWindow = OffscreenResizeWindow.create(framebuffer.framebufferWidth, framebuffer.framebufferHeight);
+                hwnd = resizeWindow.hwnd;
+            } catch (RuntimeException | LinkageError error) {
+                RemixClient.LOG.warn("Unable to create RTX Remix resize target. Using Minecraft's window size at startup.", error);
+            }
+        }
+        boolean started = false;
+        GlInterop interop = null;
+        TerrainComposite composite = null;
+        try {
+            var startup = StartupInfo.builder().hwnd(hwnd).interopImage(true)
+                    .forceNoVkSwapchain(!nativePresent).useRemixOwnedChildWindow(nativePresent).build();
+            if (nativePresent) MainThreadExec.runOnMainThread(() -> api.startup(startup));
+            else api.startup(startup);
+            started = true;
+            api.setConfigVariable("rtx.viewDistance.distanceMode", "0");
+            api.setConfigVariable("rtx.playerModel.enableInPrimarySpace", "False");
+            api.setConfigVariable("rtx.playerModel.enablePrimaryShadows", "True");
+            if (nativePresent) {
+                api.setConfigVariable(GraphicsSettings.DLFG_INTERPOLATED_FRAMES, "1");
+                api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "False");
+            }
+            interop = new GlInterop(api.dxvkGetInteropInfo());
+            composite = new TerrainComposite();
+            if (nativePresent) RemixClient.LOG.info("RTX Remix native window presentation enabled.");
+            return new RemixSession(api, interop, composite, nativePresent, resizeWindow);
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                if (composite != null) composite.close();
+                if (interop != null) interop.destroy();
+                if (nativePresent && started) MainThreadExec.runOnMainThread(api::shutdown);
+                if (resizeWindow != null && !started) resizeWindow.destroy();
+            } catch (RuntimeException | LinkageError cleanup) {
+                error.addSuppressed(cleanup);
+            }
+            throw error;
+        }
+    }
+
+    private RemixSession(RemixAPI api, GlInterop interop, TerrainComposite composite, boolean nativePresent,
+            OffscreenResizeWindow resizeWindow) {
+        this.api = api;
+        this.interop = interop;
+        this.composite = composite;
+        this.nativePresent = nativePresent;
+        this.resizeWindow = resizeWindow;
+        chests = new ChestScene(api);
+        terrain = new TerrainScene(api);
+        cloudShadows = new CloudShadows(api);
+    }
+
+    void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
+        waterComposited = false;
+        waterSubmitted = false;
+        chestCaptureReady = false;
+        var framebuffer = minecraft.getFramebuffer();
+        if (!canPresent(minecraft)) {
+            if (DIAGNOSTICS && !loggedUnavailableFrame) {
+                RemixClient.LOG.info("RTX frame unavailable: framebuffer={}",
+                        framebuffer == null ? 0 : framebuffer.framebufferObject);
+                loggedUnavailableFrame = true;
+            }
+            return;
+        }
+        loggedUnavailableFrame = false;
+        applyGraphicsSettings();
+        var view = camera.capture(minecraft.renderViewEntity, partialTicks);
+        chestCaptureReady = !chestFailed && !RemixClient.angelicaLoaded();
+        var params = camera.parameters;
+        composite.setProjection(params.fovYInDegrees, params.aspect);
+        api.setupCamera(view);
+        boolean enableWater = enabled(Option.REFRACTIVE_WATER)
+                && translucentHookSeen && !waterFailed && !RemixClient.angelicaLoaded()
+                && !minecraft.renderViewEntity.isInsideOfMaterial(Material.water)
+                && !minecraft.renderViewEntity.isInsideOfMaterial(Material.lava);
+        int drawn = terrain.updateAndDraw(minecraft,
+                camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ, enableWater,
+                enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
+        chestParts = chestCaptureReady ? chests.submit(minecraft.theWorld) : 0;
+        if (drawn == 0 && chestParts == 0) return;
+
+        if (resizeWindow != null) {
+            try {
+                offscreenResizePending |= resizeWindow.resize(framebuffer.framebufferWidth, framebuffer.framebufferHeight);
+            } catch (RuntimeException | LinkageError error) {
+                RemixClient.LOG.warn("Unable to resize the RTX Remix target to {}×{}.",
+                        framebuffer.framebufferWidth, framebuffer.framebufferHeight, error);
+            }
+        }
+        submitSky(minecraft, partialTicks);
+        prepareAerialPerspective(minecraft, partialTicks);
+        updateMachineBloom(minecraft);
+        var frame = submitFrame();
+        boolean deferPresent = false;
+        try {
+            if (interop.getTexture() != 0 && interop.getDepthTexture() != 0) {
+                if (DIAGNOSTICS && compositedFrames == 30) logFrame(frame);
+                waterSubmitted = !terrain.visibleWater().isEmpty();
+                int machineDepth = 0;
+                if (!terrain.visibleMachines().isEmpty()) {
+                    if (machineMask == null) machineMask = new GeometryDepthMask();
+                    machineDepth = machineMask.render(framebuffer.framebufferWidth, framebuffer.framebufferHeight,
+                            camera, terrain.visibleMachines());
+                }
+                int leafDepth = 0;
+                if (!terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
+                    try {
+                        if (leafMask == null) leafMask = new GeometryDepthMask();
+                        leafDepth = leafMask.renderLeaves(framebuffer.framebufferWidth, framebuffer.framebufferHeight,
+                                camera, terrain.distantLeaves());
+                    } catch (RuntimeException | LinkageError error) {
+                        leafMaskFailed = true;
+                        RemixClient.LOG.warn("RTX Remix distant leaf mask unavailable. Using cutout foliage.", error);
+                    }
+                }
+                composite.draw(framebuffer.framebufferObject, framebuffer.framebufferWidth, framebuffer.framebufferHeight,
+                        interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
+                        waterSubmitted || chestParts != 0, machineDepth, leafDepth);
+                if (++compositedFrames == 1) {
+                    RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", drawn);
+                }
+                deferPresent = waterSubmitted || chestParts != 0;
+            }
+        } finally {
+            if (!deferPresent) finishWorldFrame();
+        }
+    }
+
+    void captureChest(TileEntity chest, ModelChest model) {
+        if (chestCaptureReady) chests.capture(chest, model, camera.currentModelToScene());
+    }
+
+    void disableChests(Throwable error) {
+        chestFailed = true;
+        chestCaptureReady = false;
+        chests.clearFrame();
+        RemixClient.LOG.warn("RTX Remix chest capture unavailable. Using the Forge chest renderer.", error);
+    }
+
+    void afterEntities(Minecraft game) {
+        chestCaptureReady = false;
+        if (!framePending || chestParts == 0) return;
+        var framebuffer = game.getFramebuffer();
+        try {
+            if (framebuffer != null && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer.framebufferObject) {
+                if (specialMask == null) specialMask = new GeometryDepthMask();
+                int width = framebuffer.framebufferWidth, height = framebuffer.framebufferHeight;
+                int depth = chests.drawDepth(specialMask, camera, width, height);
+                var params = camera.parameters;
+                composite.drawChest(framebuffer.framebufferObject, width, height, interop.getTexture(),
+                        interop.getDepthTexture(), params.nearPlane, params.farPlane, depth);
+            }
+        } catch (RuntimeException | LinkageError error) {
+            disableChests(error);
+        } finally {
+            if (!waterSubmitted) finishWorldFrame();
+        }
+    }
+
+    int renderTranslucent(Minecraft game, IntSupplier draw) {
+        if (!framePending || !waterSubmitted) return draw.getAsInt();
+        var framebuffer = game.getFramebuffer();
+        if (DIAGNOSTICS && !loggedTranslucent) {
+            RemixClient.LOG.info("RTX water hook: draw framebuffer={}, game framebuffer={}, stencil={}, front={}, back={}",
+                    glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING), framebuffer == null ? 0 : framebuffer.framebufferObject,
+                    glIsEnabled(GL_STENCIL_TEST), glGetInteger(GL_STENCIL_FUNC), glGetInteger(GL_STENCIL_BACK_FUNC));
+            loggedTranslucent = true;
+        }
+        if (framebuffer == null || glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer.framebufferObject
+                || (glIsEnabled(GL_STENCIL_TEST) && (glGetInteger(GL_STENCIL_FUNC) != GL_ALWAYS
+                    || glGetInteger(GL_STENCIL_BACK_FUNC) != GL_ALWAYS))) return draw.getAsInt();
+        int handle = framebuffer.framebufferObject;
+        int width = framebuffer.framebufferWidth, height = framebuffer.framebufferHeight;
+        int mask;
+        try {
+            if (specialMask == null) specialMask = new GeometryDepthMask();
+            mask = specialMask.render(width, height, camera, terrain.visibleWater());
+            composite.captureTranslucentDepth(handle, width, height, draw::getAsInt);
+        } catch (RuntimeException | LinkageError error) {
+            failWater(error);
+            return draw.getAsInt();
+        }
+        int count = draw.getAsInt();
+        try {
+            composite.drawWater(handle, width, height, interop.getTexture(), interop.getDepthTexture(),
+                    mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f);
+            waterComposited = composite.matchedWater();
+        } catch (RuntimeException | LinkageError error) {
+            failWater(error);
+        }
+        return count;
+    }
+
+    private float waterDaylight(Minecraft game) {
+        if (game.theWorld.provider.hasNoSky) return 0f;
+        return Math.min(1f, Math.max(0f, sunY) * 2f) * cameraSkylight(game)
+                * (1f - 0.45f * game.theWorld.getRainStrength(1f));
+    }
+
+    private float cameraSkylight(Minecraft game) {
+        return game.theWorld.getSavedLightValue(EnumSkyBlock.Sky, MathHelper.floor_double(camera.eyeX),
+                MathHelper.floor_double(camera.eyeY), MathHelper.floor_double(camera.eyeZ)) / 15f;
+    }
+
+    private void updateMachineBloom(Minecraft game) {
+        boolean lowLight = terrain.indicatorCount() != 0 && Math.max(0f, sunY) * cameraSkylight(game) < 0.14f;
+        if (lowLight && roomBloomBaseline == null) {
+            roomBloomBaseline = new String[] {
+                    api.getConfigVariableResolved("rtx.bloom.luminanceThreshold"),
+                    api.getConfigVariableResolved("rtx.bloom.burnIntensity"),
+                    api.getConfigVariableResolved("rtx.bloom.steps")
+            };
+            api.setConfigVariable("rtx.bloom.luminanceThreshold", "4.0");
+            api.setConfigVariable("rtx.bloom.burnIntensity", "0.34");
+            api.setConfigVariable("rtx.bloom.steps", "5");
+        } else if (!lowLight && roomBloomBaseline != null) {
+            api.setConfigVariable("rtx.bloom.luminanceThreshold", roomBloomBaseline[0]);
+            api.setConfigVariable("rtx.bloom.burnIntensity", roomBloomBaseline[1]);
+            api.setConfigVariable("rtx.bloom.steps", roomBloomBaseline[2]);
+            roomBloomBaseline = null;
+        }
+    }
+
+    private void prepareAerialPerspective(Minecraft game, float partialTicks) {
+        var viewer = game.renderViewEntity;
+        if (atmosphere == null || !supportsAtmosphere(game) || viewer.isInsideOfMaterial(Material.water)
+                || viewer.isInsideOfMaterial(Material.lava)) {
+            composite.setAerialPerspective(camera.parameters, 0, 0f);
+            return;
+        }
+        float skylight = cameraSkylight(game);
+        float rain = game.theWorld.getRainStrength(partialTicks);
+        float distanceScale = (float) Math.sqrt(12.0 / Math.max(4, game.gameSettings.renderDistanceChunks));
+        float density = (0.0028f + 0.0028f * rain) * distanceScale * skylight * skylight * number(Option.FOG) / 100f;
+        composite.setAerialPerspective(camera.parameters, atmosphere.environmentTexture(), density);
+    }
+
+    private void failWater(Throwable error) {
+        waterFailed = true;
+        RemixClient.LOG.warn("RTX Remix translucency unavailable. Using Forge water.", error);
+    }
+
+    private InteropInfo submitFrame() {
+        finishFrame(false);
+        api.submit(null);
+        var frame = api.dxvkGetInteropInfo();
+        outputWidth = frame.width;
+        outputHeight = frame.height;
+        traceWidth = frame.depthWidth;
+        traceHeight = frame.depthHeight;
+        interop.recreateImagesIf(frame);
+        interop.waitForVk(frame);
+        framePending = true;
+        return frame;
+    }
+
+    private static boolean canPresent(Minecraft game) {
+        var framebuffer = game.getFramebuffer();
+        long window = SDL_GL_GetCurrentWindow();
+        return framebuffer != null && framebuffer.framebufferObject > 0
+                && framebuffer.framebufferWidth > 0 && framebuffer.framebufferHeight > 0
+                && window != 0 && (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) == 0;
+    }
+
+    void finishWorldFrame() {
+        if (!nativePresent) finishFrame(false);
+    }
+
+    void beforeWindowChange() {
+        if (nativePresent && framePending && SDL_GL_GetCurrentWindow() != 0) {
+            if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
+            finishFrame(false);
+        }
+    }
+
+    void presentFrame(Minecraft game) {
+        if (!nativePresent) return;
+        if (!canPresent(game)) {
+            finishFrame(false);
+            return;
+        }
+        if (!framePending) submitFrame();
+        var framebuffer = game.getFramebuffer();
+        try {
+            interop.copyFromFramebuffer(framebuffer.framebufferObject,
+                    framebuffer.framebufferWidth, framebuffer.framebufferHeight);
+        } finally {
+            finishFrame(true);
+        }
+    }
+
+    private void finishFrame(boolean showWindow) {
+        if (!framePending) return;
+        framePending = false;
+        interop.signalDone();
+        present.skipVulkanSwapchain = showWindow || offscreenResizePending ? 0 : 1;
+        present.interopFlipY = showWindow ? 1 : 0;
+        present.clientDoneSemaphore_ValueToWait = interop.getClientDoneSemaphoreValue();
+        // Remix's Vulkan child and SDL's parent must process window changes on the same thread.
+        if (nativePresent) MainThreadExec.runOnMainThread(() -> api.present(present));
+        else api.present(present);
+        offscreenResizePending = false;
+    }
+
+    private void logFrame(InteropInfo frame) {
+        var params = camera.parameters;
+        try (var stack = MemoryStack.stackPush()) {
+            var depth = stack.mallocFloat(3);
+            for (int i = 0; i < depth.capacity(); i++) {
+                var value = stack.mallocFloat(1);
+                glGetTextureSubImage(interop.getDepthTexture(), 0, (i + 1) * frame.depthWidth / 4,
+                        frame.depthHeight / 2, 0, 1, 1, 1, GL_RED, GL_FLOAT, value);
+                depth.put(i, value.get(0));
+            }
+            RemixClient.LOG.info("RTX diagnostic: tracing={} timeline={} depth=[{},{},{}]",
+                    api.getConfigVariableResolved("rtx.enableRaytracing"), frame.dxvkDoneSemaphore_ValueToWait,
+                    depth.get(0), depth.get(1), depth.get(2));
+            RemixClient.LOG.info("RTX diagnostic: camera=({},{},{}) forward=({},{},{}) fov/aspect={}/{} clip={}/{}",
+                    params.position.x, params.position.y, params.position.z, params.forward.x, params.forward.y,
+                    params.forward.z, params.fovYInDegrees, params.aspect, params.nearPlane, params.farPlane);
+        }
+    }
+
+    void renderSky(Minecraft game, float partialTicks) {
+        drewClouds = false;
+        if (!supportsAtmosphere(game) || !composite.matchedTerrain()
+                || game.renderViewEntity.isInsideOfMaterial(Material.water)
+                || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return;
+        prepareSky(game, partialTicks);
+        if (atmosphere == null || !atmosphere.canDraw()) return;
+        boolean clouds = atmosphere.showingClouds();
+        float opacity = clouds ? 1 : 1 - game.theWorld.getRainStrength(partialTicks);
+        if (opacity <= 0f) return;
+        camera.capture(game.renderViewEntity, partialTicks);
+        atmosphere.draw(camera.parameters, sunX, sunY, sunZ, opacity, game.theWorld.getMoonPhase() / 8f);
+        drewClouds = clouds;
+    }
+
+    Vec3 cloudColor(Minecraft game, Vec3 color, float partialTicks) {
+        if (atmosphere == null || !composite.matchedTerrain() || !supportsAtmosphere(game)) return color;
+        float elevation = Math.max(0, Math.min(1, sunY));
+        float sunset = Math.min(1, elevation / 0.12f) * Math.max(0, 1 - elevation / 0.60f);
+        sunset *= 1 - game.theWorld.getRainStrength(partialTicks);
+        if (sunset <= 0f) return color;
+        return Vec3.createVectorHelper(
+                Math.min(1, color.xCoord * (1 + 0.48f * sunset)),
+                Math.min(1, color.yCoord * (1 + 0.26f * sunset)),
+                color.zCoord * (1 - 0.12f * sunset));
+    }
+
+    void renderClouds(Minecraft game, float partialTicks, Runnable draw) {
+        if (drewClouds && supportsAtmosphere(game)) return;
+        if (game.theWorld.provider.getCloudRenderer() != null) {
+            draw.run();
+            return;
+        }
+        renderHorizonFog(game, partialTicks, () -> {
+            draw.run();
+            return 0;
+        });
+    }
+
+    int renderHorizonFog(Minecraft game, float partialTicks, IntSupplier draw) {
+        float opacity = skyOpacity(game, partialTicks);
+        if (atmosphere != null && composite.matchedTerrain() && supportsAtmosphere(game) && opacity > 0f
+                && !game.renderViewEntity.isInsideOfMaterial(Material.water)
+                && !game.renderViewEntity.isInsideOfMaterial(Material.lava)) {
+            return atmosphere.withHorizonFog(camera.parameters, opacity, draw);
+        }
+        return draw.getAsInt();
+    }
+
+    private float skyOpacity(Minecraft game, float partialTicks) {
+        float daylight = Math.max(0, Math.min(1, (sunY + 0.07f) / 0.15f));
+        return daylight * (1 - game.theWorld.getRainStrength(partialTicks));
+    }
+
+    private void submitSky(Minecraft game, float partialTicks) {
+        if (game.theWorld.provider.hasNoSky) return;
+        prepareSky(game, partialTicks);
+        api.drawLightInstance(sun);
+        if (sky != 0) api.drawLightInstance(sky);
+        if (atmosphere != null && supportsAtmosphere(game) && sunY > 0f && !skyFillUnavailable) {
+            drawSkyFill();
+        }
+        submitCloudShadows(game, partialTicks);
+    }
+
+    private void submitCloudShadows(Minecraft game, float partialTicks) {
+        if (cloudShadowsFailed) return;
+        try {
+            if (!enabled(Option.CLOUD_SHADOWS) || sunY < CloudShadows.MIN_SUN_HEIGHT
+                    || atmosphere == null || !atmosphere.showingClouds()
+                    || lastCloudFrame == null || !game.gameSettings.shouldRenderClouds() || !supportsAtmosphere(game)) {
+                cloudShadows.clear();
+                return;
+            }
+            cloudShadows.draw(camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ,
+                    sunX, sunY, sunZ, game.theWorld.getTotalWorldTime() + (double) partialTicks,
+                    lastCloudFrame.weather(sunY), game.gameSettings.renderDistanceChunks);
+        } catch (RuntimeException | LinkageError error) {
+            cloudShadowsFailed = true;
+            try {
+                cloudShadows.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                error.addSuppressed(cleanup);
+            }
+            RemixClient.LOG.warn("RTX Remix cloud shadow meshes unavailable. Keeping sky clouds enabled.", error);
+        }
+    }
+
+    private void prepareSky(Minecraft game, float partialTicks) {
+        var world = game.theWorld;
+        boolean atmospheric = supportsAtmosphere(game) && !atmosphereFailed;
+        if (atmospheric && atmosphere != null) {
+            try {
+                var data = atmosphere.pollDome();
+                if (data != null) {
+                    uploadAtmosphere(data);
+                    skyFillDirty = true;
+                }
+            } catch (RuntimeException | LinkageError error) {
+                failAtmosphere(error);
+                refreshSkyDome(game, partialTicks);
+                atmospheric = false;
+            }
+        }
+        int step = (int) (Math.floorMod(world.getWorldTime(), 24000) / 40);
+        int rain = Math.round(world.getRainStrength(partialTicks) * 20);
+        float clear = 1f - 0.8f * rain / 20f;
+        boolean changed = sun == 0 || sunStep != step || rainStep != rain;
+        if (changed) {
+            if (sun != 0) {
+                api.destroyLight(sun);
+                sun = 0;
+            }
+            double angle = world.provider.calculateCelestialAngle(step * 40L, 0) * 2 * Math.PI;
+            double tilt = atmospheric ? OVERWORLD_SUN_PATH_TILT : 0;
+            double altitude = Math.cos(angle);
+            sunX = -(float) Math.sin(angle);
+            sunY = (float) (altitude * Math.cos(tilt));
+            sunZ = (float) (altitude * Math.sin(tilt));
+            boolean day = sunY >= 0f;
+            var direction = new LightInfoDistantEXT();
+            direction.direction.x = day ? -sunX : sunX;
+            direction.direction.y = -Math.abs(sunY);
+            direction.direction.z = day ? -sunZ : sunZ;
+            direction.angularDiameterDegrees = atmospheric && day ? number(Option.SUN_SOFTNESS) : 0.53f;
+            var light = LightInfo.builder().hash(nextLightHash++).distantExt(direction);
+            if (day) {
+                // Apply the same direct-light transmittance as the upstream sky renderer.
+                double zenith = Math.toDegrees(Math.acos(Math.min(1, sunY)));
+                double airMass = 1 / (sunY + 0.15 * Math.pow(93.885 - zenith, -1.253));
+                float radiance = SUN_RADIANCE * clear * number(Option.SUN_STRENGTH) / 100f;
+                float red = (float) (radiance * Math.exp(-0.225 * airMass));
+                float green = (float) (radiance * Math.exp(-0.420 * airMass));
+                float blue = (float) (radiance * Math.exp(-0.660 * airMass));
+                // White balance the high sun while retaining warm light near the horizon.
+                // Preserve photometric luminance so exposure and highlight detail stay stable.
+                float highSun = Math.max(0f, Math.min(1f, (sunY - 0.28f) / 0.46f));
+                float balance = 0.62f * highSun * highSun * (3f - 2f * highSun);
+                float neutral = 0.2126f * red + 0.7152f * green + 0.0722f * blue;
+                light.radiance(red + (neutral - red) * balance, green + (neutral - green) * balance,
+                        blue + (neutral - blue) * balance);
+            } else {
+                light.radiance(0.12f * clear, 0.108f * clear, 0.132f * clear);
+            }
+            sun = api.createLight(light.build());
+            sunStep = step;
+            rainStep = rain;
+        }
+        if (atmospheric) updateAtmosphere(game, partialTicks, clear);
+        else if (changed) refreshSkyDome(game, partialTicks);
+    }
+
+    private static boolean supportsAtmosphere(Minecraft game) {
+        var provider = game.theWorld.provider;
+        return provider.dimensionId == 0 && !provider.hasNoSky && provider.isSurfaceWorld()
+                && provider.getSkyRenderer() == null;
+    }
+
+    private void updateAtmosphere(Minecraft game, float partialTicks, float clear) {
+        var world = game.theWorld;
+        boolean clouds = enabled(Option.VOLUME_CLOUDS) && game.gameSettings.shouldRenderClouds()
+                && world.provider.getCloudRenderer() == null;
+        long tick = world.getTotalWorldTime() / 40;
+        var viewer = game.renderViewEntity;
+        boolean moved = lastCloudFrame != null && (Math.abs(lastCloudFrame.x() - viewer.posX) >= 32
+                || Math.abs(lastCloudFrame.z() - viewer.posZ) >= 32 || Math.abs(lastCloudFrame.y() - viewer.posY) >= 32);
+        if (atmosphereSunStep == sunStep && atmosphereRainStep == rainStep
+                && atmosphere != null && atmosphere.canDraw() && clouds == (lastCloudFrame != null)
+                && (!clouds || tick == atmosphereTick && !moved && !atmosphere.cloudNoiseReadyForFirstDome())) return;
+        try {
+            if (atmosphere == null) atmosphere = new SkyAtmosphere();
+            var frame = clouds ? new SkyCloudDome.Frame(viewer.posX, viewer.posY, viewer.posZ, tick * 40,
+                    world.getRainStrength(partialTicks), world.getWeightedThunderStrength(partialTicks)) : null;
+            if (atmosphere.generate(sunX, sunY, sunZ, 18f * clear, 0.16f * clear, frame)) {
+                atmosphereTick = tick;
+                atmosphereSunStep = sunStep;
+                atmosphereRainStep = rainStep;
+                lastCloudFrame = frame;
+            }
+        } catch (RuntimeException | LinkageError error) {
+            failAtmosphere(error);
+            refreshSkyDome(game, partialTicks);
+        }
+    }
+
+    private void uploadAtmosphere(ByteBuffer data) {
+        if (skyTexture == 0) {
+            skyTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextLightHash++)
+                    .format(TextureFormat.RGBA16_SFLOAT).pixelData(data)
+                    .size(SkyAtmosphere.WIDTH, SkyAtmosphere.HEIGHT).build());
+            createSkyDome(ATMOSPHERE_DOME_RADIANCE_SCALE);
+            RemixClient.LOG.info("RTX Remix initialized atmospheric sky and environment lighting.");
+            return;
+        }
+        var patch = new TexturePatch();
+        patch.width = SkyAtmosphere.WIDTH;
+        patch.height = SkyAtmosphere.HEIGHT;
+        patch.rowPitch = SkyAtmosphere.WIDTH * SkyAtmosphere.BYTES_PER_PIXEL;
+        patch.format = TextureFormat.RGBA16_SFLOAT;
+        patch.pixelData = data;
+        var entry = new TextureBatchEntry();
+        entry.handle = skyTexture;
+        entry.patches = new TexturePatch[]{patch};
+        var update = new TexturePatchInfo();
+        update.entries = new TextureBatchEntry[]{entry};
+        api.updateTextureFromMemory(update);
+    }
+
+    private void failAtmosphere(Throwable error) {
+        atmosphereFailed = true;
+        if (atmosphere != null) atmosphere.close();
+        atmosphere = null;
+        RemixClient.LOG.warn("RTX Remix atmosphere unavailable. Using dimension sky lighting.", error);
+    }
+
+    private void drawSkyFill() {
+        try {
+            if (skyFillDirty) {
+                releaseSkyFill();
+                var mean = atmosphere.upperMean();
+                float strength = SKY_FILL_RADIANCE * (number(Option.SKY_FILL) / 100f)
+                        * Math.min(1f, 3f * sunY);
+                if (strength > 0f && mean.red() + mean.green() + mean.blue() > 0f) {
+                    // Approximate sky illumination with broad angular sources. Each direction
+                    // uses the scene's visibility rays, including for samples behind the camera.
+                    skyFill[0] = skyFillLight(mean, strength * 0.32f, 0, -1, 0);
+                    float side = strength * 0.17f;
+                    skyFill[1] = skyFillLight(mean, side, SKY_FILL_SIDE_XZ, SKY_FILL_SIDE_Y, 0);
+                    skyFill[2] = skyFillLight(mean, side, -SKY_FILL_SIDE_XZ, SKY_FILL_SIDE_Y, 0);
+                    skyFill[3] = skyFillLight(mean, side, 0, SKY_FILL_SIDE_Y, SKY_FILL_SIDE_XZ);
+                    skyFill[4] = skyFillLight(mean, side, 0, SKY_FILL_SIDE_Y, -SKY_FILL_SIDE_XZ);
+                }
+                skyFillDirty = false;
+            }
+            for (long handle : skyFill) if (handle != 0) api.drawLightInstance(handle);
+        } catch (RuntimeException | LinkageError error) {
+            skyFillUnavailable = true;
+            RemixClient.LOG.warn("RTX Remix daylight fill unavailable.", error);
+        }
+    }
+
+    private long skyFillLight(SkyAtmosphere.SkyRadiance sky, float strength, float x, float y, float z) {
+        var direction = new LightInfoDistantEXT();
+        direction.direction.x = x;
+        direction.direction.y = y;
+        direction.direction.z = z;
+        direction.angularDiameterDegrees = 64f;
+        direction.volumetricRadianceScale = 0;
+        return api.createLight(LightInfo.builder().hash(nextLightHash++)
+                .radiance(sky.red() * strength, sky.green() * strength, sky.blue() * strength)
+                .distantExt(direction).build());
+    }
+
+    private void releaseSkyFill() {
+        for (int i = 0; i < skyFill.length; i++) {
+            if (skyFill[i] == 0) continue;
+            long handle = skyFill[i];
+            skyFill[i] = 0;
+            api.destroyLight(handle);
+        }
+    }
+
+    private void refreshSkyDome(Minecraft game, float partialTicks) {
+        releaseSkyDome();
+        var color = game.theWorld.getSkyColor(game.renderViewEntity, partialTicks);
+        int width = 32, height = 16;
+        try (var stack = MemoryStack.stackPush()) {
+            var image = stack.malloc(width * height * 4 * Float.BYTES);
+            for (int y = 0; y < height; y++) {
+                float hemisphere = (float) Math.max(0.08, 0.25 + 0.75 * Math.cos(Math.PI * (y + 0.5) / height));
+                for (int x = 0; x < width; x++) {
+                    image.putFloat((float) Math.pow(color.xCoord, 2.2) * hemisphere * 0.7f);
+                    image.putFloat((float) Math.pow(color.yCoord, 2.2) * hemisphere * 0.7f);
+                    image.putFloat((float) Math.pow(color.zCoord, 2.2) * hemisphere * 0.7f);
+                    image.putFloat(1f);
+                }
+            }
+            image.flip();
+            skyTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextLightHash++)
+                    .format(TextureFormat.RGBA32_SFLOAT).pixelData(image).size(width, height).build());
+        }
+        createSkyDome(1f);
+    }
+
+    private void createSkyDome(float radianceScale) {
+        var dome = new LightInfoDomeEXT();
+        dome.setColorTexture(skyTexture);
+        sky = api.createLight(LightInfo.builder().hash(nextLightHash++)
+                .radiance(radianceScale, radianceScale, radianceScale).domeExt(dome).build());
+    }
+
+    private void releaseSkyDome() {
+        releaseSkyFill();
+        skyFillDirty = false;
+        if (sky != 0) { api.destroyLight(sky); sky = 0; }
+        if (skyTexture != 0) { api.destroyTexture(skyTexture); skyTexture = 0; }
+    }
+
+    void clearWorld() {
+        finishFrame(false);
+        chests.clearFrame();
+        terrain.clearWorld();
+        cloudShadows.clear();
+        releaseSkyDome();
+        if (atmosphere != null) atmosphere.resetDome();
+        drewClouds = false;
+        lastCloudFrame = null;
+        atmosphereTick = Long.MIN_VALUE;
+        atmosphereSunStep = Integer.MIN_VALUE;
+        atmosphereRainStep = Integer.MIN_VALUE;
+        composite.resetCoverage();
+        compositedFrames = 0;
+        sunStep = Integer.MIN_VALUE;
+    }
+
+    void atlasRestitched() {
+        finishFrame(false);
+        chests.close();
+        terrain.atlasChanged();
+        composite.resetCoverage();
+        compositedFrames = 0;
+    }
+
+    void setGraphicsPreset(int preset) {
+        api.setConfigVariable("rtx.graphicsPreset", Integer.toString(preset));
+    }
+
+    void queueGraphicsSettings(Map<GraphicsSettings.Option, String> values) {
+        var updated = new EnumMap<GraphicsSettings.Option, String>(GraphicsSettings.Option.class);
+        updated.putAll(values);
+        for (var option : Option.values()) {
+            if (!option.local()) continue;
+            String previous = localGraphics.getOrDefault(option, option.defaultValue);
+            String value = updated.getOrDefault(option, option.defaultValue);
+            updated.remove(option);
+            if (!previous.equals(value)) {
+                localGraphics.put(option, value);
+                if (option == Option.SKY_FILL) skyFillDirty = true;
+                if (option == Option.SUN_STRENGTH || option == Option.SUN_SOFTNESS) sunStep = Integer.MIN_VALUE;
+            }
+        }
+        for (var option : List.of(GraphicsSettings.Option.LOW_LIGHT_EV, GraphicsSettings.Option.SATURATION,
+                GraphicsSettings.Option.SHADOW_TONE)) {
+            updated.putIfAbsent(option, option.defaultValue);
+        }
+        if (pendingGraphics.equals(updated)) return;
+        pendingGraphics = Map.copyOf(updated);
+        framesWaitingForPreset = 0;
+        framesWaitingForFrameGeneration = 0;
+        framesWaitingForBounceLimit = 0;
+    }
+
+    boolean usesNativePresentation() {
+        return nativePresent;
+    }
+
+    void suspendFrameGeneration() {
+        if (nativePresent) api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "False");
+    }
+
+    private void applyGraphicsSettings() {
+        if (pendingGraphics.isEmpty()) return;
+        var presetOption = GraphicsSettings.Option.PRESET;
+        var frameGeneration = GraphicsSettings.Option.FRAME_GENERATION;
+        var pathBounces = GraphicsSettings.Option.INDIRECT_BOUNCES;
+        String preset = pendingGraphics.get(presetOption);
+        try {
+            if (preset != null && framesWaitingForPreset == 0 && !preset.equals(graphicsValue(presetOption))) {
+                api.setConfigVariable(presetOption.key, preset);
+                framesWaitingForPreset++;
+                return;
+            }
+            if ("4".equals(preset) && !preset.equals(graphicsValue(presetOption))) {
+                framesWaitingForPreset++;
+                if (framesWaitingForPreset >= 120) {
+                    throw new IllegalStateException("RTX Remix did not enter the custom graphics preset");
+                }
+                return;
+            }
+            String multiplier = "4".equals(preset)
+                    ? pendingGraphics.getOrDefault(frameGeneration, frameGeneration.defaultValue)
+                    : frameGeneration.defaultValue;
+            if (!canApplyFrameGeneration(multiplier)) return;
+            String bounceLimit = pendingGraphics.get(pathBounces);
+            if (bounceLimit != null && !awaitBounceLimit(bounceLimit)) return;
+            if ("4".equals(preset)) api.setConfigVariable("rtx.dlssPreset", "2");
+            for (var option : GraphicsSettings.Option.values()) {
+                String value = pendingGraphics.get(option);
+                if (option != presetOption && option != frameGeneration && option != pathBounces && value != null) {
+                    api.setConfigVariable(option.key, value);
+                    if (option == GraphicsSettings.Option.SATURATION) {
+                        api.setConfigVariable("rtx.tonemap.colorGradingEnabled", value.equals("1") ? "False" : "True");
+                    }
+                }
+            }
+            if (bounceLimit != null) api.setConfigVariable(GraphicsSettings.MIN_INDIRECT_BOUNCES, "3");
+            if (nativePresent) {
+                if ("0".equals(multiplier)) {
+                    suspendFrameGeneration();
+                } else {
+                    api.setConfigVariable(GraphicsSettings.DLFG_INTERPOLATED_FRAMES, interpolatedFrames(multiplier));
+                    api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "True");
+                }
+            }
+            pendingGraphics = Map.of();
+        } catch (RuntimeException | LinkageError error) {
+            pendingGraphics = Map.of();
+            RemixClient.LOG.warn("Unable to apply saved RTX Remix graphics settings.", error);
+        }
+    }
+
+    private boolean awaitBounceLimit(String limit) {
+        var option = GraphicsSettings.Option.INDIRECT_BOUNCES;
+        if (framesWaitingForBounceLimit++ == 0) api.setConfigVariable(option.key, limit);
+        // Remix constrains the minimum to the resolved maximum, which updates at a frame boundary.
+        if (limit.equals(graphicsValue(option))) return true;
+        if (framesWaitingForBounceLimit >= 120) {
+            throw new IllegalStateException("RTX Remix did not apply the indirect bounce limit");
+        }
+        return false;
+    }
+
+    private boolean canApplyFrameGeneration(String multiplier) {
+        if (!nativePresent || "0".equals(multiplier) || !frameGenerationEnabled()
+                || interpolatedFrames(multiplier).equals(api.getConfigVariableResolved(GraphicsSettings.DLFG_INTERPOLATED_FRAMES))) {
+            return true;
+        }
+        // Let the runtime retire its existing presentation queue before changing its size.
+        if (++framesWaitingForFrameGeneration == 1) suspendFrameGeneration();
+        if (framesWaitingForFrameGeneration >= 120) {
+            throw new IllegalStateException("RTX Remix did not suspend frame generation before switching modes");
+        }
+        return false;
+    }
+
+    private boolean frameGenerationEnabled() {
+        return Boolean.parseBoolean(api.getConfigVariableResolved(GraphicsSettings.DLFG_ENABLE));
+    }
+
+    private static String interpolatedFrames(String multiplier) {
+        return Integer.toString(Integer.parseInt(multiplier) - 1);
+    }
+
+    private boolean enabled(Option option) { return Boolean.parseBoolean(localGraphics.getOrDefault(option, option.defaultValue)); }
+
+    private float number(Option option) { return Float.parseFloat(localGraphics.getOrDefault(option, option.defaultValue)); }
+
+    String graphicsValue(GraphicsSettings.Option option) {
+        if (option.local()) return localGraphics.getOrDefault(option, option.defaultValue);
+        if (option == GraphicsSettings.Option.FRAME_GENERATION) {
+            return nativePresent && frameGenerationEnabled()
+                    ? Integer.toString(1 + Integer.parseInt(api.getConfigVariableResolved(GraphicsSettings.DLFG_INTERPOLATED_FRAMES)))
+                    : "0";
+        }
+        return api.getConfigVariableResolved(option.key);
+    }
+
+    String graphicsResolution(int gameWidth, int gameHeight) {
+        String gameSize = "MC " + gameWidth + "×" + gameHeight;
+        if (outputWidth <= 0) return gameSize;
+        String sizes = "RTX " + traceWidth + "×" + traceHeight + " → " + outputWidth + "×" + outputHeight;
+        return outputWidth == gameWidth && outputHeight == gameHeight ? sizes : sizes + " → " + gameSize;
+    }
+
+    String graphicsStatus() {
+        return "Graphics preset " + switch (api.getConfigVariableResolved("rtx.graphicsPreset")) {
+            case "0" -> "ultra";
+            case "1" -> "high";
+            case "2" -> "medium";
+            case "3" -> "low";
+            case "4" -> "custom";
+            default -> "auto";
+        } + ", " + switch (api.getConfigVariableResolved("rtx.upscalerType")) {
+            case "1" -> switch (graphicsValue(GraphicsSettings.Option.DLSS_MODE)) {
+                case "0" -> "DLSS ultra performance";
+                case "1" -> "DLSS performance";
+                case "2" -> "DLSS balanced";
+                case "3" -> "DLSS quality";
+                case "5" -> "DLAA";
+                default -> "DLSS auto";
+            };
+            case "2" -> "NIS";
+            case "3" -> "TAA-U";
+            case "4" -> "XeSS";
+            default -> "native resolution";
+        } + (nativePresent ? ", Vulkan presentation" : "");
+    }
+
+    String status() {
+        return terrain.status() + ", " + compositedFrames + " submitted frames, "
+                + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
+                + (waterComposited && !waterFailed ? ", refractive water visible" : "")
+                + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")
+                + (chestParts == 0 ? "" : composite.matchedChest() ? ", ray-traced chest visible"
+                        : ", " + chestParts + " chest model parts submitted")
+                + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
+                        + ", primary depth " + traceWidth + "x" + traceHeight);
+    }
+
+    @Override
+    public void close() {
+        try {
+            finishFrame(false);
+            chests.close();
+            cloudShadows.close();
+            terrain.close();
+            if (sun != 0) api.destroyLight(sun);
+            releaseSkyDome();
+        } finally {
+            try {
+                if (specialMask != null) specialMask.close();
+                if (machineMask != null) machineMask.close();
+                if (leafMask != null) leafMask.close();
+                if (atmosphere != null) atmosphere.close();
+            } finally {
+                try {
+                    composite.close();
+                } finally {
+                    try { interop.destroy(); }
+                    finally { if (nativePresent) MainThreadExec.runOnMainThread(api::shutdown); }
+                }
+            }
+        }
+        // The offscreen runtime can block in shutdown. Its hidden window and runtime
+        // are left to process teardown; the main SDL window can close independently.
+    }
+}

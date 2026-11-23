@@ -1,0 +1,218 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import com.nvidia.rtxremix.LightInfo;
+import com.nvidia.rtxremix.LightInfoRectEXT;
+import com.nvidia.rtxremix.LightInfoSphereEXT;
+import com.nvidia.rtxremix.RemixAPI;
+import net.minecraft.block.BlockTorch;
+import net.minecraft.block.material.Material;
+import net.minecraft.world.World;
+import org.joml.Vector3f;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+
+final class BlockLights implements AutoCloseable {
+    private static final int LOCAL_RADIUS = 28;
+    private static final int LOCAL_LIGHTS = 64;
+    private static final int MAX_LIGHTS = 256;
+    private static final int MAX_INDICATORS = 20;
+    private static final int INDICATOR_RANGE = 20;
+    private static final int LIGHTS_PER_CELL = 4;
+    private static final Comparator<Candidate> BY_DISTANCE = Comparator.comparingDouble(Candidate::distance)
+            .thenComparingInt(candidate -> candidate.source().x())
+            .thenComparingInt(candidate -> candidate.source().y())
+            .thenComparingInt(candidate -> candidate.source().z());
+    private final RemixAPI api;
+    private final Map<Source, Long> active = new HashMap<>();
+    private final HashSet<Source> selected = new HashSet<>();
+    private final List<Candidate> candidates = new ArrayList<>();
+    private double cameraX, cameraY, cameraZ;
+    private int originX, originZ;
+    private boolean dirty = true;
+    private int indicatorCount;
+    private long nextHash = 1L << 59;
+
+    BlockLights(RemixAPI api) {
+        this.api = api;
+    }
+
+    static List<Source> read(World world, TerrainScene.Section section) {
+        int cx = section.x() >> 4;
+        int cy = section.y() >> 4;
+        int cz = section.z() >> 4;
+        var provider = world.getChunkProvider();
+        if (cy < 0 || !provider.chunkExists(cx, cz)) return List.of();
+        var storage = provider.provideChunk(cx, cz).getBlockStorageArray();
+        if (cy >= storage.length || storage[cy] == null) return List.of();
+
+        var lights = new ArrayList<Source>();
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    if (storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
+                    int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
+                    var block = world.getBlock(wx, wy, wz);
+                    int level = Math.min(15, block.getLightValue(world, wx, wy, wz));
+                    if (level <= 0) continue;
+                    var type = block instanceof BlockTorch ? Emitter.TORCH
+                            : block.getMaterial() == Material.lava ? Emitter.LAVA : Emitter.GENERIC;
+                    if (type == Emitter.LAVA && world.getBlock(wx, wy + 1, wz).getMaterial() == Material.lava) continue;
+                    int orientation = type == Emitter.TORCH ? world.getBlockMetadata(wx, wy, wz) : 0;
+                    lights.add(new Source(wx, wy, wz, level, type, orientation, block.isOpaqueCube()));
+                }
+            }
+        }
+        return lights;
+    }
+
+    void invalidate() { dirty = true; }
+
+    boolean beginFrame(double x, double y, double z, int sceneOriginX, int sceneOriginZ) {
+        if (originX != sceneOriginX || originZ != sceneOriginZ) {
+            close();
+            originX = sceneOriginX;
+            originZ = sceneOriginZ;
+        }
+        double dx = x - cameraX, dy = y - cameraY, dz = z - cameraZ;
+        dirty |= dx * dx + dy * dy + dz * dz >= 4;
+        if (dirty) {
+            cameraX = x;
+            cameraY = y;
+            cameraZ = z;
+            candidates.clear();
+        }
+        return dirty;
+    }
+
+    void gather(List<Source> sources) {
+        for (var light : sources) {
+            var lamp = light.lamp();
+            double dx = (lamp == null ? light.x() + 0.5 : lamp.x()) - cameraX;
+            double dy = (lamp == null ? light.y() + 0.5 : lamp.y()) - cameraY;
+            double dz = (lamp == null ? light.z() + 0.5 : lamp.z()) - cameraZ;
+            candidates.add(new Candidate(light, dx * dx + dy * dy + dz * dz));
+        }
+    }
+
+    void draw() {
+        if (dirty) {
+            chooseLights(candidates, selected);
+            candidates.clear();
+            active.keySet().removeIf(source -> {
+                if (selected.contains(source)) return false;
+                api.destroyLight(active.get(source));
+                return true;
+            });
+            for (var source : selected) active.computeIfAbsent(source, this::create);
+            indicatorCount = (int) selected.stream().filter(source -> source.lamp() != null).count();
+            dirty = false;
+        }
+        for (long handle : active.values()) api.drawLightInstance(handle);
+    }
+
+    static void chooseLights(List<Candidate> candidates, HashSet<Source> selected) {
+        candidates.sort(BY_DISTANCE);
+        selected.clear();
+        for (var candidate : candidates) {
+            if (selected.size() >= LOCAL_LIGHTS || candidate.distance() >= LOCAL_RADIUS * LOCAL_RADIUS) break;
+            if (candidate.source().lamp() != null) continue;
+            selected.add(candidate.source());
+        }
+        var counts = new HashMap<Cell, Integer>();
+        // Give separate areas a light before filling the remaining slots with nearby clusters.
+        for (int quota = 1; quota <= LIGHTS_PER_CELL && selected.size() < MAX_LIGHTS; quota *= 2) {
+            for (var candidate : candidates) {
+                if (selected.size() >= MAX_LIGHTS) break;
+                var source = candidate.source();
+                if (source.lamp() != null || selected.contains(source)) continue;
+                var cell = new Cell(source.x() >> 5, source.y() >> 5, source.z() >> 5);
+                int count = counts.getOrDefault(cell, 0);
+                if (count < quota) {
+                    selected.add(source);
+                    counts.put(cell, count + 1);
+                }
+            }
+        }
+        int indicators = 0;
+        for (var candidate : candidates) {
+            if (indicators >= MAX_INDICATORS || candidate.distance() >= INDICATOR_RANGE * INDICATOR_RANGE) break;
+            if (candidate.source().lamp() != null && selected.add(candidate.source())) indicators++;
+        }
+    }
+
+    private long create(Source source) {
+        var lamp = source.lamp();
+        if (lamp != null) {
+            var u = lamp.directionU();
+            var v = lamp.directionV();
+            var outward = lamp.outward();
+            var panel = LightInfoRectEXT.builder()
+                    .position((float) (lamp.x() - originX), (float) lamp.y(), (float) (lamp.z() - originZ))
+                    .xAxis(u.x, u.y, u.z).xSize(lamp.width())
+                    .yAxis(v.x, v.y, v.z).ySize(lamp.height())
+                    .direction(outward.x, outward.y, outward.z).volumetricRadianceScale(0f).build();
+            return api.createLight(LightInfo.builder().hash(nextHash++).radiance(lamp.red(), lamp.green(), lamp.blue())
+                    .rectExt(panel).build());
+        }
+        // A Minecraft torch is a small, high-radiance source. Use the upstream authored
+        // radiance and radius and place it at the 1.7.10 flame particle's origin.
+        boolean torch = source.type() == Emitter.TORCH;
+        boolean wallTorch = torch && source.orientation() >= 1 && source.orientation() <= 4;
+        float x = source.x() - originX + 0.5f;
+        float y = source.y() + (source.opaque() ? 1.06f : 0.7f);
+        float z = source.z() - originZ + 0.5f;
+        if (wallTorch) {
+            y += 0.22f;
+            switch (source.orientation()) {
+                case 1 -> x -= 0.27f;
+                case 2 -> x += 0.27f;
+                case 3 -> z -= 0.27f;
+                case 4 -> z += 0.27f;
+            }
+        }
+        float intensity = source.level() * (torch ? 5f * 7.5f * 3f : 5f * 5f);
+        boolean warm = source.type() != Emitter.GENERIC;
+        var shape = LightInfoSphereEXT.builder()
+                .position(x, y, z)
+                .radius(torch ? 0.08f : 0.18f)
+                .build();
+        return api.createLight(LightInfo.builder().hash(nextHash++)
+                .radiance(intensity, intensity * (warm ? 0.35f : 0.94f),
+                        intensity * (warm ? 0.1f : 0.88f))
+                .sphereExt(shape).build());
+    }
+
+    int activeCount() { return active.size(); }
+    int indicatorCount() { return indicatorCount; }
+
+    @Override
+    public void close() {
+        for (long handle : active.values()) api.destroyLight(handle);
+        active.clear();
+        selected.clear();
+        candidates.clear();
+        indicatorCount = 0;
+        invalidate();
+    }
+
+    enum Emitter { TORCH, LAVA, GENERIC }
+    record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp) {
+        Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {
+            this(x, y, z, level, type, orientation, opaque, null);
+        }
+    }
+    record Lamp(double x, double y, double z, float width, float height, Vector3f directionU, Vector3f directionV,
+                Vector3f outward, float red, float green, float blue) {
+        Source source() {
+            return new Source((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z),
+                    0, Emitter.GENERIC, 0, false, this);
+        }
+    }
+    record Candidate(Source source, double distance) {}
+    private record Cell(int x, int y, int z) {}
+}
