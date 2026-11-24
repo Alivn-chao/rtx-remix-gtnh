@@ -44,6 +44,7 @@ public final class TerrainScene {
     private final BlockLights lights;
     private final WaterMaterial waterMaterial;
     private final boolean retainedTerrain = Boolean.getBoolean("rtxremix.gtnh.retainedTerrain");
+    private final TerrainSectionPreparer preparation;
     private final Transform sectionTransform = new Transform();
     private final InstanceInfoBlendEXT terrainBlend =
             InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(CUTOUT_ALPHA_THRESHOLD);
@@ -77,6 +78,7 @@ public final class TerrainScene {
             terrainBlend.freeNative();
             throw new IllegalStateException("Unable to allocate the terrain blend states");
         }
+        preparation = Boolean.getBoolean("rtxremix.gtnh.asyncTerrain") ? new TerrainSectionPreparer() : null;
     }
 
     public void accept(Section section, int buildTime, List<RawSurface> sources) {
@@ -85,9 +87,13 @@ public final class TerrainScene {
         if (previous != null && previous.section().owner() == section.owner() && previous.buildTime() > buildTime) return;
         Mesh current = meshes.get(key);
         if (current != null && current.section().owner() == section.owner() && current.buildTime() > buildTime) return;
-        if (previous != null) pendingBytes -= previous.bytes();
-        var surfaces = new ArrayList<Surface>(2);
+        if (previous != null) {
+            pendingBytes -= previous.bytes();
+            if (preparation != null) preparation.cancel(key);
+        }
+        var surfaces = new ArrayList<TerrainSurface>(2);
         int bytes = 0;
+        long preparedBytes = 0;
         for (RawSurface source : sources) {
             var format = source.format();
             int length = source.vertices().remaining();
@@ -97,10 +103,11 @@ public final class TerrainScene {
             }
             byte[] data = new byte[length];
             source.vertices().duplicate().get(data);
-            surfaces.add(new Surface(format, source.layer(), data));
+            surfaces.add(new TerrainSurface(format, source.layer(), data));
             bytes += length;
+            preparedBytes += (long) (length / format.stride) * HardcodedVertex.STRIDE;
         }
-        pending.put(key, new Snapshot(section, buildTime, surfaces, bytes));
+        pending.put(key, new Snapshot(section, buildTime, surfaces, bytes, preparedBytes));
         pendingBytes += bytes;
     }
 
@@ -114,6 +121,7 @@ public final class TerrainScene {
         for (Iterator<Snapshot> it = pending.values().iterator(); it.hasNext();) {
             Snapshot snapshot = it.next();
             if (snapshot.section().isDisposed()) {
+                if (preparation != null) preparation.cancel(snapshot.section().key());
                 pendingBytes -= snapshot.bytes();
                 it.remove();
             }
@@ -129,6 +137,7 @@ public final class TerrainScene {
         if (!pending.isEmpty()) {
             if (texture == 0) acquireAtlas(game);
             uploadNearby(game, cameraX, cameraY, cameraZ);
+            if (preparation != null) queueNearby(cameraX, cameraY, cameraZ);
         }
         int drawn = 0;
         double farthestSquared = 0;
@@ -193,18 +202,11 @@ public final class TerrainScene {
 
     private void uploadNearby(Minecraft game, double x, double y, double z) {
         for (int i = 0; i < MAX_UPLOADS_PER_FRAME; i++) {
-            Snapshot nearest = null;
-            double closest = Double.POSITIVE_INFINITY;
-            for (Snapshot snapshot : pending.values()) {
-                double distance = distanceSquared(snapshot.section(), x, y, z);
-                if (distance <= closest) {
-                    nearest = snapshot;
-                    closest = distance;
-                }
-            }
+            Snapshot nearest = nearestPending(x, y, z, false);
             if (nearest == null) return;
             long key = nearest.section().key();
-            Mesh replacement = upload(game, nearest, BlockLights.read(game.theWorld, nearest.section()));
+            var surfaces = preparation == null ? splitCeleritasFoliage(nearest.surfaces()) : preparation.take(key);
+            Mesh replacement = upload(game, nearest, surfaces, BlockLights.read(game.theWorld, nearest.section()));
             Mesh old = meshes.get(key);
             if (old != null) {
                 try {
@@ -226,10 +228,39 @@ public final class TerrainScene {
         }
     }
 
-    private Mesh upload(Minecraft game, Snapshot snapshot, List<BlockLights.Source> sources) {
+    private void queueNearby(double x, double y, double z) {
+        for (int i = 0; i < MAX_UPLOADS_PER_FRAME; i++) {
+            if (!preparation.canQueue(0)) return;
+            Snapshot nearest = nearestPending(x, y, z, true);
+            if (nearest == null || !preparation.canQueue(nearest.preparedBytes())) return;
+            preparation.queue(nearest.section().key(), nearest.preparedBytes(),
+                    splitCeleritasFoliage(nearest.surfaces()));
+        }
+    }
+
+    private Snapshot nearestPending(double x, double y, double z, boolean forPreparation) {
+        Snapshot nearest = null;
+        double closest = Double.POSITIVE_INFINITY;
+        for (var entry : pending.entrySet()) {
+            var snapshot = entry.getValue();
+            if (preparation != null) {
+                if (forPreparation) {
+                    if (preparation.contains(entry.getKey())) continue;
+                } else if (!preparation.isReady(entry.getKey())) continue;
+            }
+            double distance = distanceSquared(snapshot.section(), x, y, z);
+            if (distance <= closest) {
+                nearest = snapshot;
+                closest = distance;
+            }
+        }
+        return nearest;
+    }
+
+    private Mesh upload(Minecraft game, Snapshot snapshot, List<TerrainSurface> surfaces,
+            List<BlockLights.Source> sources) {
         var atlasCells = new BitSet();
         var meshLights = new ArrayList<>(sources);
-        var surfaces = splitCeleritasFoliage(snapshot.surfaces());
         var section = snapshot.section();
         var opaque = uploadLayer(section, surfaces, DrawGroup.OPAQUE, game, atlasCells, meshLights);
         UploadedLayer leaves;
@@ -252,8 +283,8 @@ public final class TerrainScene {
                 leaves.handle() == 0 ? null : new LeafMesh(leaves), meshLights, atlasCells);
     }
 
-    private List<Surface> splitCeleritasFoliage(List<Surface> sources) {
-        var surfaces = new ArrayList<Surface>(sources.size());
+    private List<TerrainSurface> splitCeleritasFoliage(List<TerrainSurface> sources) {
+        var surfaces = new ArrayList<TerrainSurface>(sources.size());
         for (var source : sources) {
             if (source.format() == TerrainVertexFormat.FORGE || source.layer() != Layer.CUTOUT) {
                 surfaces.add(source);
@@ -290,25 +321,25 @@ public final class TerrainScene {
                 offsets[group] += quadBytes;
             }
             for (int i = 0; i < layers.length; i++) {
-                if (counts[i] != 0) surfaces.add(new Surface(format, layers[i], data[i]));
+                if (counts[i] != 0) surfaces.add(new TerrainSurface(format, layers[i], data[i]));
             }
         }
         return surfaces;
     }
 
-    private UploadedLayer uploadLayer(Section section, List<Surface> sources, DrawGroup group, Minecraft game,
+    private UploadedLayer uploadLayer(Section section, List<TerrainSurface> sources, DrawGroup group, Minecraft game,
             BitSet atlasCells, List<BlockLights.Source> meshLights) {
         List<MeshInfoSurfaceTriangles> surfaces = new ArrayList<>(sources.size());
         var geometry = new ArrayList<MeshInfoSurfaceTriangles>();
         try {
-            for (Surface source : sources) {
+            for (TerrainSurface source : sources) {
                 if (source.layer().group() != group) continue;
                 var surface = new MeshInfoSurfaceTriangles();
                 surfaces.add(surface);
                 if (group != DrawGroup.OPAQUE || source.layer() == Layer.MACHINE) geometry.add(surface);
-                int vertices = source.data().length / source.format().stride;
+                int vertices = source.vertexCount();
                 surface.vertexBuffer = MemoryUtil.memAlloc(vertices * HardcodedVertex.STRIDE);
-                source.format().transcode(ByteBuffer.wrap(source.data()), surface.vertexBuffer);
+                source.writeRemixVertices(surface.vertexBuffer);
                 if (group == DrawGroup.WATER) {
                     applyWaterTexcoords(surface.vertexBuffer, vertices, section);
                 } else {
@@ -482,8 +513,7 @@ public final class TerrainScene {
     }
 
     public void atlasChanged() {
-        pending.clear();
-        pendingBytes = 0;
+        clearPending();
         animatedAtlas.invalidate();
         atlasChanged = true;
     }
@@ -493,8 +523,7 @@ public final class TerrainScene {
     }
 
     public void clearWorld() {
-        pending.clear();
-        pendingBytes = 0;
+        clearPending();
         clearMeshes();
         lights.close();
     }
@@ -505,6 +534,7 @@ public final class TerrainScene {
             releaseAtlas();
             waterMaterial.close();
         } finally {
+            if (preparation != null) preparation.close();
             terrainBlend.freeNative();
             distantLeafBlend.freeNative();
         }
@@ -513,13 +543,20 @@ public final class TerrainScene {
     public String status() {
         return (retainedTerrain ? "retained terrain, " : "immediate terrain, ")
                 + meshes.size() + " uploaded sections, " + pending.size() + " queued (" + (pendingBytes >> 20)
-                + " MiB), " + submittedDistance + " blocks to farthest submitted section, "
+                + " MiB), " + (preparation == null ? "" : preparation.size() + " async sections, ")
+                + submittedDistance + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
                 + lights.indicatorCount() + " machine lamps, "
                 + animatedAtlas.updatedRegions() + " animated atlas updates, " + distantLeaves.size() + " solid leaf sections";
     }
 
     public int indicatorCount() { return lights.indicatorCount(); }
+
+    private void clearPending() {
+        if (preparation != null) preparation.clear();
+        pending.clear();
+        pendingBytes = 0;
+    }
 
     private void clearMeshes() {
         visibleWater.clear();
@@ -566,8 +603,8 @@ public final class TerrainScene {
         return dx * dx + dy * dy + dz * dz;
     }
 
-    private record Surface(TerrainVertexFormat format, Layer layer, byte[] data) {}
-    private record Snapshot(Section section, int buildTime, List<Surface> surfaces, int bytes) {}
+    private record Snapshot(Section section, int buildTime, List<TerrainSurface> surfaces, int bytes,
+                            long preparedBytes) {}
     private record Mesh(Section section, int buildTime, UploadedLayer opaque, UploadedLayer water, LeafMesh leaves,
                         List<BlockLights.Source> lightSources, BitSet atlasCells) {}
     private static final class UploadedLayer {

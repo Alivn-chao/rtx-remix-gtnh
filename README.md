@@ -30,6 +30,8 @@
 
 实验分支可添加 JVM 参数 `-Drtxremix.gtnh.retainedTerrain=true`，让 RTX Remix 持久保存 Forge 和 Angelica/Celeritas 的地形实例。进世界后用 `/rtxremix status` 确认 `retained terrain`。移除参数并重启即可恢复逐帧提交。[架构记录](ARCHITECTURE.md) · [对照流程](BENCHMARKS.md)
 
+可独立添加 `-Drtxremix.gtnh.asyncTerrain=true`，把 Forge 和 Celeritas 顶点解码交给后台 worker。`/rtxremix status` 会显示正在排队或等待上传的 `async sections` 数量。
+
 ## 当前渲染范围
 
 - 关闭 Angelica 时，从 Forge 的区块网格采集不透明与镂空地形。Angelica 路径读取 Celeritas 的 Compact 和 Vanilla-like 格式。光追覆盖客户端已经建立网格的区块，近处优先上传。网格上传完成前用游戏画面补齐，合成时按深度验证对应的光追像素。

@@ -9,4 +9,4 @@
 | 原版和模组特殊输入 | 一般实体、手持物、玻璃、模组流体及粒子由游戏渲染 | 遮挡与合成正确，现有覆盖与 A 一致 |
 | 世界和窗口 | GL 合成和可选 Vulkan Native Present | 区块卸载、维度切换、退回标题、资源包重载、窗口/全屏切换、退出和再次启用 |
 
-使用测试存档副本。发现回归时保留 `/rtxremix status`、日志、配置、相机位置及 A/B 截图。移除 `-Drtxremix.gtnh.retainedTerrain=true` 并重启可恢复逐帧地形提交。
+使用测试存档副本。发现回归时保留 `/rtxremix status`、日志、配置、相机位置及 A/B 截图。两个实验开关可单独切换。移除 `-Drtxremix.gtnh.retainedTerrain=true` 并重启可恢复逐帧地形提交。移除 `-Drtxremix.gtnh.asyncTerrain=true` 并重启可恢复在游戏渲染线程解码区块顶点。

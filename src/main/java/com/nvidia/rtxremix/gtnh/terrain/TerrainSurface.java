@@ -1,0 +1,28 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import com.nvidia.rtxremix.HardcodedVertex;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/** Vertex bytes owned by the terrain capture pipeline. Published arrays are read-only. */
+record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data, boolean prepared) {
+    TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data) {
+        this(format, layer, data, false);
+    }
+
+    int vertexCount() {
+        return data.length / (prepared ? HardcodedVertex.STRIDE : format.stride);
+    }
+
+    void writeRemixVertices(ByteBuffer output) {
+        if (prepared) output.put(data).flip();
+        else format.transcode(ByteBuffer.wrap(data), output);
+    }
+
+    TerrainSurface prepare() {
+        byte[] vertices = new byte[vertexCount() * HardcodedVertex.STRIDE];
+        writeRemixVertices(ByteBuffer.wrap(vertices).order(ByteOrder.nativeOrder()));
+        return new TerrainSurface(format, layer, vertices, true);
+    }
+}

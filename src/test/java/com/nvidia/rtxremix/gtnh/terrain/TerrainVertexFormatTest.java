@@ -58,6 +58,10 @@ class TerrainVertexFormatTest {
     private static void assertQuad(TerrainVertexFormat format, ByteBuffer source) {
         ByteBuffer result = buffer(4 * HardcodedVertex.STRIDE);
         format.transcode(source, result);
+        var prepared = new TerrainSurface(format, TerrainScene.Layer.SOLID, source.array()).prepare();
+        ByteBuffer published = ByteBuffer.allocateDirect(result.remaining()).order(ByteOrder.nativeOrder());
+        prepared.writeRemixVertices(published);
+        assertEquals(result, published);
         assertEquals(4 * HardcodedVertex.STRIDE, result.remaining());
         for (int i = 0; i < QUAD.length; i++) {
             int vertex = i * HardcodedVertex.STRIDE;

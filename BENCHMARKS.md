@@ -3,7 +3,7 @@
 | 对照 | 构建 | GPU 数据 |
 | --- | --- | --- |
 | A | `27d4b279ccf17868ea27ece0591436015b7ea02e`，现有旧架构 | 待 RTX 5070 采集 |
-| B | `codex/renderer-next`，启用 `-Drtxremix.gtnh.retainedTerrain=true` | 待 RTX 5070 采集 |
+| B | `codex/renderer-next`，启用 `-Drtxremix.gtnh.retainedTerrain=true` 与 `-Drtxremix.gtnh.asyncTerrain=true` | 待 RTX 5070 采集 |
 | C | 新架构，主要功能迁移后 | 待实现 |
 | D | 新架构，专项优化后 | 待实现 |
 | E | NVIDIA 1.21.1 参考 | 待建立近似场景 |
