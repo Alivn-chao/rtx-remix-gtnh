@@ -2,7 +2,7 @@
 
 ## 接手清单
 
-实机验收从 `codex/renderer-next` 的 `532058c` 开始。当前实测构建 `34f92bc` 已通过 Gradle 构建和 53 项 JVM 测试。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
+实机验收从 `codex/renderer-next` 的 `532058c` 开始。地形核心迁移构建 `1eac06b` 已通过 Gradle 构建和 59 项 JVM 测试，实机证据见[兼容矩阵](COMPATIBILITY.md#地形接入-renderer-core-后的验证)。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
 
 ### 先在 RTX 5070 上验收当前实现
 
