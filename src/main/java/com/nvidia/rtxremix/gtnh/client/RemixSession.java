@@ -220,7 +220,7 @@ final class RemixSession implements AutoCloseable {
         int drawn = terrain.updateAndDraw(minecraft,
                 camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ, enableWater,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
-        chestParts = chestCaptureReady ? chests.submit(minecraft.theWorld) : 0;
+        chestParts = submitChestParts(minecraft);
         if (drawn == 0 && chestParts == 0) {
             if (!nativePresent && terrain.needsRetirementFrame()) {
                 frameState.submitAndAcquire();
@@ -277,13 +277,27 @@ final class RemixSession implements AutoCloseable {
     }
 
     void captureChest(TileEntity chest, ModelChest model) {
-        if (chestCaptureReady) chests.capture(chest, model, camera.currentModelToScene());
+        if (chestCaptureReady) {
+            chests.capture(chest, model, camera.currentModelToScene(), camera.originX, camera.originZ);
+        }
+    }
+
+    private int submitChestParts(Minecraft game) {
+        if (chestCaptureReady) {
+            try {
+                return chests.submit(game.theWorld, camera.originX, camera.originZ);
+            } catch (RuntimeException | LinkageError error) {
+                disableChests(error);
+            }
+        }
+        chests.clearWorld();
+        return 0;
     }
 
     void disableChests(Throwable error) {
         chestFailed = true;
         chestCaptureReady = false;
-        chests.clearFrame();
+        chests.discardCapture();
         RemixClient.LOG.warn("RTX Remix chest capture unavailable. Using the Forge chest renderer.", error);
     }
 
@@ -774,7 +788,7 @@ final class RemixSession implements AutoCloseable {
 
     void clearWorld() {
         finishFrame(false);
-        chests.clearFrame();
+        chests.clearWorld();
         terrain.clearWorld();
         cloudShadows.clear();
         releaseSkyDome();

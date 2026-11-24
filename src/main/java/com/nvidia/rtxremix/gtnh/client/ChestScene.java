@@ -9,6 +9,7 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.RetainedEntityPartRegistry;
 import com.nvidia.rtxremix.gtnh.mixin.ModelBoxAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.SurfaceRelief;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
@@ -26,6 +27,7 @@ import org.lwjgl.system.MemoryUtil;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -39,54 +41,60 @@ final class ChestScene implements AutoCloseable {
     private static final int MAX_PARTS = 384;
     private static final int MAX_TEXTURES = 24;
     private final RemixAPI api;
+    private final RetainedEntityPartRegistry<TileEntity, RetainedPart> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
     private final Matrix4f partMatrix = new Matrix4f();
     private final Matrix4f worldToClip = new Matrix4f();
     private final Matrix4f partToClip = new Matrix4f();
+    private final float[] nativeTransform = new float[12];
     private long nextHash = 1L << 57;
     private boolean logged;
 
     ChestScene(RemixAPI api) {
         this.api = api;
+        retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
+                ? new RetainedEntityPartRegistry<>(RetainedPart::remove) : null;
     }
 
-    void capture(TileEntity chest, ModelChest model, Matrix4f modelToScene) {
+    void capture(TileEntity chest, ModelChest model, Matrix4f modelToScene, int originX, int originZ) {
         if (chest.isInvalid() || captured.size() > MAX_PARTS - 3) return;
         int textureId = glGetInteger(GL_TEXTURE_BINDING_2D);
         if (textureId == 0) return;
         var texture = textures.computeIfAbsent(textureId, id -> uploadTexture(id, relief(chest)));
         if (texture == null) return;
-        addPart(chest, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX);
-        addPart(chest, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX);
-        addPart(chest, model.chestBelow, texture, modelToScene, model.chestBelow.rotateAngleX);
+        addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
+        addPart(chest, 1, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
+        addPart(chest, 2, model.chestBelow, texture, modelToScene, model.chestBelow.rotateAngleX, originX, originZ);
     }
 
-    private void addPart(TileEntity chest, ModelRenderer model, ChestTexture texture,
-            Matrix4f modelToScene, float rotationX) {
+    private void addPart(TileEntity chest, int slot, ModelRenderer model, ChestTexture texture,
+            Matrix4f modelToScene, float rotationX, int originX, int originZ) {
         if (model.isHidden || !model.showModel || model.cubeList.isEmpty()) return;
         var mesh = texture.meshes().computeIfAbsent(model, part -> uploadMesh(part, texture.material()));
         if (mesh == null) return;
         var transform = new Matrix4f(modelToScene).translate(model.offsetX + model.rotationPointX * SCALE,
                 model.offsetY + model.rotationPointY * SCALE, model.offsetZ + model.rotationPointZ * SCALE)
                 .rotateZ(model.rotateAngleZ).rotateY(model.rotateAngleY).rotateX(rotationX);
-        captured.add(new Part(chest, mesh, transform));
+        captured.add(new Part(chest, slot, mesh, transform, originX, originZ));
     }
 
-    int submit(World world) {
+    int submit(World world, int originX, int originZ) {
         int parts = 0;
+        if (retained != null) retained.beginFrame();
         for (var part : captured) {
             var chest = part.chest();
             if (chest.getWorldObj() != world || chest.isInvalid()
                     || world.getTileEntity(chest.xCoord, chest.yCoord, chest.zCoord) != chest) continue;
-            var m = part.transform();
-            api.drawInstance(part.mesh().nativeMesh(), new float[]{
-                    m.m00(), m.m10(), m.m20(), m.m30(),
-                    m.m01(), m.m11(), m.m21(), m.m31(),
-                    m.m02(), m.m12(), m.m22(), m.m32()
-            }, 0, 0, 0);
+            writeTransform(part, originX, originZ);
+            if (retained == null) {
+                api.drawInstance(part.mesh().nativeMesh(), nativeTransform, 0, 0, 0);
+            } else {
+                retained.retain(chest, part.slot(), RetainedPart::new).submit(part.mesh().nativeMesh());
+            }
             parts++;
         }
+        if (retained != null) retained.endFrame();
         captured.clear();
         if (parts != 0 && !logged) {
             RemixClient.LOG.info("RTX Remix submitted {} chest model parts.", parts);
@@ -95,7 +103,28 @@ final class ChestScene implements AutoCloseable {
         return parts;
     }
 
-    void clearFrame() { captured.clear(); }
+    private void writeTransform(Part part, int originX, int originZ) {
+        var pose = part.transform();
+        nativeTransform[0] = pose.m00();
+        nativeTransform[1] = pose.m10();
+        nativeTransform[2] = pose.m20();
+        nativeTransform[3] = pose.m30() + (part.originX() - originX);
+        nativeTransform[4] = pose.m01();
+        nativeTransform[5] = pose.m11();
+        nativeTransform[6] = pose.m21();
+        nativeTransform[7] = pose.m31();
+        nativeTransform[8] = pose.m02();
+        nativeTransform[9] = pose.m12();
+        nativeTransform[10] = pose.m22();
+        nativeTransform[11] = pose.m32() + (part.originZ() - originZ);
+    }
+
+    void discardCapture() { captured.clear(); }
+
+    void clearWorld() {
+        discardCapture();
+        if (retained != null) retained.clear();
+    }
 
     int drawDepth(GeometryDepthMask mask, WorldCamera camera, int width, int height) {
         if (captured.isEmpty()) return 0;
@@ -234,7 +263,7 @@ final class ChestScene implements AutoCloseable {
 
     @Override
     public void close() {
-        captured.clear();
+        clearWorld();
         for (var texture : textures.values()) {
             for (var mesh : texture.meshes().values()) {
                 glDeleteBuffers(mesh.depthBuffer());
@@ -249,5 +278,30 @@ final class ChestScene implements AutoCloseable {
 
     private record ChestTexture(long texture, long normal, long material, Map<ModelRenderer, ChestMesh> meshes) {}
     private record ChestMesh(long nativeMesh, int depthBuffer, int depthVertices) {}
-    private record Part(TileEntity chest, ChestMesh mesh, Matrix4f transform) {}
+    private record Part(TileEntity chest, int slot, ChestMesh mesh, Matrix4f transform, int originX, int originZ) {}
+
+    private final class RetainedPart {
+        private long instance;
+        private long mesh;
+        private final float[] transform = new float[nativeTransform.length];
+
+        void submit(long nextMesh) {
+            if (instance != 0 && mesh != nextMesh) remove();
+            if (instance == 0) {
+                instance = api.sceneInstanceAdd(nextMesh, nativeTransform, 0, 0, 0);
+            } else if (!Arrays.equals(transform, nativeTransform)) {
+                api.sceneInstanceUpdate(instance, nextMesh, nativeTransform, 0, 0, 0);
+            } else {
+                return;
+            }
+            mesh = nextMesh;
+            System.arraycopy(nativeTransform, 0, transform, 0, transform.length);
+        }
+
+        void remove() {
+            if (instance == 0) return;
+            api.sceneInstanceRemove(instance);
+            instance = 0;
+        }
+    }
 }

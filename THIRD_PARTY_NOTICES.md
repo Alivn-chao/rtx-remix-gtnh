@@ -14,6 +14,14 @@ locations given.
 - Adapted to account for separate Minecraft 1.7.10 interop and presentation hooks.
   [Upstream source](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/core/RemixFrameState.java)
 
+### RTX Remix for Minecraft retained entity part registry
+
+- File `src/main/java/com/nvidia/rtxremix/core/RetainedEntityPartRegistry.java`
+- Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+- Apache License, Version 2.0 (see [LICENSE](LICENSE))
+- Adapted for owner identity and integer part slots in the Forge adapter.
+  [Upstream source](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RetainedEntityPartRegistry.java)
+
 ### RTX Remix for Minecraft sky atmosphere shader
 
 - File `src/main/resources/assets/rtxremixgtnh/shaders/sky_atmosphere.comp`
