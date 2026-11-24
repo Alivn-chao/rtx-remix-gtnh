@@ -28,6 +28,8 @@
 
 仅在客户端安装。使用 Angelica 时，`/rtxremix on` 会暂停正在运行的 Iris 光影包，`/rtxremix off` 会按 Iris 保存的配置恢复光影。切换保留 Angelica 的字体和 FPS Reducer。红蓝立体显示需要关闭。运行时使用 NVIDIA 驱动的 Win32 外部内存与时间线信号量扩展。[NVIDIA 运行时要求](https://docs.omniverse.nvidia.com/kit/docs/rtx_remix/latest/docs/changelog/remix-releasenotes.html)
 
+实验分支可添加 JVM 参数 `-Drtxremix.gtnh.retainedTerrain=true`，让 RTX Remix 持久保存 Forge 和 Angelica/Celeritas 的地形实例。进世界后用 `/rtxremix status` 确认 `retained terrain`。移除参数并重启即可恢复逐帧提交。[架构记录](ARCHITECTURE.md) · [对照流程](BENCHMARKS.md)
+
 ## 当前渲染范围
 
 - 关闭 Angelica 时，从 Forge 的区块网格采集不透明与镂空地形。Angelica 路径读取 Celeritas 的 Compact 和 Vanilla-like 格式。光追覆盖客户端已经建立网格的区块，近处优先上传。网格上传完成前用游戏画面补齐，合成时按深度验证对应的光追像素。

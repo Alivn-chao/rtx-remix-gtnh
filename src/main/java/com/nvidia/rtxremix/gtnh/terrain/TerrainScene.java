@@ -43,6 +43,7 @@ public final class TerrainScene {
     private final AtlasAnimations animatedAtlas;
     private final BlockLights lights;
     private final WaterMaterial waterMaterial;
+    private final boolean retainedTerrain = Boolean.getBoolean("rtxremix.gtnh.retainedTerrain");
     private final Transform sectionTransform = new Transform();
     private final InstanceInfoBlendEXT terrainBlend =
             InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(CUTOUT_ALPHA_THRESHOLD);
@@ -144,14 +145,14 @@ public final class TerrainScene {
             sectionTransform.setTranslation(section.x() - originX, section.y(), section.z() - originZ);
             if (hasOpaque) {
                 // Grass and foliage keep their biome tint in the vertex color.
-                api.drawInstance(mesh.opaque().handle(), sectionTransform.matrix, 0, 0, terrainBlend.nativePtr);
+                submit(mesh.opaque(), 0, terrainBlend.nativePtr, originX, originZ);
                 if (mesh.opaque().geometry() != null) visibleMachines.add(mesh.opaque().geometry());
                 drawn++;
             }
             if (leaf != null) {
                 leaf.solid = solidDistantLeaves && isDistant(mesh.section(), cameraX, cameraY, cameraZ, leaf.solid);
                 long blend = leaf.solid ? distantLeafBlend.nativePtr : terrainBlend.nativePtr;
-                api.drawInstance(leaf.layer.handle(), sectionTransform.matrix, 0, 0, blend);
+                submit(leaf.layer, 0, blend, originX, originZ);
                 if (leaf.solid) distantLeaves.add(leaf.layer.geometry());
                 drawn++;
             }
@@ -159,9 +160,11 @@ public final class TerrainScene {
                 animatedAtlas.use(mesh.atlasCells());
             }
             if (waterVisible) {
-                api.drawInstance(mesh.water().handle(), sectionTransform.matrix, InstanceCategoryBit.ANIMATED_WATER, 0, 0);
+                submit(mesh.water(), InstanceCategoryBit.ANIMATED_WATER, 0, originX, originZ);
                 drawn++;
                 visibleWater.add(mesh.water().geometry());
+            } else if (mesh.water().instance() != null) {
+                mesh.water().instance().hide(api);
             }
             if (hasOpaque || leaf != null || waterVisible) {
                 double dx = mesh.section().x() + 8 - cameraX;
@@ -174,6 +177,14 @@ public final class TerrainScene {
         animatedAtlas.flush();
         submittedDistance = (int) Math.sqrt(farthestSquared);
         return drawn;
+    }
+
+    private void submit(UploadedLayer layer, int category, long blend, int originX, int originZ) {
+        if (layer.instance() == null) {
+            api.drawInstance(layer.handle(), sectionTransform.matrix, category, 0, blend);
+        } else {
+            layer.instance().show(api, layer.handle(), sectionTransform, category, blend, originX, originZ);
+        }
     }
 
     public List<DepthGeometry> visibleWater() { return visibleWater; }
@@ -194,12 +205,24 @@ public final class TerrainScene {
             if (nearest == null) return;
             long key = nearest.section().key();
             Mesh replacement = upload(game, nearest, BlockLights.read(game.theWorld, nearest.section()));
-            Mesh old = meshes.put(key, replacement);
+            Mesh old = meshes.get(key);
+            if (old != null) {
+                try {
+                    destroy(old);
+                } catch (RuntimeException | LinkageError error) {
+                    try {
+                        destroy(replacement);
+                    } catch (RuntimeException | LinkageError cleanup) {
+                        error.addSuppressed(cleanup);
+                    }
+                    throw error;
+                }
+            }
+            meshes.put(key, replacement);
             var oldLights = old == null ? List.of() : old.lightSources();
             if (!replacement.lightSources().equals(oldLights)) lights.invalidate();
             pending.remove(key);
             pendingBytes -= nearest.bytes();
-            if (old != null) destroy(old);
         }
     }
 
@@ -326,7 +349,8 @@ public final class TerrainScene {
             description.surfaces = surfaces.toArray(MeshInfoSurfaceTriangles[]::new);
             long handle = api.createMesh(description);
             try {
-                return new UploadedLayer(handle, geometry.isEmpty() ? null : createDepthGeometry(section, geometry));
+                return new UploadedLayer(handle, geometry.isEmpty() ? null : createDepthGeometry(section, geometry),
+                        retainedTerrain ? new RetainedTerrainInstance() : null);
             } catch (RuntimeException | LinkageError error) {
                 api.destroyMesh(handle);
                 throw error;
@@ -487,7 +511,8 @@ public final class TerrainScene {
     }
 
     public String status() {
-        return meshes.size() + " uploaded sections, " + pending.size() + " queued (" + (pendingBytes >> 20)
+        return (retainedTerrain ? "retained terrain, " : "immediate terrain, ")
+                + meshes.size() + " uploaded sections, " + pending.size() + " queued (" + (pendingBytes >> 20)
                 + " MiB), " + submittedDistance + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
                 + lights.indicatorCount() + " machine lamps, "
@@ -513,8 +538,15 @@ public final class TerrainScene {
     }
 
     private void destroy(UploadedLayer layer) {
-        if (layer.handle() != 0) api.destroyMesh(layer.handle());
-        if (layer.geometry() != null) glDeleteBuffers(layer.geometry().buffer());
+        if (layer.instance() != null) layer.instance().hide(api);
+        if (layer.handle != 0) {
+            api.destroyMesh(layer.handle);
+            layer.handle = 0;
+        }
+        if (layer.geometry != null) {
+            glDeleteBuffers(layer.geometry.buffer());
+            layer.geometry = null;
+        }
     }
 
     private void releaseAtlas() {
@@ -538,8 +570,21 @@ public final class TerrainScene {
     private record Snapshot(Section section, int buildTime, List<Surface> surfaces, int bytes) {}
     private record Mesh(Section section, int buildTime, UploadedLayer opaque, UploadedLayer water, LeafMesh leaves,
                         List<BlockLights.Source> lightSources, BitSet atlasCells) {}
-    private record UploadedLayer(long handle, DepthGeometry geometry) {
-        private static final UploadedLayer EMPTY = new UploadedLayer(0, null);
+    private static final class UploadedLayer {
+        private static final UploadedLayer EMPTY = new UploadedLayer(0, null, null);
+        private long handle;
+        private DepthGeometry geometry;
+        private final RetainedTerrainInstance instance;
+
+        private UploadedLayer(long handle, DepthGeometry geometry, RetainedTerrainInstance instance) {
+            this.handle = handle;
+            this.geometry = geometry;
+            this.instance = instance;
+        }
+
+        long handle() { return handle; }
+        DepthGeometry geometry() { return geometry; }
+        RetainedTerrainInstance instance() { return instance; }
     }
 
     public enum Layer {

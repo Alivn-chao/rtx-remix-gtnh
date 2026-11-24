@@ -1,0 +1,27 @@
+# 渲染架构与上游版本
+
+| 组件 | 固定来源 |
+| --- | --- |
+| GTNH 旧架构 | `27d4b279ccf17868ea27ece0591436015b7ea02e` |
+| NVIDIA 公共渲染核心参考 | NVIDIA `main`，`a37b3b48602fe990e2672dd3168aa8fe82f9c3b0` |
+| GTNH Java facade 与发行 JNI | NVIDIA `v0.1.1`，`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`。`remixbridge.dll` 由现有 staging 脚本从官方发行 JAR 解包。 |
+| GTNH Windows x64 Runtime | `minecraft-rtx2-a00da12a-win64-release`，C API `0.16.1`。上述 `main` 快照也声明此 SDK 版本，JNI 源码已有额外入口。 |
+
+保持 Java facade、`remixbridge.dll` 和 `d3d9.dll` 的发行配对。当前发行配对已声明 `SceneInstanceAdd`、`SceneInstanceUpdate`、`SceneInstanceRemove`。`main` 新增的水面法线等 JNI 方法需要同时交付相应桥接二进制。
+
+## 上游对应关系
+
+| 上游模块 | 边界与 GTNH 接入方式 |
+| --- | --- |
+| `RendererFrameCoordinator`、`RemixFrameState` | 前者定义帧阶段顺序，后者保证一次只存在一个已提交待呈现的原生帧。GTNH 的不透明地形、实体和半透明合成分布在不同 Forge 钩子中，采用同样的提交状态约束，呈现仍由窗口适配层驱动。 |
+| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | 场景拥有资源重载和世界清理，资产存储管理引用与回收。优先移植独立资源策略，现有 GTNH 图集材质和光源继续提供实际输入。 |
+| `SectionCapture`、`BlockMeshBuilder`、`ChunkManager` | 现代捕获层提供 CPU 地形数据，公共核心处理建网格、发布和退役。Forge Tessellator 与 Celeritas 两种顶点布局需在适配层解析。GTNH 的机器叠层、群系着色及深度遮罩继续由原路径提供。 |
+| `SectionBuildConcurrency`、`LocalChunkBatchPacing`、`RenderRegionStoragePool` | 对应构建并发上限、现代区块批次节流和区域内存复用。GTNH 可复用限流与缓冲区所有权设计，区块进入和离开以 Forge/Celeritas 的事件为准。 |
+| `RemixEntitySubmitter`、`EntityTopology`、`RetainedEntityPartRegistry`、`RetainedLightRegistry` | 拓扑与持久资源映射可复用。1.7.10 模型与 TESR 状态在游戏渲染线程读取，转换后的独立 CPU 数据可以异步处理。上游区块灯按帧绘制以支持剔除，持久实体状态与灯资源需要分别管理。 |
+| `GlInterop` | 官方实现位于现代 Minecraft 目标的宿主层。GTNH 已有 Win32 外部内存、时间线信号量、SDL 主线程 Vulkan Present 与缩放适配，迁移第一步继续使用该宿主实现。 |
+
+## 持久地形实例
+
+`-Drtxremix.gtnh.retainedTerrain=true` 对 Forge 和 Angelica/Celeritas 共用的地形提交路径生效。每个已上传的区块段按不透明、树叶、水面层持有实例。常规帧保留实例，坐标原点偏移或树叶裁切状态改变时更新。关闭水面可见性时移除水面实例，重新可见时重建。卸载、替换和世界清理先移除实例，再释放网格与 GL 深度遮罩。
+
+普通画面、深度匹配和图集更新继续沿用旧版宿主流程，GL 和 JNI 调用仍在当前渲染线程执行。该开关默认关闭，方便在同一个构建内比较两种提交方式。完整 `renderer-core` 接入还需要解开现代地形、纹理和实体输入与旧版 GTNH 的耦合。

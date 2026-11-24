@@ -204,6 +204,7 @@ final class RemixSession implements AutoCloseable {
             return;
         }
         loggedUnavailableFrame = false;
+        finishFrame(false);
         applyGraphicsSettings();
         var view = camera.capture(minecraft.renderViewEntity, partialTicks);
         chestCaptureReady = !chestFailed && !RemixClient.angelicaLoaded();
