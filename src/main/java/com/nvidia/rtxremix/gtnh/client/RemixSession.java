@@ -13,6 +13,7 @@ import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
+import com.nvidia.rtxremix.core.RemixFrameState;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
 import com.nvidia.rtxremix.minecraft.gl.GlInterop;
@@ -59,6 +60,7 @@ final class RemixSession implements AutoCloseable {
     private final OffscreenResizeWindow resizeWindow;
     private final WorldCamera camera = new WorldCamera();
     private final PresentInfo present = new PresentInfo();
+    private final RemixFrameState frameState;
     private int sunStep = Integer.MIN_VALUE;
     private int rainStep = Integer.MIN_VALUE;
     private float sunX;
@@ -89,7 +91,6 @@ final class RemixSession implements AutoCloseable {
     private int framesWaitingForPreset;
     private int framesWaitingForFrameGeneration;
     private int framesWaitingForBounceLimit;
-    private boolean framePending;
     private boolean offscreenResizePending;
     private boolean waterFailed;
     private boolean loggedTranslucent;
@@ -185,6 +186,7 @@ final class RemixSession implements AutoCloseable {
         this.composite = composite;
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
+        this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
         chests = new ChestScene(api);
         terrain = new TerrainScene(api);
         cloudShadows = new CloudShadows(api);
@@ -232,7 +234,7 @@ final class RemixSession implements AutoCloseable {
         submitSky(minecraft, partialTicks);
         prepareAerialPerspective(minecraft, partialTicks);
         updateMachineBloom(minecraft);
-        var frame = submitFrame();
+        var frame = frameState.submitAndAcquire();
         boolean deferPresent = false;
         try {
             if (interop.getTexture() != 0 && interop.getDepthTexture() != 0) {
@@ -281,7 +283,7 @@ final class RemixSession implements AutoCloseable {
 
     void afterEntities(Minecraft game) {
         chestCaptureReady = false;
-        if (!framePending || chestParts == 0) return;
+        if (!frameState.isAcquired() || chestParts == 0) return;
         var framebuffer = game.getFramebuffer();
         try {
             if (framebuffer != null && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer.framebufferObject) {
@@ -300,7 +302,7 @@ final class RemixSession implements AutoCloseable {
     }
 
     int renderTranslucent(Minecraft game, IntSupplier draw) {
-        if (!framePending || !waterSubmitted) return draw.getAsInt();
+        if (!frameState.isAcquired() || !waterSubmitted) return draw.getAsInt();
         var framebuffer = game.getFramebuffer();
         if (DIAGNOSTICS && !loggedTranslucent) {
             RemixClient.LOG.info("RTX water hook: draw framebuffer={}, game framebuffer={}, stencil={}, front={}, back={}",
@@ -382,18 +384,13 @@ final class RemixSession implements AutoCloseable {
         RemixClient.LOG.warn("RTX Remix translucency unavailable. Using Forge water.", error);
     }
 
-    private InteropInfo submitFrame() {
-        finishFrame(false);
-        api.submit(null);
-        var frame = api.dxvkGetInteropInfo();
+    private void acquireInterop(InteropInfo frame) {
+        interop.recreateImagesIf(frame);
+        interop.waitForVk(frame);
         outputWidth = frame.width;
         outputHeight = frame.height;
         traceWidth = frame.depthWidth;
         traceHeight = frame.depthHeight;
-        interop.recreateImagesIf(frame);
-        interop.waitForVk(frame);
-        framePending = true;
-        return frame;
     }
 
     private static boolean canPresent(Minecraft game) {
@@ -409,7 +406,7 @@ final class RemixSession implements AutoCloseable {
     }
 
     void beforeWindowChange() {
-        if (nativePresent && framePending && SDL_GL_GetCurrentWindow() != 0) {
+        if (nativePresent && frameState.isPending() && SDL_GL_GetCurrentWindow() != 0) {
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
             finishFrame(false);
         }
@@ -421,7 +418,11 @@ final class RemixSession implements AutoCloseable {
             finishFrame(false);
             return;
         }
-        if (!framePending) submitFrame();
+        if (!frameState.isPending()) frameState.submitAndAcquire();
+        if (!frameState.isAcquired()) {
+            finishFrame(false);
+            return;
+        }
         var framebuffer = game.getFramebuffer();
         try {
             interop.copyFromFramebuffer(framebuffer.framebufferObject,
@@ -432,16 +433,19 @@ final class RemixSession implements AutoCloseable {
     }
 
     private void finishFrame(boolean showWindow) {
-        if (!framePending) return;
-        framePending = false;
-        interop.signalDone();
-        present.skipVulkanSwapchain = showWindow || offscreenResizePending ? 0 : 1;
+        frameState.finish(showWindow);
+    }
+
+    private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
+        if (interopAcquired) interop.signalDone();
+        boolean swapchain = interopAcquired && (showWindow || offscreenResizePending);
+        present.skipVulkanSwapchain = swapchain ? 0 : 1;
         present.interopFlipY = showWindow ? 1 : 0;
-        present.clientDoneSemaphore_ValueToWait = interop.getClientDoneSemaphoreValue();
+        present.clientDoneSemaphore_ValueToWait = interopAcquired ? interop.getClientDoneSemaphoreValue() : 0;
         // Remix's Vulkan child and SDL's parent must process window changes on the same thread.
         if (nativePresent) MainThreadExec.runOnMainThread(() -> api.present(present));
         else api.present(present);
-        offscreenResizePending = false;
+        if (swapchain) offscreenResizePending = false;
     }
 
     private void logFrame(InteropInfo frame) {
@@ -965,12 +969,15 @@ final class RemixSession implements AutoCloseable {
     @Override
     public void close() {
         try {
-            finishFrame(false);
-            chests.close();
-            cloudShadows.close();
-            terrain.close();
-            if (sun != 0) api.destroyLight(sun);
-            releaseSkyDome();
+            try {
+                finishFrame(false);
+            } finally {
+                chests.close();
+                cloudShadows.close();
+                terrain.close();
+                if (sun != 0) api.destroyLight(sun);
+                releaseSkyDome();
+            }
         } finally {
             try {
                 if (specialMask != null) specialMask.close();

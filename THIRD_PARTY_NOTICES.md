@@ -6,6 +6,14 @@ locations given.
 
 ## Vendored source code
 
+### RTX Remix for Minecraft native frame state
+
+- File `src/main/java/com/nvidia/rtxremix/core/RemixFrameState.java`
+- Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+- Apache License, Version 2.0 (see [LICENSE](LICENSE))
+- Adapted to account for separate Minecraft 1.7.10 interop and presentation hooks.
+  [Upstream source](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/core/RemixFrameState.java)
+
 ### RTX Remix for Minecraft sky atmosphere shader
 
 - File `src/main/resources/assets/rtxremixgtnh/shaders/sky_atmosphere.comp`
