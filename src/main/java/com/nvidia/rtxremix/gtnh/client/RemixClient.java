@@ -338,7 +338,10 @@ public final class RemixClient {
         synchronizeWorld(game.theWorld);
         if (wantsTerrain() && terrainReload.pending() && game.theWorld != null && game.renderGlobal != null) {
             try {
+                // Some host renderers rebuild without entering the normal world reload hook.
+                long atlasGeneration = terrainReload.beginHostReload();
                 game.renderGlobal.loadRenderers();
+                terrainReload.endHostReload(atlasGeneration);
             } catch (RuntimeException | LinkageError error) {
                 fail(error);
             }
