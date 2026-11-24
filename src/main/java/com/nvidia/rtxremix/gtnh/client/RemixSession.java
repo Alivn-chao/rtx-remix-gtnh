@@ -221,7 +221,13 @@ final class RemixSession implements AutoCloseable {
                 camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ, enableWater,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
         chestParts = chestCaptureReady ? chests.submit(minecraft.theWorld) : 0;
-        if (drawn == 0 && chestParts == 0) return;
+        if (drawn == 0 && chestParts == 0) {
+            if (!nativePresent && terrain.needsRetirementFrame()) {
+                frameState.submitAndAcquire();
+                finishFrame(false);
+            }
+            return;
+        }
 
         if (resizeWindow != null) {
             try {
@@ -445,6 +451,7 @@ final class RemixSession implements AutoCloseable {
         // Remix's Vulkan child and SDL's parent must process window changes on the same thread.
         if (nativePresent) MainThreadExec.runOnMainThread(() -> api.present(present));
         else api.present(present);
+        terrain.framePresented();
         if (swapchain) offscreenResizePending = false;
     }
 
