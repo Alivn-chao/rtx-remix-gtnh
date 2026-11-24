@@ -14,6 +14,8 @@ import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.core.RemixFrameState;
+import com.nvidia.rtxremix.core.RendererFrameCoordinator;
+import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCleanup;
@@ -69,6 +71,7 @@ final class RemixSession implements AutoCloseable {
     private final PresentInfo present = new PresentInfo();
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer();
     private final RemixFrameState frameState;
+    private final RendererFrameCoordinator worldFrame;
     private int sunStep = Integer.MIN_VALUE;
     private int rainStep = Integer.MIN_VALUE;
     private float sunX;
@@ -104,7 +107,6 @@ final class RemixSession implements AutoCloseable {
     private boolean loggedTranslucent;
     private boolean loggedUnavailableFrame;
     private boolean waterComposited;
-    private boolean waterSubmitted;
     private boolean chestCaptureReady;
     private boolean chestFailed;
     private int chestParts;
@@ -195,18 +197,30 @@ final class RemixSession implements AutoCloseable {
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
         this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
+        this.worldFrame = new RendererFrameCoordinator(nativePresent, () -> finishFrame(false));
         this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
         chests = new ChestScene(api, quadIndices);
         terrain = new TerrainScene(api, quadIndices);
         cloudShadows = new CloudShadows(api);
     }
 
-    void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
+    void beginWorldFrame() {
+        worldFrame.beginWorld();
         waterComposited = false;
-        waterSubmitted = false;
         chestCaptureReady = false;
         chestParts = 0;
         composite.resetFrameDepth();
+    }
+
+    void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
+        var opaque = worldFrame.openOpaque();
+        if (opaque == null) return;
+        try (opaque) {
+            renderOpaque(minecraft, partialTicks, translucentHookSeen);
+        }
+    }
+
+    private void renderOpaque(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
         var framebuffer = minecraft.getFramebuffer();
         var target = canPresent(minecraft) ? currentCompositeTarget(framebuffer) : null;
         if (target == null) {
@@ -236,7 +250,6 @@ final class RemixSession implements AutoCloseable {
         if (drawn == 0 && chestParts == 0) {
             if (!nativePresent && terrain.needsRetirementFrame()) {
                 frameState.submitAndAcquire();
-                finishFrame(false);
             }
             return;
         }
@@ -253,39 +266,30 @@ final class RemixSession implements AutoCloseable {
         prepareAerialPerspective(minecraft, partialTicks);
         updateMachineBloom(minecraft);
         var frame = frameState.submitAndAcquire();
-        boolean deferPresent = false;
-        try {
-            if (interop.getTexture() != 0 && interop.getDepthTexture() != 0) {
-                if (DIAGNOSTICS && compositedFrames == 30) logFrame(frame);
-                waterSubmitted = !terrain.visibleWater().isEmpty();
-                int machineDepth = 0;
-                if (!terrain.visibleMachines().isEmpty()) {
-                    if (machineMask == null) machineMask = new GeometryDepthMask();
-                    machineDepth = machineMask.render(framebuffer.framebufferWidth, framebuffer.framebufferHeight,
-                            camera, terrain.visibleMachines());
-                }
-                int leafDepth = 0;
-                if (!terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
-                    try {
-                        if (leafMask == null) leafMask = new GeometryDepthMask();
-                        leafDepth = leafMask.renderLeaves(framebuffer.framebufferWidth, framebuffer.framebufferHeight,
-                                camera, terrain.distantLeaves());
-                    } catch (RuntimeException | LinkageError error) {
-                        leafMaskFailed = true;
-                        RemixClient.LOG.warn("RTX Remix distant leaf mask unavailable. Using cutout foliage.", error);
-                    }
-                }
-                composite.drawTerrain(target,
-                        interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
-                        waterSubmitted || chestParts != 0, machineDepth, leafDepth);
-                if (++compositedFrames == 1) {
-                    RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", drawn);
-                }
-                deferPresent = waterSubmitted || chestParts != 0;
-            }
-        } finally {
-            if (!deferPresent) finishWorldFrame();
+        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return;
+        if (DIAGNOSTICS && compositedFrames == 30) logFrame(frame);
+        boolean waterSubmitted = !terrain.visibleWater().isEmpty();
+        int machineDepth = 0;
+        if (!terrain.visibleMachines().isEmpty()) {
+            if (machineMask == null) machineMask = new GeometryDepthMask();
+            machineDepth = machineMask.render(target.width(), target.height(), camera, terrain.visibleMachines());
         }
+        int leafDepth = 0;
+        if (!terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
+            try {
+                if (leafMask == null) leafMask = new GeometryDepthMask();
+                leafDepth = leafMask.renderLeaves(target.width(), target.height(), camera, terrain.distantLeaves());
+            } catch (RuntimeException | LinkageError error) {
+                leafMaskFailed = true;
+                RemixClient.LOG.warn("RTX Remix distant leaf mask unavailable. Using cutout foliage.", error);
+            }
+        }
+        composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
+                waterSubmitted || chestParts != 0, machineDepth, leafDepth);
+        if (++compositedFrames == 1) {
+            RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", drawn);
+        }
+        worldFrame.finishOpaque(chestParts != 0, waterSubmitted);
     }
 
     void captureChest(TileEntity chest, ModelChest model) {
@@ -315,25 +319,33 @@ final class RemixSession implements AutoCloseable {
 
     void afterEntities(Minecraft game) {
         chestCaptureReady = false;
-        if (!frameState.isAcquired() || chestParts == 0) return;
-        try {
-            var target = currentCompositeTarget(game.getFramebuffer());
-            if (composite.hasTerrainDepth(target)) {
+        var reader = worldFrame.openReader(LatePass.ENTITIES);
+        if (reader == null) return;
+        try (reader) {
+            if (!frameState.isAcquired()) return;
+            try {
+                var target = currentCompositeTarget(game.getFramebuffer());
+                if (!composite.hasTerrainDepth(target)) return;
                 if (specialMask == null) specialMask = new GeometryDepthMask();
                 int depth = chests.drawDepth(specialMask, camera, target.width(), target.height());
                 var params = camera.parameters;
                 composite.drawChest(target, interop.getTexture(),
                         interop.getDepthTexture(), params.nearPlane, params.farPlane, depth);
+            } catch (RuntimeException | LinkageError error) {
+                disableChests(error);
             }
-        } catch (RuntimeException | LinkageError error) {
-            disableChests(error);
-        } finally {
-            if (!waterSubmitted) finishWorldFrame();
         }
     }
 
     int renderTranslucent(Minecraft game, IntSupplier draw) {
-        if (!frameState.isAcquired() || !waterSubmitted || waterFailed) return draw.getAsInt();
+        var reader = worldFrame.openReader(LatePass.TRANSLUCENT);
+        if (reader == null) return draw.getAsInt();
+        try (reader) {
+            return frameState.isAcquired() && !waterFailed ? renderWater(game, draw) : draw.getAsInt();
+        }
+    }
+
+    private int renderWater(Minecraft game, IntSupplier draw) {
         var framebuffer = game.getFramebuffer();
         if (DIAGNOSTICS && !loggedTranslucent) {
             RemixClient.LOG.info("RTX water hook: draw framebuffer={}, game framebuffer={}, stencil={}, front={}, back={}",
@@ -449,12 +461,14 @@ final class RemixSession implements AutoCloseable {
     }
 
     void finishWorldFrame() {
-        if (!nativePresent) finishFrame(false);
+        chestCaptureReady = false;
+        worldFrame.endWorld();
     }
 
     void beforeWindowChange() {
-        if (nativePresent && frameState.isPending() && SDL_GL_GetCurrentWindow() != 0) {
+        if (frameState.isPending() && SDL_GL_GetCurrentWindow() != 0) {
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
+            worldFrame.invalidate();
             finishFrame(false);
         }
     }
@@ -835,6 +849,7 @@ final class RemixSession implements AutoCloseable {
     private enum DirectionalLight { SUN, MOON, SKY_UP, SKY_EAST, SKY_WEST, SKY_SOUTH, SKY_NORTH }
 
     void clearWorld() {
+        worldFrame.invalidate();
         finishFrame(false);
         SceneCleanup.runAll(chests::clearWorld, terrain::clearWorld, cloudShadows::clear, this::releaseDirectLight,
                 this::releaseSkyDome, this::restoreMachineBloom, this::resetWorldState);
@@ -849,7 +864,6 @@ final class RemixSession implements AutoCloseable {
         compositedFrames = 0;
         sunStep = Integer.MIN_VALUE;
         sunX = sunY = sunZ = 0;
-        waterSubmitted = false;
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
@@ -857,6 +871,7 @@ final class RemixSession implements AutoCloseable {
     }
 
     void atlasRestitched() {
+        worldFrame.invalidate();
         finishFrame(false);
         chests.close();
         terrain.atlasChanged();
@@ -1042,6 +1057,7 @@ final class RemixSession implements AutoCloseable {
 
     @Override
     public void close() {
+        worldFrame.invalidate();
         SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close, quadIndices::close,
                 this::releaseDirectLight, this::releaseSkyDome, this::restoreMachineBloom,
                 () -> { if (specialMask != null) specialMask.close(); },

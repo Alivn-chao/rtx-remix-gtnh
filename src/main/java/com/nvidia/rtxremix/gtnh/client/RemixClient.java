@@ -324,6 +324,7 @@ public final class RemixClient {
                 fail(error);
             }
         }
+        if (wantsTerrain()) session.beginWorldFrame();
     }
 
     public static long beginTerrainRendererReload(RenderGlobal renderer, WorldClient rendererWorld) {
