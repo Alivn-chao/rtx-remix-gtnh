@@ -13,6 +13,7 @@ import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
@@ -40,6 +41,7 @@ public final class TerrainScene {
     private static final int CUTOUT_ALPHA_THRESHOLD = 26;
 
     private final RemixAPI api;
+    private final QuadIndexBuffer quadIndices;
     private final AtlasMaterials pbr;
     private final AtlasAnimations animatedAtlas;
     private final BlockLights lights;
@@ -69,8 +71,9 @@ public final class TerrainScene {
     private long rejectedSections;
     private int submittedDistance;
 
-    public TerrainScene(RemixAPI api) {
+    public TerrainScene(RemixAPI api, QuadIndexBuffer quadIndices) {
         this.api = api;
+        this.quadIndices = quadIndices;
         pbr = new AtlasMaterials(api);
         animatedAtlas = new AtlasAnimations(api);
         lights = new BlockLights(api);
@@ -366,6 +369,12 @@ public final class TerrainScene {
         List<MeshInfoSurfaceTriangles> surfaces = new ArrayList<>(sources.size());
         var geometry = new ArrayList<MeshInfoSurfaceTriangles>();
         long meshBytes = 0;
+        int maxVertices = 0;
+        for (var source : sources) {
+            if (source.layer().group() == group) maxVertices = Math.max(maxVertices, source.vertexCount());
+        }
+        if (maxVertices == 0) return UploadedLayer.EMPTY;
+        quadIndices.reserve(maxVertices);
         try {
             for (TerrainSurface source : sources) {
                 if (source.layer().group() != group) continue;
@@ -394,15 +403,8 @@ public final class TerrainScene {
                     animatedAtlas.collectCells(surface.vertexBuffer, vertices, atlasCells);
                 }
                 surface.vertexCount = vertices;
-                surface.indexCount = vertices / 4 * 6;
-                surface.indexBuffer = MemoryUtil.memAlloc(surface.indexCount * Integer.BYTES);
-                for (int base = 0; base < vertices; base += 4) {
-                    // Remix's mesh API uses clockwise front faces. Minecraft emits GL quads
-                    // counter-clockwise. Keep the decoded outward normals and reverse the indices.
-                    surface.indexBuffer.putInt(base).putInt(base + 2).putInt(base + 1)
-                            .putInt(base + 2).putInt(base).putInt(base + 3);
-                }
-                surface.indexBuffer.flip();
+                surface.indexCount = QuadIndexBuffer.indexCount(vertices);
+                surface.indexBuffer = quadIndices.prefix(vertices);
                 meshBytes += (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
                 surface.material = switch (source.layer()) {
                     case SOLID -> solid;
@@ -411,7 +413,6 @@ public final class TerrainScene {
                     case WATER, WATER_COLD, WATER_SWAMP -> waterMaterial.get(game.mcDataDir.toPath(), source.layer());
                 };
             }
-            if (surfaces.isEmpty()) return UploadedLayer.EMPTY;
             var description = new MeshInfo(nextHash++);
             description.surfaces = surfaces.toArray(MeshInfoSurfaceTriangles[]::new);
             long handle = api.createMesh(description);
@@ -425,7 +426,6 @@ public final class TerrainScene {
         } finally {
             for (var surface : surfaces) {
                 MemoryUtil.memFree(surface.vertexBuffer);
-                MemoryUtil.memFree(surface.indexBuffer);
             }
         }
     }

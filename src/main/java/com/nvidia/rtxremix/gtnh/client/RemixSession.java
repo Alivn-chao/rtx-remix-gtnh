@@ -14,6 +14,7 @@ import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.core.RemixFrameState;
+import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
@@ -61,6 +62,7 @@ final class RemixSession implements AutoCloseable {
     private final OffscreenResizeWindow resizeWindow;
     private final WorldCamera camera = new WorldCamera();
     private final PresentInfo present = new PresentInfo();
+    private final QuadIndexBuffer quadIndices = new QuadIndexBuffer();
     private final RemixFrameState frameState;
     private int sunStep = Integer.MIN_VALUE;
     private int rainStep = Integer.MIN_VALUE;
@@ -188,8 +190,8 @@ final class RemixSession implements AutoCloseable {
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
         this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
-        chests = new ChestScene(api);
-        terrain = new TerrainScene(api);
+        chests = new ChestScene(api, quadIndices);
+        terrain = new TerrainScene(api, quadIndices);
         cloudShadows = new CloudShadows(api);
     }
 
@@ -1004,7 +1006,7 @@ final class RemixSession implements AutoCloseable {
 
     @Override
     public void close() {
-        SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close,
+        SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close, quadIndices::close,
                 this::releaseSun, this::releaseSkyDome, this::restoreMachineBloom,
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },

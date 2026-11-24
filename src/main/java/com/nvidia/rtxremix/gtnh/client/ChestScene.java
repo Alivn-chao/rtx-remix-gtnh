@@ -9,6 +9,7 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.RetainedEntityPartRegistry;
 import com.nvidia.rtxremix.gtnh.mixin.ModelBoxAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.SurfaceRelief;
@@ -41,6 +42,7 @@ final class ChestScene implements AutoCloseable {
     private static final int MAX_PARTS = 384;
     private static final int MAX_TEXTURES = 24;
     private final RemixAPI api;
+    private final QuadIndexBuffer quadIndices;
     private final RetainedEntityPartRegistry<TileEntity, RetainedPart> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
@@ -51,8 +53,9 @@ final class ChestScene implements AutoCloseable {
     private long nextHash = 1L << 57;
     private boolean logged;
 
-    ChestScene(RemixAPI api) {
+    ChestScene(RemixAPI api, QuadIndexBuffer quadIndices) {
         this.api = api;
+        this.quadIndices = quadIndices;
         retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
                 ? new RetainedEntityPartRegistry<>(RetainedPart::remove) : null;
     }
@@ -221,19 +224,15 @@ final class ChestScene implements AutoCloseable {
         raw.flip();
         int vertices = raw.remaining() / 32;
         if (vertices == 0) return null;
+        quadIndices.reserve(vertices);
         var surface = new MeshInfoSurfaceTriangles();
         surface.vertexCount = vertices;
-        surface.indexCount = vertices / 4 * 6;
+        surface.indexCount = QuadIndexBuffer.indexCount(vertices);
         surface.material = material;
+        surface.indexBuffer = quadIndices.prefix(vertices);
         surface.vertexBuffer = MemoryUtil.memAlloc(vertices * HardcodedVertex.STRIDE);
-        surface.indexBuffer = MemoryUtil.memAlloc(surface.indexCount * Integer.BYTES);
         try {
             TerrainVertexFormat.FORGE.transcode(raw, surface.vertexBuffer);
-            for (int vertex = 0; vertex < vertices; vertex += 4) {
-                surface.indexBuffer.putInt(vertex).putInt(vertex + 2).putInt(vertex + 1)
-                        .putInt(vertex + 2).putInt(vertex).putInt(vertex + 3);
-            }
-            surface.indexBuffer.flip();
             var mesh = new MeshInfo(nextHash++);
             mesh.surfaces = new MeshInfoSurfaceTriangles[]{surface};
             long nativeMesh = api.createMesh(mesh);
@@ -257,7 +256,6 @@ final class ChestScene implements AutoCloseable {
             }
         } finally {
             MemoryUtil.memFree(surface.vertexBuffer);
-            MemoryUtil.memFree(surface.indexBuffer);
         }
     }
 
