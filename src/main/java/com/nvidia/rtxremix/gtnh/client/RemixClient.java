@@ -22,6 +22,7 @@ import net.minecraft.client.resources.I18n;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.Vec3;
 import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.GuiScreenEvent;
@@ -295,7 +296,7 @@ public final class RemixClient {
 
     public static TileEntity beginChestRender(TileEntity tile) {
         var previous = renderingChest;
-        renderingChest = wantsTerrain() && worldRenderDepth == 1 && tile.getWorldObj() == world
+        renderingChest = wantsTerrain() && worldRenderDepth == 1 && session.wantsChestCapture() && tile.getWorldObj() == world
                 && isOpaqueChest(tile) ? tile : null;
         return previous;
     }
@@ -312,11 +313,11 @@ public final class RemixClient {
                 && !type.equals("cpw.mods.ironchest.TileEntityCrystalChest");
     }
 
-    public static void captureChest(ModelChest model) {
+    public static void captureChest(ModelChest model, ResourceLocation texture) {
         var chest = renderingChest;
-        if (chest == null || !wantsTerrain()) return;
+        if (chest == null || !wantsTerrain() || !session.wantsChestCapture()) return;
         try {
-            session.captureChest(chest, model);
+            session.captureChest(chest, model, texture);
         } catch (RuntimeException | LinkageError error) {
             session.disableChests(error);
         }

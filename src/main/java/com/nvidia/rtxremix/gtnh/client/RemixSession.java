@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.gtnh.client.GraphicsSettings.Option;
 import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoDistantEXT;
@@ -30,6 +31,7 @@ import net.minecraft.client.model.ModelChest;
 import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.block.material.Material;
 import net.minecraft.util.MathHelper;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.Vec3;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.EnumSkyBlock;
@@ -116,6 +118,7 @@ final class RemixSession implements AutoCloseable {
     private boolean leafMaskFailed;
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
+    private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
         if (!System.getProperty("os.name").startsWith("Windows")
@@ -235,7 +238,7 @@ final class RemixSession implements AutoCloseable {
         finishFrame(false);
         applyGraphicsSettings();
         var view = camera.capture(minecraft.renderViewEntity, partialTicks);
-        chestCaptureReady = !chestFailed && !RemixClient.angelicaLoaded();
+        chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
         var params = camera.parameters;
         composite.setProjection(params.fovYInDegrees, params.aspect);
         api.setupCamera(view);
@@ -292,9 +295,21 @@ final class RemixSession implements AutoCloseable {
         worldFrame.finishOpaque(chestParts != 0, waterSubmitted);
     }
 
-    void captureChest(TileEntity chest, ModelChest model) {
-        if (chestCaptureReady) {
-            chests.capture(chest, model, camera.currentModelToScene(), camera.originX, camera.originZ);
+    boolean wantsChestCapture() { return chestCaptureReady; }
+
+    void captureChest(TileEntity chest, ModelChest model, ResourceLocation textureLocation) {
+        int textureId;
+        if (textureLocation != null) {
+            // Cached TESRs can queue draws for a named texture before it is bound.
+            var texture = Minecraft.getMinecraft().getTextureManager().getTexture(textureLocation);
+            if (texture == null) return;
+            textureId = texture.getGlTextureId();
+        } else {
+            textureId = RemixClient.angelicaLoaded() ? GLSMTextures.getBoundTextureForServerState()
+                    : glGetInteger(GL_TEXTURE_BINDING_2D);
+        }
+        if (textureId > 0) {
+            chests.capture(chest, model, textureId, camera.currentModelToScene(), camera.originX, camera.originZ);
         }
     }
 
@@ -314,7 +329,7 @@ final class RemixSession implements AutoCloseable {
         chestFailed = true;
         chestCaptureReady = false;
         chests.discardCapture();
-        RemixClient.LOG.warn("RTX Remix chest capture unavailable. Using the Forge chest renderer.", error);
+        RemixClient.LOG.warn("RTX Remix chest capture unavailable. Using the game's chest renderer.", error);
     }
 
     void afterEntities(Minecraft game) {

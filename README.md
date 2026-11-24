@@ -32,6 +32,8 @@
 
 可独立添加 `-Drtxremix.gtnh.asyncTerrain=true`，把 Forge 和 Celeritas 顶点解码交给后台 worker。`/rtxremix status` 会显示正在转换或等待上传的 `async sections` 数量，以及等待区块重建的 `deferred captures` 数量。
 
+Angelica 2.2.43 可用 `-Drtxremix.gtnh.angelicaChests=true` 试用普通箱、双箱和末影箱的光追合成，待 RTX 5070 实机验证。可叠加 `-Drtxremix.gtnh.retainedChests=true` 测试持久实体部件。
+
 RTX 5070 实机验证和后续开发要求见 [接手清单](PROGRESS.md#接手清单)。
 
 ## 当前渲染范围

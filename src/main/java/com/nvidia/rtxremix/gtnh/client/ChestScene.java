@@ -60,10 +60,8 @@ final class ChestScene implements AutoCloseable {
                 ? new RetainedEntityPartRegistry<>(RetainedPart::remove) : null;
     }
 
-    void capture(TileEntity chest, ModelChest model, Matrix4f modelToScene, int originX, int originZ) {
+    void capture(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene, int originX, int originZ) {
         if (chest.isInvalid() || captured.size() > MAX_PARTS - 3) return;
-        int textureId = glGetInteger(GL_TEXTURE_BINDING_2D);
-        if (textureId == 0) return;
         var texture = textures.computeIfAbsent(textureId, id -> uploadTexture(id, relief(chest)));
         if (texture == null) return;
         addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
@@ -155,6 +153,7 @@ final class ChestScene implements AutoCloseable {
     }
 
     private ChestTexture uploadTexture(int textureId, SurfaceRelief relief) {
+        if (!glIsTexture(textureId)) return null;
         int width = glGetTextureLevelParameteri(textureId, 0, GL_TEXTURE_WIDTH);
         int height = glGetTextureLevelParameteri(textureId, 0, GL_TEXTURE_HEIGHT);
         if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || textures.size() >= MAX_TEXTURES) return null;

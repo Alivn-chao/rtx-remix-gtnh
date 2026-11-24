@@ -11,6 +11,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ModelChestMixin {
     @Inject(method = "renderAll", at = @At("HEAD"))
     private void remixGtnh$captureChest(CallbackInfo ci) {
-        RemixClient.captureChest((ModelChest) (Object) this);
+        RemixClient.captureChest((ModelChest) (Object) this, null);
     }
 }

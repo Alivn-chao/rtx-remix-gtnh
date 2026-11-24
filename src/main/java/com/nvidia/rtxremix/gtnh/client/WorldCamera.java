@@ -88,8 +88,13 @@ final class WorldCamera {
     }
 
     Matrix4f currentModelToScene() {
-        glGetFloatv(GL_MODELVIEW_MATRIX, glMatrix);
-        inverse.mul(capturedModel.set(glMatrix), capturedModel);
+        if (RemixClient.angelicaLoaded()) {
+            capturedModel.set(GLSMMatrices.getModelViewMatrix());
+        } else {
+            glGetFloatv(GL_MODELVIEW_MATRIX, glMatrix);
+            capturedModel.set(glMatrix);
+        }
+        inverse.mul(capturedModel, capturedModel);
         return capturedModel.setTranslation(
                 (float) (capturedModel.m30() + (renderX - originX)),
                 (float) (capturedModel.m31() + renderY),

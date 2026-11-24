@@ -15,7 +15,7 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         return FMLLaunchHandler.side().isClient() && loadedMods.contains("angelica")
-                ? List.of("RenderRegionManagerMixin")
+                ? List.of("RenderRegionManagerMixin", "AngelicaChestMeshMixin")
                 : List.of();
     }
 }

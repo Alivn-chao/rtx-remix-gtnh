@@ -68,4 +68,6 @@ Angelica 2.2.43 的 Celeritas 透明阶段会写入主帧缓冲的深度，也�
 
 `RetainedEntityPartRegistry` 在渲染线程按对象标识和稳定部件槽位保存实例。Forge 箱子适配器以箱体、盖和锁扣作为槽位，继续共享已有材质与网格缓存。启用 `-Drtxremix.gtnh.retainedChests=true` 后，实例只在部件首次出现、变换变化或网格替换时调用 JNI。每帧移除未捕获的部件，世界切换和资源重载清理注册表。持续使用上一帧 TESR 捕获结果，并在提交时将位移换算到当前相机原点。默认保留原有逐帧提交。
 
+Angelica 2.2.43 的箱子捕获由 `-Drtxremix.gtnh.angelicaChests=true` 启用。TESR 调度方法在执行期间提供方块实体身份，适配器从 `ModelChest.renderAll` 或 Angelica 的 `VanillaModelMeshes.renderChest` 取得模型和姿态。缓存路径按资源名查找宿主载入的贴图，普通路径读取宿主当前绑定。相机基矩阵和当前模型矩阵都读取 Angelica 的 GLSM 矩阵栈。两路共用箱子部件、材质、深度遮罩和上一帧提交机制，宿主仍执行原有绘制。绕过这两个模型入口的 TESR 继续走宿主路径。
+
 静态地形和箱子部件共用会话持有的 `QuadIndexBuffer`。各表面借用对应长度的只读索引前缀，沿用 RTX 的顺时针绕序，也保留 GL 深度几何的反向转换。索引前缀供当次 `CreateMesh` 和深度几何拷贝使用，场景转换无需重建模板，会话结束后释放直接内存。
