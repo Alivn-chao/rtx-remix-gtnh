@@ -1,11 +1,13 @@
 package com.nvidia.rtxremix.core;
 
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /** Owns a render-thread scratch buffer for meshes that use consecutive quad vertices. */
+@Lwjgl3Aware
 public final class QuadIndexBuffer implements AutoCloseable {
     private ByteBuffer indices;
 
