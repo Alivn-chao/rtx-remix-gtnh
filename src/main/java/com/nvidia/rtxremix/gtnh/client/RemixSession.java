@@ -15,6 +15,7 @@ import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.core.RemixFrameState;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
+import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
@@ -39,6 +40,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 
 import static org.lwjgl.opengl.GL45C.*;
@@ -53,6 +55,8 @@ final class RemixSession implements AutoCloseable {
     private static final float SKY_FILL_RADIANCE = 5f;
     private static final float SKY_FILL_SIDE_XZ = (float) Math.sin(Math.toRadians(55));
     private static final float SKY_FILL_SIDE_Y = -(float) Math.cos(Math.toRadians(55));
+    private static final List<DirectionalLight> SKY_FILL_LIGHTS = List.of(DirectionalLight.SKY_UP,
+            DirectionalLight.SKY_EAST, DirectionalLight.SKY_WEST, DirectionalLight.SKY_SOUTH, DirectionalLight.SKY_NORTH);
     final TerrainScene terrain;
     private final RemixAPI api;
     private final GlInterop interop;
@@ -79,10 +83,10 @@ final class RemixSession implements AutoCloseable {
     private int atmosphereRainStep = Integer.MIN_VALUE;
     private SkyCloudDome.Frame lastCloudFrame;
     private long nextLightHash = 1L << 60;
-    private long sun;
+    private final RetainedLightRegistry<DirectionalLight, LightInfo> directionalLights;
+    private DirectionalLight directLight;
     private long sky;
     private long skyTexture;
-    private final long[] skyFill = new long[5];
     private final Map<Option, String> localGraphics = new EnumMap<>(Option.class);
     private boolean skyFillDirty, skyFillUnavailable;
     private long compositedFrames;
@@ -190,6 +194,7 @@ final class RemixSession implements AutoCloseable {
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
         this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
+        this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
         chests = new ChestScene(api, quadIndices);
         terrain = new TerrainScene(api, quadIndices);
         cloudShadows = new CloudShadows(api);
@@ -553,7 +558,7 @@ final class RemixSession implements AutoCloseable {
     private void submitSky(Minecraft game, float partialTicks) {
         if (game.theWorld.provider.hasNoSky) return;
         prepareSky(game, partialTicks);
-        api.drawLightInstance(sun);
+        directionalLights.draw(directLight);
         if (sky != 0) api.drawLightInstance(sky);
         if (atmosphere != null && supportsAtmosphere(game) && sunY > 0f && !skyFillUnavailable) {
             drawSkyFill();
@@ -603,9 +608,8 @@ final class RemixSession implements AutoCloseable {
         int step = (int) (Math.floorMod(world.getWorldTime(), 24000) / 40);
         int rain = Math.round(world.getRainStrength(partialTicks) * 20);
         float clear = 1f - 0.8f * rain / 20f;
-        boolean changed = sun == 0 || sunStep != step || rainStep != rain;
+        boolean changed = directLight == null || sunStep != step || rainStep != rain;
         if (changed) {
-            releaseSun();
             double angle = world.provider.calculateCelestialAngle(step * 40L, 0) * 2 * Math.PI;
             double tilt = atmospheric ? OVERWORLD_SUN_PATH_TILT : 0;
             double altitude = Math.cos(angle);
@@ -618,7 +622,7 @@ final class RemixSession implements AutoCloseable {
             direction.direction.y = -Math.abs(sunY);
             direction.direction.z = day ? -sunZ : sunZ;
             direction.angularDiameterDegrees = atmospheric && day ? number(Option.SUN_SOFTNESS) : 0.53f;
-            var light = LightInfo.builder().hash(nextLightHash++).distantExt(direction);
+            var light = LightInfo.builder().distantExt(direction);
             if (day) {
                 // Apply the same direct-light transmittance as the upstream sky renderer.
                 double zenith = Math.toDegrees(Math.acos(Math.min(1, sunY)));
@@ -637,7 +641,12 @@ final class RemixSession implements AutoCloseable {
             } else {
                 light.radiance(0.12f * clear, 0.108f * clear, 0.132f * clear);
             }
-            sun = api.createLight(light.build());
+            var source = day ? DirectionalLight.SUN : DirectionalLight.MOON;
+            if (directLight != source) {
+                releaseDirectLight();
+                directLight = source;
+            }
+            directionalLights.update(source, light.build());
             sunStep = step;
             rainStep = rain;
         }
@@ -711,48 +720,52 @@ final class RemixSession implements AutoCloseable {
     private void drawSkyFill() {
         try {
             if (skyFillDirty) {
-                releaseSkyFill();
                 var mean = atmosphere.upperMean();
                 float strength = SKY_FILL_RADIANCE * (number(Option.SKY_FILL) / 100f)
                         * Math.min(1f, 3f * sunY);
                 if (strength > 0f && mean.red() + mean.green() + mean.blue() > 0f) {
                     // Approximate sky illumination with broad angular sources. Each direction
                     // uses the scene's visibility rays, including for samples behind the camera.
-                    skyFill[0] = skyFillLight(mean, strength * 0.32f, 0, -1, 0);
+                    updateSkyFill(DirectionalLight.SKY_UP, mean, strength * 0.32f, 0, -1, 0);
                     float side = strength * 0.17f;
-                    skyFill[1] = skyFillLight(mean, side, SKY_FILL_SIDE_XZ, SKY_FILL_SIDE_Y, 0);
-                    skyFill[2] = skyFillLight(mean, side, -SKY_FILL_SIDE_XZ, SKY_FILL_SIDE_Y, 0);
-                    skyFill[3] = skyFillLight(mean, side, 0, SKY_FILL_SIDE_Y, SKY_FILL_SIDE_XZ);
-                    skyFill[4] = skyFillLight(mean, side, 0, SKY_FILL_SIDE_Y, -SKY_FILL_SIDE_XZ);
+                    updateSkyFill(DirectionalLight.SKY_EAST, mean, side, SKY_FILL_SIDE_XZ, SKY_FILL_SIDE_Y, 0);
+                    updateSkyFill(DirectionalLight.SKY_WEST, mean, side, -SKY_FILL_SIDE_XZ, SKY_FILL_SIDE_Y, 0);
+                    updateSkyFill(DirectionalLight.SKY_SOUTH, mean, side, 0, SKY_FILL_SIDE_Y, SKY_FILL_SIDE_XZ);
+                    updateSkyFill(DirectionalLight.SKY_NORTH, mean, side, 0, SKY_FILL_SIDE_Y, -SKY_FILL_SIDE_XZ);
+                } else {
+                    releaseSkyFill();
                 }
                 skyFillDirty = false;
             }
-            for (long handle : skyFill) if (handle != 0) api.drawLightInstance(handle);
+            for (var light : SKY_FILL_LIGHTS) directionalLights.draw(light);
         } catch (RuntimeException | LinkageError error) {
             skyFillUnavailable = true;
+            try {
+                releaseSkyFill();
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (error != cleanup) error.addSuppressed(cleanup);
+            }
             RemixClient.LOG.warn("RTX Remix daylight fill unavailable.", error);
         }
     }
 
-    private long skyFillLight(SkyAtmosphere.SkyRadiance sky, float strength, float x, float y, float z) {
+    private void updateSkyFill(DirectionalLight slot, SkyAtmosphere.SkyRadiance sky, float strength,
+            float x, float y, float z) {
         var direction = new LightInfoDistantEXT();
         direction.direction.x = x;
         direction.direction.y = y;
         direction.direction.z = z;
         direction.angularDiameterDegrees = 64f;
         direction.volumetricRadianceScale = 0;
-        return api.createLight(LightInfo.builder().hash(nextLightHash++)
+        directionalLights.update(slot, LightInfo.builder()
                 .radiance(sky.red() * strength, sky.green() * strength, sky.blue() * strength)
                 .distantExt(direction).build());
     }
 
     private void releaseSkyFill() {
-        for (int i = 0; i < skyFill.length; i++) {
-            if (skyFill[i] == 0) continue;
-            long handle = skyFill[i];
-            skyFill[i] = 0;
-            api.destroyLight(handle);
-        }
+        var cleanup = SKY_FILL_LIGHTS.stream().map(light -> (Runnable) () -> directionalLights.remove(light))
+                .toArray(Runnable[]::new);
+        SceneCleanup.runAll(cleanup);
     }
 
     private void refreshSkyDome(Minecraft game, float partialTicks) {
@@ -785,22 +798,27 @@ final class RemixSession implements AutoCloseable {
     }
 
     private void releaseSkyDome() {
-        releaseSkyFill();
         skyFillDirty = false;
+        SceneCleanup.runAll(this::releaseSkyFill, this::releaseDomeTexture);
+    }
+
+    private void releaseDomeTexture() {
         if (sky != 0) { api.destroyLight(sky); sky = 0; }
         if (skyTexture != 0) { api.destroyTexture(skyTexture); skyTexture = 0; }
     }
 
-    private void releaseSun() {
-        if (sun != 0) {
-            api.destroyLight(sun);
-            sun = 0;
+    private void releaseDirectLight() {
+        if (directLight != null) {
+            directionalLights.remove(directLight);
+            directLight = null;
         }
     }
 
+    private enum DirectionalLight { SUN, MOON, SKY_UP, SKY_EAST, SKY_WEST, SKY_SOUTH, SKY_NORTH }
+
     void clearWorld() {
         finishFrame(false);
-        SceneCleanup.runAll(chests::clearWorld, terrain::clearWorld, cloudShadows::clear, this::releaseSun,
+        SceneCleanup.runAll(chests::clearWorld, terrain::clearWorld, cloudShadows::clear, this::releaseDirectLight,
                 this::releaseSkyDome, this::restoreMachineBloom, this::resetWorldState);
     }
 
@@ -1007,7 +1025,7 @@ final class RemixSession implements AutoCloseable {
     @Override
     public void close() {
         SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close, quadIndices::close,
-                this::releaseSun, this::releaseSkyDome, this::restoreMachineBloom,
+                this::releaseDirectLight, this::releaseSkyDome, this::restoreMachineBloom,
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },
