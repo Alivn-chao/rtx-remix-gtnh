@@ -50,16 +50,21 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int render(int frameWidth, int frameHeight, WorldCamera camera, List<TerrainScene.DepthGeometry> geometry) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false);
+        return renderSections(frameWidth, frameHeight, camera, geometry, false, true);
+    }
+
+    int renderWater(int frameWidth, int frameHeight, WorldCamera camera,
+            List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
+        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion);
     }
 
     int renderLeaves(int frameWidth, int frameHeight, WorldCamera camera, List<TerrainScene.DepthGeometry> geometry) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, true);
+        return renderSections(frameWidth, frameHeight, camera, geometry, true, true);
     }
 
     private int renderSections(int frameWidth, int frameHeight, WorldCamera camera,
-            List<TerrainScene.DepthGeometry> geometry, boolean cullSections) {
-        return render(frameWidth, frameHeight, true, () -> {
+            List<TerrainScene.DepthGeometry> geometry, boolean cullSections, boolean forgeExpansion) {
+        return render(frameWidth, frameHeight, true, forgeExpansion, () -> {
             var projection = camera.rasterProjection();
             setTransform(projection);
             if (cullSections) frustum.set(projection);
@@ -75,6 +80,11 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int render(int frameWidth, int frameHeight, boolean chunkGeometry, Runnable drawGeometry) {
+        return render(frameWidth, frameHeight, chunkGeometry, chunkGeometry, drawGeometry);
+    }
+
+    private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
+            Runnable drawGeometry) {
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);
             depth = TerrainComposite.makeDepthTexture(frameWidth, frameHeight);
@@ -112,7 +122,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glDepthFunc(GL_LESS);
                 glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
                 glUseProgram(program);
-                glUniform1i(expandSection, chunkGeometry ? 1 : 0);
+                glUniform1i(expandSection, forgeExpansion ? 1 : 0);
                 glUniform3f(sectionOffset, 0, 0, 0);
                 glBindVertexArray(vao);
                 drawGeometry.run();

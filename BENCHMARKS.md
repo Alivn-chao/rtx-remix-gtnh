@@ -19,3 +19,5 @@
 随结果保存自动化工具版本、原始帧时间文件和对应截图。画面覆盖存在差异时记录缺失对象及位置，等覆盖一致后再比较架构收益。NVIDIA 参考的 Minecraft 版本、场景和模组负载单独记录。
 
 快速移动或传送后若 `/rtxremix status` 出现 `deferred captures`，记录移动结束后的队列回落以及这些区块恢复光追覆盖的情况。Forge 和 Angelica/Celeritas 分别记录。
+
+表中的 B 保持 Celeritas 水面实验关闭，以便与 A 对照。单独验证 Celeritas 水面时，记录 `-Drtxremix.gtnh.celeritasWater=true` 及覆盖差异，并在同一视角包含前景玻璃或其他模组流体。

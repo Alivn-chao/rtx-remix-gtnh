@@ -11,6 +11,7 @@ class CompositeDepthFrameTest {
     void differentFramebuffersResolutionsAndDepthAttachmentsCannotShareSnapshots() {
         var depth = new CompositeDepthFrame();
         depth.opaqueCaptured(MAIN);
+        depth.beforeTranslucentCaptured(MAIN);
         depth.translucentCaptured(MAIN);
         assertTrue(depth.hasOpaque(MAIN));
         assertTrue(depth.hasTranslucent(MAIN));
@@ -30,11 +31,14 @@ class CompositeDepthFrameTest {
         var depth = new CompositeDepthFrame();
         assertThrows(IllegalStateException.class, () -> depth.translucentCaptured(MAIN));
         depth.opaqueCaptured(MAIN);
+        assertThrows(IllegalStateException.class, () -> depth.translucentCaptured(MAIN));
+        depth.beforeTranslucentCaptured(MAIN);
         depth.translucentCaptured(MAIN);
         depth.discardTranslucent();
         assertTrue(depth.hasOpaque(MAIN));
         assertFalse(depth.hasTranslucent(MAIN));
 
+        depth.beforeTranslucentCaptured(MAIN);
         depth.translucentCaptured(MAIN);
         depth.reset();
         assertFalse(depth.hasOpaque(MAIN));

@@ -240,7 +240,7 @@ final class RemixSession implements AutoCloseable {
         composite.setProjection(params.fovYInDegrees, params.aspect);
         api.setupCamera(view);
         boolean enableWater = enabled(Option.REFRACTIVE_WATER)
-                && translucentHookSeen && !waterFailed && !RemixClient.angelicaLoaded()
+                && translucentHookSeen && !waterFailed && RemixClient.supportsWater()
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.water)
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.lava);
         int drawn = terrain.updateAndDraw(minecraft,
@@ -355,6 +355,8 @@ final class RemixSession implements AutoCloseable {
         }
         CompositeDepthFrame.Target target = null;
         TranslucentDepthReplay.Pass capture = null;
+        boolean captureHostDepth = false;
+        boolean celeritas = RemixClient.angelicaLoaded();
         int mask = 0;
         try {
             target = currentCompositeTarget(framebuffer);
@@ -362,18 +364,21 @@ final class RemixSession implements AutoCloseable {
                     && glGetInteger(GL_STENCIL_BACK_FUNC) == GL_ALWAYS);
             if (composite.hasTerrainDepth(target) && stencilCompatible) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
-                mask = specialMask.render(target.width(), target.height(), camera, terrain.visibleWater());
-                if (mask != 0) capture = composite.beginTranslucentDepth(target);
+                mask = specialMask.renderWater(target.width(), target.height(), camera, terrain.visibleWater(), !celeritas);
+                if (mask != 0) {
+                    if (celeritas) captureHostDepth = composite.captureBeforeTranslucent(target);
+                    else capture = composite.beginTranslucentDepth(target);
+                }
             }
         } catch (RuntimeException | LinkageError error) {
             failWater(error);
         }
-        if (capture == null) return draw.getAsInt();
-        boolean captured = TranslucentDepthReplay.capture(capture, draw::getAsInt, this::failWater);
+        boolean captured = capture != null && TranslucentDepthReplay.capture(capture, draw::getAsInt, this::failWater);
         int count = draw.getAsInt();
-        if (!captured) return count;
+        if (!captured && !captureHostDepth) return count;
         try {
             if (target.equals(currentCompositeTarget(game.getFramebuffer()))) {
+                if (captureHostDepth) composite.captureAfterTranslucent(target);
                 waterComposited = composite.drawWater(target, interop.getTexture(), interop.getDepthTexture(),
                         mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f)
                         && composite.matchedWater();
@@ -433,9 +438,11 @@ final class RemixSession implements AutoCloseable {
         composite.setAerialPerspective(camera.parameters, atmosphere.environmentTexture(), density);
     }
 
-    private void failWater(Throwable error) {
+    boolean acceptsWaterCapture() { return !waterFailed; }
+
+    void failWater(Throwable error) {
         waterFailed = true;
-        RemixClient.LOG.warn("RTX Remix translucency unavailable. Using Forge water.", error);
+        RemixClient.LOG.warn("RTX Remix translucency unavailable. Keeping rasterized water.", error);
     }
 
     private void acquireInterop(InteropInfo frame) {

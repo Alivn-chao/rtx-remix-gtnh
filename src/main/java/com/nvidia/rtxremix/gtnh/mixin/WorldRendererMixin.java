@@ -15,7 +15,6 @@ import net.minecraft.client.shader.TesselatorVertexState;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.IIcon;
-import net.minecraftforge.common.BiomeDictionary;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -69,7 +68,7 @@ public abstract class WorldRendererMixin {
             if (!RemixClient.wantsWater() || (block != Blocks.water && block != Blocks.flowing_water)) {
                 return draw.call(renderer, block, x, y, z);
             }
-            layer = remixGtnh$waterLayer(renderer, x, z);
+            layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
         } else {
             layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
             captureAlbedo = !renderer.hasOverrideBlockTexture()
@@ -98,14 +97,6 @@ public abstract class WorldRendererMixin {
         int type = block.getRenderType();
         String name = Block.blockRegistry.getNameForObject(block);
         return name != null && name.startsWith("minecraft:") && (type == 0 || type == 31 || type == 39);
-    }
-
-    @Unique
-    private static TerrainScene.Layer remixGtnh$waterLayer(RenderBlocks renderer, int x, int z) {
-        var biome = renderer.blockAccess.getBiomeGenForCoords(x, z);
-        if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return TerrainScene.Layer.WATER_SWAMP;
-        if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.COLD)) return TerrainScene.Layer.WATER_COLD;
-        return TerrainScene.Layer.WATER;
     }
 
     @Unique

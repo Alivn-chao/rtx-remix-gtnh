@@ -5,6 +5,7 @@ import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import com.nvidia.rtxremix.core.TerrainReloadBarrier;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import me.eigenraven.lwjgl3ify.api.DisplayEvents;
 import net.coderbot.iris.Iris;
@@ -55,6 +56,7 @@ public final class RemixClient {
     private static boolean graphicsMenuRequested;
     private static final int GRAPHICS_MENU_BUTTON = 0x52545801;
     private static final boolean WATER_ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableWater");
+    private static final boolean CELERITAS_WATER = Boolean.getBoolean("rtxremix.gtnh.celeritasWater");
 
     private RemixClient() {}
 
@@ -236,10 +238,26 @@ public final class RemixClient {
 
     public static boolean wantsWater() { return WATER_ENABLED; }
 
+    public static boolean wantsCeleritasWater() { return WATER_ENABLED && CELERITAS_WATER; }
+
+    static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || CELERITAS_WATER); }
+
     public static void capture(TerrainScene.Section section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
+        capture(section, buildTime, surfaces, null);
+    }
+
+    public static void capture(TerrainScene.Section section, int buildTime, List<TerrainScene.RawSurface> surfaces,
+            CeleritasWaterCapture.Input translucent) {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
+            if (translucent != null && session.acceptsWaterCapture()) {
+                try {
+                    surfaces.addAll(CeleritasWaterCapture.capture(mc.theWorld, section, translucent));
+                } catch (RuntimeException | LinkageError error) {
+                    session.failWater(error);
+                }
+            }
             session.terrain.accept(section, buildTime, surfaces);
         } catch (RuntimeException | LinkageError error) {
             fail(error);

@@ -48,7 +48,7 @@ public enum TerrainVertexFormat {
         output.flip();
     }
 
-    private void readPosition(ByteBuffer input, int offset, Vector3f result) {
+    void readPosition(ByteBuffer input, int offset, Vector3f result) {
         if (this != COMPACT) {
             result.set(input.getFloat(offset), input.getFloat(offset + 4), input.getFloat(offset + 8));
             return;

@@ -1,0 +1,113 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import net.minecraft.init.Blocks;
+import net.minecraft.util.IIcon;
+import net.minecraft.world.World;
+import org.joml.Vector3f;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Interprets the Celeritas translucent atlas stream without collecting other translucent geometry. */
+public final class CeleritasWaterCapture {
+    // Compact UVs are quantized to 17 bits. Account for one encoded step at a sprite boundary.
+    private static final float UV_STEP = 1f / 131072;
+    private static final float INWARD = 1f / 256;
+    private static final TerrainScene.Layer[] PROFILES = {
+            TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP
+    };
+
+    public record Input(TerrainVertexFormat format, ByteBuffer vertices) {}
+
+    private CeleritasWaterCapture() {}
+
+    public static List<TerrainScene.RawSurface> capture(World world, TerrainScene.Section section, Input input) {
+        if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
+        return capture(input, SpriteBounds.of(Blocks.water.getIcon(1, 0)), SpriteBounds.of(Blocks.water.getIcon(2, 0)),
+                (x, y, z) -> {
+                    var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
+                    return block == Blocks.water || block == Blocks.flowing_water
+                            ? TerrainScene.waterLayer(world.getBiomeGenForCoords(section.x() + x, section.z() + z)) : null;
+                });
+    }
+
+    static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt) {
+        if (still == null && flowing == null) return List.of();
+        var bytes = input.vertices().slice().order(ByteOrder.LITTLE_ENDIAN);
+        var format = input.format();
+        int quadBytes = 4 * format.stride;
+        if (bytes.remaining() == 0 || bytes.remaining() > TerrainScene.MAX_MESH_BYTES
+                || bytes.remaining() % quadBytes != 0) return List.of();
+
+        byte[] profiles = new byte[bytes.remaining() / quadBytes];
+        int[] counts = new int[PROFILES.length];
+        var corners = new Vector3f[] {new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
+        var normal = new Vector3f();
+        var diagonal = new Vector3f();
+        var center = new Vector3f();
+        for (int quad = 0; quad < profiles.length; quad++) {
+            int offset = quad * quadBytes;
+            if (!matches(format, bytes, offset, still) && !matches(format, bytes, offset, flowing)) continue;
+            for (int vertex = 0; vertex < 4; vertex++) {
+                format.readPosition(bytes, offset + vertex * format.stride, corners[vertex]);
+            }
+            corners[2].sub(corners[0], normal);
+            corners[3].sub(corners[1], diagonal);
+            normal.cross(diagonal);
+            if (!(normal.lengthSquared() > 1e-12f)) continue;
+            center.set(corners[0]).add(corners[1]).add(corners[2]).add(corners[3]).mul(0.25f)
+                    .fma(-INWARD, normal.normalize());
+            if (!insideSection(center.x) || !insideSection(center.y) || !insideSection(center.z)) continue;
+            var layer = waterAt.profile((int) center.x, (int) center.y, (int) center.z);
+            for (int profile = 0; profile < PROFILES.length; profile++) {
+                if (PROFILES[profile] != layer) continue;
+                profiles[quad] = (byte) (profile + 1);
+                counts[profile]++;
+                break;
+            }
+        }
+
+        var surfaces = new ArrayList<TerrainScene.RawSurface>(PROFILES.length);
+        var filtered = new ByteBuffer[PROFILES.length];
+        for (int profile = 0; profile < PROFILES.length; profile++) {
+            if (counts[profile] == 0) continue;
+            filtered[profile] = ByteBuffer.allocate(counts[profile] * quadBytes);
+            surfaces.add(new TerrainScene.RawSurface(format, PROFILES[profile], filtered[profile]));
+        }
+        for (int quad = 0; quad < profiles.length; quad++) {
+            if (profiles[quad] == 0) continue;
+            var output = filtered[profiles[quad] - 1];
+            int write = output.position();
+            output.put(write, bytes, quad * quadBytes, quadBytes).position(write + quadBytes);
+        }
+        for (var surface : surfaces) surface.vertices().flip();
+        return surfaces;
+    }
+
+    private static boolean insideSection(float value) { return value >= 0f && value < 16f; }
+
+    private static boolean matches(TerrainVertexFormat format, ByteBuffer bytes, int first, SpriteBounds bounds) {
+        if (bounds == null) return false;
+        for (int vertex = 0; vertex < 4; vertex++) {
+            int offset = first + vertex * format.stride;
+            if (!bounds.contains(format.readUv(bytes, offset, 0), format.readUv(bytes, offset, 1))) return false;
+        }
+        return true;
+    }
+
+    @FunctionalInterface
+    interface WaterAt { TerrainScene.Layer profile(int x, int y, int z); }
+
+    record SpriteBounds(float minU, float minV, float maxU, float maxV) {
+        static SpriteBounds of(IIcon icon) {
+            if (icon == null || !(icon.getMinU() < icon.getMaxU()) || !(icon.getMinV() < icon.getMaxV())) return null;
+            return new SpriteBounds(icon.getMinU(), icon.getMinV(), icon.getMaxU(), icon.getMaxV());
+        }
+
+        boolean contains(float u, float v) {
+            return u >= minU - UV_STEP && u <= maxU + UV_STEP && v >= minV - UV_STEP && v <= maxV + UV_STEP;
+        }
+    }
+}

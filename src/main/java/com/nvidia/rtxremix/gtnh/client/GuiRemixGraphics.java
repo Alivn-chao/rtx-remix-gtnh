@@ -147,7 +147,8 @@ final class GuiRemixGraphics extends GuiScreen {
             case RECONSTRUCTION, DLSS_MODE -> displayed.get(Option.UPSCALER).equals("1");
             case RR_MODEL -> displayed.get(Option.UPSCALER).equals("1")
                     && displayed.get(Option.RECONSTRUCTION).equals("True");
-            case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING, SOLID_LEAVES -> !RemixClient.angelicaLoaded();
+            case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING -> RemixClient.supportsWater();
+            case SOLID_LEAVES -> !RemixClient.angelicaLoaded();
             case CLOUD_SHADOWS -> displayed.get(Option.VOLUME_CLOUDS).equals("True");
             default -> true;
         };

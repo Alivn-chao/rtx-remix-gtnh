@@ -11,6 +11,8 @@ import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.biome.BiomeGenBase;
+import net.minecraftforge.common.BiomeDictionary;
 import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryUtil;
 
@@ -29,7 +31,7 @@ import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
 public final class TerrainScene {
-    private static final int MAX_MESH_BYTES = 4 * 1024 * 1024;
+    static final int MAX_MESH_BYTES = 4 * 1024 * 1024;
     private static final int MAX_UPLOADS_PER_FRAME = 4;
 
     private final RemixAPI api;
@@ -299,7 +301,7 @@ public final class TerrainScene {
                 water = uploadLayer(section, surfaces, DrawGroup.WATER, game, atlasCells, meshLights);
             } catch (RuntimeException | LinkageError error) {
                 waterUploadFailed = true;
-                LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix water mesh upload failed. Using Forge water.", error);
+                LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix water mesh upload failed. Keeping rasterized water.", error);
             }
         }
         return new Mesh(snapshot.section(), snapshot.buildTime(), opaque, water,
@@ -595,6 +597,12 @@ public final class TerrainScene {
         long handle() { return handle; }
         DepthGeometry geometry() { return geometry; }
         RetainedTerrainInstance instance() { return instance; }
+    }
+
+    public static Layer waterLayer(BiomeGenBase biome) {
+        if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return Layer.WATER_SWAMP;
+        if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.COLD)) return Layer.WATER_COLD;
+        return Layer.WATER;
     }
 
     public enum Layer {

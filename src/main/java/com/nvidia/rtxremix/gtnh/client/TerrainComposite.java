@@ -428,7 +428,7 @@ final class TerrainComposite implements AutoCloseable {
         }
         try {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-            glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
+            if (!water) glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
             if (rasterColor == 0) {
                 rasterColor = glCreateTextures(GL_TEXTURE_2D);
                 glTextureStorage2D(rasterColor, 1, GL_RGBA8, width, height);
@@ -528,13 +528,12 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     TranslucentDepthReplay.Pass beginTranslucentDepth(CompositeDepthFrame.Target target) {
-        frameDepth.discardTranslucent();
-        if (!frameDepth.hasOpaque(target)) return null;
+        if (!captureBeforeTranslucent(target)) return null;
         ensureTranslucentDepth(target.width(), target.height());
         var pass = new TranslucentDepthPass(target);
         try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            glCopyTextureSubImage2D(waterDepth, 0, 0, 0, 0, 0, target.width(), target.height());
+            glCopyImageSubData(depthCopy, GL_TEXTURE_2D, 0, 0, 0, 0,
+                    waterDepth, GL_TEXTURE_2D, 0, 0, 0, 0, target.width(), target.height(), 1);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, waterFramebuffer);
             glDepthMask(true);
             return pass;
@@ -548,25 +547,50 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
+    boolean captureBeforeTranslucent(CompositeDepthFrame.Target target) {
+        frameDepth.discardTranslucent();
+        if (!frameDepth.hasOpaque(target)) return false;
+        copyHostDepth(target, depthCopy);
+        frameDepth.beforeTranslucentCaptured(target);
+        return true;
+    }
+
+    void captureAfterTranslucent(CompositeDepthFrame.Target target) {
+        if (!frameDepth.hasBeforeTranslucent(target)) return;
+        ensureWaterDepth(target.width(), target.height());
+        copyHostDepth(target, waterDepth);
+        frameDepth.translucentCaptured(target);
+    }
+
+    private static void copyHostDepth(CompositeDepthFrame.Target target, int texture) {
+        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        try {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
+            glCopyTextureSubImage2D(texture, 0, 0, 0, 0, 0, target.width(), target.height());
+        } finally {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+        }
+    }
+
+    private void ensureWaterDepth(int width, int height) {
+        if (waterDepth == 0) waterDepth = makeDepthTexture(width, height);
+    }
+
     private void ensureTranslucentDepth(int width, int height) {
         if (waterFramebuffer != 0) return;
-        int texture = makeDepthTexture(width, height);
+        ensureWaterDepth(width, height);
         int framebuffer = 0;
         try {
             framebuffer = glCreateFramebuffers();
-            glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, texture, 0);
+            glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, waterDepth, 0);
             glNamedFramebufferDrawBuffer(framebuffer, GL_NONE);
             glNamedFramebufferReadBuffer(framebuffer, GL_NONE);
             if (glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
                 throw new IllegalStateException("Translucent depth framebuffer is incomplete");
             }
-            waterDepth = texture;
             waterFramebuffer = framebuffer;
         } finally {
-            if (waterFramebuffer == 0) {
-                if (framebuffer != 0) glDeleteFramebuffers(framebuffer);
-                glDeleteTextures(texture);
-            }
+            if (waterFramebuffer == 0 && framebuffer != 0) glDeleteFramebuffers(framebuffer);
         }
     }
 
@@ -595,7 +619,7 @@ final class TerrainComposite implements AutoCloseable {
                     glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
                 }
             }
-            if (captured && frameDepth.hasOpaque(target)) frameDepth.translucentCaptured(target);
+            if (captured && frameDepth.hasBeforeTranslucent(target)) frameDepth.translucentCaptured(target);
         }
     }
 

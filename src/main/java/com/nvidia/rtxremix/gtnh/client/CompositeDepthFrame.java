@@ -5,24 +5,35 @@ final class CompositeDepthFrame {
     record Target(int framebuffer, int width, int height, int depthType, int depthName) {}
 
     private Target opaque;
+    private Target beforeTranslucent;
     private Target translucent;
 
     void reset() {
         opaque = null;
-        translucent = null;
+        discardTranslucent();
     }
 
     void opaqueCaptured(Target target) {
         opaque = target;
-        translucent = null;
+        discardTranslucent();
     }
 
     boolean hasOpaque(Target target) { return opaque != null && opaque.equals(target); }
 
-    void discardTranslucent() { translucent = null; }
+    void discardTranslucent() {
+        beforeTranslucent = null;
+        translucent = null;
+    }
+
+    void beforeTranslucentCaptured(Target target) {
+        if (!hasOpaque(target)) throw new IllegalStateException("Translucent depth requires the current terrain depth");
+        beforeTranslucent = target;
+    }
+
+    boolean hasBeforeTranslucent(Target target) { return beforeTranslucent != null && beforeTranslucent.equals(target); }
 
     void translucentCaptured(Target target) {
-        if (!hasOpaque(target)) throw new IllegalStateException("Translucent depth requires the current opaque depth");
+        if (!hasBeforeTranslucent(target)) throw new IllegalStateException("Translucent depth has no pre-pass snapshot");
         translucent = target;
     }
 
