@@ -47,6 +47,7 @@ public final class RetainedEntityPartRegistry<O, V> {
     }
 
     private void retireParts(boolean all) {
+        Throwable failure = null;
         var ownersIt = owners.values().iterator();
         while (ownersIt.hasNext()) {
             var parts = ownersIt.next();
@@ -54,12 +55,21 @@ public final class RetainedEntityPartRegistry<O, V> {
             while (partsIt.hasNext()) {
                 var entry = partsIt.next();
                 if (all || entry.lastSeen != frame) {
-                    retire.accept(entry.value);
+                    try {
+                        retire.accept(entry.value);
+                    } catch (RuntimeException | LinkageError error) {
+                        // Keep the failed entry available for a later retirement attempt.
+                        if (failure == null) failure = error;
+                        else if (failure != error) failure.addSuppressed(error);
+                        continue;
+                    }
                     partsIt.remove();
                 }
             }
             if (parts.isEmpty()) ownersIt.remove();
         }
+        if (failure instanceof RuntimeException error) throw error;
+        if (failure instanceof LinkageError error) throw error;
     }
 
     private static final class Entry<V> {
