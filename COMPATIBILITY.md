@@ -41,3 +41,12 @@
 本轮使用阶段截图验证画面和恢复情况。资源重载和切换期间的连续画面仍待录像核对。
 
 最终 `34f92bc` JAR 又在 Forge 固定河岸上通过启动与折射检查，日志和截图位于 `.local/renderer-next-qa/matrix-20261124-201936/B-forge`。最终三种布局的世界切换回归各保存 10 张截图，日志中没有 RTX 模组的 WARN 或 ERROR。
+
+### 可选箱子与 Celeritas 水面
+
+使用 `34f92bc` 的同一个 JAR，在 RTX 5070 上通过独立 GTNH 2.9.0 实例验证。每组单独启用对应的实验开关。
+
+- **Angelica 普通与缓存 TESR。** 使用 `-Drtxremix.gtnh.angelicaChests=true`，分别把 `enableTESRChestCache` 设为 `false` 和 `true`。单箱、双箱和末影箱分别采集到 3 个部件，合成查询确认光追箱子像素。开合时盖子从 0 到 1 再回到 0。拆掉单箱后，对应部件从下一张采样中消失。资源重载后继续捕获剩余的双箱和末影箱。走出原区域时清空原区域箱子部件，回到原区域时原点由 0 变为 1024，双箱和末影箱恢复采集。原始截图和日志见 `.local/renderer-next-qa/matrix-20261124-202724/X-ordinary` 和 `X-cache`。
+- **Forge 持久箱子。** 使用 `-Drtxremix.gtnh.retainedChests=true`。最终测试日志确认 Forge 后端生效，单箱、双箱和末影箱可开合，前景方块遮住后方箱子的重叠部分，拆除后的单箱部件未再出现。资源重载后仍能捕获剩余箱子，在原点 2048 处只捕获新区域的箱子，切到下界只捕获下界箱子，返回后恢复主世界箱子。截图可见水晶箱里的钻石。有效证据在 `.local/renderer-next-qa/matrix-20261124-204720/X-forge`。较早矩阵的 `X-forge` 仍加载了 Angelica，已排除该轮记录。
+- **Angelica 缓存 TESR 与持久箱子叠加。** 同时启用 `angelicaChests` 和 `retainedChests`。在独立复测中，初始单箱、双箱和末影箱均进入光追，开合正常。单箱拆除后只提交仍在原地的双箱和末影箱。传送到原点 2048 和进入下界时只提交各自场景中的箱子，返回后恢复主世界箱子。水晶箱由宿主绘制，靠近时其中的钻石可见。10 张截图和运行日志位于 `.local/renderer-next-qa/matrix-20261124-204720/X-retained`。
+- **Celeritas 水面。** 使用 `-Drtxremix.gtnh.celeritasWater=true`，在同机位用面板对应的折射开关先关后开。静水池横跨沼泽、针叶林和区块边界，旁边有阶梯流水和模组油池，前方用红色染色玻璃遮住部分静水。Compact 与 Vanilla-like 均确认裸露水面折射及阶梯流水可见，玻璃和油池保持可见。玻璃后方及少量岸边像素保留宿主水色。刷新资源后两种布局再次确认水面折射，Compact 的阶梯水状态在刷新后发生了变化。原始三阶段证据见 `.local/renderer-next-qa/matrix-20261124-204222/W-compact` 和 `W-vanilla`。

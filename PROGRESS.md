@@ -10,7 +10,7 @@
 - [ ] 按 [基准流程](BENCHMARKS.md) 先跑 A 再跑 B。Forge 和 Angelica/Celeritas 分组比较。A 启用 RTX 并使用旧版提交，B 同时开启 `-Drtxremix.gtnh.retainedTerrain=true` 和 `-Drtxremix.gtnh.asyncTerrain=true`。组内固定配置、场景和相机路线，关闭帧生成，并保持 Celeritas 水面、Angelica 箱子和持久箱子实验关闭。跑静止地形、快速移动和工业基地，保存帧时间、CPU/GPU 耗时、显存、截图和 `/rtxremix status`。记录画面覆盖差异，覆盖一致时再比较性能。
 - [x] Forge、Celeritas Compact 和 Vanilla-like 都在实机显示 `ray-traced terrain visible` 与 `retained terrain`。验证区块重建、资源重载入口、移动和传送后区块恢复、跨维度、退回标题与重新进档。记录队列和标题时的场景清理状态，截图见兼容矩阵。
 - [ ] 连续录像核对资源重载和切换时的宿主画面。压测到过载延迟捕获出现，验证该队列在原地回落和对应区块恢复光追覆盖。当前三轮的过载延迟捕获在采样点均为 0。
-- [ ] 单独开启 `-Drtxremix.gtnh.retainedChests=true` 做 Forge 箱子对照。检查开关盖、拆除或卸载、原点偏移、前景遮挡和贴图重载。单独开启 `-Drtxremix.gtnh.angelicaChests=true` 验证 Angelica 普通和缓存 TESR 两路，最后叠加持久箱子开关。单独开启 `-Drtxremix.gtnh.celeritasWater=true` 做两种 Celeritas 顶点布局的静水、流水、群系边界和透明遮挡对照，确认前景玻璃和模组流体保持可见。其他检查项见 [兼容矩阵](COMPATIBILITY.md)。
+- [x] 完成 Forge 持久箱子、Angelica 普通和缓存 TESR、Angelica 缓存 TESR 叠加持久箱子的实机对照。验证单箱、双箱和末影箱的开合和拆除，并在持久路径复测原点、前景遮挡、贴图重载、维度切换及水晶箱陈列物。完成 Celeritas Compact 与 Vanilla-like 的静水、阶梯水、群系与区块边界及透明遮挡实测。截图、日志和玻璃覆盖与岸边的回退情况见 [兼容矩阵](COMPATIBILITY.md#可选箱子与-celeritas-水面)。
 - [ ] 分别验证默认 OpenGL 输出和可选的 `-Drtxremix.gtnh.nativePresent=true`。检查缩放、窗口和无边框切换、最小化恢复、RTX 开关和重新进入世界。验证 Vulkan 通路的 DLSS、Ray Reconstruction 和硬件支持的帧生成档位，帧生成结果单独记录。
 - [ ] 将运行结果写回 [BENCHMARKS.md](BENCHMARKS.md) 和 [COMPATIBILITY.md](COMPATIBILITY.md)。失败项记录提交、后端、JVM 开关、实际分辨率、复现步骤、日志和截图。可在 B 构建上逐个移除地形实验参数并重启，对照持久与逐帧提交、异步与同步转换。合成和呈现异常再与 A、默认 OpenGL 和相应的单项实验对照。
 
