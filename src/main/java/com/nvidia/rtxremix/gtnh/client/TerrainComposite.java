@@ -273,6 +273,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int[] textureBindings = new int[10];
     private final int[] samplerBindings = new int[10];
     private final int[] viewport = new int[4];
+    private final CompositeDepthFrame frameDepth = new CompositeDepthFrame();
     private final int program;
     private final int vao;
     private final int clipPlanes;
@@ -358,30 +359,51 @@ final class TerrainComposite implements AutoCloseable {
         glProgramUniform3f(program, worldUp, camera.up.x, camera.up.y, camera.up.z);
     }
 
-    void draw(int framebuffer, int width, int height, int color, int depth, float near, float far,
-            boolean keepTerrainDepth, int machines, int leaves) {
-        draw(framebuffer, width, height, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves);
+    static CompositeDepthFrame.Target currentTarget(int framebuffer, int width, int height) {
+        if (framebuffer <= 0 || width <= 0 || height <= 0 || glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer
+                || glGetInteger(GL_SAMPLE_BUFFERS) != 0
+                || glCheckNamedFramebufferStatus(framebuffer, GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return null;
+        int depthType = glGetNamedFramebufferAttachmentParameteri(framebuffer, GL_DEPTH_ATTACHMENT,
+                GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+        if (depthType == GL_NONE) return null;
+        int depthName = glGetNamedFramebufferAttachmentParameteri(framebuffer, GL_DEPTH_ATTACHMENT,
+                GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+        return new CompositeDepthFrame.Target(framebuffer, width, height, depthType, depthName);
     }
 
-    void drawWater(int framebuffer, int width, int height, int color, int depth, int mask,
+    void resetFrameDepth() { frameDepth.reset(); }
+
+    boolean hasTerrainDepth(CompositeDepthFrame.Target target) { return frameDepth.hasOpaque(target); }
+
+    void drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
+            boolean keepTerrainDepth, int machines, int leaves) {
+        frameDepth.reset();
+        if (color == 0 || depth == 0) return;
+        resizeDepth(target.width(), target.height());
+        draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves);
+        if (keepTerrainDepth) frameDepth.opaqueCaptured(target);
+    }
+
+    void drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
             CameraInfoParameterizedEXT camera, float daylight, float scattering) {
-        if (waterDepth != 0 && terrainBeforeEntities != 0 && depthWidth == width && depthHeight == height) {
+        if (mask != 0 && color != 0 && depth != 0 && frameDepth.hasTranslucent(target)) {
             glProgramUniform4f(program, waterView, camera.right.y, camera.up.y, camera.forward.y, daylight);
             glProgramUniform1f(program, waterScatteringScale, scattering);
-            draw(framebuffer, width, height, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0);
+            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0);
+        }
+        frameDepth.discardTranslucent();
+    }
+
+    void drawChest(CompositeDepthFrame.Target target, int color, int depth, float near, float far, int chest) {
+        if (chest != 0 && color != 0 && depth != 0 && frameDepth.hasOpaque(target)) {
+            draw(target, color, depth, near, far, 0, false, true, chest, 0);
         }
     }
 
-    void drawChest(int framebuffer, int width, int height, int color, int depth, float near, float far, int chest) {
-        if (chest != 0 && terrainBeforeEntities != 0 && depthWidth == width && depthHeight == height) {
-            draw(framebuffer, width, height, color, depth, near, far, 0, false, true, chest, 0);
-        }
-    }
-
-    private void draw(int framebuffer, int width, int height, int color, int depth, float near, float far,
+    private void draw(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             int mask, boolean keepTerrainDepth, boolean special, int shape, int leaves) {
-        if (color == 0 || depth == 0 || width <= 0 || height <= 0) return;
-        resizeDepth(width, height);
+        int framebuffer = target.framebuffer();
+        int width = target.width(), height = target.height();
         boolean water = mask != 0;
         int units = leaves != 0 ? 10 : aerialSky != 0 ? 9 : shape != 0 ? 8 : 7;
         boolean checkCoverage = special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage();
@@ -502,8 +524,10 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
-    void captureTranslucentDepth(int framebuffer, int width, int height, Runnable draw) {
-        resizeDepth(width, height);
+    void captureTranslucentDepth(CompositeDepthFrame.Target target, Runnable draw) {
+        frameDepth.discardTranslucent();
+        if (!frameDepth.hasOpaque(target)) return;
+        int width = target.width(), height = target.height();
         if (waterFramebuffer == 0) {
             waterDepth = makeDepthTexture(width, height);
             waterFramebuffer = glCreateFramebuffers();
@@ -518,7 +542,7 @@ final class TerrainComposite implements AutoCloseable {
         int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         boolean depthWrite = glGetBoolean(GL_DEPTH_WRITEMASK);
         try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
             glCopyTextureSubImage2D(waterDepth, 0, 0, 0, 0, 0, width, height);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, waterFramebuffer);
             glDepthMask(true);
@@ -528,6 +552,7 @@ final class TerrainComposite implements AutoCloseable {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
         }
+        frameDepth.translucentCaptured(target);
     }
 
     private boolean shouldCheckCoverage() {
@@ -697,6 +722,7 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void resetCoverage() {
+        resetFrameDepth();
         if (coverageQuery != 0) glDeleteQueries(coverageQuery);
         coverageQuery = 0;
         coveragePending = false;

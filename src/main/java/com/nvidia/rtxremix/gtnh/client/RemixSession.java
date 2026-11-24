@@ -25,6 +25,7 @@ import me.eigenraven.lwjgl3ify.client.MainThreadExec;
 import me.eigenraven.lwjgl3ify.core.Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelChest;
+import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.block.material.Material;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.Vec3;
@@ -204,10 +205,13 @@ final class RemixSession implements AutoCloseable {
         waterComposited = false;
         waterSubmitted = false;
         chestCaptureReady = false;
+        chestParts = 0;
+        composite.resetFrameDepth();
         var framebuffer = minecraft.getFramebuffer();
-        if (!canPresent(minecraft)) {
+        var target = canPresent(minecraft) ? currentCompositeTarget(framebuffer) : null;
+        if (target == null) {
             if (DIAGNOSTICS && !loggedUnavailableFrame) {
-                RemixClient.LOG.info("RTX frame unavailable: framebuffer={}",
+                RemixClient.LOG.info("RTX frame unavailable: missing or incompatible draw framebuffer={}",
                         framebuffer == null ? 0 : framebuffer.framebufferObject);
                 loggedUnavailableFrame = true;
             }
@@ -271,7 +275,7 @@ final class RemixSession implements AutoCloseable {
                         RemixClient.LOG.warn("RTX Remix distant leaf mask unavailable. Using cutout foliage.", error);
                     }
                 }
-                composite.draw(framebuffer.framebufferObject, framebuffer.framebufferWidth, framebuffer.framebufferHeight,
+                composite.drawTerrain(target,
                         interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
                         waterSubmitted || chestParts != 0, machineDepth, leafDepth);
                 if (++compositedFrames == 1) {
@@ -312,14 +316,13 @@ final class RemixSession implements AutoCloseable {
     void afterEntities(Minecraft game) {
         chestCaptureReady = false;
         if (!frameState.isAcquired() || chestParts == 0) return;
-        var framebuffer = game.getFramebuffer();
         try {
-            if (framebuffer != null && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer.framebufferObject) {
+            var target = currentCompositeTarget(game.getFramebuffer());
+            if (composite.hasTerrainDepth(target)) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
-                int width = framebuffer.framebufferWidth, height = framebuffer.framebufferHeight;
-                int depth = chests.drawDepth(specialMask, camera, width, height);
+                int depth = chests.drawDepth(specialMask, camera, target.width(), target.height());
                 var params = camera.parameters;
-                composite.drawChest(framebuffer.framebufferObject, width, height, interop.getTexture(),
+                composite.drawChest(target, interop.getTexture(),
                         interop.getDepthTexture(), params.nearPlane, params.farPlane, depth);
             }
         } catch (RuntimeException | LinkageError error) {
@@ -338,25 +341,26 @@ final class RemixSession implements AutoCloseable {
                     glIsEnabled(GL_STENCIL_TEST), glGetInteger(GL_STENCIL_FUNC), glGetInteger(GL_STENCIL_BACK_FUNC));
             loggedTranslucent = true;
         }
-        if (framebuffer == null || glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer.framebufferObject
+        var target = currentCompositeTarget(framebuffer);
+        if (!composite.hasTerrainDepth(target)
                 || (glIsEnabled(GL_STENCIL_TEST) && (glGetInteger(GL_STENCIL_FUNC) != GL_ALWAYS
                     || glGetInteger(GL_STENCIL_BACK_FUNC) != GL_ALWAYS))) return draw.getAsInt();
-        int handle = framebuffer.framebufferObject;
-        int width = framebuffer.framebufferWidth, height = framebuffer.framebufferHeight;
         int mask;
         try {
             if (specialMask == null) specialMask = new GeometryDepthMask();
-            mask = specialMask.render(width, height, camera, terrain.visibleWater());
-            composite.captureTranslucentDepth(handle, width, height, draw::getAsInt);
+            mask = specialMask.render(target.width(), target.height(), camera, terrain.visibleWater());
+            composite.captureTranslucentDepth(target, draw::getAsInt);
         } catch (RuntimeException | LinkageError error) {
             failWater(error);
             return draw.getAsInt();
         }
         int count = draw.getAsInt();
         try {
-            composite.drawWater(handle, width, height, interop.getTexture(), interop.getDepthTexture(),
-                    mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f);
-            waterComposited = composite.matchedWater();
+            if (mask != 0 && target.equals(currentCompositeTarget(game.getFramebuffer()))) {
+                composite.drawWater(target, interop.getTexture(), interop.getDepthTexture(),
+                        mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f);
+                waterComposited = composite.matchedWater();
+            }
         } catch (RuntimeException | LinkageError error) {
             failWater(error);
         }
@@ -434,6 +438,11 @@ final class RemixSession implements AutoCloseable {
                 && window != 0 && (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) == 0;
     }
 
+    private static CompositeDepthFrame.Target currentCompositeTarget(Framebuffer framebuffer) {
+        return framebuffer == null ? null : TerrainComposite.currentTarget(framebuffer.framebufferObject,
+                framebuffer.framebufferWidth, framebuffer.framebufferHeight);
+    }
+
     void finishWorldFrame() {
         if (!nativePresent) finishFrame(false);
     }
@@ -466,7 +475,11 @@ final class RemixSession implements AutoCloseable {
     }
 
     private void finishFrame(boolean showWindow) {
-        frameState.finish(showWindow);
+        try {
+            frameState.finish(showWindow);
+        } finally {
+            composite.resetFrameDepth();
+        }
     }
 
     private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
