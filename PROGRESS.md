@@ -2,11 +2,11 @@
 
 ## 接手清单
 
-渲染代码检查点为 `9c00c6c`，在 `codex/renderer-next`。该提交已通过 Gradle 构建和 51 项 JVM 测试，尚待 RTX 5070 游戏内验证。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
+实机验收从 `codex/renderer-next` 的 `532058c` 开始。修复提交 `6f3c083` 已通过 Gradle 构建、53 项 JVM 测试和 Forge 三场景复测。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
 
 ### 先在 RTX 5070 上验收当前实现
 
-- [ ] 拉取 `codex/renderer-next`，使用 [README 的构建和安装流程](README.md#构建) 准备 A、B 两个构建。使用 Windows 上的 GTNH 2.9.0 测试实例和存档副本，沿用已有的自动化采集工具。Windows 原生 Runtime、JNI 和 Java facade 使用 [架构文档中的固定版本](ARCHITECTURE.md#渲染架构与上游版本)。
+- [x] 拉取 `codex/renderer-next`，使用 [README 的构建和安装流程](README.md#构建) 准备 A、B 两个构建。使用 Windows 上的 GTNH 2.9.0 测试实例和存档副本。Windows 原生 Runtime、JNI 和 Java facade 使用 [架构文档中的固定版本](ARCHITECTURE.md#渲染架构与上游版本)。
 - [ ] 按 [基准流程](BENCHMARKS.md) 先跑 A 再跑 B。Forge 和 Angelica/Celeritas 分组比较。A 启用 RTX 并使用旧版提交，B 同时开启 `-Drtxremix.gtnh.retainedTerrain=true` 和 `-Drtxremix.gtnh.asyncTerrain=true`。组内固定配置、场景和相机路线，关闭帧生成，并保持 Celeritas 水面、Angelica 箱子和持久箱子实验关闭。跑静止地形、快速移动和工业基地，保存帧时间、CPU/GPU 耗时、显存、截图和 `/rtxremix status`。记录画面覆盖差异，覆盖一致时再比较性能。
 - [ ] 确认两套后端都能进世界并显示 `ray-traced terrain visible`，B 同时显示 `retained terrain`。验证 Celeritas Compact 与 Vanilla-like、区块重建和卸载、快速移动或传送后的延迟采集回落、`F3+T`、跨维度和退回标题。确认旧场景不残留，待重建区块恢复 RTX 覆盖，保留的游戏画面持续可见。
 - [ ] 单独开启 `-Drtxremix.gtnh.retainedChests=true` 做 Forge 箱子对照。检查开关盖、拆除或卸载、原点偏移、前景遮挡和贴图重载。单独开启 `-Drtxremix.gtnh.angelicaChests=true` 验证 Angelica 普通和缓存 TESR 两路，最后叠加持久箱子开关。单独开启 `-Drtxremix.gtnh.celeritasWater=true` 做两种 Celeritas 顶点布局的静水、流水、群系边界和透明遮挡对照，确认前景玻璃和模组流体保持可见。其他检查项见 [兼容矩阵](COMPATIBILITY.md)。
@@ -23,9 +23,10 @@
 
 ## 2026-11-24
 
+- 在 RTX 5070 和驱动 621.24 上完成 Forge 和 Angelica Compact 的初次 A/B 采样。首次测试找出两个缺失的 `@Lwjgl3Aware` 标记。`4fbe30c` 修复共享四边形索引缓冲初始化。`6f3c083` 修复 Forge 的水面深度重放，同机位河岸截图与日志均确认折射恢复。
 - 校对旧版基准提交、NVIDIA `main`、发行 Java/JNI 与 Runtime 版本。保留 `codex/gtnh-rtx-remix`，新增 `codex/renderer-next`。
 - 加入可选的持久地形实例路径，接入 Forge 与 Angelica/Celeritas 共用的实际地形提交。默认使用旧版逐帧路径。
-- RTX 5070 的 A/B 运行、截图及性能数据等待在测试机采集。本机检测到 RTX 3060 Laptop GPU，未用它生成对照数据。
+- 初次接手时用 RTX 3060 Laptop GPU 完成构建准备。A/B 对照数据来自后续 RTX 5070 实机测试。
 - 将实际帧提交、互操作取图和呈现接入移植的 `RemixFrameState`。隔离取图失败时的丢弃路径，覆盖重复提交与失败呈现的 JVM 回归用例。
 - 接入有界的 CPU 区块顶点转换队列，覆盖 Forge、Celeritas Compact 和 Vanilla-like。保留同步路径用于隔离实验影响。
 - 持久地形实例移除后，把网格销毁推迟到下一次呈现。加入退役预算、发布背压和场景切换清理。
