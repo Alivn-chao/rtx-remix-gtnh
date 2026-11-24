@@ -2,13 +2,14 @@
 
 ## 接手清单
 
-实机验收从 `codex/renderer-next` 的 `532058c` 开始。修复提交 `6f3c083` 已通过 Gradle 构建、53 项 JVM 测试和 Forge 三场景复测。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
+实机验收从 `codex/renderer-next` 的 `532058c` 开始。当前实测构建 `34f92bc` 已通过 Gradle 构建和 53 项 JVM 测试。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
 
 ### 先在 RTX 5070 上验收当前实现
 
 - [x] 拉取 `codex/renderer-next`，使用 [README 的构建和安装流程](README.md#构建) 准备 A、B 两个构建。使用 Windows 上的 GTNH 2.9.0 测试实例和存档副本。Windows 原生 Runtime、JNI 和 Java facade 使用 [架构文档中的固定版本](ARCHITECTURE.md#渲染架构与上游版本)。
 - [ ] 按 [基准流程](BENCHMARKS.md) 先跑 A 再跑 B。Forge 和 Angelica/Celeritas 分组比较。A 启用 RTX 并使用旧版提交，B 同时开启 `-Drtxremix.gtnh.retainedTerrain=true` 和 `-Drtxremix.gtnh.asyncTerrain=true`。组内固定配置、场景和相机路线，关闭帧生成，并保持 Celeritas 水面、Angelica 箱子和持久箱子实验关闭。跑静止地形、快速移动和工业基地，保存帧时间、CPU/GPU 耗时、显存、截图和 `/rtxremix status`。记录画面覆盖差异，覆盖一致时再比较性能。
-- [ ] 确认两套后端都能进世界并显示 `ray-traced terrain visible`，B 同时显示 `retained terrain`。验证 Celeritas Compact 与 Vanilla-like、区块重建和卸载、快速移动或传送后的延迟采集回落、`F3+T`、跨维度和退回标题。确认旧场景不残留，待重建区块恢复 RTX 覆盖，保留的游戏画面持续可见。
+- [x] Forge、Celeritas Compact 和 Vanilla-like 都在实机显示 `ray-traced terrain visible` 与 `retained terrain`。验证区块重建、资源重载入口、移动和传送后区块恢复、跨维度、退回标题与重新进档。记录队列和标题时的场景清理状态，截图见兼容矩阵。
+- [ ] 连续录像核对资源重载和切换时的宿主画面。压测到过载延迟捕获出现，验证该队列在原地回落和对应区块恢复光追覆盖。当前三轮的过载延迟捕获在采样点均为 0。
 - [ ] 单独开启 `-Drtxremix.gtnh.retainedChests=true` 做 Forge 箱子对照。检查开关盖、拆除或卸载、原点偏移、前景遮挡和贴图重载。单独开启 `-Drtxremix.gtnh.angelicaChests=true` 验证 Angelica 普通和缓存 TESR 两路，最后叠加持久箱子开关。单独开启 `-Drtxremix.gtnh.celeritasWater=true` 做两种 Celeritas 顶点布局的静水、流水、群系边界和透明遮挡对照，确认前景玻璃和模组流体保持可见。其他检查项见 [兼容矩阵](COMPATIBILITY.md)。
 - [ ] 分别验证默认 OpenGL 输出和可选的 `-Drtxremix.gtnh.nativePresent=true`。检查缩放、窗口和无边框切换、最小化恢复、RTX 开关和重新进入世界。验证 Vulkan 通路的 DLSS、Ray Reconstruction 和硬件支持的帧生成档位，帧生成结果单独记录。
 - [ ] 将运行结果写回 [BENCHMARKS.md](BENCHMARKS.md) 和 [COMPATIBILITY.md](COMPATIBILITY.md)。失败项记录提交、后端、JVM 开关、实际分辨率、复现步骤、日志和截图。可在 B 构建上逐个移除地形实验参数并重启，对照持久与逐帧提交、异步与同步转换。合成和呈现异常再与 A、默认 OpenGL 和相应的单项实验对照。
@@ -24,6 +25,7 @@
 ## 2026-11-24
 
 - 在 RTX 5070 和驱动 621.24 上完成 Forge 和 Angelica Compact 的初次 A/B 采样。首次测试找出两个缺失的 `@Lwjgl3Aware` 标记。`4fbe30c` 修复共享四边形索引缓冲初始化。`6f3c083` 修复 Forge 的水面深度重放，同机位河岸截图与日志均确认折射恢复。
+- `34f92bc` 修复 Angelica 重载资源后反复重建区块渲染器的问题。Forge、Angelica Compact 与 Vanilla-like 的区块更新、移动后恢复、传送、下界切换、退回标题和重进存档已有实机截图及日志。Windows 账户权限阻止 PresentMon 采集独立 CPU/GPU 帧耗时。
 - 校对旧版基准提交、NVIDIA `main`、发行 Java/JNI 与 Runtime 版本。保留 `codex/gtnh-rtx-remix`，新增 `codex/renderer-next`。
 - 加入可选的持久地形实例路径，接入 Forge 与 Angelica/Celeritas 共用的实际地形提交。默认使用旧版逐帧路径。
 - 初次接手时用 RTX 3060 Laptop GPU 完成构建准备。A/B 对照数据来自后续 RTX 5070 实机测试。
