@@ -14,6 +14,7 @@ import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.core.RemixFrameState;
+import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
 import com.nvidia.rtxremix.minecraft.gl.GlInterop;
@@ -377,12 +378,17 @@ final class RemixSession implements AutoCloseable {
             api.setConfigVariable("rtx.bloom.luminanceThreshold", "4.0");
             api.setConfigVariable("rtx.bloom.burnIntensity", "0.34");
             api.setConfigVariable("rtx.bloom.steps", "5");
-        } else if (!lowLight && roomBloomBaseline != null) {
-            api.setConfigVariable("rtx.bloom.luminanceThreshold", roomBloomBaseline[0]);
-            api.setConfigVariable("rtx.bloom.burnIntensity", roomBloomBaseline[1]);
-            api.setConfigVariable("rtx.bloom.steps", roomBloomBaseline[2]);
-            roomBloomBaseline = null;
-        }
+        } else if (!lowLight) restoreMachineBloom();
+    }
+
+    private void restoreMachineBloom() {
+        var baseline = roomBloomBaseline;
+        if (baseline == null) return;
+        SceneCleanup.runAll(
+                () -> api.setConfigVariable("rtx.bloom.luminanceThreshold", baseline[0]),
+                () -> api.setConfigVariable("rtx.bloom.burnIntensity", baseline[1]),
+                () -> api.setConfigVariable("rtx.bloom.steps", baseline[2]));
+        roomBloomBaseline = null;
     }
 
     private void prepareAerialPerspective(Minecraft game, float partialTicks) {
@@ -597,10 +603,7 @@ final class RemixSession implements AutoCloseable {
         float clear = 1f - 0.8f * rain / 20f;
         boolean changed = sun == 0 || sunStep != step || rainStep != rain;
         if (changed) {
-            if (sun != 0) {
-                api.destroyLight(sun);
-                sun = 0;
-            }
+            releaseSun();
             double angle = world.provider.calculateCelestialAngle(step * 40L, 0) * 2 * Math.PI;
             double tilt = atmospheric ? OVERWORLD_SUN_PATH_TILT : 0;
             double altitude = Math.cos(angle);
@@ -786,21 +789,33 @@ final class RemixSession implements AutoCloseable {
         if (skyTexture != 0) { api.destroyTexture(skyTexture); skyTexture = 0; }
     }
 
+    private void releaseSun() {
+        if (sun != 0) {
+            api.destroyLight(sun);
+            sun = 0;
+        }
+    }
+
     void clearWorld() {
         finishFrame(false);
-        chests.clearWorld();
-        terrain.clearWorld();
-        cloudShadows.clear();
-        releaseSkyDome();
-        if (atmosphere != null) atmosphere.resetDome();
+        SceneCleanup.runAll(chests::clearWorld, terrain::clearWorld, cloudShadows::clear, this::releaseSun,
+                this::releaseSkyDome, this::restoreMachineBloom, this::resetWorldState);
+    }
+
+    private void resetWorldState() {
         drewClouds = false;
         lastCloudFrame = null;
         atmosphereTick = Long.MIN_VALUE;
         atmosphereSunStep = Integer.MIN_VALUE;
         atmosphereRainStep = Integer.MIN_VALUE;
-        composite.resetCoverage();
         compositedFrames = 0;
         sunStep = Integer.MIN_VALUE;
+        sunX = sunY = sunZ = 0;
+        waterSubmitted = false;
+        waterComposited = false;
+        chestCaptureReady = false;
+        chestParts = 0;
+        SceneCleanup.runAll(() -> { if (atmosphere != null) atmosphere.resetDome(); }, composite::resetCoverage);
     }
 
     void atlasRestitched() {
@@ -989,32 +1004,14 @@ final class RemixSession implements AutoCloseable {
 
     @Override
     public void close() {
-        try {
-            try {
-                finishFrame(false);
-            } finally {
-                chests.close();
-                cloudShadows.close();
-                terrain.close();
-                if (sun != 0) api.destroyLight(sun);
-                releaseSkyDome();
-            }
-        } finally {
-            try {
-                if (specialMask != null) specialMask.close();
-                if (machineMask != null) machineMask.close();
-                if (leafMask != null) leafMask.close();
-                if (atmosphere != null) atmosphere.close();
-            } finally {
-                try {
-                    composite.close();
-                } finally {
-                    try { interop.destroy(); }
-                    finally { if (nativePresent) MainThreadExec.runOnMainThread(api::shutdown); }
-                }
-            }
-        }
-        // The offscreen runtime can block in shutdown. Its hidden window and runtime
-        // are left to process teardown; the main SDL window can close independently.
+        SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close,
+                this::releaseSun, this::releaseSkyDome, this::restoreMachineBloom,
+                () -> { if (specialMask != null) specialMask.close(); },
+                () -> { if (machineMask != null) machineMask.close(); },
+                () -> { if (leafMask != null) leafMask.close(); },
+                () -> { if (atmosphere != null) atmosphere.close(); },
+                composite::close, interop::destroy,
+                // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.
+                () -> { if (nativePresent) MainThreadExec.runOnMainThread(api::shutdown); });
     }
 }

@@ -13,6 +13,7 @@ import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.SceneCleanup;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import org.apache.logging.log4j.LogManager;
@@ -536,8 +537,7 @@ public final class TerrainScene {
 
     public void clearWorld() {
         clearPending();
-        clearMeshes();
-        lights.close();
+        SceneCleanup.runAll(this::clearMeshes, lights::close);
     }
 
     public void close() {
