@@ -1,5 +1,26 @@
 # 开发进度
 
+## 接手清单
+
+渲染代码检查点为 `9c00c6c`，在 `codex/renderer-next`。该提交已通过 Gradle 构建和 51 项 JVM 测试，尚待 RTX 5070 游戏内验证。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
+
+### 先在 RTX 5070 上验收当前实现
+
+- [ ] 拉取 `codex/renderer-next`，使用 [README 的构建和安装流程](README.md#构建) 准备 A、B 两个构建。使用 Windows 上的 GTNH 2.9.0 测试实例和存档副本，沿用已有的自动化采集工具。Windows 原生 Runtime、JNI 和 Java facade 使用 [架构文档中的固定版本](ARCHITECTURE.md#渲染架构与上游版本)。
+- [ ] 按 [基准流程](BENCHMARKS.md) 先跑 A 再跑 B。Forge 和 Angelica/Celeritas 分组比较。A 启用 RTX 并使用旧版提交，B 同时开启 `-Drtxremix.gtnh.retainedTerrain=true` 和 `-Drtxremix.gtnh.asyncTerrain=true`。组内固定配置、场景和相机路线，关闭帧生成，并保持 Celeritas 水面和持久箱子实验关闭。跑静止地形、快速移动和工业基地，保存帧时间、CPU/GPU 耗时、显存、截图和 `/rtxremix status`。记录画面覆盖差异，覆盖一致时再比较性能。
+- [ ] 确认两套后端都能进世界并显示 `ray-traced terrain visible`，B 同时显示 `retained terrain`。验证 Celeritas Compact 与 Vanilla-like、区块重建和卸载、快速移动或传送后的延迟采集回落、`F3+T`、跨维度和退回标题。确认旧场景不残留，待重建区块恢复 RTX 覆盖，保留的游戏画面持续可见。
+- [ ] 单独开启 `-Drtxremix.gtnh.retainedChests=true` 做 Forge 箱子对照。检查开关盖、拆除或卸载、原点偏移、前景遮挡和贴图重载。单独开启 `-Drtxremix.gtnh.celeritasWater=true` 做两种 Celeritas 顶点布局的静水、流水、群系边界和透明遮挡对照，确认前景玻璃和模组流体保持可见。其他检查项见 [兼容矩阵](COMPATIBILITY.md)。
+- [ ] 分别验证默认 OpenGL 输出和可选的 `-Drtxremix.gtnh.nativePresent=true`。检查缩放、窗口和无边框切换、最小化恢复、RTX 开关和重新进入世界。验证 Vulkan 通路的 DLSS、Ray Reconstruction 和硬件支持的帧生成档位，帧生成结果单独记录。
+- [ ] 将运行结果写回 [BENCHMARKS.md](BENCHMARKS.md) 和 [COMPATIBILITY.md](COMPATIBILITY.md)。失败项记录提交、后端、JVM 开关、实际分辨率、复现步骤、日志和截图。可在 B 构建上逐个移除地形实验参数并重启，对照持久与逐帧提交、异步与同步转换。合成和呈现异常再与 A、默认 OpenGL 和相应的单项实验对照。
+
+### 基础场景过关后继续实现
+
+- [ ] **完成公共核心迁移。** 以 NVIDIA `renderer-core` 的场景和资源存储为参考，继续统一网格、材质、光源和实例的发布、引用及退役。明确区块和实体资产的所有者、更新失败处理、GL/JNI 线程边界和世界切换顺序。让 Forge 与 Angelica/Celeritas 提供捕获数据，由公共核心处理提交和生命周期。更新上游实现时同步核对 facade、JNI 和 Runtime 配对。
+- [ ] **接入 Angelica 箱子和通用实体。** 先确认 Angelica 2.2.43 的普通 TESR 与 Celeritas 批处理各走哪些绘制入口，验证相机矩阵、模型变换、深度和帧阶段。接入共用实体提交和持久部件注册表，检查箱体、锁扣和动画盖在启用、卸载、变换和跨维度时正确更新，宿主回退可用。再扩展到玩家、生物、手持物、掉落物和其他 TESR。
+- [ ] **恢复并扩展 GTNH 覆盖。** 核对两个后端的 PBR、动态贴图、天空和昼夜光照、云与云影、雾、植被、曝光设置和水面。补齐 GregTech 机器、多方块结构、AE2 设备和线缆、管道、透明玻璃、模组流体、动态发光、特殊维度和自定义 OpenGL。优先复用几何捕获、材质解析与提交规则。等新路径可覆盖对应对象并通过遮挡对照，再考虑减少原版颜色绘制。
+- [ ] **对齐场景数据和画质。** 检查法线和切线、UV、材质、自发光、相机和模型变换、深度、透明度及动态对象的时域数据。用近似原版场景对照 NVIDIA 高版本，记录版本和场景差异，核对间接光照、阴影、反射和折射、水下、植被及 Ray Reconstruction 的时域稳定性。随后完善 GTNH 工业 PBR 材质。
+- [ ] **按 profiling 优化并准备发布。** 主要功能迁移后先记录 C，再根据 CPU/GPU 和帧时间剖析优化 D。关注区块准备与上传、动态实例及光源、资源复用和显存、GL/Vulkan 同步与复制、移动或传送卡顿。按相同画质和覆盖复测 A/B/C/D，完成 Forge、Angelica/Celeritas、OpenGL 和 Vulkan 回归，记录实测证据、安装方式和回退方式。每个可独立验证的改动单独提交并推送。
+
 ## 2026-11-24
 
 - 校对旧版基准提交、NVIDIA `main`、发行 Java/JNI 与 Runtime 版本。保留 `codex/gtnh-rtx-remix`，新增 `codex/renderer-next`。
