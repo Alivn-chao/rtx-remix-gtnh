@@ -7,6 +7,7 @@ package com.nvidia.rtxremix.core;
 import com.nvidia.rtxremix.InteropInfo;
 import com.nvidia.rtxremix.RemixAPI;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -51,6 +52,23 @@ public final class RemixFrameState {
     public boolean isAcquired() { return phase == Phase.ACQUIRED; }
 
     public boolean isPending() { return phase == Phase.SUBMITTED || phase == Phase.ACQUIRED; }
+
+    /** Presents to the window only after the host has copied its complete framebuffer. */
+    public void transferAndPresent(BooleanSupplier copyHostFramebuffer) {
+        boolean copied;
+        try {
+            if (!isPending()) submitAndAcquire();
+            copied = isAcquired() && copyHostFramebuffer.getAsBoolean();
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                finish(false);
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
+            }
+            throw error;
+        }
+        finish(copied);
+    }
 
     public void finish(boolean showWindow) {
         if (!isPending()) return;

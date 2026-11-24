@@ -479,17 +479,12 @@ final class RemixSession implements AutoCloseable {
             finishFrame(false);
             return;
         }
-        if (!frameState.isPending()) frameState.submitAndAcquire();
-        if (!frameState.isAcquired()) {
-            finishFrame(false);
-            return;
-        }
         var framebuffer = game.getFramebuffer();
         try {
-            interop.copyFromFramebuffer(framebuffer.framebufferObject,
-                    framebuffer.framebufferWidth, framebuffer.framebufferHeight);
+            frameState.transferAndPresent(() -> interop.copyFromFramebuffer(framebuffer.framebufferObject,
+                    framebuffer.framebufferWidth, framebuffer.framebufferHeight));
         } finally {
-            finishFrame(true);
+            composite.resetFrameDepth();
         }
     }
 

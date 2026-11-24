@@ -10,6 +10,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RemixFrameStateTest {
     @Test
+    void nativeWindowReusesAnAcquiredFrameAndRequiresASuccessfulCopy() {
+        var events = new ArrayList<String>();
+        var state = new RemixFrameState(() -> events.add("submit"), InteropInfo::new,
+                frame -> events.add("acquire"), (acquired, show) -> events.add(acquired + "/" + show));
+
+        state.submitAndAcquire();
+        state.transferAndPresent(() -> false);
+        state.transferAndPresent(() -> true);
+        assertEquals(List.of("submit", "acquire", "true/false", "submit", "acquire", "true/true"), events);
+    }
+
+    @Test
+    void failedWindowTransferDiscardsTheFrameAndPreservesTheTransferError() {
+        var events = new ArrayList<String>();
+        var transfer = new IllegalStateException("copy failed");
+        var release = new IllegalStateException("discard failed");
+        var state = new RemixFrameState(() -> events.add("submit"), InteropInfo::new,
+                frame -> events.add("acquire"), (acquired, show) -> {
+                    events.add(acquired + "/" + show);
+                    throw release;
+                });
+
+        var error = assertThrows(IllegalStateException.class,
+                () -> state.transferAndPresent(() -> { throw transfer; }));
+        assertSame(transfer, error);
+        assertArrayEquals(new Throwable[] {release}, error.getSuppressed());
+        assertEquals(List.of("submit", "acquire", "true/false"), events);
+        assertFalse(state.isPending());
+    }
+
+    @Test
     void presentsAnAcquiredFrameOnlyOnce() {
         var events = new ArrayList<String>();
         var info = new InteropInfo();

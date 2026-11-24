@@ -146,11 +146,10 @@ public final class GlInterop {
         glFlush();
     }
 
-    public void copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight) {
+    /** Returns false while the shared color image is unavailable. */
+    public boolean copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight) {
+        if (!colorImage.available()) return false;
         drainStaleGlErrors();
-        if (!colorImage.available()) {
-            return;
-        }
         int destinationFbo = colorImage.framebuffer();
         boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         boolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
@@ -165,6 +164,7 @@ public final class GlInterop {
             if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
         }
         checkGlError("glBlitNamedFramebuffer");
+        return true;
     }
 
     public int getTexture() {
