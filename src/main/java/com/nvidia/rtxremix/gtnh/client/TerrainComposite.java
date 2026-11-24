@@ -594,6 +594,7 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
+    @Lwjgl3Aware
     private final class TranslucentDepthPass implements TranslucentDepthReplay.Pass {
         private final CompositeDepthFrame.Target target;
         private final int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
