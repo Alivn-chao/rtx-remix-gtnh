@@ -333,7 +333,7 @@ final class RemixSession implements AutoCloseable {
     }
 
     int renderTranslucent(Minecraft game, IntSupplier draw) {
-        if (!frameState.isAcquired() || !waterSubmitted) return draw.getAsInt();
+        if (!frameState.isAcquired() || !waterSubmitted || waterFailed) return draw.getAsInt();
         var framebuffer = game.getFramebuffer();
         if (DIAGNOSTICS && !loggedTranslucent) {
             RemixClient.LOG.info("RTX water hook: draw framebuffer={}, game framebuffer={}, stencil={}, front={}, back={}",
@@ -341,25 +341,30 @@ final class RemixSession implements AutoCloseable {
                     glIsEnabled(GL_STENCIL_TEST), glGetInteger(GL_STENCIL_FUNC), glGetInteger(GL_STENCIL_BACK_FUNC));
             loggedTranslucent = true;
         }
-        var target = currentCompositeTarget(framebuffer);
-        if (!composite.hasTerrainDepth(target)
-                || (glIsEnabled(GL_STENCIL_TEST) && (glGetInteger(GL_STENCIL_FUNC) != GL_ALWAYS
-                    || glGetInteger(GL_STENCIL_BACK_FUNC) != GL_ALWAYS))) return draw.getAsInt();
-        int mask;
+        CompositeDepthFrame.Target target = null;
+        TranslucentDepthReplay.Pass capture = null;
+        int mask = 0;
         try {
-            if (specialMask == null) specialMask = new GeometryDepthMask();
-            mask = specialMask.render(target.width(), target.height(), camera, terrain.visibleWater());
-            composite.captureTranslucentDepth(target, draw::getAsInt);
+            target = currentCompositeTarget(framebuffer);
+            boolean stencilCompatible = !glIsEnabled(GL_STENCIL_TEST) || (glGetInteger(GL_STENCIL_FUNC) == GL_ALWAYS
+                    && glGetInteger(GL_STENCIL_BACK_FUNC) == GL_ALWAYS);
+            if (composite.hasTerrainDepth(target) && stencilCompatible) {
+                if (specialMask == null) specialMask = new GeometryDepthMask();
+                mask = specialMask.render(target.width(), target.height(), camera, terrain.visibleWater());
+                if (mask != 0) capture = composite.beginTranslucentDepth(target);
+            }
         } catch (RuntimeException | LinkageError error) {
             failWater(error);
-            return draw.getAsInt();
         }
+        if (capture == null) return draw.getAsInt();
+        boolean captured = TranslucentDepthReplay.capture(capture, draw::getAsInt, this::failWater);
         int count = draw.getAsInt();
+        if (!captured) return count;
         try {
-            if (mask != 0 && target.equals(currentCompositeTarget(game.getFramebuffer()))) {
-                composite.drawWater(target, interop.getTexture(), interop.getDepthTexture(),
-                        mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f);
-                waterComposited = composite.matchedWater();
+            if (target.equals(currentCompositeTarget(game.getFramebuffer()))) {
+                waterComposited = composite.drawWater(target, interop.getTexture(), interop.getDepthTexture(),
+                        mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f)
+                        && composite.matchedWater();
             }
         } catch (RuntimeException | LinkageError error) {
             failWater(error);

@@ -384,14 +384,17 @@ final class TerrainComposite implements AutoCloseable {
         if (keepTerrainDepth) frameDepth.opaqueCaptured(target);
     }
 
-    void drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
+    boolean drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
             CameraInfoParameterizedEXT camera, float daylight, float scattering) {
-        if (mask != 0 && color != 0 && depth != 0 && frameDepth.hasTranslucent(target)) {
+        try {
+            if (mask == 0 || color == 0 || depth == 0 || !frameDepth.hasTranslucent(target)) return false;
             glProgramUniform4f(program, waterView, camera.right.y, camera.up.y, camera.forward.y, daylight);
             glProgramUniform1f(program, waterScatteringScale, scattering);
             draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0);
+            return true;
+        } finally {
+            frameDepth.discardTranslucent();
         }
-        frameDepth.discardTranslucent();
     }
 
     void drawChest(CompositeDepthFrame.Target target, int color, int depth, float near, float far, int chest) {
@@ -524,35 +527,76 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
-    void captureTranslucentDepth(CompositeDepthFrame.Target target, Runnable draw) {
+    TranslucentDepthReplay.Pass beginTranslucentDepth(CompositeDepthFrame.Target target) {
         frameDepth.discardTranslucent();
-        if (!frameDepth.hasOpaque(target)) return;
-        int width = target.width(), height = target.height();
-        if (waterFramebuffer == 0) {
-            waterDepth = makeDepthTexture(width, height);
-            waterFramebuffer = glCreateFramebuffers();
-            glNamedFramebufferTexture(waterFramebuffer, GL_DEPTH_ATTACHMENT, waterDepth, 0);
-            glNamedFramebufferDrawBuffer(waterFramebuffer, GL_NONE);
-            glNamedFramebufferReadBuffer(waterFramebuffer, GL_NONE);
-            if (glCheckNamedFramebufferStatus(waterFramebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                throw new IllegalStateException("Translucent depth framebuffer is incomplete");
-            }
-        }
-        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
-        int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
-        boolean depthWrite = glGetBoolean(GL_DEPTH_WRITEMASK);
+        if (!frameDepth.hasOpaque(target)) return null;
+        ensureTranslucentDepth(target.width(), target.height());
+        var pass = new TranslucentDepthPass(target);
         try {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            glCopyTextureSubImage2D(waterDepth, 0, 0, 0, 0, 0, width, height);
+            glCopyTextureSubImage2D(waterDepth, 0, 0, 0, 0, 0, target.width(), target.height());
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, waterFramebuffer);
             glDepthMask(true);
-            draw.run();
-        } finally {
-            glDepthMask(depthWrite);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+            return pass;
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                pass.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (error != cleanup) error.addSuppressed(cleanup);
+            }
+            throw error;
         }
-        frameDepth.translucentCaptured(target);
+    }
+
+    private void ensureTranslucentDepth(int width, int height) {
+        if (waterFramebuffer != 0) return;
+        int texture = makeDepthTexture(width, height);
+        int framebuffer = 0;
+        try {
+            framebuffer = glCreateFramebuffers();
+            glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, texture, 0);
+            glNamedFramebufferDrawBuffer(framebuffer, GL_NONE);
+            glNamedFramebufferReadBuffer(framebuffer, GL_NONE);
+            if (glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                throw new IllegalStateException("Translucent depth framebuffer is incomplete");
+            }
+            waterDepth = texture;
+            waterFramebuffer = framebuffer;
+        } finally {
+            if (waterFramebuffer == 0) {
+                if (framebuffer != 0) glDeleteFramebuffers(framebuffer);
+                glDeleteTextures(texture);
+            }
+        }
+    }
+
+    private final class TranslucentDepthPass implements TranslucentDepthReplay.Pass {
+        private final CompositeDepthFrame.Target target;
+        private final int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        private final int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        private final boolean depthWrite = glGetBoolean(GL_DEPTH_WRITEMASK);
+        private boolean drew;
+
+        private TranslucentDepthPass(CompositeDepthFrame.Target target) { this.target = target; }
+
+        @Override
+        public void markDrawn() { drew = true; }
+
+        @Override
+        public void close() {
+            boolean captured;
+            try {
+                captured = drew && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == waterFramebuffer;
+            } finally {
+                try {
+                    glDepthMask(depthWrite);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
+                } finally {
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+                }
+            }
+            if (captured && frameDepth.hasOpaque(target)) frameDepth.translucentCaptured(target);
+        }
     }
 
     private boolean shouldCheckCoverage() {
