@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoRectEXT;
 import com.nvidia.rtxremix.LightInfoSphereEXT;
 import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
 import net.minecraft.world.World;
@@ -14,7 +15,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 
 final class BlockLights implements AutoCloseable {
     private static final int LOCAL_RADIUS = 28;
@@ -27,9 +27,9 @@ final class BlockLights implements AutoCloseable {
             .thenComparingInt(candidate -> candidate.source().x())
             .thenComparingInt(candidate -> candidate.source().y())
             .thenComparingInt(candidate -> candidate.source().z());
-    private final RemixAPI api;
-    private final Map<Source, Long> active = new HashMap<>();
+    private final RetainedLightRegistry<EmitterKey, Placement> active;
     private final HashSet<Source> selected = new HashSet<>();
+    private final HashMap<EmitterKey, Placement> placements = new HashMap<>();
     private final List<Candidate> candidates = new ArrayList<>();
     private double cameraX, cameraY, cameraZ;
     private int originX, originZ;
@@ -38,7 +38,7 @@ final class BlockLights implements AutoCloseable {
     private long nextHash = 1L << 59;
 
     BlockLights(RemixAPI api) {
-        this.api = api;
+        active = new RetainedLightRegistry<>(api, () -> nextHash++, BlockLights::describe);
     }
 
     static List<Source> read(World world, TerrainScene.Section section) {
@@ -74,9 +74,9 @@ final class BlockLights implements AutoCloseable {
 
     boolean beginFrame(double x, double y, double z, int sceneOriginX, int sceneOriginZ) {
         if (originX != sceneOriginX || originZ != sceneOriginZ) {
-            close();
             originX = sceneOriginX;
             originZ = sceneOriginZ;
+            invalidate();
         }
         double dx = x - cameraX, dy = y - cameraY, dz = z - cameraZ;
         dirty |= dx * dx + dy * dy + dz * dz >= 4;
@@ -103,16 +103,13 @@ final class BlockLights implements AutoCloseable {
         if (dirty) {
             chooseLights(candidates, selected);
             candidates.clear();
-            active.keySet().removeIf(source -> {
-                if (selected.contains(source)) return false;
-                api.destroyLight(active.get(source));
-                return true;
-            });
-            for (var source : selected) active.computeIfAbsent(source, this::create);
+            placements.clear();
+            for (var source : selected) placements.put(source.key(), new Placement(source, originX, originZ));
+            active.reconcile(placements);
             indicatorCount = (int) selected.stream().filter(source -> source.lamp() != null).count();
             dirty = false;
         }
-        for (long handle : active.values()) api.drawLightInstance(handle);
+        active.drawAll();
     }
 
     static void chooseLights(List<Candidate> candidates, HashSet<Source> selected) {
@@ -145,7 +142,10 @@ final class BlockLights implements AutoCloseable {
         }
     }
 
-    private long create(Source source) {
+    private static LightInfo describe(Placement placement) {
+        var source = placement.source();
+        int originX = placement.originX();
+        int originZ = placement.originZ();
         var lamp = source.lamp();
         if (lamp != null) {
             var u = lamp.directionU();
@@ -156,8 +156,7 @@ final class BlockLights implements AutoCloseable {
                     .xAxis(u.x, u.y, u.z).xSize(lamp.width())
                     .yAxis(v.x, v.y, v.z).ySize(lamp.height())
                     .direction(outward.x, outward.y, outward.z).volumetricRadianceScale(0f).build();
-            return api.createLight(LightInfo.builder().hash(nextHash++).radiance(lamp.red(), lamp.green(), lamp.blue())
-                    .rectExt(panel).build());
+            return LightInfo.builder().radiance(lamp.red(), lamp.green(), lamp.blue()).rectExt(panel).build();
         }
         // A Minecraft torch is a small, high-radiance source. Use the upstream authored
         // radiance and radius and place it at the 1.7.10 flame particle's origin.
@@ -181,10 +180,10 @@ final class BlockLights implements AutoCloseable {
                 .position(x, y, z)
                 .radius(torch ? 0.08f : 0.18f)
                 .build();
-        return api.createLight(LightInfo.builder().hash(nextHash++)
+        return LightInfo.builder()
                 .radiance(intensity, intensity * (warm ? 0.35f : 0.94f),
                         intensity * (warm ? 0.1f : 0.88f))
-                .sphereExt(shape).build());
+                .sphereExt(shape).build();
     }
 
     int activeCount() { return active.size(); }
@@ -192,12 +191,12 @@ final class BlockLights implements AutoCloseable {
 
     @Override
     public void close() {
-        for (long handle : active.values()) api.destroyLight(handle);
-        active.clear();
         selected.clear();
+        placements.clear();
         candidates.clear();
         indicatorCount = 0;
         invalidate();
+        active.clear();
     }
 
     enum Emitter { TORCH, LAVA, GENERIC }
@@ -205,6 +204,8 @@ final class BlockLights implements AutoCloseable {
         Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {
             this(x, y, z, level, type, orientation, opaque, null);
         }
+
+        EmitterKey key() { return new EmitterKey(x, y, z, type, lamp); }
     }
     record Lamp(double x, double y, double z, float width, float height, Vector3f directionU, Vector3f directionV,
                 Vector3f outward, float red, float green, float blue) {
@@ -214,5 +215,7 @@ final class BlockLights implements AutoCloseable {
         }
     }
     record Candidate(Source source, double distance) {}
+    record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp) {}
+    private record Placement(Source source, int originX, int originZ) {}
     private record Cell(int x, int y, int z) {}
 }

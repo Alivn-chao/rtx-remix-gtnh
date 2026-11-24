@@ -7,9 +7,19 @@ import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
+    @Test
+    void emitterIdentityIsIndependentOfLightLevelAndTorchOrientation() {
+        var wallTorch = new BlockLights.Source(16, 65, 0, 14, BlockLights.Emitter.TORCH, 1, false);
+        var floorTorch = new BlockLights.Source(16, 65, 0, 11, BlockLights.Emitter.TORCH, 5, false);
+        var lava = new BlockLights.Source(16, 65, 0, 15, BlockLights.Emitter.LAVA, 0, false);
+        assertEquals(wallTorch.key(), floorTorch.key());
+        assertNotEquals(wallTorch.key(), lava.key());
+    }
+
     @Test
     void reservesNearbyLightsWithoutCrowdingOutTheDistantScene() {
         var candidates = new ArrayList<BlockLights.Candidate>();
