@@ -43,7 +43,7 @@ public abstract class WorldRendererMixin {
 
     @Inject(method = "updateRenderer", at = @At("HEAD"))
     private void remixGtnh$startCapture(EntityLivingBase viewer, CallbackInfo ci) {
-        remixGtnh$surfaces = RemixClient.wantsTerrain() && !RemixClient.angelicaLoaded()
+        remixGtnh$surfaces = RemixClient.wantsTerrainCapture() && !RemixClient.angelicaLoaded()
                 && ((WorldRenderer) (Object) this).needsUpdate ? new ArrayList<>(3) : null;
         remixGtnh$specialRanges.clear();
     }

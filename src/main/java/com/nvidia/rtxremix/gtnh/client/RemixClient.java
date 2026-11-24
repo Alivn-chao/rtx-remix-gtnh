@@ -4,6 +4,7 @@ import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
+import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import me.eigenraven.lwjgl3ify.api.DisplayEvents;
 import net.coderbot.iris.Iris;
@@ -14,6 +15,7 @@ import net.minecraft.client.gui.GuiOptions;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.model.ModelChest;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.tileentity.TileEntity;
@@ -34,6 +36,7 @@ import java.util.function.IntSupplier;
 public final class RemixClient {
     static final Logger LOG = LogManager.getLogger("RTXRemixGTNH");
     private static RemixSession session;
+    private static final TerrainReloadBarrier terrainReload = new TerrainReloadBarrier();
     private static WorldClient world;
     private static boolean requested;
     private static boolean irisSuppressed;
@@ -98,6 +101,7 @@ public final class RemixClient {
     static String disable() {
         boolean restoreIris = irisSuppressed || irisRestorePending;
         requested = false;
+        terrainReload.cancel();
         if (session != null) {
             try {
                 // The offscreen bridge is process-scoped. Release the scene and reuse the
@@ -122,7 +126,8 @@ public final class RemixClient {
         if (!requested || session == null) return "RTX Remix off. Terrain hooks: "
                 + (opaqueHookSeen ? "Minecraft ready" : "waiting for Minecraft") + ", "
                 + (terrainHookSeen ? "terrain ready" : "waiting for terrain") + ".";
-        return "RTX Remix on: " + session.status() + ".";
+        return "RTX Remix on: " + (terrainReload.pending() ? "waiting for the terrain renderer to rebuild, " : "")
+                + session.status() + ".";
     }
 
     static String preset(String name, int profile) {
@@ -227,11 +232,13 @@ public final class RemixClient {
 
     public static boolean wantsTerrain() { return requested && session != null; }
 
+    public static boolean wantsTerrainCapture() { return wantsTerrain() && !terrainReload.pending(); }
+
     public static boolean wantsWater() { return WATER_ENABLED; }
 
     public static void capture(TerrainScene.Section section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
         var mc = Minecraft.getMinecraft();
-        if (!wantsTerrain() || mc.theWorld != world || mc.renderViewEntity == null) return;
+        if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
             session.terrain.accept(section, buildTime, surfaces);
         } catch (RuntimeException | LinkageError error) {
@@ -242,7 +249,7 @@ public final class RemixClient {
     public static void afterOpaqueTerrain(float partialTicks) {
         if (!opaqueHookSeen) LOG.info("RTX Remix detected the Minecraft opaque terrain hook.");
         opaqueHookSeen = true;
-        if (!wantsTerrain() || worldRenderDepth != 1) return;
+        if (!wantsTerrainCapture() || worldRenderDepth != 1) return;
         var mc = Minecraft.getMinecraft();
         if (mc.theWorld != world || mc.renderViewEntity == null || mc.gameSettings.anaglyph) return;
         try {
@@ -307,7 +314,26 @@ public final class RemixClient {
     }
 
     public static void beginWorldFrame() {
-        if (++worldRenderDepth == 1 && wantsTerrain()) synchronizeWorld(Minecraft.getMinecraft().theWorld);
+        if (++worldRenderDepth != 1 || !wantsTerrain()) return;
+        var game = Minecraft.getMinecraft();
+        synchronizeWorld(game.theWorld);
+        if (wantsTerrain() && terrainReload.pending() && game.theWorld != null && game.renderGlobal != null) {
+            try {
+                game.renderGlobal.loadRenderers();
+            } catch (RuntimeException | LinkageError error) {
+                fail(error);
+            }
+        }
+    }
+
+    public static long beginTerrainRendererReload(RenderGlobal renderer, WorldClient rendererWorld) {
+        if (!terrainReload.pending() || !wantsTerrain() || rendererWorld == null) return 0;
+        var game = Minecraft.getMinecraft();
+        return game.renderGlobal == renderer && game.theWorld == rendererWorld ? terrainReload.beginHostReload() : 0;
+    }
+
+    public static void endTerrainRendererReload(long atlasGeneration) {
+        terrainReload.endHostReload(atlasGeneration);
     }
 
     public static void finishWorldFrame() {
@@ -397,6 +423,7 @@ public final class RemixClient {
     public void atlasRestitched(TextureStitchEvent.Post event) {
         if (session != null && event.map == Minecraft.getMinecraft().getTextureMapBlocks()) {
             try {
+                if (wantsTerrain()) terrainReload.atlasChanged();
                 session.atlasRestitched();
             } catch (RuntimeException | LinkageError error) {
                 fail(error);
@@ -445,6 +472,7 @@ public final class RemixClient {
 
     public static void shutdown() {
         requested = false;
+        terrainReload.cancel();
         irisSuppressed = false;
         irisRestorePending = false;
         if (session == null) return;

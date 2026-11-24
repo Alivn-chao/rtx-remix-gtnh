@@ -25,7 +25,7 @@ public abstract class RenderRegionManagerMixin {
             Collection<ChunkJobResult.Success<? extends ChunkTaskOutput>> results,
             Runnable graphUpdateTrigger, CallbackInfo ci) {
         RemixClient.markTerrainHook();
-        if (!RemixClient.wantsTerrain()) return;
+        if (!RemixClient.wantsTerrainCapture()) return;
         for (var result : results) {
             if (result.output() instanceof ChunkBuildOutput build && !build.render.isDisposed()) {
                 var buffers = new ArrayList<TerrainScene.RawSurface>(2);
