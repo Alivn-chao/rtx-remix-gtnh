@@ -46,6 +46,7 @@ public final class TerrainScene {
     private final WaterMaterial waterMaterial;
     private final boolean retainedTerrain = Boolean.getBoolean("rtxremix.gtnh.retainedTerrain");
     private final TerrainSectionPreparer preparation;
+    private final TerrainCapturePressure capturePressure;
     private final TerrainMeshRetirement retirement;
     private final Transform sectionTransform = new Transform();
     private final InstanceInfoBlendEXT terrainBlend =
@@ -81,6 +82,7 @@ public final class TerrainScene {
             throw new IllegalStateException("Unable to allocate the terrain blend states");
         }
         preparation = Boolean.getBoolean("rtxremix.gtnh.asyncTerrain") ? new TerrainSectionPreparer() : null;
+        capturePressure = preparation == null ? null : new TerrainCapturePressure();
         retirement = retainedTerrain ? new TerrainMeshRetirement(api::destroyMesh) : null;
     }
 
@@ -90,28 +92,44 @@ public final class TerrainScene {
         if (previous != null && previous.section().owner() == section.owner() && previous.buildTime() > buildTime) return;
         Mesh current = meshes.get(key);
         if (current != null && current.section().owner() == section.owner() && current.buildTime() > buildTime) return;
+        if (capturePressure != null && capturePressure.hasNewerBuild(section, buildTime)) return;
+
+        long bytes = 0;
+        long preparedBytes = 0;
+        for (RawSurface source : sources) {
+            int length = source.vertices().remaining();
+            if (validSurface(source, length)) {
+                bytes += length;
+                preparedBytes += (long) (length / source.format().stride) * HardcodedVertex.STRIDE;
+            } else {
+                rejectedSections++;
+            }
+        }
         if (previous != null) {
+            pending.remove(key);
             pendingBytes -= previous.bytes();
             if (preparation != null) preparation.cancel(key);
         }
+        if (capturePressure != null && !capturePressure.fits(pending.size() + 1, pendingBytes + bytes)) {
+            capturePressure.defer(section, buildTime);
+            return;
+        }
+
         var surfaces = new ArrayList<TerrainSurface>(2);
-        int bytes = 0;
-        long preparedBytes = 0;
         for (RawSurface source : sources) {
-            var format = source.format();
             int length = source.vertices().remaining();
-            if (length == 0 || length > MAX_MESH_BYTES || length % (format.stride * 4) != 0) {
-                rejectedSections++;
-                continue;
-            }
+            if (!validSurface(source, length)) continue;
             byte[] data = new byte[length];
             source.vertices().duplicate().get(data);
-            surfaces.add(new TerrainSurface(format, source.layer(), data));
-            bytes += length;
-            preparedBytes += (long) (length / format.stride) * HardcodedVertex.STRIDE;
+            surfaces.add(new TerrainSurface(source.format(), source.layer(), data));
         }
         pending.put(key, new Snapshot(section, buildTime, surfaces, bytes, preparedBytes));
         pendingBytes += bytes;
+        if (capturePressure != null) capturePressure.accepted(key);
+    }
+
+    private static boolean validSurface(RawSurface source, int length) {
+        return length > 0 && length <= MAX_MESH_BYTES && length % (source.format().stride * 4) == 0;
     }
 
     public int updateAndDraw(Minecraft game, double cameraX, double cameraY, double cameraZ,
@@ -142,6 +160,11 @@ public final class TerrainScene {
             if (texture == 0) acquireAtlas(game);
             uploadNearby(game, cameraX, cameraY, cameraZ);
             if (preparation != null) queueNearby(cameraX, cameraY, cameraZ);
+        }
+        if (capturePressure != null) {
+            capturePressure.drain(pending.size(), pendingBytes, retirement == null || retirement.hasUploadBudget(),
+                    section -> game.renderGlobal.markBlocksForUpdate(section.x(), section.y(), section.z(),
+                            section.x() + 15, section.y() + 15, section.z() + 15));
         }
         int drawn = 0;
         double farthestSquared = 0;
@@ -555,7 +578,8 @@ public final class TerrainScene {
     public String status() {
         return (retainedTerrain ? "retained terrain, " : "immediate terrain, ")
                 + meshes.size() + " uploaded sections, " + pending.size() + " queued (" + (pendingBytes >> 20)
-                + " MiB), " + (preparation == null ? "" : preparation.size() + " async sections, ")
+                + " MiB), " + (preparation == null ? "" : preparation.size() + " async sections, "
+                        + capturePressure.size() + " deferred captures, ")
                 + (retirement == null ? "" : retirement.size() + " retiring meshes, ")
                 + submittedDistance + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
@@ -567,6 +591,7 @@ public final class TerrainScene {
 
     private void clearPending() {
         if (preparation != null) preparation.clear();
+        if (capturePressure != null) capturePressure.clear();
         pending.clear();
         pendingBytes = 0;
     }
@@ -639,7 +664,7 @@ public final class TerrainScene {
         return dx * dx + dy * dy + dz * dz;
     }
 
-    private record Snapshot(Section section, int buildTime, List<TerrainSurface> surfaces, int bytes,
+    private record Snapshot(Section section, int buildTime, List<TerrainSurface> surfaces, long bytes,
                             long preparedBytes) {}
     private record Mesh(Section section, int buildTime, UploadedLayer opaque, UploadedLayer water, LeafMesh leaves,
                         List<BlockLights.Source> lightSources, BitSet atlasCells) {}
