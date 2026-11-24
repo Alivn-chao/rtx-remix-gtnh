@@ -3,22 +3,15 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
-import com.nvidia.rtxremix.MaterialInfo;
-import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
-import com.nvidia.rtxremix.MaterialInfoOpaqueSubsurfaceEXT;
 import com.nvidia.rtxremix.MeshInfo;
 import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.RemixAPI;
-import com.nvidia.rtxremix.TextureFromMemoryInfo;
-import com.nvidia.rtxremix.TextureFormat;
-import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import org.apache.logging.log4j.LogManager;
-import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -38,12 +31,9 @@ import static org.lwjgl.opengl.GL45C.*;
 public final class TerrainScene {
     private static final int MAX_MESH_BYTES = 4 * 1024 * 1024;
     private static final int MAX_UPLOADS_PER_FRAME = 4;
-    private static final int CUTOUT_ALPHA_THRESHOLD = 26;
 
     private final RemixAPI api;
     private final QuadIndexBuffer quadIndices;
-    private final AtlasMaterials pbr;
-    private final AtlasAnimations animatedAtlas;
     private final BlockLights lights;
     private final WaterMaterial waterMaterial;
     private final boolean retainedTerrain = Boolean.getBoolean("rtxremix.gtnh.retainedTerrain");
@@ -52,7 +42,7 @@ public final class TerrainScene {
     private final TerrainMeshRetirement retirement;
     private final Transform sectionTransform = new Transform();
     private final InstanceInfoBlendEXT terrainBlend =
-            InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(CUTOUT_ALPHA_THRESHOLD);
+            InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(TerrainAtlas.CUTOUT_ALPHA_THRESHOLD);
     private final InstanceInfoBlendEXT distantLeafBlend = InstanceInfoBlendEXT.textureTimesVertexColor();
     private final Map<Long, Snapshot> pending = new HashMap<>();
     private final Map<Long, Mesh> meshes = new HashMap<>();
@@ -61,11 +51,7 @@ public final class TerrainScene {
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
     private long pendingBytes;
     private long nextHash = 1024;
-    private long texture;
-    private long solid;
-    private long cutout;
-    private long foliage;
-    private long foliageThickness;
+    private TerrainAtlas atlas;
     private boolean atlasChanged;
     private boolean waterUploadFailed;
     private long rejectedSections;
@@ -74,8 +60,6 @@ public final class TerrainScene {
     public TerrainScene(RemixAPI api, QuadIndexBuffer quadIndices) {
         this.api = api;
         this.quadIndices = quadIndices;
-        pbr = new AtlasMaterials(api);
-        animatedAtlas = new AtlasAnimations(api);
         lights = new BlockLights(api);
         waterMaterial = new WaterMaterial(api);
         distantLeafBlend.textureAlphaArg1Source = InstanceInfoBlendEXT.RT_TEXTURE_ARG_VERTEX_COLOR;
@@ -160,9 +144,11 @@ public final class TerrainScene {
             }
         }
         if (!pending.isEmpty()) {
-            if (texture == 0) acquireAtlas(game);
-            uploadNearby(game, cameraX, cameraY, cameraZ);
-            if (preparation != null) queueNearby(cameraX, cameraY, cameraZ);
+            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, () -> nextHash++);
+            if (atlas != null) {
+                uploadNearby(game, cameraX, cameraY, cameraZ);
+                if (preparation != null) queueNearby(cameraX, cameraY, cameraZ);
+            }
         }
         if (capturePressure != null) {
             capturePressure.drain(pending.size(), pendingBytes, retirement == null || retirement.hasUploadBudget(),
@@ -174,7 +160,7 @@ public final class TerrainScene {
         visibleWater.clear();
         visibleMachines.clear();
         distantLeaves.clear();
-        animatedAtlas.beginFrame();
+        if (atlas != null) atlas.animations.beginFrame();
         boolean gatherLights = lights.beginFrame(cameraX, cameraY, cameraZ, originX, originZ);
         for (Mesh mesh : meshes.values()) {
             boolean waterVisible = drawWater && !waterUploadFailed && mesh.water().handle() != 0;
@@ -196,7 +182,7 @@ public final class TerrainScene {
                 drawn++;
             }
             if (hasOpaque || leaf != null) {
-                animatedAtlas.use(mesh.atlasCells());
+                atlas.animations.use(mesh.atlasCells());
             }
             if (waterVisible) {
                 submit(mesh.water(), InstanceCategoryBit.ANIMATED_WATER, 0, originX, originZ);
@@ -213,7 +199,7 @@ public final class TerrainScene {
             if (gatherLights) lights.gather(mesh.lightSources());
         }
         lights.draw();
-        animatedAtlas.flush();
+        if (atlas != null) atlas.animations.flush();
         submittedDistance = (int) Math.sqrt(farthestSquared);
         return drawn;
     }
@@ -338,7 +324,7 @@ public final class TerrainScene {
                 int opposite = first + 2 * format.stride;
                 float u = (format.readUv(input, first, 0) + format.readUv(input, opposite, 0)) * 0.5f;
                 float v = (format.readUv(input, first, 1) + format.readUv(input, opposite, 1)) * 0.5f;
-                Layer layer = pbr.foliageAt(u, v);
+                Layer layer = atlas.pbr.foliageAt(u, v);
                 int group = layer == Layer.TALL_GRASS ? 1 : layer == Layer.LEAVES ? 2 : 0;
                 groups[quad] = (byte) group;
                 counts[group]++;
@@ -398,20 +384,16 @@ public final class TerrainScene {
                         vertices = TerrainFaceLayers.removeMirroredBackfaces(surface.vertexBuffer);
                     }
                     if (source.layer() == Layer.MACHINE || source.layer() == Layer.CUTOUT) {
-                        TerrainFaceLayers.collectLamps(surface.vertexBuffer, vertices, pbr, section, meshLights);
+                        TerrainFaceLayers.collectLamps(surface.vertexBuffer, vertices, atlas.pbr, section, meshLights);
                     }
-                    animatedAtlas.collectCells(surface.vertexBuffer, vertices, atlasCells);
+                    atlas.animations.collectCells(surface.vertexBuffer, vertices, atlasCells);
                 }
                 surface.vertexCount = vertices;
                 surface.indexCount = QuadIndexBuffer.indexCount(vertices);
                 surface.indexBuffer = quadIndices.prefix(vertices);
                 meshBytes += (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
-                surface.material = switch (source.layer()) {
-                    case SOLID -> solid;
-                    case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
-                    case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
-                    case WATER, WATER_COLD, WATER_SWAMP -> waterMaterial.get(game.mcDataDir.toPath(), source.layer());
-                };
+                surface.material = source.layer().isWater()
+                        ? waterMaterial.get(game.mcDataDir.toPath(), source.layer()) : atlas.material(source.layer());
             }
             var description = new MeshInfo(nextHash++);
             description.surfaces = surfaces.toArray(MeshInfoSurfaceTriangles[]::new);
@@ -477,85 +459,14 @@ public final class TerrainScene {
         }
     }
 
-    private void acquireAtlas(Minecraft game) {
-        int atlas = game.getTextureMapBlocks().getGlTextureId();
-        int width = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_WIDTH);
-        int height = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_HEIGHT);
-        long size = (long) width * height * 4;
-        if (width <= 0 || height <= 0 || size > 256L * 1024 * 1024) {
-            throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
-        }
-        var pixels = MemoryUtil.memAlloc((int) size);
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
-            var packState = stack.ints(GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS);
-            var values = stack.mallocInt(packState.capacity());
-            for (int i = 0; i < packState.capacity(); i++) values.put(i, glGetInteger(packState.get(i)));
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            try {
-                glPixelStorei(GL_PACK_ALIGNMENT, 1);
-                for (int i = 1; i < packState.capacity(); i++) glPixelStorei(packState.get(i), 0);
-                glGetTextureImage(atlas, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-            } finally {
-                for (int i = 0; i < packState.capacity(); i++) glPixelStorei(packState.get(i), values.get(i));
-                glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
-            }
-            long atlasHash = nextHash++;
-            pbr.load(game, width, height, nextHash, pixels);
-            texture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
-                    .size(width, height).pixelData(pixels).build());
-            animatedAtlas.bind(atlas, texture, width, height, pbr);
-            nextHash += 4;
-        } finally {
-            MemoryUtil.memFree(pixels);
-        }
-        solid = createMaterial(false, false, null);
-        cutout = createMaterial(true, false, null);
-    }
-
-    private long foliageMaterial() {
-        if (foliage != 0) return foliage;
-        try (var stack = MemoryStack.stackPush()) {
-            // Upstream's default thin-material thickness. A uniform map works with
-            // the original textures even when the player has no LabPBR pack.
-            byte thickness = (byte) 191;
-            foliageThickness = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
-                    .size(1, 1).format(TextureFormat.RGBA8_UNORM).purpose(TexturePurpose.DATA)
-                    .pixelData(stack.bytes(thickness, thickness, thickness, (byte) 255)).build());
-            var scattering = MaterialInfoOpaqueSubsurfaceEXT.builder()
-                    .transmittanceTexture(texture).thicknessTexture(foliageThickness)
-                    .singleScatteringAlbedo(0.5f, 0.5f, 0.5f).measurementDistance(0.75f)
-                    .volumetricAnisotropy(0).build();
-            foliage = createMaterial(true, true, scattering);
-            LogManager.getLogger("RTXRemixGTNH").info("RTX Remix enabled thin scattering for foliage.");
-            return foliage;
-        } catch (RuntimeException | LinkageError error) {
-            LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix foliage scattering unavailable. Using foliage without scattering.", error);
-            foliage = createMaterial(true, true, null);
-            return foliage;
-        }
-    }
-
-    private long createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering) {
-        return api.createMaterial(MaterialInfo.builder().hash(nextHash++).albedoTexture(texture)
-                .emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f)
-                .normalTexture(pbr.normal()).filterMode(0)
-                .opaqueExt(MaterialInfoOpaqueEXT.builder().albedoConstant(1f, 1f, 1f).roughnessConstant(0.9f)
-                        .roughnessTexture(pbr.roughness()).metallicTexture(pbr.metallic())
-                        .useDrawCallAlphaState(useDrawAlpha)
-                        .alphaTestType(alphaTest ? 4 : 7)
-                        .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0)
-                        .subsurfaceExt(scattering).build()).build());
-    }
-
     public void atlasChanged() {
         clearPending();
-        animatedAtlas.invalidate();
+        if (atlas != null) atlas.discardAnimations();
         atlasChanged = true;
     }
 
     public void recordAtlasUpload(int[] argb, int width, int height, int x, int y) {
-        animatedAtlas.record(argb, width, height, x, y);
+        if (!atlasChanged && atlas != null) atlas.animations.record(argb, width, height, x, y);
     }
 
     public void clearWorld() {
@@ -580,11 +491,13 @@ public final class TerrainScene {
                 + meshes.size() + " uploaded sections, " + pending.size() + " queued (" + (pendingBytes >> 20)
                 + " MiB), " + (preparation == null ? "" : preparation.size() + " async sections, "
                         + capturePressure.size() + " deferred captures, ")
+                + (atlas == null && !pending.isEmpty() ? "waiting for block atlas, " : "")
                 + (retirement == null ? "" : retirement.size() + " retiring meshes, ")
                 + submittedDistance + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
                 + lights.indicatorCount() + " machine lamps, "
-                + animatedAtlas.updatedRegions() + " animated atlas updates, " + distantLeaves.size() + " solid leaf sections";
+                + (atlas == null ? 0 : atlas.animations.updatedRegions()) + " animated atlas updates, "
+                + distantLeaves.size() + " solid leaf sections";
     }
 
     public int indicatorCount() { return lights.indicatorCount(); }
@@ -648,13 +561,10 @@ public final class TerrainScene {
     }
 
     private void releaseAtlas() {
-        animatedAtlas.invalidate();
-        if (solid != 0) { api.destroyMaterial(solid); solid = 0; }
-        if (cutout != 0) { api.destroyMaterial(cutout); cutout = 0; }
-        if (foliage != 0) { api.destroyMaterial(foliage); foliage = 0; }
-        if (foliageThickness != 0) { api.destroyTexture(foliageThickness); foliageThickness = 0; }
-        pbr.close();
-        if (texture != 0) { api.destroyTexture(texture); texture = 0; }
+        if (atlas != null) {
+            atlas.close();
+            atlas = null;
+        }
     }
 
     private static double distanceSquared(Section section, double x, double y, double z) {

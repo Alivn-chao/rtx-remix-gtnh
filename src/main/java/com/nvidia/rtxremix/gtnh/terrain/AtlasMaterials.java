@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
@@ -21,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.LongSupplier;
 
 /** Maps LabPBR sidecars to the same UV space as Minecraft's block atlas. */
 @Lwjgl3Aware
@@ -43,7 +45,7 @@ final class AtlasMaterials implements AutoCloseable {
         this.api = api;
     }
 
-    void load(Minecraft game, int atlasWidth, int atlasHeight, long hash, ByteBuffer albedo) {
+    void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo) {
         this.atlasWidth = atlasWidth;
         this.atlasHeight = atlasHeight;
         var accessor = (TextureMapAccessor) game.getTextureMapBlocks();
@@ -93,14 +95,14 @@ final class AtlasMaterials implements AutoCloseable {
             }
             if (authored == 0 && generated == 0 && indicators == 0) return;
             if (pixels.normal != null) {
-                normal = upload(pixels.normal, width, height, hash, TextureFormat.RGBA8_UNORM, TexturePurpose.NORMAL_DX);
+                normal = upload(pixels.normal, width, height, nextHash.getAsLong(), TextureFormat.RGBA8_UNORM, TexturePurpose.NORMAL_DX);
             }
             if (pixels.roughness != null) {
-                roughness = upload(pixels.roughness, width, height, hash + 1, TextureFormat.R8_UNORM, TexturePurpose.DATA);
-                metallic = upload(pixels.metallic, width, height, hash + 2, TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                roughness = upload(pixels.roughness, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                metallic = upload(pixels.metallic, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.emission != null) {
-                emission = upload(pixels.emission, width, height, hash + 3, TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
+                emission = upload(pixels.emission, width, height, nextHash.getAsLong(), TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
             }
             LogManager.getLogger("RTXRemixGTNH").info("RTX Remix atlas materials: {} authored LabPBR sprites, {} with generated surface detail.",
                     authored, generated);
@@ -439,10 +441,11 @@ final class AtlasMaterials implements AutoCloseable {
         animatedIndicators.clear();
         lamps.clear();
         foliage.clear();
-        if (emission != 0) { api.destroyTexture(emission); emission = 0; }
-        if (normal != 0) { api.destroyTexture(normal); normal = 0; }
-        if (roughness != 0) { api.destroyTexture(roughness); roughness = 0; }
-        if (metallic != 0) { api.destroyTexture(metallic); metallic = 0; }
+        SceneCleanup.runAll(
+                () -> { if (emission != 0) { api.destroyTexture(emission); emission = 0; } },
+                () -> { if (normal != 0) { api.destroyTexture(normal); normal = 0; } },
+                () -> { if (roughness != 0) { api.destroyTexture(roughness); roughness = 0; } },
+                () -> { if (metallic != 0) { api.destroyTexture(metallic); metallic = 0; } });
     }
 
     @Lwjgl3Aware

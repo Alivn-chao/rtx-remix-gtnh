@@ -1,0 +1,160 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import com.nvidia.rtxremix.MaterialInfo;
+import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
+import com.nvidia.rtxremix.MaterialInfoOpaqueSubsurfaceEXT;
+import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.TextureFormat;
+import com.nvidia.rtxremix.TextureFromMemoryInfo;
+import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.SceneCleanup;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.client.Minecraft;
+import org.apache.logging.log4j.LogManager;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+
+import java.nio.ByteBuffer;
+import java.util.function.LongSupplier;
+
+import static org.lwjgl.opengl.GL45C.*;
+
+/** Owns the textures, materials and animation state of one published block atlas. */
+@Lwjgl3Aware
+final class TerrainAtlas implements AutoCloseable {
+    static final int CUTOUT_ALPHA_THRESHOLD = 26;
+    private final RemixAPI api;
+    private final LongSupplier nextHash;
+    final AtlasMaterials pbr;
+    final AtlasAnimations animations;
+    private long texture;
+    private long solid;
+    private long cutout;
+    private long foliage;
+    private long foliageThickness;
+
+    private TerrainAtlas(RemixAPI api, LongSupplier nextHash) {
+        this.api = api;
+        this.nextHash = nextHash;
+        pbr = new AtlasMaterials(api);
+        animations = new AtlasAnimations(api);
+    }
+
+    static TerrainAtlas acquire(Minecraft game, RemixAPI api, LongSupplier nextHash) {
+        int atlas = game.getTextureMapBlocks().getGlTextureId();
+        if (!glIsTexture(atlas)) return null;
+        int width = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_WIDTH);
+        int height = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_HEIGHT);
+        if (width == 0 || height == 0) return null;
+        long size = (long) width * height * 4;
+        if (width < 0 || height < 0 || size > 256L * 1024 * 1024) {
+            throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
+        }
+
+        var resource = new TerrainAtlas(api, nextHash);
+        var pixels = MemoryUtil.memAlloc((int) size);
+        try {
+            readPixels(atlas, pixels);
+            long atlasHash = nextHash.getAsLong();
+            resource.pbr.load(game, width, height, nextHash, pixels);
+            resource.texture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
+                    .size(width, height).pixelData(pixels).build());
+            resource.solid = resource.createMaterial(false, false, null);
+            resource.cutout = resource.createMaterial(true, false, null);
+            resource.animations.bind(atlas, resource.texture, width, height, resource.pbr);
+            return resource;
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                resource.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
+            }
+            throw error;
+        } finally {
+            MemoryUtil.memFree(pixels);
+        }
+    }
+
+    private static void readPixels(int atlas, ByteBuffer pixels) {
+        try (var stack = MemoryStack.stackPush()) {
+            int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
+            var packState = stack.ints(GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS);
+            var values = stack.mallocInt(packState.capacity());
+            for (int i = 0; i < packState.capacity(); i++) values.put(i, glGetInteger(packState.get(i)));
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            try {
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                for (int i = 1; i < packState.capacity(); i++) glPixelStorei(packState.get(i), 0);
+                glGetTextureImage(atlas, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            } finally {
+                for (int i = 0; i < packState.capacity(); i++) glPixelStorei(packState.get(i), values.get(i));
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+            }
+        }
+    }
+
+    long material(TerrainScene.Layer layer) {
+        return switch (layer) {
+            case SOLID -> solid;
+            case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
+            case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
+            case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
+        };
+    }
+
+    private long foliageMaterial() {
+        if (foliage != 0) return foliage;
+        try (var stack = MemoryStack.stackPush()) {
+            // Upstream's default thin-material thickness also works with the legacy atlas.
+            byte thickness = (byte) 191;
+            foliageThickness = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextHash.getAsLong())
+                    .size(1, 1).format(TextureFormat.RGBA8_UNORM).purpose(TexturePurpose.DATA)
+                    .pixelData(stack.bytes(thickness, thickness, thickness, (byte) 255)).build());
+            var scattering = MaterialInfoOpaqueSubsurfaceEXT.builder()
+                    .transmittanceTexture(texture).thicknessTexture(foliageThickness)
+                    .singleScatteringAlbedo(0.5f, 0.5f, 0.5f).measurementDistance(0.75f)
+                    .volumetricAnisotropy(0).build();
+            foliage = createMaterial(true, true, scattering);
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                releaseThickness();
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
+            }
+            LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix foliage scattering unavailable. Using foliage without scattering.", error);
+            foliage = createMaterial(true, true, null);
+            return foliage;
+        }
+        LogManager.getLogger("RTXRemixGTNH").info("RTX Remix enabled thin scattering for foliage.");
+        return foliage;
+    }
+
+    private long createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering) {
+        return api.createMaterial(MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
+                .emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f)
+                .normalTexture(pbr.normal()).filterMode(0)
+                .opaqueExt(MaterialInfoOpaqueEXT.builder().albedoConstant(1f, 1f, 1f).roughnessConstant(0.9f)
+                        .roughnessTexture(pbr.roughness()).metallicTexture(pbr.metallic())
+                        .useDrawCallAlphaState(useDrawAlpha)
+                        .alphaTestType(alphaTest ? 4 : 7)
+                        .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0)
+                        .subsurfaceExt(scattering).build()).build());
+    }
+
+    void discardAnimations() { animations.invalidate(); }
+
+    private void releaseThickness() {
+        if (foliageThickness != 0) { api.destroyTexture(foliageThickness); foliageThickness = 0; }
+    }
+
+    @Override
+    public void close() {
+        animations.invalidate();
+        SceneCleanup.runAll(
+                () -> { if (solid != 0) { api.destroyMaterial(solid); solid = 0; } },
+                () -> { if (cutout != 0) { api.destroyMaterial(cutout); cutout = 0; } },
+                () -> { if (foliage != 0) { api.destroyMaterial(foliage); foliage = 0; } });
+        SceneCleanup.runAll(this::releaseThickness, pbr::close,
+                () -> { if (texture != 0) { api.destroyTexture(texture); texture = 0; } });
+    }
+}
