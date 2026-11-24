@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.HardcodedVertex;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.MathHelper;
@@ -18,7 +19,7 @@ final class TerrainFaceLayers {
 
     private TerrainFaceLayers() {}
 
-    static void restoreGrassTint(ByteBuffer vertices, int count, TerrainScene.Section section, IBlockAccess world) {
+    static void restoreGrassTint(ByteBuffer vertices, int count, TerrainSection section, IBlockAccess world) {
         for (int first = 0; first < count * STRIDE; first += QUAD_BYTES) {
             float x = 0, y = 0, z = 0;
             for (int vertex = first; vertex < first + QUAD_BYTES; vertex += STRIDE) {
@@ -82,7 +83,7 @@ final class TerrainFaceLayers {
     }
 
     static void collectLamps(ByteBuffer vertices, int count, AtlasMaterials atlas,
-            TerrainScene.Section section, List<BlockLights.Source> sources) {
+            TerrainSection section, List<BlockLights.Source> sources) {
         for (int first = 0; first < count * STRIDE; first += 4 * STRIDE) {
             int opposite = first + 2 * STRIDE;
             var lamps = atlas.lampsAt(0.5f * (vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24)),

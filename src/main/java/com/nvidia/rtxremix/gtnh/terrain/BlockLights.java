@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoRectEXT;
 import com.nvidia.rtxremix.LightInfoSphereEXT;
@@ -41,7 +42,7 @@ final class BlockLights implements AutoCloseable {
         active = new RetainedLightRegistry<>(api, () -> nextHash++, BlockLights::describe);
     }
 
-    static List<Source> read(World world, TerrainScene.Section section) {
+    static List<Source> read(World world, TerrainSection section) {
         int cx = section.x() >> 4;
         int cy = section.y() >> 4;
         int cz = section.z() >> 4;

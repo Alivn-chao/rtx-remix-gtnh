@@ -1,12 +1,13 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DistantLeavesTest {
-    private final TerrainScene.Section section = new TerrainScene.Section(160, 64, -48, new Object(), () -> false);
+    private final TerrainSection section = new TerrainSection(160, 64, -48, new Object(), () -> false);
 
     @Test
     void switchesUsingTheNearestPartOfTheChunkSection() {

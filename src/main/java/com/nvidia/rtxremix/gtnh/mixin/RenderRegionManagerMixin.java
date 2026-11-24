@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
@@ -51,7 +52,7 @@ public abstract class RenderRegionManagerMixin {
                     buffers.add(new TerrainScene.RawSurface(format, layer, vertices.getDirectBuffer()));
                 }
                 var section = build.render;
-                RemixClient.capture(new TerrainScene.Section(section.getOriginX(), section.getOriginY(),
+                RemixClient.capture(new TerrainSection(section.getOriginX(), section.getOriginY(),
                         section.getOriginZ(), section, section::isDisposed), build.buildTime, buffers, translucent);
             }
         }

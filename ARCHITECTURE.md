@@ -14,8 +14,8 @@
 | 上游模块 | 边界与 GTNH 接入方式 |
 | --- | --- |
 | `RendererFrameCoordinator`、`RemixFrameState` | 前者定义帧阶段顺序，后者保证一次只存在一个已提交待呈现的原生帧。GTNH 的不透明地形、实体和半透明合成分布在不同 Forge 钩子中，采用同样的提交状态约束，呈现仍由窗口适配层驱动。 |
-| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | 场景拥有资源重载和世界清理，资产存储管理引用与回收。优先移植独立资源策略，现有 GTNH 图集材质和光源继续提供实际输入。 |
-| `SectionCapture`、`BlockMeshBuilder`、`ChunkManager` | 现代捕获层提供 CPU 地形数据，公共核心处理建网格、发布和退役。Forge Tessellator 与 Celeritas 两种顶点布局需在适配层解析。GTNH 的机器叠层、群系着色及深度遮罩继续由原路径提供。 |
+| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | GTNH 会话已通过 `RendererScene` 管理地形网格、材质及实例。网格存储持有材质引用，材质存储管理原生句柄。方块灯沿用核心的 `RetainedLightRegistry`。GTNH 提供图集、水面材质参数和光源描述。 |
+| `SectionCapture`、`BlockMeshBuilder`、`ChunkManager` | GTNH 的核心 `SectionCapture` 持有区块快照，按距离调度 CPU 准备和渲染线程上传。Forge Tessellator 与 Celeritas 提供各自的捕获和顶点转换。GTNH 的机器叠层、群系着色及深度遮罩仍由适配层提供。 |
 | `SectionBuildConcurrency`、`LocalChunkBatchPacing`、`RenderRegionStoragePool` | 对应构建并发上限、现代区块批次节流和区域内存复用。GTNH 可复用限流与缓冲区所有权设计，区块进入和离开以 Forge/Celeritas 的事件为准。 |
 | `RemixEntitySubmitter`、`EntityTopology`、`RetainedEntityPartRegistry`、`RetainedLightRegistry` | 拓扑与持久资源映射可复用。1.7.10 模型与 TESR 状态在游戏渲染线程读取，转换后的独立 CPU 数据可以异步处理。上游区块灯按帧绘制以支持剔除，持久实体状态与灯资源需要分别管理。 |
 | `GlInterop` | 官方实现位于现代 Minecraft 目标的宿主层。GTNH 已有 Win32 外部内存、时间线信号量、SDL 主线程 Vulkan Present 与缩放适配，迁移第一步继续使用该宿主实现。 |
@@ -24,9 +24,9 @@
 
 `-Drtxremix.gtnh.retainedTerrain=true` 对 Forge 和 Angelica/Celeritas 共用的地形提交路径生效。每个已上传的区块段按不透明、树叶、水面层持有实例。常规帧保留实例，坐标原点偏移或树叶裁切状态改变时更新。关闭水面可见性时移除水面实例，重新可见时重建。卸载、替换和世界清理先移除实例，再释放网格与 GL 深度遮罩。
 
-普通画面、深度匹配和图集更新继续沿用旧版宿主流程，GL 和 JNI 调用仍在当前渲染线程执行。该开关默认关闭，方便在同一个构建内比较两种提交方式。完整 `renderer-core` 接入还需要解开现代地形、纹理和实体输入与旧版 GTNH 的耦合。
+逐帧与持久提交共用 `RemixMeshStore`。Forge 和 Celeritas 的顶点布局、群系着色、图集纹理、动画和 GL 深度遮罩由 GTNH 适配层提供。GL 和 JNI 调用都在当前渲染线程执行。默认仍为逐帧提交。独立实体资产与纹理存储后续再接入场景。
 
-常规卸载和替换立即移除实例，网格在下一次成功呈现后才可销毁。常规帧最多销毁 16 个网格，待销毁的顶点与索引估算超过 128 MiB 时暂停新网格发布。世界清理和图集替换先结束在途帧，再移除实例并清空队列，最后释放被引用的材质。此顺序对应上游 `TerrainAssetRetirementQueue` 的释放方式。
+持久模式下，常规卸载和替换立即移除实例，网格在下一次成功呈现后才可销毁。常规帧最多销毁 16 个网格，待销毁的顶点与索引估算达到 128 MiB 时暂停新网格发布。世界切换和图集重拼都先结束在途帧，再由核心移除实例并清理网格。世界切换保留材质和纹理供下一世界复用。重拼释放旧图集的材质再释放纹理，关闭会话时也按此顺序释放水面资源。 [NVIDIA 场景生命周期](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/core/RendererScene.java)
 
 ## 原生帧生命周期
 
@@ -40,7 +40,7 @@
 
 ## CPU 区块准备
 
-启用 `-Drtxremix.gtnh.asyncTerrain=true` 后，Forge 与 Celeritas 的适配层仍复制游戏拥有的顶点。渲染线程使用当前图集标记 Celeritas 植被，再按相机距离将准备任务交给单个 worker。worker 将这三种输入顶点布局转换为 RTX Remix 顶点和法线。生物群系读取、材质解析、静态灯采集、GL 遮罩与 JNI 发布留在渲染线程。
+Forge 与 Celeritas 的适配层在核心确认快照有容量后复制游戏顶点。启用 `-Drtxremix.gtnh.asyncTerrain=true` 时，渲染线程以当前图集拆分 Celeritas 植被，再由核心按相机距离将任务交给单个 worker。worker 只调用顶点和法线转换。生物群系读取、材质解析、静态灯采集、GL 遮罩与 JNI 发布留在渲染线程。
 
 解码队列最多占用 8 个区块段及 32 MiB 的预估转换输出。原始快照队列在 768 个区块段或 96 MiB 达到上限。单个超大区块段可以独占队列。区块重建、卸载、图集重载和世界清理都会作废对应任务。结果只随原捕获记录发布，过期任务完成后直接丢弃。等待提交期间继续沿用旧网格或 Minecraft 画面。
 
@@ -48,7 +48,7 @@
 
 方块图集重拼会作废之前的快照和准备任务，并暂停地形捕获与光追合成。正常资源刷新会调用 `RenderGlobal.loadRenderers`，该调用完成后确认对应图集版本。只有图集重拼而缺少游戏侧重建时，Mod 会在下一帧世界渲染前补发一次。Forge 重建渲染器，Angelica 2.2.43 的同一调用会关闭旧 Celeritas 区块调度器并创建新调度器。连续重拼共用一次重建，重建期间发生的新重拼保留待处理状态。
 
-每代图集由 `TerrainAtlas` 统一拥有基础颜色、LabPBR 通道、地形材质和动画状态。基础颜色及不透明、镂空材质就绪后才能发布该代图集。GL 图像尚未分配时保留排队区块和原版渲染。创建中途失败会回收已取得的资源；正常重载中先清理引用该图集的区块网格，再释放材质和纹理。
+每代图集由 `TerrainAtlas` 持有基础颜色、LabPBR 通道、动画状态和核心返回的材质引用。基础颜色及不透明、镂空材质就绪后才能发布该代图集。GL 图像尚未分配时保留排队区块和原版渲染。创建中途失败会回收已取得的资源。
 
 ## 光源资源
 

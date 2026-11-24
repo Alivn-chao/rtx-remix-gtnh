@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.IIcon;
 import net.minecraft.world.World;
@@ -23,7 +24,7 @@ public final class CeleritasWaterCapture {
 
     private CeleritasWaterCapture() {}
 
-    public static List<TerrainScene.RawSurface> capture(World world, TerrainScene.Section section, Input input) {
+    public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
         return capture(input, SpriteBounds.of(Blocks.water.getIcon(1, 0)), SpriteBounds.of(Blocks.water.getIcon(2, 0)),
                 (x, y, z) -> {

@@ -1,4 +1,4 @@
-package com.nvidia.rtxremix.gtnh.terrain;
+package com.nvidia.rtxremix.core;
 
 import java.util.HashMap;
 import java.util.List;
@@ -8,13 +8,14 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 /** Holds CPU vertex conversion jobs selected by the render thread. Workers receive only captured bytes. */
-final class TerrainSectionPreparer implements AutoCloseable {
+final class TerrainSectionPreparer<T> implements AutoCloseable {
     private static final int MAX_SECTIONS = 8;
     private static final long MAX_BYTES = 32L * 1024 * 1024;
 
-    private final Map<Long, Job> jobs = new HashMap<>();
+    private final Map<Long, Job<T>> jobs = new HashMap<>();
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new LinkedBlockingQueue<>(), task -> {
                 var thread = new Thread(task, "RTX Remix terrain preparation");
@@ -22,6 +23,11 @@ final class TerrainSectionPreparer implements AutoCloseable {
                 return thread;
             });
     private long queuedBytes;
+    private final UnaryOperator<T> prepare;
+
+    TerrainSectionPreparer(UnaryOperator<T> prepare) {
+        this.prepare = prepare;
+    }
 
     boolean contains(long key) { return jobs.containsKey(key); }
 
@@ -35,16 +41,16 @@ final class TerrainSectionPreparer implements AutoCloseable {
         return jobs.isEmpty() || (jobs.size() < MAX_SECTIONS && queuedBytes + bytes <= MAX_BYTES);
     }
 
-    void queue(long key, long bytes, List<TerrainSurface> splitSurfaces) {
+    void queue(long key, long bytes, List<T> splitSurfaces) {
         if (contains(key) || !canQueue(bytes)) throw new IllegalStateException("Terrain preparation queue is full");
         var inputs = List.copyOf(splitSurfaces);
-        var task = new FutureTask<>(() -> inputs.stream().map(TerrainSurface::prepare).toList());
+        var task = new FutureTask<>(() -> inputs.stream().map(prepare).toList());
         worker.execute(task);
-        jobs.put(key, new Job(bytes, task));
+        jobs.put(key, new Job<>(bytes, task));
         queuedBytes += bytes;
     }
 
-    List<TerrainSurface> take(long key) {
+    List<T> take(long key) {
         if (!isReady(key)) throw new IllegalStateException("Terrain preparation is not finished");
         var job = jobs.remove(key);
         queuedBytes -= job.bytes();
@@ -71,7 +77,7 @@ final class TerrainSectionPreparer implements AutoCloseable {
         queuedBytes = 0;
     }
 
-    private void cancel(Job job) {
+    private void cancel(Job<T> job) {
         job.result().cancel(false);
         worker.remove(job.result());
     }
@@ -84,5 +90,5 @@ final class TerrainSectionPreparer implements AutoCloseable {
         worker.shutdown();
     }
 
-    private record Job(long bytes, FutureTask<List<TerrainSurface>> result) {}
+    private record Job<T>(long bytes, FutureTask<List<T>> result) {}
 }

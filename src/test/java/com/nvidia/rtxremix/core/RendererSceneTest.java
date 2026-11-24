@@ -1,0 +1,123 @@
+package com.nvidia.rtxremix.core;
+
+import com.nvidia.rtxremix.MaterialInfo;
+import com.nvidia.rtxremix.MeshInfo;
+import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
+import com.nvidia.rtxremix.Transform;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class RendererSceneTest {
+    @Test
+    void retainedMeshKeepsMaterialThroughPresentationAndUpdatesOnlyWhenNeeded() {
+        var fixture = new Fixture(true);
+        var mesh = fixture.createMesh();
+        var transform = new Transform();
+        mesh.show(transform, 0, 10, 0, 0);
+        mesh.show(transform, 0, 10, 0, 0);
+        mesh.show(transform, 0, 10, 256, 0);
+        mesh.show(transform, 0, 20, 256, 0);
+        mesh.hide();
+        mesh.show(transform, 0, 20, 256, 0);
+        mesh.retire();
+        mesh.retire();
+
+        assertFalse(mesh.available());
+        assertTrue(fixture.scene.terrain().needsRetirementFrame());
+        fixture.scene.terrain().releaseReady();
+        assertThrows(IllegalStateException.class, fixture.material::close);
+        assertEquals(List.of("create", "add", "update", "update", "remove", "add", "remove"), fixture.calls);
+
+        fixture.scene.terrain().framePresented();
+        fixture.scene.terrain().releaseReady();
+        fixture.material.close();
+        assertEquals(List.of("create", "add", "update", "update", "remove", "add", "remove", "destroy mesh",
+                "destroy material"), fixture.calls);
+    }
+
+    @Test
+    void worldClearPreservesMaterialsAndAtlasReloadReleasesThemBeforeTextures() {
+        var fixture = new Fixture(false);
+        var mesh = fixture.createMesh();
+        mesh.show(new Transform(), 0, 0, 0, 0);
+        mesh.show(new Transform(), 0, 0, 0, 0);
+        fixture.scene.clearTerrain();
+        fixture.createMesh();
+        fixture.scene.reloadTerrain(() -> {
+            fixture.material.close();
+            fixture.calls.add("destroy atlas");
+        });
+        assertEquals(List.of("create", "draw", "draw", "destroy mesh", "create", "destroy mesh",
+                "destroy material", "destroy atlas"), fixture.calls);
+    }
+
+    @Test
+    void failedMeshDestructionKeepsMaterialsLiveUntilRetried() {
+        var fixture = new Fixture(true);
+        fixture.createMesh().retire();
+        fixture.failDestroy = true;
+        assertThrows(IllegalStateException.class, () -> fixture.scene.reloadTerrain(fixture.material::close));
+        assertThrows(IllegalStateException.class, fixture.material::close);
+        assertEquals(1, fixture.scene.terrain().retirementCount());
+
+        fixture.failDestroy = false;
+        fixture.scene.closeTerrain(() -> fixture.calls.add("destroy atlas"), () -> fixture.calls.add("destroy water"));
+        assertEquals(0, fixture.scene.terrain().retirementCount());
+        assertEquals(List.of("create", "destroy mesh", "destroy mesh", "destroy material", "destroy atlas",
+                "destroy water"), fixture.calls);
+    }
+
+    @Test
+    void unpublishedMeshCanBeDiscardedWithoutWaitingForAFrame() {
+        var fixture = new Fixture(true);
+        fixture.createMesh().discard();
+        assertFalse(fixture.scene.terrain().needsRetirementFrame());
+        fixture.material.close();
+        assertThrows(IllegalArgumentException.class, fixture::createMesh);
+        assertEquals(List.of("create", "destroy mesh", "destroy material"), fixture.calls);
+    }
+
+    private static final class Fixture implements RemixMeshStore.Backend {
+        final List<String> calls = new ArrayList<>();
+        final RendererScene scene;
+        final RemixMaterialStore.Material material;
+        boolean failDestroy;
+
+        Fixture(boolean retained) {
+            var materials = new RemixMaterialStore(info -> 1, handle -> calls.add("destroy material"));
+            scene = new RendererScene(materials, this, retained);
+            material = materials.create(new MaterialInfo());
+        }
+
+        RemixMeshStore.Mesh createMesh() {
+            var mesh = new MeshInfo(2);
+            mesh.surfaces = new MeshInfoSurfaceTriangles[]{new MeshInfoSurfaceTriangles(), new MeshInfoSurfaceTriangles()};
+            return scene.terrain().create(mesh, List.of(material, material), 256);
+        }
+
+        @Override
+        public long create(MeshInfo description) {
+            for (var surface : description.surfaces) assertEquals(1, surface.material);
+            calls.add("create");
+            return 2;
+        }
+
+        @Override public void destroy(long mesh) {
+            calls.add("destroy mesh");
+            if (failDestroy) throw new IllegalStateException("Mesh destruction failed");
+        }
+        @Override public void draw(long mesh, Transform transform, int category, long blend) { calls.add("draw"); }
+        @Override public long add(long mesh, Transform transform, int category, long blend) {
+            calls.add("add");
+            return 3;
+        }
+        @Override public void update(long instance, long mesh, Transform transform, int category, long blend) {
+            calls.add("update");
+        }
+        @Override public void remove(long instance) { calls.add("remove"); }
+    }
+}

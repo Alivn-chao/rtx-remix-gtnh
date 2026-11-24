@@ -7,6 +7,8 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.RemixMaterialStore;
+import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
@@ -19,28 +21,30 @@ import java.util.function.LongSupplier;
 
 import static org.lwjgl.opengl.GL45C.*;
 
-/** Owns the textures, materials and animation state of one published block atlas. */
+/** Owns the textures and animation state of one atlas and leases its scene materials. */
 @Lwjgl3Aware
 final class TerrainAtlas implements AutoCloseable {
     static final int CUTOUT_ALPHA_THRESHOLD = 26;
     private final RemixAPI api;
+    private final RemixMaterialStore materials;
     private final LongSupplier nextHash;
     final AtlasMaterials pbr;
     final AtlasAnimations animations;
     private long texture;
-    private long solid;
-    private long cutout;
-    private long foliage;
+    private Material solid;
+    private Material cutout;
+    private Material foliage;
     private long foliageThickness;
 
-    private TerrainAtlas(RemixAPI api, LongSupplier nextHash) {
+    private TerrainAtlas(RemixAPI api, RemixMaterialStore materials, LongSupplier nextHash) {
         this.api = api;
+        this.materials = materials;
         this.nextHash = nextHash;
         pbr = new AtlasMaterials(api);
         animations = new AtlasAnimations(api);
     }
 
-    static TerrainAtlas acquire(Minecraft game, RemixAPI api, LongSupplier nextHash) {
+    static TerrainAtlas acquire(Minecraft game, RemixAPI api, RemixMaterialStore materials, LongSupplier nextHash) {
         int atlas = game.getTextureMapBlocks().getGlTextureId();
         if (!glIsTexture(atlas)) return null;
         int width = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_WIDTH);
@@ -51,7 +55,7 @@ final class TerrainAtlas implements AutoCloseable {
             throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
         }
 
-        var resource = new TerrainAtlas(api, nextHash);
+        var resource = new TerrainAtlas(api, materials, nextHash);
         var pixels = MemoryUtil.memAlloc((int) size);
         try {
             readPixels(atlas, pixels);
@@ -93,7 +97,7 @@ final class TerrainAtlas implements AutoCloseable {
         }
     }
 
-    long material(TerrainScene.Layer layer) {
+    Material material(TerrainScene.Layer layer) {
         return switch (layer) {
             case SOLID -> solid;
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
@@ -102,8 +106,8 @@ final class TerrainAtlas implements AutoCloseable {
         };
     }
 
-    private long foliageMaterial() {
-        if (foliage != 0) return foliage;
+    private Material foliageMaterial() {
+        if (foliage != null) return foliage;
         try (var stack = MemoryStack.stackPush()) {
             // Upstream's default thin-material thickness also works with the legacy atlas.
             byte thickness = (byte) 191;
@@ -129,8 +133,8 @@ final class TerrainAtlas implements AutoCloseable {
         return foliage;
     }
 
-    private long createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering) {
-        return api.createMaterial(MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
+    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering) {
+        return materials.create(MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
                 .emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f)
                 .normalTexture(pbr.normal()).filterMode(0)
                 .opaqueExt(MaterialInfoOpaqueEXT.builder().albedoConstant(1f, 1f, 1f).roughnessConstant(0.9f)
@@ -151,9 +155,9 @@ final class TerrainAtlas implements AutoCloseable {
     public void close() {
         animations.invalidate();
         SceneCleanup.runAll(
-                () -> { if (solid != 0) { api.destroyMaterial(solid); solid = 0; } },
-                () -> { if (cutout != 0) { api.destroyMaterial(cutout); cutout = 0; } },
-                () -> { if (foliage != 0) { api.destroyMaterial(foliage); foliage = 0; } });
+                () -> { if (solid != null) { solid.close(); solid = null; } },
+                () -> { if (cutout != null) { cutout.close(); cutout = null; } },
+                () -> { if (foliage != null) { foliage.close(); foliage = null; } });
         SceneCleanup.runAll(this::releaseThickness, pbr::close,
                 () -> { if (texture != 0) { api.destroyTexture(texture); texture = 0; } });
     }

@@ -1,12 +1,13 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.core.TerrainReloadBarrier;
+import com.nvidia.rtxremix.core.TerrainSection;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
-import com.nvidia.rtxremix.core.TerrainReloadBarrier;
-import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
-import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import me.eigenraven.lwjgl3ify.api.DisplayEvents;
 import net.coderbot.iris.Iris;
 import net.irisshaders.iris.api.v0.IrisApi;
@@ -243,11 +244,11 @@ public final class RemixClient {
 
     static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || CELERITAS_WATER); }
 
-    public static void capture(TerrainScene.Section section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
+    public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
         capture(section, buildTime, surfaces, null);
     }
 
-    public static void capture(TerrainScene.Section section, int buildTime, List<TerrainScene.RawSurface> surfaces,
+    public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces,
             CeleritasWaterCapture.Input translucent) {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;

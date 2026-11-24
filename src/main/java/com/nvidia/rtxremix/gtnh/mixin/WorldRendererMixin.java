@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
@@ -290,7 +291,7 @@ public abstract class WorldRendererMixin {
         var renderer = (WorldRenderer) (Object) this;
         int x = renderer.posX, y = renderer.posY, z = renderer.posZ;
         var originWorld = renderer.worldObj;
-        var section = new TerrainScene.Section(x, y, z, renderer, () -> renderer.worldObj != originWorld
+        var section = new TerrainSection(x, y, z, renderer, () -> renderer.worldObj != originWorld
                 || renderer.posX != x || renderer.posY != y || renderer.posZ != z
                 || (renderer.skipRenderPass[0] && renderer.skipRenderPass[1]));
         RemixClient.capture(section, 0, surfaces);

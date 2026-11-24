@@ -17,6 +17,7 @@ import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.core.RemixFrameState;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
+import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCleanup;
@@ -203,7 +204,8 @@ final class RemixSession implements AutoCloseable {
         this.worldFrame = new RendererFrameCoordinator(nativePresent, () -> finishFrame(false));
         this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
         chests = new ChestScene(api, quadIndices);
-        terrain = new TerrainScene(api, quadIndices);
+        var scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        terrain = new TerrainScene(api, quadIndices, scene);
         cloudShadows = new CloudShadows(api);
     }
 

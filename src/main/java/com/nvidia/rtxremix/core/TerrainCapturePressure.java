@@ -1,4 +1,4 @@
-package com.nvidia.rtxremix.gtnh.terrain;
+package com.nvidia.rtxremix.core;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -16,18 +16,18 @@ final class TerrainCapturePressure {
         return count == 1 || (count <= MAX_SNAPSHOTS && bytes <= MAX_BYTES);
     }
 
-    boolean hasNewerBuild(TerrainScene.Section section, int buildTime) {
+    boolean hasNewerBuild(TerrainSection section, int buildTime) {
         var prior = deferred.get(section.key());
         return prior != null && prior.section().owner() == section.owner() && prior.buildTime() > buildTime;
     }
 
-    void defer(TerrainScene.Section section, int buildTime) {
+    void defer(TerrainSection section, int buildTime) {
         deferred.put(section.key(), new Deferred(section, buildTime));
     }
 
     void accepted(long key) { deferred.remove(key); }
 
-    void drain(int queued, long queuedBytes, boolean uploadAllowed, Consumer<TerrainScene.Section> rebuild) {
+    void drain(int queued, long queuedBytes, boolean uploadAllowed, Consumer<TerrainSection> rebuild) {
         if (deferred.isEmpty()) return;
         boolean retry = uploadAllowed && queued <= MAX_SNAPSHOTS / 2 && queuedBytes <= MAX_BYTES / 2;
         int remaining = RECAPTURES_PER_FRAME;
@@ -47,5 +47,5 @@ final class TerrainCapturePressure {
 
     void clear() { deferred.clear(); }
 
-    private record Deferred(TerrainScene.Section section, int buildTime) {}
+    private record Deferred(TerrainSection section, int buildTime) {}
 }

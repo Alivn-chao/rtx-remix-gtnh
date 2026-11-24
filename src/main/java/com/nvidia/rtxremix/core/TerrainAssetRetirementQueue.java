@@ -1,24 +1,24 @@
-package com.nvidia.rtxremix.gtnh.terrain;
+package com.nvidia.rtxremix.core;
 
 import java.util.ArrayDeque;
-import java.util.function.LongConsumer;
+import java.util.function.Consumer;
 
 /** Holds detached meshes through the next native frame boundary. Render thread only. */
-final class TerrainMeshRetirement {
+final class TerrainAssetRetirementQueue<T> {
     private static final long MAX_PENDING_BYTES = 128L * 1024 * 1024;
     private static final int RELEASES_PER_FRAME = 16;
 
-    private final LongConsumer destroyMesh;
-    private final ArrayDeque<RetiredMesh> meshes = new ArrayDeque<>();
+    private final Consumer<T> destroyMesh;
+    private final ArrayDeque<RetiredMesh<T>> meshes = new ArrayDeque<>();
     private long presentedFrames;
     private long bytes;
 
-    TerrainMeshRetirement(LongConsumer destroyMesh) {
+    TerrainAssetRetirementQueue(Consumer<T> destroyMesh) {
         this.destroyMesh = destroyMesh;
     }
 
-    void retire(long handle, long meshBytes) {
-        meshes.addLast(new RetiredMesh(handle, meshBytes, presentedFrames + 1));
+    void retire(T mesh, long meshBytes) {
+        meshes.addLast(new RetiredMesh<>(mesh, meshBytes, presentedFrames + 1));
         bytes += meshBytes;
     }
 
@@ -45,11 +45,11 @@ final class TerrainMeshRetirement {
         while (!meshes.isEmpty()) releaseFirst(meshes.getFirst());
     }
 
-    private void releaseFirst(RetiredMesh mesh) {
-        destroyMesh.accept(mesh.handle());
+    private void releaseFirst(RetiredMesh<T> mesh) {
+        destroyMesh.accept(mesh.asset());
         meshes.removeFirst();
         bytes -= mesh.bytes();
     }
 
-    private record RetiredMesh(long handle, long bytes, long eligibleFrame) {}
+    private record RetiredMesh<T>(T asset, long bytes, long eligibleFrame) {}
 }

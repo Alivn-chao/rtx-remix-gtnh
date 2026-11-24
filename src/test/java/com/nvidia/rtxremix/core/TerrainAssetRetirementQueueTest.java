@@ -1,4 +1,4 @@
-package com.nvidia.rtxremix.gtnh.terrain;
+package com.nvidia.rtxremix.core;
 
 import org.junit.jupiter.api.Test;
 
@@ -7,18 +7,18 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class TerrainMeshRetirementTest {
+class TerrainAssetRetirementQueueTest {
     @Test
     void eachDetachedMeshWaitsForItsOwnNativeFrameBoundary() {
         var released = new ArrayList<Long>();
-        var retirement = new TerrainMeshRetirement(released::add);
-        retirement.retire(1, 1);
+        var retirement = new TerrainAssetRetirementQueue<Long>(released::add);
+        retirement.retire(1L, 1);
         retirement.releaseReady();
         assertTrue(retirement.needsFrame());
         assertTrue(released.isEmpty());
 
         retirement.framePresented();
-        retirement.retire(2, 1);
+        retirement.retire(2L, 1);
         retirement.releaseReady();
         assertEquals(List.of(1L), released);
         retirement.framePresented();
@@ -30,8 +30,8 @@ class TerrainMeshRetirementTest {
     @Test
     void transitionDrainClearsBackpressureWithoutWaitingForAWorldDraw() {
         var released = new ArrayList<Long>();
-        var retirement = new TerrainMeshRetirement(released::add);
-        retirement.retire(1, 128L * 1024 * 1024);
+        var retirement = new TerrainAssetRetirementQueue<Long>(released::add);
+        retirement.retire(1L, 128L * 1024 * 1024);
         assertFalse(retirement.hasUploadBudget());
         retirement.releaseAll();
         assertEquals(List.of(1L), released);
