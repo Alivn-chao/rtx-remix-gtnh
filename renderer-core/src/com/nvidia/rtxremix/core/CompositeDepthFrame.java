@@ -29,6 +29,15 @@ public final class CompositeDepthFrame<T> {
     public Capture<T> beginTranslucent(T target, Runnable copyDepth) {
         discardTranslucent();
         if (!hasOpaque(target)) return null;
+        return beginCapture(target, copyDepth);
+    }
+
+    Capture<T> beginDeferredTranslucent(T target, Runnable copyDepth) {
+        discardTranslucent();
+        return beginCapture(target, copyDepth);
+    }
+
+    private Capture<T> beginCapture(T target, Runnable copyDepth) {
         var capture = new Capture<>(target);
         beforeTranslucent = capture;
         try {

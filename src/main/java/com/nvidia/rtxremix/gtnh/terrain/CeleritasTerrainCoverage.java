@@ -3,6 +3,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.gtnewhorizons.angelica.rendering.celeritas.AngelicaRenderSectionManager;
 import com.gtnewhorizons.angelica.rendering.celeritas.BlockRenderLayer;
 import com.nvidia.rtxremix.core.TerrainSection;
+import com.nvidia.rtxremix.gtnh.mixin.CeleritasTerrainBuild;
 import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
@@ -38,12 +39,41 @@ public final class CeleritasTerrainCoverage {
                 int index = Byte.toUnsignedInt(sections[i]);
                 if (!hasOpaqueData(region, passes, index)) continue;
                 var section = region.getSection(index);
-                if (section == null || section.isDisposed() || !coverage.covers(section.getOriginX(),
-                        section.getOriginY(), section.getOriginZ(), section, section.getLastBuiltFrame())) return false;
+                if (!(section instanceof CeleritasTerrainBuild version) || section.isDisposed()
+                        || !coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
+                                section, version.remixGtnh$meshVersion())) return false;
                 hasOpaque = true;
             }
         }
         return hasOpaque;
+    }
+
+    public static List<TerrainSection.Build> translucentDraw(AngelicaRenderSectionManager manager, TerrainRenderPass pass) {
+        var stage = manager.getRenderPassConfiguration().vanillaRenderStages().getOrDefault(
+                BlockRenderLayer.TRANSLUCENT, List.of());
+        if (stage.size() != 1 || !stage.contains(pass) || !pass.name().equals("translucent")
+                || pass.primitiveType() != QuadPrimitiveType.TRIANGULATED
+                || (pass.vertexType() != ChunkMeshFormats.COMPACT && pass.vertexType() != ChunkMeshFormats.VANILLA_LIKE)) {
+            return null;
+        }
+        var builds = new ArrayList<TerrainSection.Build>();
+        var lists = manager.getRenderLists().iterator(false);
+        while (lists.hasNext()) {
+            var list = lists.next();
+            var region = list.getRegion();
+            var storage = region.getStorage(pass);
+            if (storage == null) continue;
+            var sections = list.getSectionsWithGeometry();
+            for (int i = 0; i < list.getSectionsWithGeometryCount(); i++) {
+                int index = Byte.toUnsignedInt(sections[i]);
+                if (storage.getSliceMask(index) == 0) continue;
+                var section = region.getSection(index);
+                if (!(section instanceof CeleritasTerrainBuild version) || section.isDisposed()) return null;
+                builds.add(new TerrainSection.Build(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
+                        section, version.remixGtnh$meshVersion()));
+            }
+        }
+        return builds;
     }
 
     private static boolean hasOpaqueData(RenderRegion region, List<TerrainRenderPass> passes, int index) {

@@ -11,7 +11,7 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Interprets the Celeritas translucent atlas stream without collecting other translucent geometry. */
+/** Separates ray-traced vanilla water from translucent geometry still drawn by Celeritas. */
 public final class CeleritasWaterCapture {
     // Compact UVs are quantized to 17 bits. Account for one encoded step at a sprite boundary.
     private static final float UV_STEP = 1f / 131072;
@@ -24,18 +24,24 @@ public final class CeleritasWaterCapture {
 
     private CeleritasWaterCapture() {}
 
-    public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input) {
+    public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input,
+            boolean keepFallback) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
         return capture(input, SpriteBounds.of(Blocks.water.getIcon(1, 0)), SpriteBounds.of(Blocks.water.getIcon(2, 0)),
                 (x, y, z) -> {
                     var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
                     return block == Blocks.water || block == Blocks.flowing_water
                             ? TerrainScene.waterLayer(world.getBiomeGenForCoords(section.x() + x, section.z() + z)) : null;
-                });
+                }, keepFallback);
     }
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt) {
-        if (still == null && flowing == null) return List.of();
+        return capture(input, still, flowing, waterAt, false);
+    }
+
+    static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt,
+            boolean keepFallback) {
+        if (still == null && flowing == null && !keepFallback) return List.of();
         var bytes = input.vertices().slice().order(ByteOrder.LITTLE_ENDIAN);
         var format = input.format();
         int quadBytes = 4 * format.stride;
@@ -70,16 +76,22 @@ public final class CeleritasWaterCapture {
             }
         }
 
-        var surfaces = new ArrayList<TerrainScene.RawSurface>(PROFILES.length);
+        var surfaces = new ArrayList<TerrainScene.RawSurface>(PROFILES.length + 1);
         var filtered = new ByteBuffer[PROFILES.length];
+        int fallbackQuads = profiles.length;
         for (int profile = 0; profile < PROFILES.length; profile++) {
             if (counts[profile] == 0) continue;
+            fallbackQuads -= counts[profile];
             filtered[profile] = ByteBuffer.allocate(counts[profile] * quadBytes);
             surfaces.add(new TerrainScene.RawSurface(format, PROFILES[profile], filtered[profile]));
         }
+        ByteBuffer fallback = keepFallback && fallbackQuads > 0 ? ByteBuffer.allocate(fallbackQuads * quadBytes) : null;
+        if (fallback != null) {
+            surfaces.add(new TerrainScene.RawSurface(format, TerrainScene.Layer.TRANSLUCENT_FALLBACK, fallback));
+        }
         for (int quad = 0; quad < profiles.length; quad++) {
-            if (profiles[quad] == 0) continue;
-            var output = filtered[profiles[quad] - 1];
+            var output = profiles[quad] == 0 ? fallback : filtered[profiles[quad] - 1];
+            if (output == null) continue;
             int write = output.position();
             output.put(write, bytes, quad * quadBytes, quadBytes).position(write + quadBytes);
         }

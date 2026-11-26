@@ -92,7 +92,8 @@ class RendererSceneTest {
     void regionPlacementUsesTheSceneOriginAndRetiresAllLayersBeforeNativeMeshRelease() {
         var fixture = new Fixture(true);
         var disposed = new AtomicBoolean();
-        var section = new TerrainSection(160, 64, -48, new Object(), disposed::get, true);
+        var section = new TerrainSection(160, 64, -48, new Object(), disposed::get, true, true);
+        var translucentBuild = new TerrainSection.Build(160, 64, -48, section.owner(), 1);
         var releasedDepth = new ArrayList<String>();
         var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
             @Override public boolean prepareMaterials(String frame) { return true; }
@@ -102,16 +103,27 @@ class RendererSceneTest {
                 return new TerrainSectionMeshes<>(
                         new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "machine depth"),
                         new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "leaf depth"),
-                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "water depth"), "section data");
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "water depth"), "glass depth", "section data");
             }
             @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
             @Override public void releaseDepth(String depth) { releasedDepth.add(depth); }
             @Override public void sectionChanged(String previous, String replacement) {}
         }, false, value -> value);
         manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
+        assertFalse(manager.coversTranslucent(translucentBuild));
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 1));
         assertTrue(manager.update("world", 32, 72, -40));
         assertTrue(manager.coversOpaque(160, 64, -48, section.owner(), 1));
+        assertTrue(manager.coversTranslucent(translucentBuild));
+        assertFalse(manager.coversTranslucent(new TerrainSection.Build(160, 64, -48, section.owner(), 2)));
+        var translucentGeometry = new ArrayList<String>();
+        assertFalse(manager.collectTranslucentGeometry(List.of(translucentBuild,
+                new TerrainSection.Build(160, 64, -48, section.owner(), 2)),
+                translucentGeometry::add, translucentGeometry::add));
+        assertTrue(translucentGeometry.isEmpty());
+        assertTrue(manager.collectTranslucentGeometry(List.of(translucentBuild),
+                translucentGeometry::add, translucentGeometry::add));
+        assertEquals(List.of("water depth", "glass depth"), translucentGeometry);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 2));
         assertFalse(manager.coversOpaque(160, 64, -48, new Object(), 1));
         assertFalse(manager.coversOpaque(144, 64, -48, section.owner(), 1));
@@ -138,9 +150,10 @@ class RendererSceneTest {
 
         disposed.set(true);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 1));
+        assertFalse(manager.coversTranslucent(translucentBuild));
         manager.update("world", 110, 72, -40);
         assertEquals(0, manager.residentCount());
-        assertEquals(List.of("machine depth", "water depth", "leaf depth"), releasedDepth);
+        assertEquals(List.of("machine depth", "water depth", "leaf depth", "glass depth"), releasedDepth);
         assertEquals(3, fixture.scene.terrain().retirementCount());
         assertFalse(fixture.calls.contains("destroy mesh"));
         fixture.scene.terrain().framePresented();

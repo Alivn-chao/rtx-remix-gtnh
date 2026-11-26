@@ -122,6 +122,40 @@ class RendererFrameCoordinatorTest {
     }
 
     @Test
+    void deferredTranslucencyBelongsToTheCurrentTargetAndEntersTheSingleLateSubmission() {
+        var host = new OpaqueHost();
+        var nativeFrame = new RemixFrameState(() -> host.calls.add("submit"), InteropInfo::new, images -> {},
+                (acquired, show) -> host.calls.add("release"));
+        var frame = new RendererFrameCoordinator<>(false, nativeFrame, new CompositeDepthFrame<String>(), () -> false,
+                camera -> {});
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        assertNull(frame.beginDeferredTranslucent(host.target, () -> fail("not deferred yet")));
+        assertTrue(frame.deferOpaqueCapture(() -> host.calls.add("checkpoint")));
+        assertNull(frame.beginDeferredTranslucent("other", () -> fail("unexpected framebuffer")));
+        var capture = frame.beginDeferredTranslucent(host.target, () -> host.calls.add("before translucent"));
+        assertNotNull(capture);
+        host.calls.add("raster translucent draw");
+        assertFalse(frame.finishDeferredTranslucent(capture, "other", () -> fail("changed framebuffer")));
+        assertTrue(frame.finishDeferredTranslucent(capture, host.target, () -> host.calls.add("after translucent")));
+        host.capturedParts = 2;
+        frame.submitLateCapturedOpaque();
+        assertNull(frame.openReader(TRANSLUCENT));
+        assertEquals(List.of("camera", "checkpoint", "before translucent", "raster translucent draw",
+                "after translucent", "terrain with captured translucency", "entities 2", "environment", "submit",
+                "preserve raster", "release"), host.calls);
+
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        assertTrue(frame.deferOpaqueCapture(() -> true));
+        assertFalse(frame.finishDeferredTranslucent(capture, host.target, () -> fail("stale capture")));
+        var next = frame.beginDeferredTranslucent(host.target, () -> {});
+        assertNotNull(next);
+        assertFalse(frame.finishDeferredTranslucent(next, host.target, frame::invalidate));
+        assertFalse(frame.hasLateOpaqueCapture());
+    }
+
+    @Test
     void rejectedCheckpointKeepsTheEarlyPathAndInvalidatedCheckpointCannotSubmit() {
         var host = new OpaqueHost();
         var releases = new AtomicInteger();
@@ -267,8 +301,8 @@ class RendererFrameCoordinatorTest {
             calls.add("camera");
             return camera;
         }
-        @Override public int publishTerrain(String frame) {
-            calls.add("terrain");
+        @Override public int publishTerrain(String frame, boolean capturedTranslucency) {
+            calls.add(capturedTranslucency ? "terrain with captured translucency" : "terrain");
             return 1;
         }
         @Override public int publishEntities(String frame) {

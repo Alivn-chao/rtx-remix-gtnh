@@ -26,7 +26,7 @@ public final class RendererFrameCoordinator<T> {
     public interface OpaqueHost<F, T> {
         T prepareTarget(F frame);
         CameraInfo captureCamera(F frame);
-        int publishTerrain(F frame);
+        int publishTerrain(F frame, boolean capturedTranslucency);
         int publishEntities(F frame);
         void prepareEnvironment(F frame, T target);
         boolean hasTranslucentGeometry();
@@ -51,6 +51,7 @@ public final class RendererFrameCoordinator<T> {
     private final PassScope reader = this::closeReader;
     private Phase phase = Phase.IDLE;
     private Consumer<Boolean> capturedOpaque;
+    private T captureTarget;
     private boolean entities;
     private boolean translucent;
     private boolean reading;
@@ -75,6 +76,7 @@ public final class RendererFrameCoordinator<T> {
     public void beginWorld() {
         resetReaders();
         capturedOpaque = null;
+        captureTarget = null;
         phase = Phase.OPEN;
         hostDepth.reset();
     }
@@ -133,6 +135,7 @@ public final class RendererFrameCoordinator<T> {
             if (phase != Phase.CAPTURING) return;
             CameraInfo camera = host.captureCamera(frame);
             if (phase != Phase.CAPTURING) return;
+            captureTarget = target;
             capturedOpaque = preserveLaterRaster -> {
                 if (Objects.equals(target, host.prepareTarget(frame)) && phase == Phase.OPAQUE) {
                     renderScene(host, frame, target, camera, false, preserveLaterRaster);
@@ -160,6 +163,21 @@ public final class RendererFrameCoordinator<T> {
 
     public boolean hasLateOpaqueCapture() { return phase == Phase.CAPTURING_LATE; }
 
+    /** The host may snapshot its one translucent draw before the native scene is submitted. */
+    public CompositeDepthFrame.Capture<T> beginDeferredTranslucent(T target, Runnable snapshot) {
+        if (!hasLateOpaqueCapture() || !Objects.equals(captureTarget, target)) return null;
+        return hostDepth.beginDeferredTranslucent(target, snapshot);
+    }
+
+    public boolean finishDeferredTranslucent(CompositeDepthFrame.Capture<T> capture, T target, Runnable snapshot) {
+        if (!hasLateOpaqueCapture() || !Objects.equals(captureTarget, target)
+                || !hostDepth.canFinishTranslucent(capture)) return false;
+        snapshot.run();
+        if (!hasLateOpaqueCapture() || !hostDepth.canFinishTranslucent(capture)) return false;
+        hostDepth.finishTranslucent(capture);
+        return true;
+    }
+
     public void submitLateCapturedOpaque() {
         if (hasLateOpaqueCapture()) submitCapture(true);
     }
@@ -167,6 +185,7 @@ public final class RendererFrameCoordinator<T> {
     private void submitCapture(boolean preserveLaterRaster) {
         var submit = capturedOpaque;
         capturedOpaque = null;
+        captureTarget = null;
         phase = Phase.OPAQUE;
         try (var pass = opaqueScope) {
             submit.accept(preserveLaterRaster);
@@ -177,7 +196,7 @@ public final class RendererFrameCoordinator<T> {
             boolean entitiesDrawLater, boolean preserveLaterRaster) {
         setupCamera.accept(camera);
         if (phase != Phase.OPAQUE) return;
-        int terrainSections = host.publishTerrain(frame);
+        int terrainSections = host.publishTerrain(frame, preserveLaterRaster && hostDepth.hasTranslucent(target));
         if (phase != Phase.OPAQUE) return;
         int entityParts = host.publishEntities(frame);
         if (phase != Phase.OPAQUE) return;
@@ -268,6 +287,7 @@ public final class RendererFrameCoordinator<T> {
         hostDepth.reset();
         resetReaders();
         capturedOpaque = null;
+        captureTarget = null;
         if (phase != Phase.IDLE) phase = Phase.DONE;
     }
 
@@ -275,6 +295,7 @@ public final class RendererFrameCoordinator<T> {
         boolean stillOwnsFrame = phase == Phase.OPAQUE || phase == Phase.COMPOSITED;
         resetReaders();
         capturedOpaque = null;
+        captureTarget = null;
         phase = Phase.IDLE;
         hostDepth.reset();
         if (stillOwnsFrame && !windowOwnsPresentation) releaseNativeFrame();

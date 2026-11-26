@@ -15,6 +15,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraftforge.common.BiomeDictionary;
 import org.apache.logging.log4j.LogManager;
+import org.joml.Vector3f;
+import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -71,18 +73,22 @@ public final class TerrainScene {
         long bytes = 0;
         long preparedBytes = 0;
         boolean opaqueComplete = section.opaqueComplete();
+        boolean translucentComplete = section.translucentComplete();
         for (RawSurface source : sources) {
             int length = source.vertices().remaining();
             if (validSurface(source, length)) {
                 bytes += length;
-                preparedBytes += (long) (length / source.format().stride) * HardcodedVertex.STRIDE;
+                preparedBytes += source.layer() == Layer.TRANSLUCENT_FALLBACK ? length
+                        : (long) (length / source.format().stride) * HardcodedVertex.STRIDE;
             } else {
                 rejectedSections++;
-                if (!source.layer().isWater()) opaqueComplete = false;
+                if (source.layer().isTranslucent()) translucentComplete = false;
+                else opaqueComplete = false;
             }
         }
-        if (section.opaqueComplete() && !opaqueComplete) {
-            section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(), section.discarded(), false);
+        if (section.opaqueComplete() != opaqueComplete || section.translucentComplete() != translucentComplete) {
+            section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(), section.discarded(),
+                    opaqueComplete, translucentComplete);
         }
         chunks.accept(section, buildTime, bytes, preparedBytes, () -> copySurfaces(sources));
     }
@@ -103,18 +109,17 @@ public final class TerrainScene {
         return length > 0 && length <= MAX_MESH_BYTES && length % (source.format().stride * 4) == 0;
     }
 
-    public int updateAndDraw(Minecraft game, double cameraX, double cameraY, double cameraZ,
-            int originX, int originZ, boolean drawWater, boolean solidDistantLeaves) {
-        if (!prepare(game, cameraX, cameraY, cameraZ)) return 0;
-        return drawPrepared(cameraX, cameraY, cameraZ, originX, originZ, drawWater, solidDistantLeaves);
-    }
-
     public boolean prepare(Minecraft game, double x, double y, double z) {
         return chunks.update(game, x, y, z);
     }
 
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
+    }
+
+    public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, List<DepthGeometry> water,
+            List<DepthGeometry> fallback) {
+        return !waterUploadFailed && chunks.collectTranslucentGeometry(builds, water::add, fallback::add);
     }
 
     public int drawPrepared(double cameraX, double cameraY, double cameraZ, int originX, int originZ,
@@ -195,7 +200,46 @@ public final class TerrainScene {
                 LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix water mesh upload failed. Keeping rasterized water.", error);
             }
         }
-        return new TerrainSectionMeshes<>(opaque, leaves, water, new SectionData(meshLights, atlasCells));
+        try {
+            return new TerrainSectionMeshes<>(opaque, leaves, water, uploadTranslucentFallback(section, surfaces),
+                    new SectionData(meshLights, atlasCells));
+        } catch (RuntimeException | LinkageError error) {
+            if (water != null) discardLayerAfterFailure(error, water);
+            if (leaves != null) discardLayerAfterFailure(error, leaves);
+            if (opaque != null) discardLayerAfterFailure(error, opaque);
+            throw error;
+        }
+    }
+
+    private static void discardLayerAfterFailure(Throwable error, TerrainSectionMeshes.Layer<DepthGeometry> layer) {
+        discardAfterFailure(error, () -> layer.discard(TerrainScene::freeDepthGeometry));
+    }
+
+    private static final int[] FALLBACK_TRIANGLES = {0, 1, 2, 2, 3, 0};
+
+    private static DepthGeometry uploadTranslucentFallback(TerrainSection section, List<TerrainSurface> surfaces) {
+        int quads = surfaces.stream().filter(surface -> surface.layer() == Layer.TRANSLUCENT_FALLBACK)
+                .mapToInt(surface -> surface.vertexCount() / 4).sum();
+        if (quads == 0) return null;
+        var positions = MemoryUtil.memAllocFloat(quads * FALLBACK_TRIANGLES.length * 3);
+        try {
+            var corner = new Vector3f();
+            for (var surface : surfaces) {
+                if (surface.layer() != Layer.TRANSLUCENT_FALLBACK) continue;
+                int stride = surface.format().stride;
+                var vertices = ByteBuffer.wrap(surface.data()).order(ByteOrder.LITTLE_ENDIAN);
+                for (int quad = 0; quad < vertices.limit(); quad += stride * 4) {
+                    for (int vertex : FALLBACK_TRIANGLES) {
+                        int offset = quad + vertex * stride;
+                        surface.format().readPosition(vertices, offset, corner);
+                        positions.put(corner.x).put(corner.y).put(corner.z);
+                    }
+                }
+            }
+            return createDepthGeometry(section, positions.flip());
+        } finally {
+            MemoryUtil.memFree(positions);
+        }
     }
 
     private List<TerrainSurface> splitCeleritasFoliage(List<TerrainSurface> sources) {
@@ -380,17 +424,20 @@ public final class TerrainScene {
     }
 
     public enum Layer {
-        SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER, WATER_COLD, WATER_SWAMP;
+        SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER, WATER_COLD, WATER_SWAMP,
+        TRANSLUCENT_FALLBACK;
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
+        public boolean isTranslucent() { return isWater() || this == TRANSLUCENT_FALLBACK; }
 
         private DrawGroup group() {
             if (this == LEAVES) return DrawGroup.LEAVES;
+            if (this == TRANSLUCENT_FALLBACK) return DrawGroup.FALLBACK;
             return isWater() ? DrawGroup.WATER : DrawGroup.OPAQUE;
         }
     }
 
-    private enum DrawGroup { OPAQUE, LEAVES, WATER }
+    private enum DrawGroup { OPAQUE, LEAVES, WATER, FALLBACK }
 
     public record DepthGeometry(int buffer, int vertices, int x, int y, int z) {}
 

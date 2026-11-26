@@ -22,6 +22,7 @@ public abstract class CeleritasTerrainDrawMixin {
             TerrainRenderPass pass, CameraTransform occlusionCamera, CameraTransform camera, Operation<Void> original) {
         if (CeleritasTerrainCoverage.captures(pass)
                 && RemixClient.claimPrimaryTerrain(coverage -> CeleritasTerrainCoverage.covers(manager, coverage))) return;
-        original.call(manager, matrices, pass, occlusionCamera, camera);
+        RemixClient.renderCapturedTranslucent(() -> CeleritasTerrainCoverage.translucentDraw(manager, pass),
+                () -> original.call(manager, matrices, pass, occlusionCamera, camera));
     }
 }

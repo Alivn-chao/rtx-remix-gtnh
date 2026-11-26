@@ -21,6 +21,7 @@ record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte
     }
 
     TerrainSurface prepare() {
+        if (layer == TerrainScene.Layer.TRANSLUCENT_FALLBACK) return this;
         byte[] vertices = new byte[vertexCount() * HardcodedVertex.STRIDE];
         writeRemixVertices(ByteBuffer.wrap(vertices).order(ByteOrder.nativeOrder()));
         return new TerrainSurface(format, layer, vertices, true);

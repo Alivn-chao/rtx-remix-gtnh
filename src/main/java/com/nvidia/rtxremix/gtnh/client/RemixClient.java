@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 public final class RemixClient {
     static final Logger LOG = LogManager.getLogger("RTXRemixGTNH");
@@ -64,6 +65,7 @@ public final class RemixClient {
     private static final int GRAPHICS_MENU_BUTTON = 0x52545801;
     private static final boolean WATER_ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableWater");
     private static final boolean CELERITAS_WATER = Boolean.getBoolean("rtxremix.gtnh.celeritasWater");
+    private static final boolean DEFERRED_WATER = Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
 
     private RemixClient() {}
 
@@ -250,6 +252,8 @@ public final class RemixClient {
 
     public static boolean wantsCeleritasWater() { return WATER_ENABLED && CELERITAS_WATER; }
 
+    public static boolean wantsDeferredWaterCapture() { return WATER_ENABLED && DEFERRED_WATER; }
+
     static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || CELERITAS_WATER); }
 
     public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
@@ -263,7 +267,14 @@ public final class RemixClient {
         try {
             if (translucent != null && session.acceptsWaterCapture()) {
                 try {
-                    surfaces.addAll(CeleritasWaterCapture.capture(mc.theWorld, section, translucent));
+                    boolean deferred = wantsDeferredWaterCapture();
+                    var classified = CeleritasWaterCapture.capture(mc.theWorld, section, translucent, deferred);
+                    surfaces.addAll(classified);
+                    if (deferred && classified.stream().mapToLong(surface -> surface.vertices().remaining()).sum()
+                            == translucent.vertices().remaining()) {
+                        section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(),
+                                section.discarded(), section.opaqueComplete(), true);
+                    }
                 } catch (RuntimeException | LinkageError error) {
                     session.failWater(error);
                 }
@@ -292,6 +303,14 @@ public final class RemixClient {
         translucentHookSeen = true;
         return wantsTerrain() && worldRenderDepth == 1
                 ? session.renderTranslucent(Minecraft.getMinecraft(), draw) : draw.getAsInt();
+    }
+
+    public static void renderCapturedTranslucent(Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
+        if (wantsDeferredWaterCapture() && wantsTerrainCapture() && worldRenderDepth == 1) {
+            session.captureDeferredWater(Minecraft.getMinecraft(), builds, draw);
+        } else {
+            draw.run();
+        }
     }
 
     public static int renderOpaqueTerrain(float partialTicks, IntSupplier draw) {

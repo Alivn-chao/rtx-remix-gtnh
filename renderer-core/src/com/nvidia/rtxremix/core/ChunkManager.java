@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.Transform;
 
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -59,6 +60,26 @@ public final class ChunkManager<F, S, D, M> {
                 && (assets.opaque != null || assets.leaves != null)
                 && (assets.opaque == null || available(assets.opaque))
                 && (assets.leaves == null || available(assets.leaves));
+    }
+
+    public boolean coversTranslucent(TerrainSection.Build build) {
+        var resident = sections.resident(TerrainSection.key(build.x(), build.y(), build.z()));
+        if (resident == null || resident.buildTime() != build.version()) return false;
+        var section = resident.section();
+        var assets = resident.assets();
+        return section.owner() == build.owner() && !section.isDisposed() && section.translucentComplete()
+                && (assets.water == null || (available(assets.water) && assets.water.depth != null))
+                && (assets.water != null || assets.translucentFallback() != null);
+    }
+
+    public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, Consumer<D> water, Consumer<D> fallback) {
+        if (builds.isEmpty() || !builds.stream().allMatch(this::coversTranslucent)) return false;
+        for (var build : builds) {
+            var assets = sections.resident(TerrainSection.key(build.x(), build.y(), build.z())).assets();
+            if (assets.water != null) water.accept(assets.water.depth);
+            if (assets.translucentFallback() != null) fallback.accept(assets.translucentFallback());
+        }
+        return true;
     }
 
     public void accept(TerrainSection section, int buildTime, long bytes, long preparedBytes, Supplier<List<S>> copy) {

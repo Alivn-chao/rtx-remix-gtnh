@@ -7,35 +7,52 @@ public final class TerrainSectionMeshes<D, M> {
     final Layer<D> opaque;
     final Layer<D> leaves;
     final Layer<D> water;
+    private D translucentFallback;
     final M metadata;
     boolean solidLeaves;
 
     public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, M metadata) {
+        this(opaque, leaves, water, null, metadata);
+    }
+
+    public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, D translucentFallback, M metadata) {
         this.opaque = opaque;
         this.leaves = leaves;
         this.water = water;
+        this.translucentFallback = translucentFallback;
         this.metadata = metadata;
     }
+
+    D translucentFallback() { return translucentFallback; }
 
     void retire(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.retire(releaseDepth); },
                 () -> { if (water != null) water.retire(releaseDepth); },
-                () -> { if (leaves != null) leaves.retire(releaseDepth); });
+                () -> { if (leaves != null) leaves.retire(releaseDepth); },
+                () -> releaseTranslucentFallback(releaseDepth));
     }
 
     void discard(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.discard(releaseDepth); },
                 () -> { if (water != null) water.discard(releaseDepth); },
-                () -> { if (leaves != null) leaves.discard(releaseDepth); });
+                () -> { if (leaves != null) leaves.discard(releaseDepth); },
+                () -> releaseTranslucentFallback(releaseDepth));
     }
 
     void releaseHostDepth(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.releaseHostDepth(releaseDepth); },
                 () -> { if (water != null) water.releaseHostDepth(releaseDepth); },
-                () -> { if (leaves != null) leaves.releaseHostDepth(releaseDepth); });
+                () -> { if (leaves != null) leaves.releaseHostDepth(releaseDepth); },
+                () -> releaseTranslucentFallback(releaseDepth));
+    }
+
+    private void releaseTranslucentFallback(Consumer<D> releaseDepth) {
+        if (translucentFallback == null) return;
+        releaseDepth.accept(translucentFallback);
+        translucentFallback = null;
     }
 
     public static final class Layer<D> {

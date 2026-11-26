@@ -67,4 +67,17 @@ public abstract class RenderRegionManagerMixin {
         }
     }
 
+    @Inject(method = "uploadMeshes", at = @At("RETURN"), require = 0)
+    private void remixGtnh$markUploadedMeshes(CommandList commandList,
+            Collection<ChunkJobResult.Success<? extends ChunkTaskOutput>> results,
+            Runnable graphUpdateTrigger, CallbackInfo ci) {
+        // Celeritas also updates lastBuiltFrame for index-only re-sorts. Those leave geometry unchanged.
+        for (var result : results) {
+            if (result.output() instanceof ChunkBuildOutput build && !build.render.isDisposed()
+                    && build.render instanceof CeleritasTerrainBuild version) {
+                version.remixGtnh$meshUploaded(build.buildTime);
+            }
+        }
+    }
+
 }

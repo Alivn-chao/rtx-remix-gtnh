@@ -43,6 +43,8 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
     @Unique private boolean remixGtnh$opaqueSupported;
     @Unique private boolean remixGtnh$sawOpaqueBlock;
     @Unique private boolean remixGtnh$capturedOpaque;
+    @Unique private boolean remixGtnh$translucentSupported;
+    @Unique private boolean remixGtnh$capturedTranslucent;
     @Unique private int remixGtnh$buildVersion;
 
     @Override
@@ -57,6 +59,8 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         remixGtnh$opaqueSupported = true;
         remixGtnh$sawOpaqueBlock = false;
         remixGtnh$capturedOpaque = false;
+        remixGtnh$translucentSupported = true;
+        remixGtnh$capturedTranslucent = false;
         remixGtnh$specialRanges.clear();
     }
 
@@ -78,6 +82,9 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         boolean captureAlbedo = false;
         if (waterPass) {
             remixGtnh$trackedTranslucentBlocks = true;
+            if (RemixClient.wantsDeferredWaterCapture() && !remixGtnh$standardDraw(block.getRenderType())) {
+                remixGtnh$translucentSupported = false;
+            }
             if (!RemixClient.wantsWater() || (block != Blocks.water && block != Blocks.flowing_water)) {
                 return draw.call(renderer, block, x, y, z);
             }
@@ -86,7 +93,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             remixGtnh$sawOpaqueBlock = true;
             int type = block.getRenderType();
             // Other render IDs dispatch to an ISimpleBlockRenderingHandler that can record its own GL commands.
-            if (type < -1 || type == 22 || type > 41) remixGtnh$opaqueSupported = false;
+            if (!remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;
             layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
             captureAlbedo = !renderer.hasOverrideBlockTexture()
                     && remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo);
@@ -107,6 +114,11 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             }
         }
         return drew;
+    }
+
+    @Unique
+    private static boolean remixGtnh$standardDraw(int type) {
+        return type >= -1 && type <= 41 && type != 22;
     }
 
     @Unique
@@ -162,7 +174,8 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             remixGtnh$addOpaque(raw, size, source.remixGtnh$hasColor());
             remixGtnh$capturedOpaque = true;
         } else if (remixGtnh$trackedTranslucentBlocks) {
-            remixGtnh$addWater(raw, size);
+            remixGtnh$capturedTranslucent = remixGtnh$addWater(raw, size,
+                    RemixClient.wantsDeferredWaterCapture() && remixGtnh$translucentSupported);
         } else {
             // A replacement Forge mesher may bypass RenderBlocks and provide only atlas quads.
             var vertices = ByteBuffer.allocate(size * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
@@ -192,13 +205,17 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
     }
 
     @Unique
-    private void remixGtnh$addWater(int[] raw, int size) {
-        if (remixGtnh$specialRanges.isEmpty()) return;
+    private boolean remixGtnh$addWater(int[] raw, int size, boolean keepFallback) {
+        if (remixGtnh$specialRanges.isEmpty() && !keepFallback) return false;
+        int fallbackLayer = TerrainScene.Layer.TRANSLUCENT_FALLBACK.ordinal();
         int[] sizes = new int[remixGtnh$layers.length];
+        if (keepFallback) sizes[fallbackLayer] = size;
         int cursor = 0;
         for (int[] range : remixGtnh$specialRanges) {
-            if (range[0] < cursor || range[1] > size || !remixGtnh$layers[range[2]].isWater()) return;
-            sizes[range[2]] += range[1] - range[0];
+            if (range[0] < cursor || range[1] > size || !remixGtnh$layers[range[2]].isWater()) return false;
+            int length = range[1] - range[0];
+            sizes[range[2]] += length;
+            if (keepFallback) sizes[fallbackLayer] -= length;
             cursor = range[1];
         }
         var buffers = new ByteBuffer[sizes.length];
@@ -208,11 +225,19 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             buffers[layer] = ByteBuffer.allocate(sizes[layer] * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
             vertices[layer] = buffers[layer].asIntBuffer();
         }
-        for (int[] range : remixGtnh$specialRanges) vertices[range[2]].put(raw, range[0], range[1] - range[0]);
+        cursor = 0;
+        var fallback = vertices[fallbackLayer];
+        for (int[] range : remixGtnh$specialRanges) {
+            if (fallback != null) fallback.put(raw, cursor, range[0] - cursor);
+            vertices[range[2]].put(raw, range[0], range[1] - range[0]);
+            cursor = range[1];
+        }
+        if (fallback != null) fallback.put(raw, cursor, size - cursor);
         for (int layer = 0; layer < buffers.length; layer++) {
             if (buffers[layer] != null) remixGtnh$surfaces.add(new TerrainScene.RawSurface(
                     TerrainVertexFormat.FORGE, remixGtnh$layers[layer], buffers[layer]));
         }
+        return keepFallback;
     }
 
     @Unique
@@ -311,7 +336,8 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         var section = new TerrainSection(x, y, z, renderer, () -> renderer.worldObj != originWorld
                 || renderer.posX != x || renderer.posY != y || renderer.posZ != z
                 || (renderer.skipRenderPass[0] && renderer.skipRenderPass[1]),
-                remixGtnh$opaqueSupported && remixGtnh$sawOpaqueBlock && remixGtnh$capturedOpaque);
+                remixGtnh$opaqueSupported && remixGtnh$sawOpaqueBlock && remixGtnh$capturedOpaque,
+                remixGtnh$capturedTranslucent);
         RemixClient.capture(section, remixGtnh$buildVersion, surfaces);
     }
 }

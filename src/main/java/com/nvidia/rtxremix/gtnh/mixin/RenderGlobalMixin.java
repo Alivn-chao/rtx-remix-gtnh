@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.core.TerrainSection;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.WorldRenderer;
@@ -14,6 +15,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @Mixin(RenderGlobal.class)
@@ -34,7 +36,19 @@ public abstract class RenderGlobalMixin {
                     }
                     return true;
                 })) return;
-        original.call(renderer, pass, partialTicks);
+        if (pass != 1) {
+            original.call(renderer, pass, partialTicks);
+            return;
+        }
+        RemixClient.renderCapturedTranslucent(() -> {
+            var builds = new ArrayList<TerrainSection.Build>(glRenderLists.size());
+            for (var section : glRenderLists) {
+                if (section.needsUpdate || !(section instanceof ForgeTerrainBuild version)) return null;
+                builds.add(new TerrainSection.Build(section.posX, section.posY, section.posZ, section,
+                        version.remixGtnh$terrainBuildVersion()));
+            }
+            return builds;
+        }, () -> original.call(renderer, pass, partialTicks));
     }
 
     @WrapMethod(method = "loadRenderers")

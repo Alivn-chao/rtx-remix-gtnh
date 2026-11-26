@@ -53,21 +53,26 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int render(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false, true);
+        return renderSections(frameWidth, frameHeight, camera, geometry, false, true, true);
     }
 
     int renderWater(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion);
+        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, true);
+    }
+
+    int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
+            List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
+        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, false);
     }
 
     int renderLeaves(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, true, true);
+        return renderSections(frameWidth, frameHeight, camera, geometry, true, true, true);
     }
 
     private int renderSections(int frameWidth, int frameHeight, SceneCamera camera,
-            List<TerrainScene.DepthGeometry> geometry, boolean cullSections, boolean forgeExpansion) {
-        return render(frameWidth, frameHeight, true, forgeExpansion, () -> {
+            List<TerrainScene.DepthGeometry> geometry, boolean cullSections, boolean forgeExpansion, boolean cullBackFaces) {
+        return render(frameWidth, frameHeight, cullBackFaces, forgeExpansion, () -> {
             var projection = camera.rasterProjection();
             setTransform(projection);
             if (cullSections) frustum.set(projection);

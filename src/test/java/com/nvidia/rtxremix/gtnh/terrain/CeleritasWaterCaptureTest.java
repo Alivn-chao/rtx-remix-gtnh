@@ -55,6 +55,26 @@ class CeleritasWaterCaptureTest {
         assertEquals(vertices, surfaces.get(0).vertices());
     }
 
+    @Test
+    void deferredWaterKeepsEveryUnclassifiedQuadForHostOcclusion() {
+        var format = TerrainVertexFormat.VANILLA_LIKE;
+        int quadBytes = 4 * format.stride;
+        var vertices = ByteBuffer.allocate(quadBytes * 3).order(ByteOrder.LITTLE_ENDIAN);
+        quad(vertices, format, 2, 0.25f, 0.25f);
+        quad(vertices, format, 3, 0.25f, 0.25f);
+        quad(vertices, format, 4, 0.08f, 0.08f);
+        vertices.flip();
+        var surfaces = CeleritasWaterCapture.capture(new CeleritasWaterCapture.Input(format, vertices), STILL, FLOWING,
+                (x, y, z) -> x == 2 ? TerrainScene.Layer.WATER : null, true);
+
+        assertEquals(2, surfaces.size());
+        assertEquals(TerrainScene.Layer.WATER, surfaces.get(0).layer());
+        assertEquals(vertices.duplicate().limit(quadBytes), surfaces.get(0).vertices());
+        assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, surfaces.get(1).layer());
+        assertEquals(vertices.duplicate().position(quadBytes), surfaces.get(1).vertices());
+        assertEquals(0, vertices.position());
+    }
+
     private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {
         vertex(output, format, x, 4, u, v);
         vertex(output, format, x, 5, u, v + 0.125f);
