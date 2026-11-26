@@ -17,6 +17,7 @@ public final class SectionCapture<T> implements AutoCloseable {
     private final TerrainSectionPreparer<T> preparation;
     private final TerrainCapturePressure pressure;
     private long bytes;
+    private long generation;
 
     public SectionCapture(boolean async, UnaryOperator<T> prepare) {
         preparation = async ? new TerrainSectionPreparer<>(prepare) : null;
@@ -59,19 +60,26 @@ public final class SectionCapture<T> implements AutoCloseable {
 
     public void upload(double x, double y, double z, BooleanSupplier uploadAllowed,
             UnaryOperator<List<T>> split, BiConsumer<Snapshot<T>, List<T>> publish) {
+        long uploadGeneration = generation;
         for (int i = 0; i < SECTIONS_PER_FRAME && uploadAllowed.getAsBoolean(); i++) {
             var snapshot = nearest(x, y, z, false);
             if (snapshot == null) break;
             long key = snapshot.section().key();
             var surfaces = preparation == null ? split.apply(snapshot.surfaces()) : preparation.take(key);
+            if (generation != uploadGeneration) return;
+            if (pending.get(key) != snapshot) continue;
             publish.accept(snapshot, surfaces);
-            remove(key);
+            if (generation != uploadGeneration) return;
+            if (pending.get(key) == snapshot) remove(key);
         }
         if (preparation == null) return;
         for (int i = 0; i < SECTIONS_PER_FRAME && preparation.canQueue(0); i++) {
             var snapshot = nearest(x, y, z, true);
             if (snapshot == null || !preparation.canQueue(snapshot.preparedBytes())) return;
-            preparation.queue(snapshot.section().key(), snapshot.preparedBytes(), split.apply(snapshot.surfaces()));
+            var surfaces = split.apply(snapshot.surfaces());
+            if (generation != uploadGeneration) return;
+            long key = snapshot.section().key();
+            if (pending.get(key) == snapshot) preparation.queue(key, snapshot.preparedBytes(), surfaces);
         }
     }
 
@@ -105,6 +113,7 @@ public final class SectionCapture<T> implements AutoCloseable {
     public int deferredCount() { return pressure == null ? 0 : pressure.size(); }
 
     public void clear() {
+        generation++;
         if (preparation != null) preparation.clear();
         if (pressure != null) pressure.clear();
         pending.clear();
