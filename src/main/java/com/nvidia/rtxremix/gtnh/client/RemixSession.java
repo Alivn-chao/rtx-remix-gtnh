@@ -18,6 +18,7 @@ import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
 import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
+import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
@@ -75,7 +76,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final ChestScene chests;
     private final boolean nativePresent;
     private final OffscreenResizeWindow resizeWindow;
-    private final WorldCamera camera = new WorldCamera();
+    private final WorldCamera cameraCapture = new WorldCamera();
+    private final SceneCamera camera = new SceneCamera();
+    private final SceneCamera skyCamera = new SceneCamera();
+    private SceneCamera horizonCamera = camera;
     private final PresentInfo present = new PresentInfo();
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
     private final RendererFrameCoordinator worldFrame;
@@ -247,9 +251,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public CameraInfo captureCamera(OpaqueInput frame) {
         applyGraphicsSettings();
-        var view = camera.capture(frame.minecraft().renderViewEntity, frame.partialTicks());
+        var view = cameraCapture.capture(camera, frame.minecraft().renderViewEntity, frame.partialTicks());
+        horizonCamera = camera;
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
-        var params = camera.parameters;
+        var params = camera.parameters();
         composite.setProjection(params.fovYInDegrees, params.aspect);
         return view;
     }
@@ -262,7 +267,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.water)
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.lava);
         return terrain.updateAndDraw(minecraft,
-                camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ, enableWater,
+                camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
     }
 
@@ -310,7 +315,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.LOG.warn("RTX Remix distant leaf mask unavailable. Using cutout foliage.", error);
             }
         }
-        var params = camera.parameters;
+        var params = camera.parameters();
         composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
                 keepHostDepth, machineDepth, leafDepth);
         if (++compositedFrames == 1) {
@@ -333,14 +338,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     : glGetInteger(GL_TEXTURE_BINDING_2D);
         }
         if (textureId > 0) {
-            chests.capture(chest, model, textureId, camera.currentModelToScene(), camera.originX, camera.originZ);
+            chests.capture(chest, model, textureId, cameraCapture.currentModelToScene(camera),
+                    camera.originX(), camera.originZ());
         }
     }
 
     private int submitChestParts(Minecraft game) {
         if (chestCaptureReady) {
             try {
-                return chests.submit(game.theWorld, camera.originX, camera.originZ);
+                return chests.submit(game.theWorld, camera.originX(), camera.originZ());
             } catch (RuntimeException | LinkageError error) {
                 disableChests(error);
             }
@@ -366,7 +372,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 if (!composite.hasTerrainDepth(target)) return;
                 if (specialMask == null) specialMask = new GeometryDepthMask();
                 int depth = chests.drawDepth(specialMask, camera, target.width(), target.height());
-                var params = camera.parameters;
+                var params = camera.parameters();
                 composite.drawChest(target, interop.getTexture(),
                         interop.getDepthTexture(), params.nearPlane, params.farPlane, depth);
             } catch (RuntimeException | LinkageError error) {
@@ -418,7 +424,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (target.equals(currentCompositeTarget(game.getFramebuffer()))) {
                 if (captureHostDepth) composite.captureAfterTranslucent(target);
                 waterComposited = composite.drawWater(target, interop.getTexture(), interop.getDepthTexture(),
-                        mask, camera.parameters, waterDaylight(game), number(Option.WATER_SCATTERING) / 100f)
+                        mask, camera.parameters(), waterDaylight(game), number(Option.WATER_SCATTERING) / 100f)
                         && composite.matchedWater();
             }
         } catch (RuntimeException | LinkageError error) {
@@ -434,8 +440,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private float cameraSkylight(Minecraft game) {
-        return game.theWorld.getSavedLightValue(EnumSkyBlock.Sky, MathHelper.floor_double(camera.eyeX),
-                MathHelper.floor_double(camera.eyeY), MathHelper.floor_double(camera.eyeZ)) / 15f;
+        return game.theWorld.getSavedLightValue(EnumSkyBlock.Sky, MathHelper.floor_double(camera.eyeX()),
+                MathHelper.floor_double(camera.eyeY()), MathHelper.floor_double(camera.eyeZ())) / 15f;
     }
 
     private void updateMachineBloom(Minecraft game) {
@@ -466,14 +472,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var viewer = game.renderViewEntity;
         if (atmosphere == null || !supportsAtmosphere(game) || viewer.isInsideOfMaterial(Material.water)
                 || viewer.isInsideOfMaterial(Material.lava)) {
-            composite.setAerialPerspective(camera.parameters, 0, 0f);
+            composite.setAerialPerspective(camera.parameters(), 0, 0f);
             return;
         }
         float skylight = cameraSkylight(game);
         float rain = game.theWorld.getRainStrength(partialTicks);
         float distanceScale = (float) Math.sqrt(12.0 / Math.max(4, game.gameSettings.renderDistanceChunks));
         float density = (0.0028f + 0.0028f * rain) * distanceScale * skylight * skylight * number(Option.FOG) / 100f;
-        composite.setAerialPerspective(camera.parameters, atmosphere.environmentTexture(), density);
+        composite.setAerialPerspective(camera.parameters(), atmosphere.environmentTexture(), density);
     }
 
     boolean acceptsWaterCapture() { return !waterFailed; }
@@ -537,7 +543,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void logFrame(InteropInfo frame) {
-        var params = camera.parameters;
+        var params = camera.parameters();
         try (var stack = MemoryStack.stackPush()) {
             var depth = stack.mallocFloat(3);
             for (int i = 0; i < depth.capacity(); i++) {
@@ -565,8 +571,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean clouds = atmosphere.showingClouds();
         float opacity = clouds ? 1 : 1 - game.theWorld.getRainStrength(partialTicks);
         if (opacity <= 0f) return;
-        camera.capture(game.renderViewEntity, partialTicks);
-        atmosphere.draw(camera.parameters, sunX, sunY, sunZ, opacity, game.theWorld.getMoonPhase() / 8f);
+        cameraCapture.capture(skyCamera, game.renderViewEntity, partialTicks);
+        horizonCamera = skyCamera;
+        atmosphere.draw(skyCamera.parameters(), sunX, sunY, sunZ, opacity, game.theWorld.getMoonPhase() / 8f);
         drewClouds = clouds;
     }
 
@@ -599,7 +606,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (atmosphere != null && composite.matchedTerrain() && supportsAtmosphere(game) && opacity > 0f
                 && !game.renderViewEntity.isInsideOfMaterial(Material.water)
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava)) {
-            return atmosphere.withHorizonFog(camera.parameters, opacity, draw);
+            return atmosphere.withHorizonFog(horizonCamera.parameters(), opacity, draw);
         }
         return draw.getAsInt();
     }
@@ -629,7 +636,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 cloudShadows.clear();
                 return;
             }
-            cloudShadows.draw(camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ,
+            cloudShadows.draw(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
                     sunX, sunY, sunZ, game.theWorld.getTotalWorldTime() + (double) partialTicks,
                     lastCloudFrame.weather(sunY), game.gameSettings.renderDistanceChunks);
         } catch (RuntimeException | LinkageError error) {
@@ -872,6 +879,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void resetWorldState() {
+        camera.resetOrigin();
+        skyCamera.resetOrigin();
+        horizonCamera = camera;
         drewClouds = false;
         lastCloudFrame = null;
         atmosphereTick = Long.MIN_VALUE;

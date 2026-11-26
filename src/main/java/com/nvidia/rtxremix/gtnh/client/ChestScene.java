@@ -12,6 +12,7 @@ import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.RetainedEntityPartRegistry;
+import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.ModelBoxAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.SurfaceRelief;
@@ -49,8 +50,6 @@ final class ChestScene {
     private final RetainedEntityPartRegistry<TileEntity, RemixMeshStore.Instance> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
-    private final Matrix4f partMatrix = new Matrix4f();
-    private final Matrix4f worldToClip = new Matrix4f();
     private final Matrix4f partToClip = new Matrix4f();
     private final Transform nativeTransform = new Transform();
     private long nextHash = 1L << 55;
@@ -132,16 +131,11 @@ final class ChestScene {
         if (retained != null) retained.clear();
     }
 
-    int drawDepth(GeometryDepthMask mask, WorldCamera camera, int width, int height) {
+    int drawDepth(GeometryDepthMask mask, SceneCamera camera, int width, int height) {
         if (captured.isEmpty()) return 0;
-        worldToClip.set(camera.rasterProjection());
         return mask.render(width, height, false, () -> {
             for (var part : captured) {
-                var relative = partMatrix.set(part.transform());
-                relative.setTranslation((float) (relative.m30() - (camera.renderX - camera.originX)),
-                        (float) (relative.m31() - camera.renderY),
-                        (float) (relative.m32() - (camera.renderZ - camera.originZ)));
-                mask.setTransform(worldToClip.mul(relative, partToClip));
+                mask.setTransform(camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip));
                 mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
             }
         });

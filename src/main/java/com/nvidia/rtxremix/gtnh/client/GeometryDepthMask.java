@@ -1,9 +1,11 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.joml.FrustumIntersection;
-import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
 
 import java.util.List;
@@ -37,6 +39,7 @@ final class GeometryDepthMask implements AutoCloseable {
     private final int vao = glCreateVertexArrays();
     private final int framebuffer = glCreateFramebuffers();
     private final FrustumIntersection frustum = new FrustumIntersection();
+    private final Vector3f rasterOffset = new Vector3f();
     private int depth;
     private int width;
     private int height;
@@ -49,29 +52,30 @@ final class GeometryDepthMask implements AutoCloseable {
         glNamedFramebufferReadBuffer(framebuffer, GL_NONE);
     }
 
-    int render(int frameWidth, int frameHeight, WorldCamera camera, List<TerrainScene.DepthGeometry> geometry) {
+    int render(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
         return renderSections(frameWidth, frameHeight, camera, geometry, false, true);
     }
 
-    int renderWater(int frameWidth, int frameHeight, WorldCamera camera,
+    int renderWater(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
         return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion);
     }
 
-    int renderLeaves(int frameWidth, int frameHeight, WorldCamera camera, List<TerrainScene.DepthGeometry> geometry) {
+    int renderLeaves(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
         return renderSections(frameWidth, frameHeight, camera, geometry, true, true);
     }
 
-    private int renderSections(int frameWidth, int frameHeight, WorldCamera camera,
+    private int renderSections(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean cullSections, boolean forgeExpansion) {
         return render(frameWidth, frameHeight, true, forgeExpansion, () -> {
             var projection = camera.rasterProjection();
             setTransform(projection);
             if (cullSections) frustum.set(projection);
             for (var mesh : geometry) {
-                float x = (float) (mesh.x() - camera.renderX);
-                float y = (float) (mesh.y() - camera.renderY);
-                float z = (float) (mesh.z() - camera.renderZ);
+                camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
+                float x = rasterOffset.x;
+                float y = rasterOffset.y;
+                float z = rasterOffset.z;
                 if (cullSections && !frustum.testAab(x - 2, y - 2, z - 2, x + 18, y + 18, z + 18)) continue;
                 glUniform3f(sectionOffset, x, y, z);
                 draw(mesh.buffer(), mesh.vertices());
@@ -145,7 +149,7 @@ final class GeometryDepthMask implements AutoCloseable {
         return depth;
     }
 
-    void setTransform(Matrix4f modelToClip) {
+    void setTransform(Matrix4fc modelToClip) {
         try (var stack = MemoryStack.stackPush()) {
             glUniformMatrix4fv(matrix, false, modelToClip.get(stack.mallocFloat(16)));
         }
