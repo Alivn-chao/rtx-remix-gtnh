@@ -76,6 +76,6 @@ class RendererFrameCoordinatorTest {
     private static RendererFrameCoordinator coordinator(boolean window, Runnable onPresent) {
         var nativeFrame = new RemixFrameState(() -> {}, InteropInfo::new, frame -> {},
                 (acquired, show) -> onPresent.run());
-        return new RendererFrameCoordinator(window, nativeFrame, () -> {}, () -> false);
+        return new RendererFrameCoordinator(window, nativeFrame, () -> {}, () -> false, camera -> {});
     }
 }

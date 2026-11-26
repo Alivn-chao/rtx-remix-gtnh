@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.CameraInfo;
 import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.gtnh.client.GraphicsSettings.Option;
 import com.nvidia.rtxremix.LightInfo;
@@ -51,7 +52,8 @@ import static org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty;
 import static org.lwjgl.sdl.SDLVideo.*;
 
 @Lwjgl3Aware
-final class RemixSession implements AutoCloseable, RendererScene.HostResources {
+final class RemixSession implements AutoCloseable, RendererScene.HostResources,
+        RendererFrameCoordinator.OpaqueHost<RemixSession.OpaqueInput, CompositeDepthFrame.Target> {
     private static final float SUN_RADIANCE = 30f;
     private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
     private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
@@ -218,14 +220,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
     }
 
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
-        var opaque = worldFrame.openOpaque();
-        if (opaque == null) return;
-        try (opaque) {
-            renderOpaque(minecraft, partialTicks, translucentHookSeen);
-        }
+        worldFrame.renderOpaque(this, new OpaqueInput(minecraft, partialTicks, translucentHookSeen));
     }
 
-    private void renderOpaque(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
+    record OpaqueInput(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {}
+
+    @Override
+    public CompositeDepthFrame.Target prepareTarget(OpaqueInput frame) {
+        var minecraft = frame.minecraft();
         var framebuffer = minecraft.getFramebuffer();
         var target = canPresent(minecraft) ? currentCompositeTarget(framebuffer) : null;
         if (target == null) {
@@ -234,44 +236,63 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
                         framebuffer == null ? 0 : framebuffer.framebufferObject);
                 loggedUnavailableFrame = true;
             }
-            return;
+            return null;
         }
         loggedUnavailableFrame = false;
-        worldFrame.releasePreviousFrame();
+        return target;
+    }
+
+    @Override
+    public CameraInfo captureCamera(OpaqueInput frame) {
         applyGraphicsSettings();
-        var view = camera.capture(minecraft.renderViewEntity, partialTicks);
+        var view = camera.capture(frame.minecraft().renderViewEntity, frame.partialTicks());
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
         var params = camera.parameters;
         composite.setProjection(params.fovYInDegrees, params.aspect);
-        api.setupCamera(view);
+        return view;
+    }
+
+    @Override
+    public int publishTerrain(OpaqueInput frame) {
+        var minecraft = frame.minecraft();
         boolean enableWater = enabled(Option.REFRACTIVE_WATER)
-                && translucentHookSeen && !waterFailed && RemixClient.supportsWater()
+                && frame.translucentHookSeen() && !waterFailed && RemixClient.supportsWater()
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.water)
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.lava);
-        int drawn = terrain.updateAndDraw(minecraft,
+        return terrain.updateAndDraw(minecraft,
                 camera.eyeX, camera.eyeY, camera.eyeZ, camera.originX, camera.originZ, enableWater,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
-        chestParts = submitChestParts(minecraft);
-        if (drawn == 0 && chestParts == 0) {
-            worldFrame.submitRetirementFrame();
-            return;
-        }
+    }
 
+    @Override
+    public int publishEntities(OpaqueInput frame) {
+        chestParts = submitChestParts(frame.minecraft());
+        return chestParts;
+    }
+
+    @Override
+    public void prepareEnvironment(OpaqueInput frame, CompositeDepthFrame.Target target) {
         if (resizeWindow != null) {
             try {
-                offscreenResizePending |= resizeWindow.resize(framebuffer.framebufferWidth, framebuffer.framebufferHeight);
+                offscreenResizePending |= resizeWindow.resize(target.width(), target.height());
             } catch (RuntimeException | LinkageError error) {
                 RemixClient.LOG.warn("Unable to resize the RTX Remix target to {}×{}.",
-                        framebuffer.framebufferWidth, framebuffer.framebufferHeight, error);
+                        target.width(), target.height(), error);
             }
         }
-        submitSky(minecraft, partialTicks);
-        prepareAerialPerspective(minecraft, partialTicks);
-        updateMachineBloom(minecraft);
-        var frame = worldFrame.submitOpaqueFrame();
-        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return;
-        if (DIAGNOSTICS && compositedFrames == 30) logFrame(frame);
-        boolean waterSubmitted = !terrain.visibleWater().isEmpty();
+        submitSky(frame.minecraft(), frame.partialTicks());
+        prepareAerialPerspective(frame.minecraft(), frame.partialTicks());
+        updateMachineBloom(frame.minecraft());
+    }
+
+    @Override
+    public boolean hasTranslucentGeometry() { return !terrain.visibleWater().isEmpty(); }
+
+    @Override
+    public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
+            boolean keepHostDepth) {
+        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
+        if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         int machineDepth = 0;
         if (!terrain.visibleMachines().isEmpty()) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
@@ -287,12 +308,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
                 RemixClient.LOG.warn("RTX Remix distant leaf mask unavailable. Using cutout foliage.", error);
             }
         }
+        var params = camera.parameters;
         composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
-                waterSubmitted || chestParts != 0, machineDepth, leafDepth);
+                keepHostDepth, machineDepth, leafDepth);
         if (++compositedFrames == 1) {
-            RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", drawn);
+            RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
-        worldFrame.finishOpaque(chestParts != 0, waterSubmitted);
+        return true;
     }
 
     boolean wantsChestCapture() { return chestCaptureReady; }
