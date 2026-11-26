@@ -34,7 +34,7 @@
 
 移植的 `RemixFrameState` 在 JNI 提交后立即记住待呈现帧，单独记录 GL 共享图像是否已取得。宿主为实体、水面和窗口呈现保留共享图像。正常结束时 GL 发出完成信号，宿主在对应线程调用 Present。取图失败后的清理尝试跳过交换链呈现，并使用零等待值。提交或呈现报告错误时，停止在当前会话重试该操作，以免重复执行已被原生端接受的调用。
 
-`RendererFrameCoordinator` 把 1.7.10 的外层世界渲染、不透明地形、实体和透明钩子串成同一帧。不透明阶段最多执行一次，只有实际合成后才向所需的晚期阶段开放共享图像，每个阶段最多读取一次。最后一个读取阶段结束后释放离屏帧，缺失钩子由外层世界结束兜底。原生窗口模式持有已提交帧直到窗口呈现。窗口、维度或图集变化时先撤销晚期读取权限，再处理在途帧。[NVIDIA 帧协调器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/core/RendererFrameCoordinator.java)
+`RendererFrameCoordinator` 统一持有原生帧状态，串联 1.7.10 的外层世界渲染、不透明地形、实体和透明钩子。不透明阶段最多执行一次，只有已取得共享图像且已完成不透明合成的帧才开放晚期读取，每个阶段最多读取一次。最后一个读取阶段结束后释放离屏帧，缺失钩子由外层世界结束兜底。原生窗口模式持有已提交帧直到窗口呈现。窗口、维度或图集变化时先撤销晚期读取权限，再处理在途帧。原生呈现成功后由核心推进地形网格退役时钟。[NVIDIA 帧协调器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/core/RendererFrameCoordinator.java)
 
 原生窗口先复制已包含界面的游戏帧缓冲。复制成功才提交可见的 Vulkan 交换。共享图像缺失或复制失败时，只结束待呈现帧并完成互操作释放。若释放也失败，日志保留复制异常及后续释放异常。
 

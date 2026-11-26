@@ -6,18 +6,14 @@ package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.InteropInfo;
 import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.core.RendererFrameCoordinator.Presenter;
 
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Tracks the one pending native frame across the host's separate draw and presentation hooks. */
-public final class RemixFrameState {
-    @FunctionalInterface
-    public interface Presenter {
-        void present(boolean interopAcquired, boolean showWindow);
-    }
-
+final class RemixFrameState {
     private enum Phase { IDLE, SUBMITTED, ACQUIRED, FAILED }
 
     private final Runnable submit;
@@ -26,7 +22,7 @@ public final class RemixFrameState {
     private final Presenter presenter;
     private Phase phase = Phase.IDLE;
 
-    public RemixFrameState(RemixAPI api, Consumer<InteropInfo> acquireInterop, Presenter presenter) {
+    RemixFrameState(RemixAPI api, Consumer<InteropInfo> acquireInterop, Presenter presenter) {
         this(() -> api.submit(null), api::dxvkGetInteropInfo, acquireInterop, presenter);
     }
 

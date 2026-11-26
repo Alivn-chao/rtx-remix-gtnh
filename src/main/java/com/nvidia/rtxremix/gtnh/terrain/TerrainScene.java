@@ -191,10 +191,6 @@ public final class TerrainScene {
     public List<DepthGeometry> visibleMachines() { return visibleMachines; }
     public List<DepthGeometry> distantLeaves() { return distantLeaves; }
 
-    public void framePresented() { terrainMeshes.framePresented(); }
-
-    public boolean needsRetirementFrame() { return terrainMeshes.needsRetirementFrame(); }
-
     private void publish(Minecraft game, Snapshot<TerrainSurface> snapshot, List<TerrainSurface> surfaces) {
         long key = snapshot.section().key();
         Mesh replacement = upload(game, snapshot, surfaces, BlockLights.read(game.theWorld, snapshot.section()));

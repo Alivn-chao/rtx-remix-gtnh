@@ -11,7 +11,6 @@ import com.nvidia.rtxremix.StartupInfo;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.core.RemixDomeLight;
 import com.nvidia.rtxremix.core.RemixDomeLight.ImageLayout;
-import com.nvidia.rtxremix.core.RemixFrameState;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
 import com.nvidia.rtxremix.core.RendererScene;
@@ -76,7 +75,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
     private final WorldCamera camera = new WorldCamera();
     private final PresentInfo present = new PresentInfo();
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
-    private final RemixFrameState frameState;
     private final RendererFrameCoordinator worldFrame;
     private int sunStep = Integer.MIN_VALUE;
     private int rainStep = Integer.MIN_VALUE;
@@ -202,10 +200,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
         this.composite = composite;
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
-        this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
-        this.worldFrame = new RendererFrameCoordinator(nativePresent, () -> finishFrame(false));
         this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
         scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        worldFrame = new RendererFrameCoordinator(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
+                composite::resetFrameDepth, scene.terrain());
         skyDome = new RemixDomeLight(api, scene.textures(), () -> nextLightHash++);
         chests = new ChestScene(quadIndices, scene);
         terrain = new TerrainScene(api, quadIndices, scene);
@@ -217,7 +215,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
-        composite.resetFrameDepth();
     }
 
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
@@ -240,7 +237,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
             return;
         }
         loggedUnavailableFrame = false;
-        finishFrame(false);
+        worldFrame.releasePreviousFrame();
         applyGraphicsSettings();
         var view = camera.capture(minecraft.renderViewEntity, partialTicks);
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
@@ -256,9 +253,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
         chestParts = submitChestParts(minecraft);
         if (drawn == 0 && chestParts == 0) {
-            if (!nativePresent && terrain.needsRetirementFrame()) {
-                frameState.submitAndAcquire();
-            }
+            worldFrame.submitRetirementFrame();
             return;
         }
 
@@ -273,7 +268,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
         submitSky(minecraft, partialTicks);
         prepareAerialPerspective(minecraft, partialTicks);
         updateMachineBloom(minecraft);
-        var frame = frameState.submitAndAcquire();
+        var frame = worldFrame.submitOpaqueFrame();
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return;
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(frame);
         boolean waterSubmitted = !terrain.visibleWater().isEmpty();
@@ -342,7 +337,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
         var reader = worldFrame.openReader(LatePass.ENTITIES);
         if (reader == null) return;
         try (reader) {
-            if (!frameState.isAcquired()) return;
             try {
                 var target = currentCompositeTarget(game.getFramebuffer());
                 if (!composite.hasTerrainDepth(target)) return;
@@ -361,7 +355,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
         var reader = worldFrame.openReader(LatePass.TRANSLUCENT);
         if (reader == null) return draw.getAsInt();
         try (reader) {
-            return frameState.isAcquired() && !waterFailed ? renderWater(game, draw) : draw.getAsInt();
+            return !waterFailed ? renderWater(game, draw) : draw.getAsInt();
         }
     }
 
@@ -493,34 +487,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
     }
 
     void beforeWindowChange() {
-        if (frameState.isPending() && SDL_GL_GetCurrentWindow() != 0) {
+        if (worldFrame.hasPendingNativeFrame() && SDL_GL_GetCurrentWindow() != 0) {
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
-            worldFrame.invalidate();
-            finishFrame(false);
+            worldFrame.discardPendingFrame();
         }
     }
 
     void presentFrame(Minecraft game) {
         if (!nativePresent) return;
-        if (!canPresent(game)) {
-            finishFrame(false);
-            return;
-        }
         var framebuffer = game.getFramebuffer();
-        try {
-            frameState.transferAndPresent(() -> interop.copyFromFramebuffer(framebuffer.framebufferObject,
-                    framebuffer.framebufferWidth, framebuffer.framebufferHeight));
-        } finally {
-            composite.resetFrameDepth();
-        }
-    }
-
-    private void finishFrame(boolean showWindow) {
-        try {
-            frameState.finish(showWindow);
-        } finally {
-            composite.resetFrameDepth();
-        }
+        worldFrame.presentWindow(canPresent(game), () -> interop.copyFromFramebuffer(framebuffer.framebufferObject,
+                framebuffer.framebufferWidth, framebuffer.framebufferHeight));
     }
 
     private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
@@ -532,7 +509,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
         // Remix's Vulkan child and SDL's parent must process window changes on the same thread.
         if (nativePresent) MainThreadExec.runOnMainThread(() -> api.present(present));
         else api.present(present);
-        terrain.framePresented();
         if (swapchain) offscreenResizePending = false;
     }
 
@@ -852,8 +828,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources {
 
     @Override
     public void finishPendingFrame() {
-        worldFrame.invalidate();
-        finishFrame(false);
+        worldFrame.discardPendingFrame();
     }
 
     @Override public void clearEntityCapture() { chests.clearWorld(); }
