@@ -50,6 +50,8 @@ GTNH 的 `EntityRendererMixin` 与 `RenderGlobalMixin` 当前在不透明地形�
 
 同帧实验还能采集使用 `SRC_ALPHA / ONE_MINUS_SRC_ALPHA` 的纹理模型及 TESR 批次。公共实体表面同时描述材质和实例的 Alpha 状态。纹理透明度乘以顶点 Alpha，未提供顶点颜色时使用宿主的当前颜色。加法、预乘 Alpha、模板测试和不受支持的深度比较由宿主绘制。透明批次保留宿主颜色绘制和原有的深度写入行为。`/rtxremix status` 记录已进入原生场景的混合部件数。 [NVIDIA 实体材质提交器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java)
 
+Angelica OpenGL 的缓存 TESR 在提交 `TemplateBuffer` 时提供世界中的方块实体、局部网格、模型矩阵和命名贴图。适配器保留每个顶点的法线、UV 和颜色，按宿主批次的染色与纹理矩阵导入四边形或三角形，并将不透明、镂空及同帧模式支持的标准 Alpha 混合表面交给同一实体提交器。命名贴图在发布时解析，允许宿主先在批次刷新时载入贴图。资源重载清除模板快照及相关光追资源。宿主继续绘制全部批次，特殊着色器、加法光效、深度预写和需要等深比较的叠层由宿主处理。`/rtxremix status` 的 `cached TESR parts` 只计入已发布的模板部件。
+
 `captureEntities` 在现有不透明提交时序里使用上一帧捕获的模型姿态。透明混合、直接 OpenGL 绘制、三角形批次、绕过这些入口的缓存 TESR、第一人称、动态贴图及叠层仍待接入。固定的 Java/JNI 网格结构可提交位置、法线、UV、颜色和 UV 边界，材质提供切线纹理入口，稳定实例传递连续变换。骨骼、顶点运动数据及透明混合需要后续按 Runtime 能力验证。
 
 ### 同帧场景输出实验

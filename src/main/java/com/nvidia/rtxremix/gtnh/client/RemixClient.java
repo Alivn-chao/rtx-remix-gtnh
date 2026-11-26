@@ -353,6 +353,13 @@ public final class RemixClient {
         if (owner != null) session.captureWorldModel(owner, model, scale);
     }
 
+    public static void captureCachedTesr(Object template, ResourceLocation texture, Object material,
+            boolean usesTextureMatrix) {
+        if (currentWorldEntity() instanceof TileEntity tile) {
+            session.captureCachedTesr(tile, template, texture, material, usesTextureMatrix);
+        }
+    }
+
     public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {
         var owner = currentWorldEntity();
         return owner == null ? draw.getAsInt() : session.drawWorldTessellator(owner, batch, draw);

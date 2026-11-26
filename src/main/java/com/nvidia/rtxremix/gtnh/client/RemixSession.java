@@ -129,6 +129,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int chestParts;
     private boolean entityCaptureReady;
     private boolean entityCaptureFailed;
+    private boolean cachedTesrCaptureFailed;
+    private AngelicaTesrCapture cachedTesrs;
     private int entityParts;
     private long sameFrameComposites;
     private long lateRasterComposites;
@@ -374,6 +376,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             worldEntities.captureModel(owner, model, scale, cameraCapture, camera);
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
+        }
+    }
+
+    void captureCachedTesr(TileEntity owner, Object template, ResourceLocation texture, Object material,
+            boolean usesTextureMatrix) {
+        if (cachedTesrCaptureFailed) return;
+        try {
+            if (!RemixClient.canCheckpointWorldRaster()) return;
+            if (cachedTesrs == null) cachedTesrs = new AngelicaTesrCapture(worldEntities, cameraCapture, camera);
+            cachedTesrs.capture(owner, template, texture, material, usesTextureMatrix);
+        } catch (RuntimeException | LinkageError error) {
+            cachedTesrCaptureFailed = true;
+            RemixClient.LOG.warn("RTX Remix cached TESR capture unavailable. Using the game's TESR renderer.", error);
         }
     }
 
@@ -1030,6 +1045,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void releaseEntityTextures() {
+        cachedTesrs = null;
         SceneCleanup.runAll(chests::releaseTextures, () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
     @Override public void resetTerrainState() { terrain.resetHostState(); }
@@ -1253,6 +1269,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         : ", " + chestParts + " chest model parts submitted")
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
                         : ", " + entityParts + " world entity parts submitted"
+                                + (RemixClient.angelicaLoaded() && entityParts > 0 ? ", "
+                                        + worldEntities.cachedTesrParts() + " cached TESR parts" : "")
                                 + (SAME_FRAME_SCENE && entityParts > 0 ? ", " + worldEntities.blendedParts()
                                         + " blended entity parts" : ""))
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "

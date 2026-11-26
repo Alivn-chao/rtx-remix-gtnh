@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,6 +55,34 @@ class LegacyEntityVerticesTest {
         for (int i = 0; i < 4; i++) {
             assertEquals(0x40557F91, vertices.getInt(i * HardcodedVertex.STRIDE + 32));
         }
+    }
+
+    @Test
+    void cachedTemplatesMultiplyVertexTintAndApplyTheBatchedTextureMatrixWithoutMutatingTheTemplate() {
+        int[] raw = quad();
+        var textureMatrix = new Matrix4f().translation(0.125f, 0.25f, 0f).scale(2f, 0.5f, 1f);
+        var vertices = LegacyEntityVertices.decodeTemplate(raw, 4, Topology.QUADS, 0x4080ff20, textureMatrix);
+
+        assertNotNull(vertices);
+        assertEquals(4 * HardcodedVertex.STRIDE, vertices.remaining());
+        assertEquals(0.625f, vertices.getFloat(24));
+        assertEquals(0.625f, vertices.getFloat(28));
+        assertEquals(0x2007563c, vertices.getInt(32));
+        assertEquals(-1f, vertices.getFloat(16));
+        assertEquals(Float.floatToRawIntBits(0.25f), raw[3]);
+        assertEquals(0x80785634, raw[5]);
+    }
+
+    @Test
+    void cachedTemplatesRejectOutOfBoundsAndMalformedVertexCounts() {
+        int[] raw = quad();
+        assertNull(LegacyEntityVertices.decodeTemplate(raw, Integer.MAX_VALUE, Topology.QUADS, -1, null));
+        assertNull(LegacyEntityVertices.decodeTemplate(raw, 3, Topology.QUADS, -1, null));
+        assertNull(LegacyEntityVertices.decodeTemplate(raw, 5, Topology.QUADS, -1, null));
+        assertNull(LegacyEntityVertices.decodeTemplate(raw, 4, Topology.TRIANGLES, -1, null));
+        assertNotNull(LegacyEntityVertices.decodeTemplate(raw, 3, Topology.TRIANGLES, -1, null));
+        assertNull(LegacyEntityVertices.decodeTemplate(raw, 4, Topology.QUADS, -1,
+                new Matrix4f().translation(Float.POSITIVE_INFINITY, 0f, 0f)));
     }
 
     private static int[] quad() {
