@@ -80,7 +80,7 @@ Angelica 2.2.43 的 Celeritas 透明阶段会写入主帧缓冲的深度，也�
 
 Angelica 2.2.43 的箱子捕获由 `-Drtxremix.gtnh.angelicaChests=true` 启用。TESR 调度方法在执行期间提供方块实体身份，适配器从 `ModelChest.renderAll` 或 Angelica 的 `VanillaModelMeshes.renderChest` 取得模型和姿态。缓存路径按资源名查找宿主载入的贴图，普通路径读取宿主当前绑定。相机基矩阵和当前模型矩阵都读取 Angelica 的 GLSM 矩阵栈。两路共用箱子部件、材质、深度遮罩和上一帧提交机制，宿主仍执行原有绘制。绕过这两个模型入口的 TESR 继续走宿主路径。
 
-静态地形和箱子部件共用会话持有的 `QuadIndexBuffer`。各表面借用对应长度的只读索引前缀，沿用 RTX 的顺时针绕序，也保留 GL 深度几何的反向转换。索引前缀供当次 `CreateMesh` 和深度几何拷贝使用，场景转换无需重建模板，会话结束后释放直接内存。
+静态地形和箱子部件共用核心的 `QuadMeshUploader` 与会话持有的 `QuadIndexBuffer`。宿主写入转换后的顶点并提供材质。核心检查四边形数据，计算网格字节数，借用索引前缀并创建原生网格。核心按各路径的绕序生成深度顶点，宿主负责创建 GL 缓冲。深度上传失败时核心回收本次尚未发布的原生网格。
 
 ## 云影资源
 

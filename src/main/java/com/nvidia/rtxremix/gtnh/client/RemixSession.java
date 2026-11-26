@@ -16,6 +16,7 @@ import com.nvidia.rtxremix.core.RendererFrameCoordinator;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
+import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
@@ -207,8 +208,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         worldFrame = new RendererFrameCoordinator(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
                 composite::resetFrameDepth, scene.terrain());
         skyDome = new RemixDomeLight(api, scene.textures(), () -> nextLightHash++);
-        chests = new ChestScene(quadIndices, scene);
-        terrain = new TerrainScene(api, quadIndices, scene);
+        var meshes = new QuadMeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
+        chests = new ChestScene(meshes, scene);
+        terrain = new TerrainScene(api, meshes, scene);
         cloudShadows = new CloudShadows(scene);
     }
 

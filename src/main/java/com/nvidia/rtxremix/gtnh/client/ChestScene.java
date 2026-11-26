@@ -1,15 +1,13 @@
 package com.nvidia.rtxremix.gtnh.client;
 
-import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
-import com.nvidia.rtxremix.MeshInfo;
-import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
+import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
@@ -31,6 +29,7 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -45,7 +44,7 @@ final class ChestScene {
     private static final float SCALE = 1f / 16;
     private static final int MAX_PARTS = 384;
     private static final int MAX_TEXTURES = 24;
-    private final QuadIndexBuffer quadIndices;
+    private final QuadMeshUploader meshUploader;
     private final RendererScene scene;
     private final RetainedEntityPartRegistry<TileEntity, RemixMeshStore.Instance> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
@@ -57,8 +56,8 @@ final class ChestScene {
     private long nextHash = 1L << 55;
     private boolean logged;
 
-    ChestScene(QuadIndexBuffer quadIndices, RendererScene scene) {
-        this.quadIndices = quadIndices;
+    ChestScene(QuadMeshUploader meshUploader, RendererScene scene) {
+        this.meshUploader = meshUploader;
         this.scene = scene;
         retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
                 ? new RetainedEntityPartRegistry<>(RemixMeshStore.Instance::close) : null;
@@ -235,37 +234,28 @@ final class ChestScene {
         raw.flip();
         int vertices = raw.remaining() / 32;
         if (vertices == 0) return null;
-        quadIndices.reserve(vertices);
-        var surface = new MeshInfoSurfaceTriangles();
-        surface.vertexCount = vertices;
-        surface.indexCount = QuadIndexBuffer.indexCount(vertices);
-        surface.indexBuffer = quadIndices.prefix(vertices);
-        surface.vertexBuffer = MemoryUtil.memAlloc(vertices * HardcodedVertex.STRIDE);
+        var source = new QuadMeshUploader.Source(vertices, true, output -> {
+            TerrainVertexFormat.FORGE.transcode(raw, output);
+            return new QuadMeshUploader.WrittenSurface(vertices, material);
+        });
+        var upload = meshUploader.upload(scene.entities(), List.of(source), QuadMeshUploader.DepthWinding.REMIX,
+                ChestScene::uploadDepthGeometry);
+        return new ChestMesh(upload.mesh(), upload.depthGeometry(), QuadIndexBuffer.indexCount(vertices));
+    }
+
+    private static int uploadDepthGeometry(FloatBuffer positions) {
+        int buffer = glCreateBuffers();
+        if (buffer == 0) throw new IllegalStateException("Unable to allocate chest depth geometry");
         try {
-            TerrainVertexFormat.FORGE.transcode(raw, surface.vertexBuffer);
-            var mesh = new MeshInfo();
-            mesh.surfaces = new MeshInfoSurfaceTriangles[]{surface};
-            var positions = MemoryUtil.memAllocFloat(surface.indexCount * 3);
-            int depthBuffer = 0;
+            glNamedBufferData(buffer, positions, GL_STATIC_DRAW);
+            return buffer;
+        } catch (RuntimeException | LinkageError error) {
             try {
-                var indices = surface.indexBuffer.asIntBuffer();
-                for (int i = 0; i < surface.indexCount; i++) {
-                    int offset = indices.get(i) * 32;
-                    positions.put(raw.getFloat(offset)).put(raw.getFloat(offset + 4)).put(raw.getFloat(offset + 8));
-                }
-                depthBuffer = glCreateBuffers();
-                glNamedBufferData(depthBuffer, positions.flip(), GL_STATIC_DRAW);
-                long meshBytes = (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
-                var nativeMesh = scene.entities().create(mesh, List.of(material), meshBytes);
-                return new ChestMesh(nativeMesh, depthBuffer, surface.indexCount);
-            } catch (RuntimeException | LinkageError error) {
-                if (depthBuffer != 0) glDeleteBuffers(depthBuffer);
-                throw error;
-            } finally {
-                MemoryUtil.memFree(positions);
+                glDeleteBuffers(buffer);
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
             }
-        } finally {
-            MemoryUtil.memFree(surface.vertexBuffer);
+            throw error;
         }
     }
 

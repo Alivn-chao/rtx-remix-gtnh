@@ -3,12 +3,9 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
-import com.nvidia.rtxremix.MeshInfo;
-import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.Transform;
-import com.nvidia.rtxremix.core.QuadIndexBuffer;
-import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
+import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
@@ -21,10 +18,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraftforge.common.BiomeDictionary;
 import org.apache.logging.log4j.LogManager;
-import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -39,7 +36,7 @@ public final class TerrainScene {
     private final RemixAPI api;
     private final RendererScene rendererScene;
     private final RemixMeshStore terrainMeshes;
-    private final QuadIndexBuffer quadIndices;
+    private final QuadMeshUploader meshUploader;
     private final BlockLights lights;
     private final WaterMaterial waterMaterial;
     private final SectionCapture<TerrainSurface> capture;
@@ -57,9 +54,9 @@ public final class TerrainScene {
     private long rejectedSections;
     private int submittedDistance;
 
-    public TerrainScene(RemixAPI api, QuadIndexBuffer quadIndices, RendererScene rendererScene) {
+    public TerrainScene(RemixAPI api, QuadMeshUploader meshUploader, RendererScene rendererScene) {
         this.api = api;
-        this.quadIndices = quadIndices;
+        this.meshUploader = meshUploader;
         this.rendererScene = rendererScene;
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(api);
@@ -264,93 +261,59 @@ public final class TerrainScene {
 
     private UploadedLayer uploadLayer(TerrainSection section, List<TerrainSurface> sources, DrawGroup group, Minecraft game,
             BitSet atlasCells, List<BlockLights.Source> meshLights) {
-        List<MeshInfoSurfaceTriangles> surfaces = new ArrayList<>(sources.size());
-        List<Material> materials = new ArrayList<>(sources.size());
-        var geometry = new ArrayList<MeshInfoSurfaceTriangles>();
-        long meshBytes = 0;
-        int maxVertices = 0;
+        var surfaces = new ArrayList<QuadMeshUploader.Source>();
         for (var source : sources) {
-            if (source.layer().group() == group) maxVertices = Math.max(maxVertices, source.vertexCount());
+            if (source.layer().group() != group) continue;
+            boolean includeInDepth = group != DrawGroup.OPAQUE || source.layer() == Layer.MACHINE;
+            surfaces.add(new QuadMeshUploader.Source(source.vertexCount(), includeInDepth,
+                    vertices -> prepareSurface(vertices, section, source, game, atlasCells, meshLights)));
         }
-        if (maxVertices == 0) return UploadedLayer.EMPTY;
-        quadIndices.reserve(maxVertices);
-        try {
-            for (TerrainSurface source : sources) {
-                if (source.layer().group() != group) continue;
-                var surface = new MeshInfoSurfaceTriangles();
-                surfaces.add(surface);
-                if (group != DrawGroup.OPAQUE || source.layer() == Layer.MACHINE) geometry.add(surface);
-                int vertices = source.vertexCount();
-                surface.vertexBuffer = MemoryUtil.memAlloc(vertices * HardcodedVertex.STRIDE);
-                source.writeRemixVertices(surface.vertexBuffer);
-                if (group == DrawGroup.WATER) {
-                    applyWaterTexcoords(surface.vertexBuffer, vertices, section);
-                } else {
-                    if (source.layer() == Layer.MACHINE || source.layer() == Layer.GRASS_BLOCK) {
-                        TerrainFaceLayers.separate(surface.vertexBuffer, vertices);
-                    }
-                    if (source.layer() == Layer.TALL_GRASS) {
-                        if (source.format() != TerrainVertexFormat.FORGE) {
-                            TerrainFaceLayers.restoreGrassTint(surface.vertexBuffer, vertices, section, game.theWorld);
-                        }
-                        // Remix already renders both sides of the crossed planes.
-                        vertices = TerrainFaceLayers.removeMirroredBackfaces(surface.vertexBuffer);
-                    }
-                    if (source.layer() == Layer.MACHINE || source.layer() == Layer.CUTOUT) {
-                        TerrainFaceLayers.collectLamps(surface.vertexBuffer, vertices, atlas.pbr, section, meshLights);
-                    }
-                    atlas.animations.collectCells(surface.vertexBuffer, vertices, atlasCells);
-                }
-                surface.vertexCount = vertices;
-                surface.indexCount = QuadIndexBuffer.indexCount(vertices);
-                surface.indexBuffer = quadIndices.prefix(vertices);
-                meshBytes += (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
-                materials.add(source.layer().isWater()
-                        ? waterMaterial.get(game.mcDataDir.toPath(), source.layer()) : atlas.material(source.layer()));
-            }
-            var description = new MeshInfo();
-            description.surfaces = surfaces.toArray(MeshInfoSurfaceTriangles[]::new);
-            var nativeMesh = terrainMeshes.create(description, materials, meshBytes);
-            try {
-                return new UploadedLayer(nativeMesh, geometry.isEmpty() ? null : createDepthGeometry(section, geometry));
-            } catch (RuntimeException | LinkageError error) {
-                discardAfterFailure(error, nativeMesh::discard);
-                throw error;
-            }
-        } finally {
-            for (var surface : surfaces) {
-                MemoryUtil.memFree(surface.vertexBuffer);
-            }
-        }
+        if (surfaces.isEmpty()) return UploadedLayer.EMPTY;
+        // The terrain depth masks use OpenGL winding, inverse of the Remix mesh.
+        var upload = meshUploader.upload(terrainMeshes, surfaces, QuadMeshUploader.DepthWinding.REVERSED,
+                positions -> createDepthGeometry(section, positions));
+        return new UploadedLayer(upload.mesh(), upload.depthGeometry());
     }
 
-    private static DepthGeometry createDepthGeometry(TerrainSection section, List<MeshInfoSurfaceTriangles> surfaces) {
-        int count = 0;
-        for (var surface : surfaces) count += surface.indexCount;
-        var positions = MemoryUtil.memAllocFloat(count * 3);
-        int buffer = glCreateBuffers();
-        try {
-            int[] order = {0, 2, 1};
-            for (var surface : surfaces) {
-                var indices = surface.indexBuffer.asIntBuffer();
-                for (int triangle = 0; triangle < surface.indexCount; triangle += 3) {
-                    // The depth mask uses OpenGL winding, the inverse of the Remix mesh.
-                    for (int index : order) {
-                        int vertex = indices.get(triangle + index);
-                        int offset = vertex * HardcodedVertex.STRIDE;
-                        positions.put(surface.vertexBuffer.getFloat(offset));
-                        positions.put(surface.vertexBuffer.getFloat(offset + 4));
-                        positions.put(surface.vertexBuffer.getFloat(offset + 8));
-                    }
-                }
+    private QuadMeshUploader.WrittenSurface prepareSurface(ByteBuffer vertices, TerrainSection section,
+            TerrainSurface source, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights) {
+        int count = source.vertexCount();
+        source.writeRemixVertices(vertices);
+        var layer = source.layer();
+        if (layer.isWater()) {
+            applyWaterTexcoords(vertices, count, section);
+            return new QuadMeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
+        }
+        if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
+            TerrainFaceLayers.separate(vertices, count);
+        }
+        if (layer == Layer.TALL_GRASS) {
+            if (source.format() != TerrainVertexFormat.FORGE) {
+                TerrainFaceLayers.restoreGrassTint(vertices, count, section, game.theWorld);
             }
-            glNamedBufferStorage(buffer, positions.flip(), 0);
-            return new DepthGeometry(buffer, count, section.x(), section.y(), section.z());
+            // Remix already renders both sides of the crossed planes.
+            count = TerrainFaceLayers.removeMirroredBackfaces(vertices);
+        }
+        if (layer == Layer.MACHINE || layer == Layer.CUTOUT) {
+            TerrainFaceLayers.collectLamps(vertices, count, atlas.pbr, section, meshLights);
+        }
+        atlas.animations.collectCells(vertices, count, atlasCells);
+        return new QuadMeshUploader.WrittenSurface(count, atlas.material(layer));
+    }
+
+    private static DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {
+        int buffer = glCreateBuffers();
+        if (buffer == 0) throw new IllegalStateException("Unable to allocate terrain depth geometry");
+        try {
+            glNamedBufferStorage(buffer, positions, 0);
+            return new DepthGeometry(buffer, positions.remaining() / 3, section.x(), section.y(), section.z());
         } catch (RuntimeException | LinkageError error) {
-            glDeleteBuffers(buffer);
+            try {
+                glDeleteBuffers(buffer);
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
+            }
             throw error;
-        } finally {
-            MemoryUtil.memFree(positions);
         }
     }
 
