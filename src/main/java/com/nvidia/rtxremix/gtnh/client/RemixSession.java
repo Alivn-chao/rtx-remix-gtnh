@@ -35,6 +35,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.EnumSkyBlock;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -51,7 +52,7 @@ import static org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty;
 import static org.lwjgl.sdl.SDLVideo.*;
 
 @Lwjgl3Aware
-final class RemixSession implements AutoCloseable {
+final class RemixSession implements AutoCloseable, RendererScene.HostResources {
     private static final float SUN_RADIANCE = 30f;
     private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
     private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
@@ -74,7 +75,7 @@ final class RemixSession implements AutoCloseable {
     private final OffscreenResizeWindow resizeWindow;
     private final WorldCamera camera = new WorldCamera();
     private final PresentInfo present = new PresentInfo();
-    private final QuadIndexBuffer quadIndices = new QuadIndexBuffer();
+    private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
     private final RemixFrameState frameState;
     private final RendererFrameCoordinator worldFrame;
     private int sunStep = Integer.MIN_VALUE;
@@ -841,22 +842,37 @@ final class RemixSession implements AutoCloseable {
     private enum DirectionalLight { SUN, MOON, SKY_UP, SKY_EAST, SKY_WEST, SKY_SOUTH, SKY_NORTH }
 
     void clearWorld() {
-        clearWorld(terrain::clearWorld);
+        scene.clearWorld(this, false);
     }
 
     void suspend() {
         suspendFrameGeneration();
-        clearWorld(terrain::clearWorldAndAtlas);
+        scene.clearWorld(this, true);
     }
 
-    private void clearWorld(Runnable releaseTerrain) {
+    @Override
+    public void finishPendingFrame() {
         worldFrame.invalidate();
         finishFrame(false);
-        SceneCleanup.runAll(chests::clearWorld, releaseTerrain, cloudShadows::clear, this::releaseDirectLight,
-                this::releaseSkyDome, this::restoreMachineBloom, this::resetWorldState);
     }
 
-    private void resetWorldState() {
+    @Override public void clearEntityCapture() { chests.clearWorld(); }
+    @Override public void releaseEntityTextures() { chests.releaseTextures(); }
+    @Override public void discardTerrainCapture() { terrain.discardCapture(); }
+    @Override public void clearTerrainHostResources() { terrain.clearHostResources(); }
+    @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
+    @Override public void releaseWaterMaterials() { terrain.releaseWaterMaterials(); }
+    @Override public void closeTerrainHostResources() { terrain.closeHostResources(); }
+    @Override public void clearCloudShadows() { cloudShadows.clear(); }
+    @Override public void closeCloudShadows() { cloudShadows.close(); }
+
+    @Override
+    public void clearSkyLights() {
+        SceneCleanup.runAll(this::releaseDirectLight, this::releaseSkyDome);
+    }
+
+    @Override
+    public void resetWorldState() {
         drewClouds = false;
         lastCloudFrame = null;
         atmosphereTick = Long.MIN_VALUE;
@@ -864,10 +880,12 @@ final class RemixSession implements AutoCloseable {
         atmosphereRainStep = Integer.MIN_VALUE;
         sunStep = Integer.MIN_VALUE;
         sunX = sunY = sunZ = 0;
-        SceneCleanup.runAll(() -> { if (atmosphere != null) atmosphere.resetDome(); }, this::resetWorldCoverage);
+        SceneCleanup.runAll(this::restoreMachineBloom,
+                () -> { if (atmosphere != null) atmosphere.resetDome(); }, this::resetWorldCoverage);
     }
 
-    private void resetWorldCoverage() {
+    @Override
+    public void resetWorldCoverage() {
         compositedFrames = 0;
         waterComposited = false;
         chestCaptureReady = false;
@@ -876,9 +894,7 @@ final class RemixSession implements AutoCloseable {
     }
 
     void atlasRestitched() {
-        worldFrame.invalidate();
-        finishFrame(false);
-        SceneCleanup.runAll(chests::close, terrain::clearWorldAndAtlas, this::resetWorldCoverage);
+        scene.reloadResources(this);
     }
 
     void setGraphicsPreset(int preset) {
@@ -1059,10 +1075,12 @@ final class RemixSession implements AutoCloseable {
 
     @Override
     public void close() {
-        worldFrame.invalidate();
-        SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close,
-                this::releaseDirectLight, this::releaseSkyDome, scene::closeTextures,
-                quadIndices::close, this::restoreMachineBloom,
+        scene.close(this);
+    }
+
+    @Override
+    public void closeHostResources() {
+        SceneCleanup.runAll(quadIndices::close, this::restoreMachineBloom,
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },

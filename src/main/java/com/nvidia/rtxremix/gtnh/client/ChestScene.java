@@ -41,7 +41,7 @@ import static org.lwjgl.opengl.GL45C.*;
 
 /** Uses the geometry, bound texture and pose of the game's chest renderers. */
 @Lwjgl3Aware
-final class ChestScene implements AutoCloseable {
+final class ChestScene {
     private static final float SCALE = 1f / 16;
     private static final int MAX_PARTS = 384;
     private static final int MAX_TEXTURES = 24;
@@ -269,13 +269,7 @@ final class ChestScene implements AutoCloseable {
         }
     }
 
-    @Override
-    public void close() {
-        clearWorld();
-        scene.closeEntities(this::releaseTextures);
-    }
-
-    private void releaseTextures() {
+    void releaseTextures() {
         var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {
             entry.getValue().release();
             textures.remove(entry.getKey());

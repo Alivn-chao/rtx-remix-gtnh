@@ -391,26 +391,18 @@ public final class TerrainScene {
         }
     }
 
-    /** The caller has released the current native frame and stopped captures for this atlas. */
-    public void clearWorldAndAtlas() {
-        clearWorld(() -> rendererScene.reloadTerrain(this::releaseAtlas));
-    }
-
     public void recordAtlasUpload(int[] argb, int width, int height, int x, int y) {
         if (atlas != null) atlas.animations.record(argb, width, height, x, y);
     }
 
-    public void clearWorld() {
-        clearWorld(rendererScene::clearTerrain);
+    public void discardCapture() { capture.clear(); }
+
+    public void clearHostResources() {
+        SceneCleanup.runAll(this::clearHostMeshes, lights::close);
     }
 
-    private void clearWorld(Runnable releaseTerrain) {
-        SceneCleanup.runAll(capture::clear, releaseTerrain, this::clearHostMeshes, lights::close);
-    }
-
-    public void close() {
-        SceneCleanup.runAll(capture::close, () -> rendererScene.closeTerrain(this::releaseAtlas, waterMaterial::close),
-                this::clearHostMeshes, lights::close,
+    public void closeHostResources() {
+        SceneCleanup.runAll(capture::close, this::clearHostResources,
                 terrainBlend::freeNative, distantLeafBlend::freeNative);
     }
 
@@ -479,12 +471,14 @@ public final class TerrainScene {
         }
     }
 
-    private void releaseAtlas() {
+    public void releaseAtlas() {
         if (atlas != null) {
             atlas.close();
             atlas = null;
         }
     }
+
+    public void releaseWaterMaterials() { waterMaterial.close(); }
 
     private record Mesh(TerrainSection section, int buildTime, UploadedLayer opaque, UploadedLayer water, LeafMesh leaves,
                         List<BlockLights.Source> lightSources, BitSet atlasCells) {}

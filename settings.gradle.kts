@@ -35,3 +35,4 @@ plugins {
     id("com.gtnewhorizons.gtnhsettingsconvention") version("2.0.29")
 }
 rootProject.name = "rtx-remix-gtnh"
+include("renderer-core")

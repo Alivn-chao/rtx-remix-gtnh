@@ -8,7 +8,7 @@ locations given.
 
 ### RTX Remix for Minecraft native frame state
 
-- File `src/main/java/com/nvidia/rtxremix/core/RemixFrameState.java`
+- File `renderer-core/src/com/nvidia/rtxremix/core/RemixFrameState.java`
 - Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 - Apache License, Version 2.0 (see [LICENSE](LICENSE))
 - Adapted to account for separate Minecraft 1.7.10 interop and presentation hooks.
@@ -16,7 +16,7 @@ locations given.
 
 ### RTX Remix for Minecraft retained entity part registry
 
-- File `src/main/java/com/nvidia/rtxremix/core/RetainedEntityPartRegistry.java`
+- File `renderer-core/src/com/nvidia/rtxremix/core/RetainedEntityPartRegistry.java`
 - Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 - Apache License, Version 2.0 (see [LICENSE](LICENSE))
 - Adapted for owner identity and integer part slots in the Forge adapter.
