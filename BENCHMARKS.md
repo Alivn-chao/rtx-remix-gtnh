@@ -26,7 +26,7 @@
 
 同帧场景实验在同一构建上对比 `captureEntities` 与 `sameFrameScene`。记录移动对象的画面、遮挡、`same-frame scene composites`、呈现后端和场景覆盖；水面与透明场景单独记差异。待绘制范围一致后再比较帧时间。
 
-Forge 颜色接管实验单独采集 `Tessellator color handoffs` 和 `raster replays` 的增量，并检查接管和回退画面。快照、同步覆盖检查和实体重绘均计入实验开销，RTX 5070 数据待采集。
+Forge 颜色接管实验单独采集 `Tessellator color handoffs` 和 `raster replays` 的增量，并检查接管和回退画面。分别记录单批、不相交的多批以及多个批次相互遮挡的场景。快照、GPU 像素记录、同步覆盖检查和实体重绘均计入实验开销，RTX 5070 数据待采集。
 
 ## 2026-11-24 实机初测
 

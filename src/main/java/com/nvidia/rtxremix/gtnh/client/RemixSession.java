@@ -353,7 +353,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff)) return false;
-        if (handoff != null && handoff.commit()) tessellatorHandoffs++;
+        if (handoff != null) tessellatorHandoffs += handoff.commit();
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
@@ -386,7 +386,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && batch.getClass().equals(Tessellator.class)
                 && tessellatorColor.canWithhold(
                         currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()));
-        boolean captured = captureWorldTessellator(owner, batch, candidate ? tessellatorColor::markPublished : null);
+        boolean captured = captureWorldTessellator(owner, batch, candidate ? tessellatorColor.publicationReceipt() : null);
         if (candidate && captured) {
             return tessellatorColor.drawDepthOnly(draw);
         }

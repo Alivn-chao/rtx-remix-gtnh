@@ -211,8 +211,8 @@ final class TerrainComposite implements AutoCloseable {
                 gl_FragDepth = rasterDepth;
                 if (tessellatorColor) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
-                    // The two otherwise unused water inputs mark a validated opaque batch.
-                    if (texelFetch(waterMask, pixel, 0).r < texelFetch(opaqueDepth, pixel, 0).r) {
+                    // The opaque handoff uses the otherwise unused water mask sampler.
+                    if (texelFetch(waterMask, pixel, 0).r > 0.0) {
                         vec3 rgb = applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(rasterDepth));
                         color = vec4(rgb, texelFetch(rasterColor, pixel, 0).a);
                         return;
@@ -502,8 +502,7 @@ final class TerrainComposite implements AutoCloseable {
                 glBindTextureUnit(5, terrainBeforeEntities);
             }
             if (handoff != null) {
-                glBindTextureUnit(3, handoff.beforeDepth());
-                glBindTextureUnit(4, handoff.batchDepth());
+                glBindTextureUnit(4, handoff.ownedDepth());
             }
             if (special) glBindTextureUnit(5, terrainBeforeEntities);
             if (shape != 0) {

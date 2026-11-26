@@ -3,6 +3,8 @@ package com.nvidia.rtxremix.gtnh.client;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryStack;
 
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.function.IntSupplier;
 
 import static org.lwjgl.opengl.GL45C.*;
@@ -10,6 +12,7 @@ import static org.lwjgl.opengl.GL45C.*;
 /** Speculative color handoff with an exact host framebuffer checkpoint for the opaque entity pass. */
 @Lwjgl3Aware
 final class TessellatorColorHandoff implements AutoCloseable {
+    private static final int BATCH_LIMIT = 4;
     private static final String VALIDATE = """
             #version 430 core
             layout(local_size_x = 16, local_size_y = 16) in;
@@ -19,7 +22,10 @@ final class TessellatorColorHandoff implements AutoCloseable {
             layout(binding = 3) uniform sampler2D beforeColor;
             layout(binding = 4) uniform sampler2D finalColor;
             layout(binding = 5) uniform sampler2D remixDepth;
-            layout(std430, binding = 0) buffer Coverage { uint changed; uint missing; } coverage;
+            layout(r32f, binding = 0) uniform image2D ownedDepth;
+            layout(rgba8, binding = 1) uniform image2D ownedColor;
+            layout(std430, binding = 0) buffer Coverage { uint changed[%d]; uint missing; } coverage;
+            uniform int batchIndex;
             uniform vec2 clipPlanes;
             float viewDepth(float d) {
                 float n = clipPlanes.x, f = clipPlanes.y;
@@ -27,14 +33,29 @@ final class TessellatorColorHandoff implements AutoCloseable {
             }
             void main() {
                 ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-                ivec2 size = textureSize(batchDepth, 0);
+                ivec2 size = imageSize(ownedDepth);
                 if (any(greaterThanEqual(pixel, size))) return;
-                float batch = texelFetch(batchDepth, pixel, 0).r;
-                if (!(batch < texelFetch(beforeDepth, pixel, 0).r)) return;
-                atomicAdd(coverage.changed, 1u);
+                float owned = imageLoad(ownedDepth, pixel).r;
+                if (batchIndex >= 0) {
+                    float before = texelFetch(beforeDepth, pixel, 0).r;
+                    float batch = texelFetch(batchDepth, pixel, 0).r;
+                    if (!(batch < before)) return;
+                    atomicAdd(coverage.changed[batchIndex], 1u);
+                    vec4 original = texelFetch(beforeColor, pixel, 0);
+                    // A nearer candidate can replace another owner's pixel if nothing touched it between draws.
+                    if (!(batch > 0.0) || (owned > 0.0 && (before != owned
+                            || any(notEqual(original, imageLoad(ownedColor, pixel)))))) {
+                        atomicOr(coverage.missing, 1u);
+                        return;
+                    }
+                    imageStore(ownedDepth, pixel, vec4(batch));
+                    imageStore(ownedColor, pixel, original);
+                    return;
+                }
+                if (!(owned > 0.0)) return;
                 // A later draw may have depended on the withheld color. Replay if it touched this pixel.
-                if (texelFetch(finalDepth, pixel, 0).r != batch
-                        || any(notEqual(texelFetch(beforeColor, pixel, 0), texelFetch(finalColor, pixel, 0)))) {
+                if (texelFetch(finalDepth, pixel, 0).r != owned
+                        || any(notEqual(imageLoad(ownedColor, pixel), texelFetch(finalColor, pixel, 0)))) {
                     atomicOr(coverage.missing, 1u);
                     return;
                 }
@@ -42,34 +63,37 @@ final class TessellatorColorHandoff implements AutoCloseable {
                 ivec2 raySize = textureSize(remixDepth, 0);
                 ivec2 rayPixel = clamp(ivec2(vec2(uv.x, 1.0 - uv.y) * vec2(raySize)), ivec2(0), raySize - 1);
                 float traced = texelFetch(remixDepth, rayPixel, 0).r;
-                float distance = viewDepth(batch);
-                if (!(batch > 0.0 && traced > 0.0 && traced < 1.0)
+                float distance = viewDepth(owned);
+                if (!(traced > 0.0 && traced < 1.0)
                         || !(abs(viewDepth(traced) - distance) <= 0.8 * min(0.24, 0.035 + 0.004 * distance))) {
                     atomicOr(coverage.missing, 1u);
                 }
             }
-            """;
+            """.formatted(BATCH_LIMIT);
 
     private final int[] textures = new int[6];
     private final int[] samplers = new int[6];
+    private final int[] queries = new int[BATCH_LIMIT];
     private int validateProgram;
     private int clipPlanes;
+    private int batchIndex;
     private int counts;
-    private int query;
     private int checkpoint;
     private int savedColor;
     private int savedDepth;
     private int beforeColor;
     private int beforeDepth;
     private int batchDepth;
+    private int ownedColor;
+    private int ownedDepth;
     private int width;
     private int height;
     private CompositeDepthFrame.Target target;
     private int colorAttachment;
-    private boolean attempted;
-    private boolean published;
+    private int attempted;
+    private int published;
     private boolean committed;
-    private int visibleSamples;
+    private int visibleBatches;
 
     void begin(CompositeDepthFrame.Target next) {
         if (next == null || (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) == 0
@@ -88,10 +112,10 @@ final class TessellatorColorHandoff implements AutoCloseable {
         copyFrame(next.framebuffer(), checkpoint);
         target = next;
         colorAttachment = color;
-        visibleSamples = 0;
+        visibleBatches = 0;
     }
 
-    boolean hasCandidateSlot() { return target != null && !attempted; }
+    boolean hasCandidateSlot() { return target != null && attempted < BATCH_LIMIT; }
 
     boolean canWithhold(CompositeDepthFrame.Target current) {
         if (!target.equals(current) || colorAttachment != colorAttachment(target)
@@ -116,10 +140,16 @@ final class TessellatorColorHandoff implements AutoCloseable {
     }
 
     int drawDepthOnly(IntSupplier draw) {
+        if (attempted == 0) {
+            try (var stack = MemoryStack.stackPush()) {
+                glNamedBufferSubData(counts, 0, stack.callocInt(BATCH_LIMIT + 1));
+            }
+            glClearTexImage(ownedDepth, 0, GL_RED, GL_FLOAT, (ByteBuffer) null);
+        }
         copyTexture(beforeColor);
         copyTexture(beforeDepth);
-        attempted = true;
-        glBeginQuery(GL_SAMPLES_PASSED, query);
+        int slot = attempted++;
+        glBeginQuery(GL_SAMPLES_PASSED, queries[slot]);
         glColorMask(false, false, false, false);
         int count;
         try {
@@ -129,30 +159,53 @@ final class TessellatorColorHandoff implements AutoCloseable {
             glEndQuery(GL_SAMPLES_PASSED);
         }
         copyTexture(batchDepth);
+        checkPixels(new int[]{beforeDepth, batchDepth, 0, beforeColor}, slot, 0f, 0f);
         return count;
     }
 
-    void markPublished() { published = true; }
-    boolean attempted() { return attempted; }
-    boolean needsRestore() { return attempted && !committed; }
-    int beforeDepth() { return beforeDepth; }
-    int batchDepth() { return batchDepth; }
+    Runnable publicationReceipt() {
+        int bit = 1 << attempted;
+        return () -> published |= bit;
+    }
+
+    boolean attempted() { return attempted != 0; }
+    boolean needsRestore() { return attempted() && !committed; }
+    int ownedDepth() { return ownedDepth; }
 
     boolean validate(CompositeDepthFrame.Target current, int finalDepth, int finalColor, int remixDepth,
             float near, float far) {
-        if (!attempted || !published || !target.equals(current) || colorAttachment != colorAttachment(target)
+        if (!attempted() || published != (1 << attempted) - 1 || !target.equals(current)
+                || colorAttachment != colorAttachment(target)
                 || glGetInteger(GL_DRAW_BUFFER0) != GL_COLOR_ATTACHMENT0 || glGetInteger(GL_DRAW_BUFFER1) != GL_NONE
                 || glIsEnabled(GL_RASTERIZER_DISCARD) || glIsEnabled(GL_COLOR_LOGIC_OP)) return false;
         try (var stack = MemoryStack.stackPush()) {
             if (!writesAllColorChannels(stack)) return false;
         }
-        visibleSamples = glGetQueryObjectui(query, GL_QUERY_RESULT);
-        int[] sources = {beforeDepth, batchDepth, finalDepth, beforeColor, finalColor, remixDepth};
+        checkPixels(new int[]{0, 0, finalDepth, 0, finalColor, remixDepth}, -1, near, far);
+        try (var stack = MemoryStack.stackPush()) {
+            var result = stack.mallocInt(BATCH_LIMIT + 1);
+            glGetNamedBufferSubData(counts, 0, result);
+            if (result.get(BATCH_LIMIT) != 0) return false;
+            for (int i = 0; i < attempted; i++) {
+                int samples = glGetQueryObjectui(queries[i], GL_QUERY_RESULT);
+                // Equal-depth writes and overlapping samples cannot be represented by a strict depth delta.
+                if (result.get(i) != samples) return false;
+                if (samples != 0) visibleBatches++;
+            }
+            return true;
+        }
+    }
+
+    private void checkPixels(int[] sources, int slot, float near, float far) {
         int previous = glGetInteger(GL_CURRENT_PROGRAM);
         int active = glGetInteger(GL_ACTIVE_TEXTURE);
         int oldIndexedBuffer = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, 0);
+        long oldBufferOffset = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, 0);
+        long oldBufferSize = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, 0);
         int oldBuffer = glGetInteger(GL_SHADER_STORAGE_BUFFER_BINDING);
-        try (var stack = MemoryStack.stackPush()) {
+        var oldDepth = ImageBinding.read(0);
+        var oldColor = ImageBinding.read(1);
+        try {
             for (int i = 0; i < sources.length; i++) {
                 glActiveTexture(GL_TEXTURE0 + i);
                 textures[i] = glGetInteger(GL_TEXTURE_BINDING_2D);
@@ -160,19 +213,24 @@ final class TessellatorColorHandoff implements AutoCloseable {
                 glBindTexture(GL_TEXTURE_2D, sources[i]);
                 glBindSampler(i, 0);
             }
-            var result = stack.ints(0, 0);
-            glNamedBufferSubData(counts, 0, result);
+            glBindImageTexture(0, ownedDepth, 0, false, 0, GL_READ_WRITE, GL_R32F);
+            glBindImageTexture(1, ownedColor, 0, false, 0, GL_READ_WRITE, GL_RGBA8);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, counts);
             glUseProgram(validateProgram);
+            glUniform1i(batchIndex, slot);
             glUniform2f(clipPlanes, near, far);
             glDispatchCompute((width + 15) / 16, (height + 15) / 16, 1);
-            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-            glGetNamedBufferSubData(counts, 0, result);
-            // Equal-depth writes and overlapping samples cannot be represented by a strict depth delta.
-            return result.get(0) == visibleSamples && result.get(1) == 0;
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT
+                    | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
         } finally {
             glUseProgram(previous);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, oldIndexedBuffer);
+            oldDepth.restore(0);
+            oldColor.restore(1);
+            if (oldIndexedBuffer != 0 && oldBufferSize > 0) {
+                glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, oldIndexedBuffer, oldBufferOffset, oldBufferSize);
+            } else {
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, oldIndexedBuffer);
+            }
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, oldBuffer);
             for (int i = 0; i < sources.length; i++) {
                 glActiveTexture(GL_TEXTURE0 + i);
@@ -183,9 +241,9 @@ final class TessellatorColorHandoff implements AutoCloseable {
         }
     }
 
-    boolean commit() {
+    int commit() {
         committed = true;
-        return visibleSamples != 0;
+        return visibleBatches;
     }
 
     void restore() {
@@ -203,7 +261,8 @@ final class TessellatorColorHandoff implements AutoCloseable {
 
     void end() {
         target = null;
-        attempted = published = committed = false;
+        attempted = published = 0;
+        committed = false;
     }
 
     private static int colorAttachment(CompositeDepthFrame.Target target) {
@@ -219,15 +278,18 @@ final class TessellatorColorHandoff implements AutoCloseable {
         try {
             validateProgram = GlProgram.compute(VALIDATE);
             clipPlanes = glGetUniformLocation(validateProgram, "clipPlanes");
+            batchIndex = glGetUniformLocation(validateProgram, "batchIndex");
             counts = glCreateBuffers();
-            glNamedBufferStorage(counts, 2L * Integer.BYTES, GL_DYNAMIC_STORAGE_BIT);
-            query = glCreateQueries(GL_SAMPLES_PASSED);
+            glNamedBufferStorage(counts, (BATCH_LIMIT + 1L) * Integer.BYTES, GL_DYNAMIC_STORAGE_BIT);
+            glCreateQueries(GL_SAMPLES_PASSED, queries);
             checkpoint = glCreateFramebuffers();
             savedColor = makeColor(w, h);
             savedDepth = TerrainComposite.makeDepthTexture(w, h);
             beforeColor = makeColor(w, h);
             beforeDepth = TerrainComposite.makeDepthTexture(w, h);
             batchDepth = TerrainComposite.makeDepthTexture(w, h);
+            ownedColor = makeColor(w, h);
+            ownedDepth = makeTexture(GL_R32F, w, h);
             glNamedFramebufferTexture(checkpoint, GL_COLOR_ATTACHMENT0, savedColor, 0);
             glNamedFramebufferTexture(checkpoint, GL_DEPTH_ATTACHMENT, savedDepth, 0);
             glNamedFramebufferDrawBuffer(checkpoint, GL_COLOR_ATTACHMENT0);
@@ -244,8 +306,12 @@ final class TessellatorColorHandoff implements AutoCloseable {
     }
 
     private static int makeColor(int width, int height) {
+        return makeTexture(GL_RGBA8, width, height);
+    }
+
+    private static int makeTexture(int format, int width, int height) {
         int name = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(name, 1, GL_RGBA8, width, height);
+        glTextureStorage2D(name, 1, format, width, height);
         glTextureParameteri(name, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTextureParameteri(name, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         return name;
@@ -275,11 +341,26 @@ final class TessellatorColorHandoff implements AutoCloseable {
     @Override public void close() {
         end();
         glDeleteFramebuffers(checkpoint);
-        glDeleteTextures(new int[]{savedColor, savedDepth, beforeColor, beforeDepth, batchDepth});
+        glDeleteTextures(new int[]{savedColor, savedDepth, beforeColor, beforeDepth, batchDepth, ownedColor, ownedDepth});
         glDeleteProgram(validateProgram);
         glDeleteBuffers(counts);
-        glDeleteQueries(query);
+        glDeleteQueries(queries);
+        Arrays.fill(queries, 0);
         checkpoint = savedColor = savedDepth = beforeColor = beforeDepth = batchDepth = 0;
-        validateProgram = counts = query = 0;
+        ownedColor = ownedDepth = validateProgram = counts = 0;
+    }
+
+    private record ImageBinding(int texture, int level, boolean layered, int layer, int access, int format) {
+        static ImageBinding read(int unit) {
+            return new ImageBinding(glGetIntegeri(GL_IMAGE_BINDING_NAME, unit),
+                    glGetIntegeri(GL_IMAGE_BINDING_LEVEL, unit), glGetIntegeri(GL_IMAGE_BINDING_LAYERED, unit) != 0,
+                    glGetIntegeri(GL_IMAGE_BINDING_LAYER, unit), glGetIntegeri(GL_IMAGE_BINDING_ACCESS, unit),
+                    glGetIntegeri(GL_IMAGE_BINDING_FORMAT, unit));
+        }
+
+        void restore(int unit) {
+            if (texture == 0) glBindImageTexture(unit, 0, 0, false, 0, GL_READ_ONLY, GL_R8);
+            else glBindImageTexture(unit, texture, level, layered, layer, access, format);
+        }
     }
 }
