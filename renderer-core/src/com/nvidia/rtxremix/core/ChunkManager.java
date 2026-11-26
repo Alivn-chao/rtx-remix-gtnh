@@ -1,36 +1,48 @@
 package com.nvidia.rtxremix.core;
 
+import com.nvidia.rtxremix.InstanceCategoryBit;
+import com.nvidia.rtxremix.Transform;
+
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
-/** Schedules captured sections and owns their render-thread residency. */
-public final class ChunkManager<F, S, A> {
-    public interface Host<F, S, A> {
+/** Schedules captured sections and owns their native layers and placements. */
+public final class ChunkManager<F, S, D, M> {
+    public interface Host<F, S, D, M> {
         boolean prepareMaterials(F frame);
         List<S> splitSurfaces(List<S> surfaces);
-        A buildSection(F frame, TerrainSection section, List<S> surfaces);
+        TerrainSectionMeshes<D, M> buildSection(F frame, TerrainSection section, List<S> surfaces);
         void requestRebuild(F frame, TerrainSection section);
-        void retireSection(A assets);
-        void discardSection(A assets);
-        void releaseHostSection(A assets);
-        void sectionChanged(A previous, A replacement);
+        void releaseDepth(D depth);
+        void sectionChanged(M previous, M replacement);
+    }
+
+    @FunctionalInterface
+    public interface SubmittedSection<D, M> {
+        void accept(M metadata, boolean usesAtlas, D opaqueDepth, D solidLeafDepth, D waterDepth);
     }
 
     public record CaptureStatus(int pending, long bytes, boolean asynchronous, int preparing, int deferred) {}
+    public record DrawState(double x, double y, double z, int originX, int originZ, boolean water,
+                            boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {}
 
     private final RemixMeshStore meshes;
-    private final Host<F, S, A> host;
+    private final Host<F, S, D, M> host;
     private final SectionCapture<S> capture;
-    private final TerrainSectionStore<A> sections;
+    private final TerrainSectionStore<TerrainSectionMeshes<D, M>> sections;
+    private final Transform placement = new Transform();
     private long generation;
+    private int submittedDistance;
 
-    ChunkManager(RemixMeshStore meshes, Host<F, S, A> host, boolean asynchronous, UnaryOperator<S> prepare) {
+    ChunkManager(RemixMeshStore meshes, Host<F, S, D, M> host, boolean asynchronous, UnaryOperator<S> prepare) {
         this.meshes = meshes;
         this.host = host;
         capture = new SectionCapture<>(asynchronous, prepare);
-        sections = new TerrainSectionStore<>(host::retireSection, host::discardSection, host::releaseHostSection,
-                host::sectionChanged);
+        sections = new TerrainSectionStore<>(assets -> assets.retire(host::releaseDepth),
+                assets -> assets.discard(host::releaseDepth), assets -> assets.releaseHostDepth(host::releaseDepth),
+                (previous, replacement) -> host.sectionChanged(previous == null ? null : previous.metadata,
+                        replacement == null ? null : replacement.metadata));
     }
 
     public boolean accepts(TerrainSection section, int buildTime) {
@@ -57,7 +69,61 @@ public final class ChunkManager<F, S, A> {
         return generation == frameGeneration;
     }
 
-    public Iterable<TerrainSectionStore.Resident<A>> residents() { return sections.residents(); }
+    public int draw(DrawState state, SubmittedSection<D, M> onSubmitted) {
+        int drawn = 0;
+        double farthestSquared = 0;
+        for (var resident : sections.residents()) {
+            var section = resident.section();
+            var assets = resident.assets();
+            boolean opaque = available(assets.opaque);
+            boolean leaves = available(assets.leaves);
+            boolean water = state.water() && available(assets.water);
+            placement.setTranslation(section.x() - state.originX(), section.y(), section.z() - state.originZ());
+            if (opaque) {
+                show(assets.opaque, 0, state.terrainBlend(), state);
+                drawn++;
+            }
+            if (leaves) {
+                assets.solidLeaves = state.solidDistantLeaves()
+                        && isDistant(section, state.x(), state.y(), state.z(), assets.solidLeaves);
+                show(assets.leaves, 0, assets.solidLeaves ? state.solidLeafBlend() : state.terrainBlend(), state);
+                drawn++;
+            }
+            if (water) {
+                show(assets.water, InstanceCategoryBit.ANIMATED_WATER, 0, state);
+                drawn++;
+            } else if (available(assets.water)) {
+                assets.water.mesh.hide();
+            }
+            if (opaque || leaves || water) {
+                double dx = section.x() + 8 - state.x();
+                double dz = section.z() + 8 - state.z();
+                farthestSquared = Math.max(farthestSquared, dx * dx + dz * dz);
+            }
+            onSubmitted.accept(assets.metadata, opaque || leaves, opaque ? assets.opaque.depth : null,
+                    leaves && assets.solidLeaves ? assets.leaves.depth : null, water ? assets.water.depth : null);
+        }
+        submittedDistance = (int) Math.sqrt(farthestSquared);
+        return drawn;
+    }
+
+    private static boolean available(TerrainSectionMeshes.Layer<?> layer) {
+        return layer != null && layer.mesh.available();
+    }
+
+    private void show(TerrainSectionMeshes.Layer<D> layer, int category, long blend, DrawState state) {
+        layer.mesh.show(placement, category, blend, state.originX(), state.originZ());
+    }
+
+    static boolean isDistant(TerrainSection section, double x, double y, double z, boolean previouslySolid) {
+        double dx = Math.max(0, Math.abs(x - section.x() - 8) - 8);
+        double dy = Math.max(0, Math.abs(y - section.y() - 8) - 8);
+        double dz = Math.max(0, Math.abs(z - section.z() - 8) - 8);
+        int limit = previouslySolid ? 64 : 72;
+        return dx * dx + dy * dy + dz * dz >= limit * limit;
+    }
+
+    public int submittedDistance() { return submittedDistance; }
     public int residentCount() { return sections.size(); }
 
     public CaptureStatus captureStatus() {
@@ -70,7 +136,10 @@ public final class ChunkManager<F, S, A> {
         capture.clear();
     }
 
-    void releaseResidents() { sections.clearHostResources(); }
+    void releaseResidents() {
+        submittedDistance = 0;
+        sections.clearHostResources();
+    }
 
     void closeCapture() { capture.close(); }
 }

@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.MeshInfo;
 import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.Transform;
@@ -11,6 +12,7 @@ import org.joml.Matrix4f;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -50,22 +52,23 @@ class RendererSceneTest {
         var fixture = new Fixture(false);
         var events = new ArrayList<String>();
         var section = new TerrainSection(0, 0, 0, new Object(), () -> false);
-        class TerrainHost implements ChunkManager.Host<String, String, String> {
-            ChunkManager<String, String, String> manager;
+        class TerrainHost implements ChunkManager.Host<String, String, String, String> {
+            ChunkManager<String, String, String, String> manager;
 
             @Override public boolean prepareMaterials(String frame) { return true; }
             @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
-            @Override public String buildSection(String frame, TerrainSection current, List<String> surfaces) {
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
                 if (frame.equals("old atlas")) {
                     fixture.scene.reloadTerrain(() -> events.add("release old atlas"));
                     manager.accept(section, 2, 10, 20, () -> List.of("fresh"));
                 }
-                return surfaces.get(0);
+                var depth = surfaces.get(0);
+                return new TerrainSectionMeshes<>(new TerrainSectionMeshes.Layer<>(fixture.createMesh(), depth),
+                        null, null, depth);
             }
             @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
-            @Override public void retireSection(String assets) { fail("No replaced resident"); }
-            @Override public void discardSection(String assets) { events.add("discard " + assets); }
-            @Override public void releaseHostSection(String assets) { events.add("release " + assets); }
+            @Override public void releaseDepth(String depth) { events.add("release " + depth); }
             @Override public void sectionChanged(String previous, String replacement) { events.add("publish " + replacement); }
         }
         var host = new TerrainHost();
@@ -81,7 +84,63 @@ class RendererSceneTest {
         assertEquals(1, manager.residentCount());
         assertEquals(0, manager.captureStatus().pending());
         fixture.scene.clearTerrain();
-        assertEquals(List.of("release old atlas", "discard stale", "publish fresh", "release fresh"), events);
+        assertEquals(List.of("release old atlas", "release stale", "publish fresh", "release fresh"), events);
+        assertEquals(List.of("create", "destroy mesh", "create", "destroy mesh"), fixture.calls);
+    }
+
+    @Test
+    void regionPlacementUsesTheSceneOriginAndRetiresAllLayersBeforeNativeMeshRelease() {
+        var fixture = new Fixture(true);
+        var disposed = new AtomicBoolean();
+        var section = new TerrainSection(160, 64, -48, new Object(), disposed::get);
+        var releasedDepth = new ArrayList<String>();
+        var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
+                return new TerrainSectionMeshes<>(
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "machine depth"),
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "leaf depth"),
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "water depth"), "section data");
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
+            @Override public void releaseDepth(String depth) { releasedDepth.add(depth); }
+            @Override public void sectionChanged(String previous, String replacement) {}
+        }, false, value -> value);
+        manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
+        assertTrue(manager.update("world", 32, 72, -40));
+        var far = new ChunkManager.DrawState(32, 72, -40, 128, -64, true, true, 17, 29);
+        assertEquals(3, manager.draw(far, (metadata, usesAtlas, machines, leaves, water) -> {
+            assertEquals("section data", metadata);
+            assertTrue(usesAtlas);
+            assertEquals("machine depth", machines);
+            assertEquals("leaf depth", leaves);
+            assertEquals("water depth", water);
+        }));
+        assertEquals(List.of(new Placement(32, 64, 16, 0, 17), new Placement(32, 64, 16, 0, 29),
+                new Placement(32, 64, 16, InstanceCategoryBit.ANIMATED_WATER, 0)), fixture.placements);
+        assertEquals(136, manager.submittedDistance());
+
+        var near = new ChunkManager.DrawState(110, 72, -40, 256, -64, false, true, 17, 29);
+        assertEquals(2, manager.draw(near, (metadata, usesAtlas, machines, leaves, water) -> {
+            assertNull(leaves);
+            assertNull(water);
+        }));
+        assertEquals(List.of(new Placement(-96, 64, 16, 0, 17), new Placement(-96, 64, 16, 0, 17)),
+                fixture.placements.subList(3, 5));
+        assertEquals("remove", fixture.calls.get(fixture.calls.size() - 1));
+
+        disposed.set(true);
+        manager.update("world", 110, 72, -40);
+        assertEquals(0, manager.residentCount());
+        assertEquals(List.of("machine depth", "water depth", "leaf depth"), releasedDepth);
+        assertEquals(3, fixture.scene.terrain().retirementCount());
+        assertFalse(fixture.calls.contains("destroy mesh"));
+        fixture.scene.terrain().framePresented();
+        manager.update("world", 110, 72, -40);
+        assertEquals(0, fixture.scene.terrain().retirementCount());
+        assertEquals(3, fixture.calls.stream().filter("destroy mesh"::equals).count());
     }
 
     @Test
@@ -155,6 +214,7 @@ class RendererSceneTest {
 
     private static final class Fixture implements RemixMeshStore.Backend, RendererScene.HostResources {
         final List<String> calls = new ArrayList<>();
+        final List<Placement> placements = new ArrayList<>();
         final RendererScene scene;
         final RemixMaterialStore.Material material;
         boolean failDestroy;
@@ -186,10 +246,12 @@ class RendererSceneTest {
         }
         @Override public void draw(long mesh, Transform transform, int category, long blend) { calls.add("draw"); }
         @Override public long add(long mesh, Transform transform, int category, long blend) {
+            placements.add(new Placement(transform.matrix[3], transform.matrix[7], transform.matrix[11], category, blend));
             calls.add("add");
             return 3;
         }
         @Override public void update(long instance, long mesh, Transform transform, int category, long blend) {
+            placements.add(new Placement(transform.matrix[3], transform.matrix[7], transform.matrix[11], category, blend));
             calls.add("update");
         }
         @Override public void remove(long instance) { calls.add("remove"); }
@@ -208,4 +270,6 @@ class RendererSceneTest {
         @Override public void resetWorldCoverage() {}
         @Override public void closeHostResources() {}
     }
+
+    private record Placement(float x, float y, float z, int category, long blend) {}
 }

@@ -33,7 +33,7 @@ public final class RendererScene {
     private final RemixLightStore terrainLights;
     private final RemixLightStore skyLights;
     private final RemixDomeLight skyDome;
-    private ChunkManager<?, ?, ?> chunks;
+    private ChunkManager<?, ?, ?, ?> chunks;
     private RemixEntitySubmitter<?> worldEntities;
     private boolean closed;
 
@@ -71,7 +71,7 @@ public final class RendererScene {
     public RemixLightStore skyLights() { return skyLights; }
     public RemixDomeLight skyDome() { return skyDome; }
 
-    public <F, S, A> ChunkManager<F, S, A> attachTerrain(ChunkManager.Host<F, S, A> host, boolean asynchronous,
+    public <F, S, D, M> ChunkManager<F, S, D, M> attachTerrain(ChunkManager.Host<F, S, D, M> host, boolean asynchronous,
             UnaryOperator<S> prepare) {
         if (closed || chunks != null) throw new IllegalStateException("Terrain can only attach once to an open scene");
         var manager = new ChunkManager<>(terrain, host, asynchronous, prepare);

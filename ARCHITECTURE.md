@@ -80,6 +80,8 @@ Forge 与 Celeritas 的适配层在核心确认快照有容量后复制游戏顶
 
 `TerrainSectionStore` 按区块段坐标保存已发布资产，并用宿主对象身份和构建版本筛掉旧结果。替换前检查宿主是否已卸载该区块段或场景资源是否已换代。旧资产退役失败时回收本次未发布的资产。Core 清除地形时先结束原生网格生命周期，再由区块段记录释放宿主深度几何。正在上传的旧快照不会移除同坐标后续收到的新快照。[NVIDIA 地形发布协调器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java)
 
+`ChunkManager` 为每个区块段持有不透明、树叶和水面的原生网格，负责按场景原点摆放实例、切换远处实心树叶以及隐藏关闭的水面。核心向宿主提供当帧实际提交的各层深度遮罩和图集使用状态，并管理区块替换、退役及对应遮罩的释放顺序。GTNH 适配层提供材质选择、群系着色、动画图集、光源采集和 OpenGL 遮罩。
+
 解码队列最多占用 8 个区块段及 32 MiB 的预估转换输出。原始快照队列在 768 个区块段或 96 MiB 达到上限。单个超大区块段可以独占队列。区块重建、卸载、图集重载和世界清理都会作废对应任务。结果只随原捕获记录发布，过期任务完成后直接丢弃。等待提交期间继续沿用旧网格或 Minecraft 画面。
 
 原始快照触及上限时，只保留区块段身份和版本。待队列降至半容量且原生网格可发布时，每帧最多请求 4 个区块重建。两个后端共用 1.7.10 的 `RenderGlobal.markBlocksForUpdate`，Angelica 2.2.43 将该调用转到 Celeritas 区域调度。这个适配采用上游 `BlockDataQueue` 和 `ChunkManager` 的超量后重新采集原则。GTNH 的原始缓冲在渲染线程接收，采集时不等待本帧的队列消费。
