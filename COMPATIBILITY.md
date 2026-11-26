@@ -7,7 +7,7 @@
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |
 | Forge 持久箱子 | 现有 Forge 箱子的盖、锁扣和箱体 | 可单独启用 `-Drtxremix.gtnh.retainedChests=true` 检查开关盖、替换、卸载、坐标原点偏移和资源包重载 |
 | 通用模型捕获实验 | 箱子走已有专用捕获，其他实体及 TESR 用宿主画面 | `-Drtxremix.gtnh.captureEntities=true`。RTX 5070 待验证。Forge 与 Angelica 分别检查移动的原版生物、第三人称玩家、使用标准模型的 TESR 和直接绘制纹理四边形的 TESR。结合 `world entity parts submitted`、阴影、反射、卸载、资源重载和维度切换结果判定。对照移除开关后的同一画面，确认镂空边缘、半透明实体及自定义绘制回退正确。 |
-| 同帧场景输出实验 | 不透明地形先提交，实体用宿主绘制和各自的晚期合成 | `-Drtxremix.gtnh.sameFrameScene=true`，自动启用通用捕获。RTX 5070 待验证。核对 `same-frame scene composites`、移动模型受光、前景遮挡、名牌、手持物和附魔光效。分别运行 Forge、Angelica、默认 OpenGL 和可选 Vulkan Native Present。查看退出及窗口/资源变化后的回退，水面使用宿主路径。 |
+| 同帧场景输出实验 | 不透明地形先提交，实体用宿主绘制和各自的晚期合成 | `-Drtxremix.gtnh.sameFrameScene=true`，自动启用通用捕获。RTX 5070 游戏实测待完成。在 Forge、Angelica Compact 与 Vanilla-like 上核对 `same-frame scene composites` 和 `late raster composites` 增长，使用第二轮实体或 TESR 核对遮挡与反射。检查名牌、手持物、附魔光效、水面和玻璃边界，以及退出和窗口/资源变化时的回退。分别运行默认 OpenGL 和可选 RTX Vulkan Native Present。 |
 | Forge 批次颜色接管 | 同帧实验仍绘制原版颜色 | `-Drtxremix.gtnh.tessellatorRtxColor=true`。需要常规 RGBA8/D24 无模板帧缓冲和 OpenGL 兼容模式。RTX 5070 待验证。检查多个兼容纹理四边形以及近处批次遮挡远处批次时 `Tessellator color handoffs` 是否增长。加入中间的非候选颜色或深度绘制，再检查 `raster replays` 和画面回退。记录窗口变化、资源重载和 Vulkan 呈现结果。 |
 | Angelica 箱子实验 | 箱子由 Angelica 绘制 | `-Drtxremix.gtnh.angelicaChests=true`。分别设定 `config/angelica-modules.cfg` 中的 `enableTESRChestCache` 为 `true` 和 `false`，重启后检查普通箱、双箱、末影箱的开盖、受光、前景遮挡、资源包重载和维度切换。再用 `-Drtxremix.gtnh.retainedChests=true` 验证持久实例，并确认水晶箱及陈列物品仍由宿主正确渲染。 |
 | Angelica/Celeritas | Compact 与 Vanilla-like 网格。不透明与镂空地形进入 RTX，透明层由游戏渲染。 | 两种顶点布局、区块段卸载与复用、Iris 暂停与恢复 |

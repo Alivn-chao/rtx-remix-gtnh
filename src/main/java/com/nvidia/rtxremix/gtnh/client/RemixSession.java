@@ -131,6 +131,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean entityCaptureFailed;
     private int entityParts;
     private long sameFrameComposites;
+    private long lateRasterComposites;
     private long tessellatorHandoffs;
     private long tessellatorReplays;
     private boolean tessellatorHandoffFailed;
@@ -480,7 +481,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void afterEntities(Minecraft game) {
         if (SAME_FRAME_SCENE) {
-            if (tessellatorColor == null && !RemixClient.angelicaLoaded() && !game.gameSettings.anaglyph
+            if (tessellatorColor == null && !game.gameSettings.anaglyph
                     && !lateRasterCheckpointFailed && (chestCaptureReady || entityCaptureReady)) {
                 if (worldFrame.deferOpaqueCapture(() -> checkpointLateRaster(game))) return;
             }
@@ -507,10 +508,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private boolean checkpointLateRaster(Minecraft game) {
         try {
-            return composite.checkpointLateRaster(currentCompositeTarget(game.getFramebuffer()));
+            return RemixClient.canCheckpointWorldRaster()
+                    && composite.checkpointLateRaster(currentCompositeTarget(game.getFramebuffer()));
         } catch (RuntimeException | LinkageError error) {
             lateRasterCheckpointFailed = true;
-            RemixClient.LOG.warn("RTX Remix cannot preserve late Forge raster passes. Submitting after the first entity pass.",
+            RemixClient.LOG.warn("RTX Remix cannot preserve late raster passes. Submitting after the first entity pass.",
                     error);
             return false;
         }
@@ -523,9 +525,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private void submitCapturedScene(boolean late) {
         long before = compositedFrames;
         try {
-            if (late) worldFrame.submitLateCapturedOpaque();
-            else worldFrame.submitCapturedOpaque();
-            if (compositedFrames != before) sameFrameComposites++;
+            if (!late) worldFrame.submitCapturedOpaque();
+            else if (RemixClient.canCheckpointWorldRaster()) worldFrame.submitLateCapturedOpaque();
+            else worldFrame.invalidate();
+            if (compositedFrames != before) {
+                sameFrameComposites++;
+                if (late) lateRasterComposites++;
+            }
         } finally {
             composite.discardLateRasterCheckpoint();
             chestCaptureReady = false;
@@ -1059,6 +1065,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public void resetWorldCoverage() {
         compositedFrames = 0;
         sameFrameComposites = 0;
+        lateRasterComposites = 0;
         tessellatorHandoffs = tessellatorReplays = 0;
         waterComposited = false;
         chestCaptureReady = false;
@@ -1248,7 +1255,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         : ", " + entityParts + " world entity parts submitted"
                                 + (SAME_FRAME_SCENE && entityParts > 0 ? ", " + worldEntities.blendedParts()
                                         + " blended entity parts" : ""))
-                + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites" : "")
+                + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
+                        + lateRasterComposites + " late raster composites" : "")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight

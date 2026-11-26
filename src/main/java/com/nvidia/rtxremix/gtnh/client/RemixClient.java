@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.glsm.backend.BackendManager;
 import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
@@ -232,6 +233,11 @@ public final class RemixClient {
     }
 
     public static boolean angelicaLoaded() { return Loader.isModLoaded("angelica"); }
+
+    static boolean canCheckpointWorldRaster() {
+        return !angelicaLoaded() || (!BackendManager.RENDER_BACKEND.isSDLGPU()
+                && !IrisApi.getInstance().isShaderPackInUse() && !IrisApi.getInstance().isRenderingShadowPass());
+    }
 
     public static boolean suppressesIrisShaders() { return irisSuppressed; }
 

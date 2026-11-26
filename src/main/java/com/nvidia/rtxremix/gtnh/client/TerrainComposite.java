@@ -316,6 +316,7 @@ final class TerrainComposite implements AutoCloseable {
     private int depthCopy;
     private int depthWidth;
     private int depthHeight;
+    private int depthCopyFormat;
     private int waterDepth;
     private int waterFramebuffer;
     private int terrainBeforeEntities;
@@ -406,11 +407,9 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean checkpointLateRaster(CompositeDepthFrame.Target target) {
         discardLateRasterCheckpoint();
-        if (target == null || target.depthType() != GL_RENDERBUFFER) return false;
-        int depthFormat = glGetNamedRenderbufferParameteri(target.depthName(), GL_RENDERBUFFER_INTERNAL_FORMAT);
-        if (depthFormat != GL_DEPTH_COMPONENT24 && depthFormat != GL_DEPTH24_STENCIL8) return false;
-        if (glGetNamedRenderbufferParameteri(target.depthName(), GL_RENDERBUFFER_WIDTH) < target.width()
-                || glGetNamedRenderbufferParameteri(target.depthName(), GL_RENDERBUFFER_HEIGHT) < target.height()) return false;
+        if (target == null) return false;
+        int depthFormat = lateDepthCopyFormat(target);
+        if (depthFormat == 0) return false;
         int color = lateColorAttachment(target);
         if (color == 0) return false;
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
@@ -418,9 +417,9 @@ final class TerrainComposite implements AutoCloseable {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
             if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
             int width = target.width(), height = target.height();
-            resizeDepth(width, height);
+            resizeDepth(width, height, depthFormat);
             if (beforeLateColor == 0) beforeLateColor = makeColorCopy(width, height);
-            if (beforeLateDepth == 0) beforeLateDepth = makeDepthTexture(width, height);
+            if (beforeLateDepth == 0) beforeLateDepth = makeCopy(depthFormat, width, height);
             glCopyTextureSubImage2D(beforeLateColor, 0, 0, 0, 0, 0, width, height);
             glCopyTextureSubImage2D(beforeLateDepth, 0, 0, 0, 0, 0, width, height);
             lateRaster = new RasterCheckpoint(target, color);
@@ -432,6 +431,29 @@ final class TerrainComposite implements AutoCloseable {
 
     void discardLateRasterCheckpoint() {
         lateRaster = null;
+    }
+
+    private static int lateDepthCopyFormat(CompositeDepthFrame.Target target) {
+        int name = target.depthName(), framebuffer = target.framebuffer();
+        if (target.depthType() == GL_RENDERBUFFER) {
+            if (glGetNamedRenderbufferParameteri(name, GL_RENDERBUFFER_WIDTH) < target.width()
+                    || glGetNamedRenderbufferParameteri(name, GL_RENDERBUFFER_HEIGHT) < target.height()) return 0;
+        } else if (target.depthType() == GL_TEXTURE) {
+            if (glGetNamedFramebufferAttachmentParameteri(framebuffer, GL_DEPTH_ATTACHMENT,
+                    GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL) != 0
+                    || glGetTextureLevelParameteri(name, 0, GL_TEXTURE_WIDTH) < target.width()
+                    || glGetTextureLevelParameteri(name, 0, GL_TEXTURE_HEIGHT) < target.height()) return 0;
+        } else {
+            return 0;
+        }
+        // Angelica can request an unsized depth texture. Query the bits and component type actually allocated.
+        int bits = glGetNamedFramebufferAttachmentParameteri(framebuffer, GL_DEPTH_ATTACHMENT,
+                GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE);
+        int type = glGetNamedFramebufferAttachmentParameteri(framebuffer, GL_DEPTH_ATTACHMENT,
+                GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE);
+        if (type == GL_UNSIGNED_NORMALIZED && bits > 0 && bits <= 24) return GL_DEPTH_COMPONENT24;
+        if (type == GL_FLOAT && bits == 32) return GL_DEPTH_COMPONENT32F;
+        return 0;
     }
 
     private static int lateColorAttachment(CompositeDepthFrame.Target target) {
@@ -451,9 +473,13 @@ final class TerrainComposite implements AutoCloseable {
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster) {
         if (color == 0 || depth == 0 || (handoff != null && (leaves != 0 || preserveRaster))) return false;
-        resizeDepth(target.width(), target.height());
-        if (preserveRaster && (lateRaster == null || !lateRaster.target().equals(target)
-                || lateRaster.colorAttachment() != lateColorAttachment(target))) return false;
+        if (preserveRaster) {
+            if (lateRaster == null || !lateRaster.target().equals(target)
+                    || lateRaster.colorAttachment() != lateColorAttachment(target)
+                    || depthCopyFormat != lateDepthCopyFormat(target)) return false;
+        } else {
+            resizeDepth(target.width(), target.height(), GL_DEPTH_COMPONENT24);
+        }
         return draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves, handoff,
                 preserveRaster);
     }
@@ -890,13 +916,14 @@ final class TerrainComposite implements AutoCloseable {
         loggedChestDepth = false;
     }
 
-    private void resizeDepth(int width, int height) {
-        if (depthWidth == width && depthHeight == height) return;
+    private void resizeDepth(int width, int height, int format) {
+        if (depthWidth == width && depthHeight == height && depthCopyFormat == format) return;
         if (depthCopy != 0) glDeleteTextures(depthCopy);
         releaseCopies();
-        depthCopy = makeDepthTexture(width, height);
+        depthCopy = makeCopy(format, width, height);
         depthWidth = width;
         depthHeight = height;
+        depthCopyFormat = format;
     }
 
     static int makeDepthTexture(int width, int height) {
