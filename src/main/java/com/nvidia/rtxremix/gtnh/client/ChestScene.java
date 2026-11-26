@@ -9,8 +9,13 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.Transform;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
+import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
+import com.nvidia.rtxremix.core.RemixMeshStore;
+import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.RetainedEntityPartRegistry;
+import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.ModelBoxAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.SurfaceRelief;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
@@ -28,9 +33,9 @@ import org.lwjgl.system.MemoryUtil;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.lwjgl.opengl.GL45C.*;
@@ -43,21 +48,23 @@ final class ChestScene implements AutoCloseable {
     private static final int MAX_TEXTURES = 24;
     private final RemixAPI api;
     private final QuadIndexBuffer quadIndices;
-    private final RetainedEntityPartRegistry<TileEntity, RetainedPart> retained;
+    private final RendererScene scene;
+    private final RetainedEntityPartRegistry<TileEntity, RemixMeshStore.Instance> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
     private final Matrix4f partMatrix = new Matrix4f();
     private final Matrix4f worldToClip = new Matrix4f();
     private final Matrix4f partToClip = new Matrix4f();
-    private final float[] nativeTransform = new float[12];
-    private long nextHash = 1L << 57;
+    private final Transform nativeTransform = new Transform();
+    private long nextHash = 1L << 55;
     private boolean logged;
 
-    ChestScene(RemixAPI api, QuadIndexBuffer quadIndices) {
+    ChestScene(RemixAPI api, QuadIndexBuffer quadIndices, RendererScene scene) {
         this.api = api;
         this.quadIndices = quadIndices;
+        this.scene = scene;
         retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
-                ? new RetainedEntityPartRegistry<>(RetainedPart::remove) : null;
+                ? new RetainedEntityPartRegistry<>(RemixMeshStore.Instance::close) : null;
     }
 
     void capture(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene, int originX, int originZ) {
@@ -72,7 +79,7 @@ final class ChestScene implements AutoCloseable {
     private void addPart(TileEntity chest, int slot, ModelRenderer model, ChestTexture texture,
             Matrix4f modelToScene, float rotationX, int originX, int originZ) {
         if (model.isHidden || !model.showModel || model.cubeList.isEmpty()) return;
-        var mesh = texture.meshes().computeIfAbsent(model, part -> uploadMesh(part, texture.material()));
+        var mesh = texture.meshes.computeIfAbsent(model, part -> uploadMesh(part, texture.material));
         if (mesh == null) return;
         var transform = new Matrix4f(modelToScene).translate(model.offsetX + model.rotationPointX * SCALE,
                 model.offsetY + model.rotationPointY * SCALE, model.offsetZ + model.rotationPointZ * SCALE)
@@ -88,10 +95,11 @@ final class ChestScene implements AutoCloseable {
             if (chest.getWorldObj() != world || chest.isInvalid()
                     || world.getTileEntity(chest.xCoord, chest.yCoord, chest.zCoord) != chest) continue;
             writeTransform(part, originX, originZ);
+            var mesh = part.mesh().nativeMesh();
             if (retained == null) {
-                api.drawInstance(part.mesh().nativeMesh(), nativeTransform, 0, 0, 0);
+                mesh.draw(nativeTransform, 0, 0);
             } else {
-                retained.retain(chest, part.slot(), RetainedPart::new).submit(part.mesh().nativeMesh());
+                retained.retain(chest, part.slot(), scene.entities()::newInstance).show(mesh, nativeTransform, 0, 0);
             }
             parts++;
         }
@@ -106,18 +114,19 @@ final class ChestScene implements AutoCloseable {
 
     private void writeTransform(Part part, int originX, int originZ) {
         var pose = part.transform();
-        nativeTransform[0] = pose.m00();
-        nativeTransform[1] = pose.m10();
-        nativeTransform[2] = pose.m20();
-        nativeTransform[3] = pose.m30() + (part.originX() - originX);
-        nativeTransform[4] = pose.m01();
-        nativeTransform[5] = pose.m11();
-        nativeTransform[6] = pose.m21();
-        nativeTransform[7] = pose.m31();
-        nativeTransform[8] = pose.m02();
-        nativeTransform[9] = pose.m12();
-        nativeTransform[10] = pose.m22();
-        nativeTransform[11] = pose.m32() + (part.originZ() - originZ);
+        var matrix = nativeTransform.matrix;
+        matrix[0] = pose.m00();
+        matrix[1] = pose.m10();
+        matrix[2] = pose.m20();
+        matrix[3] = pose.m30() + (part.originX() - originX);
+        matrix[4] = pose.m01();
+        matrix[5] = pose.m11();
+        matrix[6] = pose.m21();
+        matrix[7] = pose.m31();
+        matrix[8] = pose.m02();
+        matrix[9] = pose.m12();
+        matrix[10] = pose.m22();
+        matrix[11] = pose.m32() + (part.originZ() - originZ);
     }
 
     void discardCapture() { captured.clear(); }
@@ -185,11 +194,11 @@ final class ChestScene implements AutoCloseable {
             } finally {
                 MemoryUtil.memFree(normals);
             }
-            long material = api.createMaterial(MaterialInfo.builder().hash(nextHash++).albedoTexture(texture)
+            var material = scene.entityMaterials().create(MaterialInfo.builder().hash(nextHash++).albedoTexture(texture)
                     .normalTexture(normal).filterMode(0)
                     .opaqueExt(MaterialInfoOpaqueEXT.builder().roughnessConstant(relief.roughness())
                             .alphaTestType(4).alphaReferenceValue(26).build()).build());
-            return new ChestTexture(texture, normal, material, new IdentityHashMap<>());
+            return new ChestTexture(texture, normal, material);
         } catch (RuntimeException | LinkageError error) {
             if (normal != 0) api.destroyTexture(normal);
             if (texture != 0) api.destroyTexture(texture);
@@ -203,7 +212,7 @@ final class ChestScene implements AutoCloseable {
         }
     }
 
-    private ChestMesh uploadMesh(ModelRenderer model, long material) {
+    private ChestMesh uploadMesh(ModelRenderer model, Material material) {
         int maximumQuads = model.cubeList.size() * 6;
         var raw = ByteBuffer.allocate(maximumQuads * 4 * 32).order(ByteOrder.LITTLE_ENDIAN);
         for (Object item : model.cubeList) {
@@ -227,28 +236,27 @@ final class ChestScene implements AutoCloseable {
         var surface = new MeshInfoSurfaceTriangles();
         surface.vertexCount = vertices;
         surface.indexCount = QuadIndexBuffer.indexCount(vertices);
-        surface.material = material;
         surface.indexBuffer = quadIndices.prefix(vertices);
         surface.vertexBuffer = MemoryUtil.memAlloc(vertices * HardcodedVertex.STRIDE);
         try {
             TerrainVertexFormat.FORGE.transcode(raw, surface.vertexBuffer);
-            var mesh = new MeshInfo(nextHash++);
+            var mesh = new MeshInfo();
             mesh.surfaces = new MeshInfoSurfaceTriangles[]{surface};
-            long nativeMesh = api.createMesh(mesh);
-            if (nativeMesh == 0) return null;
             var positions = MemoryUtil.memAllocFloat(surface.indexCount * 3);
-            int depthBuffer = glCreateBuffers();
+            int depthBuffer = 0;
             try {
                 var indices = surface.indexBuffer.asIntBuffer();
                 for (int i = 0; i < surface.indexCount; i++) {
                     int offset = indices.get(i) * 32;
                     positions.put(raw.getFloat(offset)).put(raw.getFloat(offset + 4)).put(raw.getFloat(offset + 8));
                 }
+                depthBuffer = glCreateBuffers();
                 glNamedBufferData(depthBuffer, positions.flip(), GL_STATIC_DRAW);
+                long meshBytes = (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
+                var nativeMesh = scene.entities().create(mesh, List.of(material), meshBytes);
                 return new ChestMesh(nativeMesh, depthBuffer, surface.indexCount);
             } catch (RuntimeException | LinkageError error) {
-                glDeleteBuffers(depthBuffer);
-                api.destroyMesh(nativeMesh);
+                if (depthBuffer != 0) glDeleteBuffers(depthBuffer);
                 throw error;
             } finally {
                 MemoryUtil.memFree(positions);
@@ -261,44 +269,41 @@ final class ChestScene implements AutoCloseable {
     @Override
     public void close() {
         clearWorld();
-        for (var texture : textures.values()) {
-            for (var mesh : texture.meshes().values()) {
-                glDeleteBuffers(mesh.depthBuffer());
-                api.destroyMesh(mesh.nativeMesh());
-            }
-            api.destroyMaterial(texture.material());
-            if (texture.normal() != 0) api.destroyTexture(texture.normal());
-            api.destroyTexture(texture.texture());
-        }
-        textures.clear();
+        scene.closeEntities(this::releaseTextures);
     }
 
-    private record ChestTexture(long texture, long normal, long material, Map<ModelRenderer, ChestMesh> meshes) {}
-    private record ChestMesh(long nativeMesh, int depthBuffer, int depthVertices) {}
+    private void releaseTextures() {
+        var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {
+            entry.getValue().release();
+            textures.remove(entry.getKey());
+        }).toArray(Runnable[]::new);
+        SceneCleanup.runAll(releases);
+    }
+
+    private final class ChestTexture {
+        private long color;
+        private long normal;
+        private final Material material;
+        private final Map<ModelRenderer, ChestMesh> meshes = new IdentityHashMap<>();
+
+        ChestTexture(long color, long normal, Material material) {
+            this.color = color;
+            this.normal = normal;
+            this.material = material;
+        }
+
+        void release() {
+            var iterator = meshes.values().iterator();
+            while (iterator.hasNext()) {
+                glDeleteBuffers(iterator.next().depthBuffer());
+                iterator.remove();
+            }
+            SceneCleanup.runAll(
+                    () -> { if (normal != 0) { api.destroyTexture(normal); normal = 0; } },
+                    () -> { if (color != 0) { api.destroyTexture(color); color = 0; } });
+        }
+    }
+
+    private record ChestMesh(RemixMeshStore.Mesh nativeMesh, int depthBuffer, int depthVertices) {}
     private record Part(TileEntity chest, int slot, ChestMesh mesh, Matrix4f transform, int originX, int originZ) {}
-
-    private final class RetainedPart {
-        private long instance;
-        private long mesh;
-        private final float[] transform = new float[nativeTransform.length];
-
-        void submit(long nextMesh) {
-            if (instance != 0 && mesh != nextMesh) remove();
-            if (instance == 0) {
-                instance = api.sceneInstanceAdd(nextMesh, nativeTransform, 0, 0, 0);
-            } else if (!Arrays.equals(transform, nativeTransform)) {
-                api.sceneInstanceUpdate(instance, nextMesh, nativeTransform, 0, 0, 0);
-            } else {
-                return;
-            }
-            mesh = nextMesh;
-            System.arraycopy(nativeTransform, 0, transform, 0, transform.length);
-        }
-
-        void remove() {
-            if (instance == 0) return;
-            api.sceneInstanceRemove(instance);
-            instance = 0;
-        }
-    }
 }

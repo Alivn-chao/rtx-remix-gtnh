@@ -203,8 +203,8 @@ final class RemixSession implements AutoCloseable {
         this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
         this.worldFrame = new RendererFrameCoordinator(nativePresent, () -> finishFrame(false));
         this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
-        chests = new ChestScene(api, quadIndices);
         var scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        chests = new ChestScene(api, quadIndices, scene);
         terrain = new TerrainScene(api, quadIndices, scene);
         cloudShadows = new CloudShadows(api);
     }

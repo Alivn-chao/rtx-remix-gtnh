@@ -6,12 +6,17 @@ import com.nvidia.rtxremix.Transform;
 import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Owns native meshes and their placement on the render thread. */
 public final class RemixMeshStore {
+    // The offscreen runtime can outlive a renderer session.
+    private static final AtomicLong NEXT_HASH = new AtomicLong(1L << 56);
+
     interface Backend {
         long create(MeshInfo description);
         void destroy(long mesh);
@@ -57,6 +62,7 @@ public final class RemixMeshStore {
             description.surfaces[i].material = materials.handleOf(material);
             if (!references.contains(material)) references.add(material);
         }
+        description.hash = NEXT_HASH.getAndIncrement();
         long handle = backend.create(description);
         var mesh = new Mesh(handle, references, bytes);
         references.forEach(Material::retain);
@@ -86,6 +92,47 @@ public final class RemixMeshStore {
         if (retirement != null) retirement.releaseReady();
     }
 
+    public Instance newInstance() { return new Instance(); }
+
+    /** An independently posed placement of a mesh that can be shared by many entities. */
+    public final class Instance implements AutoCloseable {
+        private final float[] pose = new float[12];
+        private Mesh mesh;
+        private long handle;
+        private int category;
+        private long blend;
+
+        private Instance() {}
+
+        public void show(Mesh nextMesh, Transform transform, int category, long blend) {
+            if (!live.contains(nextMesh)) throw new IllegalArgumentException("Mesh is outside this store");
+            if (!nextMesh.available()) throw new IllegalStateException("Mesh is no longer available for drawing");
+            if (mesh != nextMesh) close();
+            if (handle == 0) {
+                handle = backend.add(nextMesh.handle, transform, category, blend);
+                mesh = nextMesh;
+                mesh.placements++;
+            } else if (this.category != category || this.blend != blend || !Arrays.equals(pose, transform.matrix)) {
+                backend.update(handle, mesh.handle, transform, category, blend);
+            } else {
+                return;
+            }
+            nextMesh.submitted = true;
+            this.category = category;
+            this.blend = blend;
+            System.arraycopy(transform.matrix, 0, pose, 0, pose.length);
+        }
+
+        @Override
+        public void close() {
+            if (handle == 0) return;
+            backend.remove(handle);
+            handle = 0;
+            mesh.placements--;
+            mesh = null;
+        }
+    }
+
     public final class Mesh {
         private final long handle;
         private final List<Material> references;
@@ -93,6 +140,7 @@ public final class RemixMeshStore {
         private boolean retiring;
         private boolean destroyed;
         private boolean submitted;
+        private int placements;
         private long instance;
         private int originX;
         private int originZ;
@@ -107,23 +155,29 @@ public final class RemixMeshStore {
 
         public boolean available() { return !retiring && !destroyed; }
 
-        public void show(Transform transform, int category, long blend, int originX, int originZ) {
+        public void draw(Transform transform, int category, long blend) {
             if (!available()) throw new IllegalStateException("Mesh is no longer available for drawing");
+            backend.draw(handle, transform, category, blend);
+            submitted = true;
+        }
+
+        public void show(Transform transform, int category, long blend, int originX, int originZ) {
             if (retirement == null) {
-                backend.draw(handle, transform, category, blend);
-            } else {
-                if (instance == 0) {
-                    instance = backend.add(handle, transform, category, blend);
-                } else {
-                    if (this.originX == originX && this.originZ == originZ
-                            && this.category == category && this.blend == blend) return;
-                    backend.update(instance, handle, transform, category, blend);
-                }
-                this.originX = originX;
-                this.originZ = originZ;
-                this.category = category;
-                this.blend = blend;
+                draw(transform, category, blend);
+                return;
             }
+            if (!available()) throw new IllegalStateException("Mesh is no longer available for drawing");
+            if (instance == 0) {
+                instance = backend.add(handle, transform, category, blend);
+            } else {
+                if (this.originX == originX && this.originZ == originZ
+                        && this.category == category && this.blend == blend) return;
+                backend.update(instance, handle, transform, category, blend);
+            }
+            this.originX = originX;
+            this.originZ = originZ;
+            this.category = category;
+            this.blend = blend;
             submitted = true;
         }
 
@@ -135,6 +189,7 @@ public final class RemixMeshStore {
 
         public void retire() {
             if (!available()) return;
+            checkNoPlacements();
             if (retirement == null) {
                 destroy();
             } else {
@@ -152,11 +207,16 @@ public final class RemixMeshStore {
 
         private void destroy() {
             if (destroyed) return;
+            checkNoPlacements();
             hide();
             backend.destroy(handle);
             destroyed = true;
             live.remove(this);
             references.forEach(Material::release);
+        }
+
+        private void checkNoPlacements() {
+            if (placements != 0) throw new IllegalStateException("Mesh is still referenced by scene instances");
         }
     }
 }

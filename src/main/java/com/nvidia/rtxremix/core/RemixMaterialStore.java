@@ -18,6 +18,10 @@ public final class RemixMaterialStore {
         this.destroyMaterial = destroyMaterial;
     }
 
+    RemixMaterialStore separateScope() {
+        return new RemixMaterialStore(createMaterial, destroyMaterial);
+    }
+
     public Material create(MaterialInfo description) {
         var material = new Material(createMaterial.applyAsLong(description));
         live.add(material);

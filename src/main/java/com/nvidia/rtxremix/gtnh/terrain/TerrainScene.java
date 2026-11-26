@@ -334,7 +334,7 @@ public final class TerrainScene {
                 materials.add(source.layer().isWater()
                         ? waterMaterial.get(game.mcDataDir.toPath(), source.layer()) : atlas.material(source.layer()));
             }
-            var description = new MeshInfo(nextHash++);
+            var description = new MeshInfo();
             description.surfaces = surfaces.toArray(MeshInfoSurfaceTriangles[]::new);
             var nativeMesh = terrainMeshes.create(description, materials, meshBytes);
             try {
