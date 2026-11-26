@@ -126,6 +126,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean entityCaptureReady;
     private boolean entityCaptureFailed;
     private int entityParts;
+    private long sameFrameComposites;
     private GeometryDepthMask specialMask;
     private GeometryDepthMask machineMask;
     private GeometryDepthMask leafMask;
@@ -133,7 +134,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
-    private static final boolean CAPTURE_WORLD_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.captureEntities");
+    private static final boolean SAME_FRAME_SCENE = Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
+    private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
         if (!System.getProperty("os.name").startsWith("Windows")
@@ -237,10 +239,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
-        worldFrame.renderOpaque(this, new OpaqueInput(minecraft, partialTicks, translucentHookSeen));
+        var frame = new OpaqueInput(minecraft, partialTicks, translucentHookSeen, SAME_FRAME_SCENE);
+        if (frame.sameFrame()) worldFrame.beginOpaqueCapture(this, frame);
+        else worldFrame.renderOpaque(this, frame);
     }
 
-    record OpaqueInput(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {}
+    record OpaqueInput(Minecraft minecraft, float partialTicks, boolean translucentHookSeen, boolean sameFrame) {}
 
     @Override
     public CompositeDepthFrame.Target prepareTarget(OpaqueInput frame) {
@@ -274,7 +278,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public int publishTerrain(OpaqueInput frame) {
         var minecraft = frame.minecraft();
-        boolean enableWater = enabled(Option.REFRACTIVE_WATER)
+        boolean enableWater = !frame.sameFrame() && enabled(Option.REFRACTIVE_WATER)
                 && frame.translucentHookSeen() && !waterFailed && RemixClient.supportsWater()
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.water)
                 && !minecraft.renderViewEntity.isInsideOfMaterial(Material.lava);
@@ -410,6 +414,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void afterEntities(Minecraft game) {
+        if (SAME_FRAME_SCENE) {
+            long before = compositedFrames;
+            try {
+                worldFrame.submitCapturedOpaque();
+                if (compositedFrames != before) sameFrameComposites++;
+            } finally {
+                chestCaptureReady = false;
+                entityCaptureReady = false;
+            }
+            return;
+        }
         chestCaptureReady = false;
         var reader = worldFrame.openReader(LatePass.ENTITIES);
         if (reader == null) return;
@@ -560,10 +575,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void finishWorldFrame() {
         chestCaptureReady = false;
+        if (SAME_FRAME_SCENE) {
+            entityCaptureReady = false;
+            chests.discardCapture();
+            worldEntities.discardCapture();
+        }
         worldFrame.endWorld();
     }
 
     void beforeWindowChange() {
+        if (SAME_FRAME_SCENE) worldFrame.invalidate();
         if (worldFrame.hasPendingNativeFrame() && SDL_GL_GetCurrentWindow() != 0) {
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
             worldFrame.discardPendingFrame();
@@ -950,6 +971,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void resetWorldCoverage() {
         compositedFrames = 0;
+        sameFrameComposites = 0;
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
@@ -1136,6 +1158,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         : ", " + chestParts + " chest model parts submitted")
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
                         : ", " + entityParts + " world entity parts submitted")
+                + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites" : "")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
                         + ", primary depth " + traceWidth + "x" + traceHeight);
     }

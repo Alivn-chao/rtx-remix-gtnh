@@ -1,8 +1,11 @@
 package com.nvidia.rtxremix.core;
 
+import com.nvidia.rtxremix.CameraInfo;
 import com.nvidia.rtxremix.InteropInfo;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass.*;
@@ -71,6 +74,79 @@ class RendererFrameCoordinatorTest {
         assertNotNull(frame.openOpaque());
         frame.finishOpaque(false, false);
         frame.endWorld();
+    }
+
+    @Test
+    void defersNativePublicationUntilTheCurrentEntitiesHaveBeenCaptured() {
+        var host = new OpaqueHost();
+        var nativeFrame = new RemixFrameState(() -> host.calls.add("submit"), InteropInfo::new, images -> {},
+                (acquired, show) -> host.calls.add("release"));
+        var frame = new RendererFrameCoordinator(false, nativeFrame, () -> {}, () -> false,
+                camera -> assertSame(host.camera, camera));
+
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        frame.beginOpaqueCapture(host, "world");
+        assertEquals(List.of("camera"), host.calls);
+        host.capturedParts = 2;
+        frame.submitCapturedOpaque();
+        frame.submitCapturedOpaque();
+        assertEquals(List.of("camera", "terrain", "entities 2", "environment", "submit", "composite", "release"),
+                host.calls);
+        assertNull(frame.openReader(ENTITIES));
+    }
+
+    @Test
+    void discardsUnsubmittedCaptureWhenTheTargetOrWorldChanges() {
+        var frame = coordinator(false, () -> fail("captured opaque was presented"));
+        var host = new OpaqueHost();
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        host.target = "different framebuffer";
+        frame.submitCapturedOpaque();
+        assertEquals(List.of("camera"), host.calls);
+
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        frame.invalidate();
+        frame.submitCapturedOpaque();
+        assertEquals(List.of("camera", "camera"), host.calls);
+
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        frame.endWorld();
+        frame.beginWorld();
+        frame.submitCapturedOpaque();
+        assertEquals(List.of("camera", "camera", "camera"), host.calls);
+    }
+
+    private static final class OpaqueHost implements RendererFrameCoordinator.OpaqueHost<String, String> {
+        final List<String> calls = new ArrayList<>();
+        final CameraInfo camera = new CameraInfo();
+        String target = "framebuffer";
+        int capturedParts;
+
+        @Override public String prepareTarget(String frame) { return target; }
+        @Override public CameraInfo captureCamera(String frame) {
+            calls.add("camera");
+            return camera;
+        }
+        @Override public int publishTerrain(String frame) {
+            calls.add("terrain");
+            return 1;
+        }
+        @Override public int publishEntities(String frame) {
+            calls.add("entities " + capturedParts);
+            return capturedParts;
+        }
+        @Override public void prepareEnvironment(String frame, String target) { calls.add("environment"); }
+        @Override public boolean hasTranslucentGeometry() { return false; }
+        @Override public boolean compositeOpaque(String target, InteropInfo images, int terrainSections,
+                boolean keepHostDepth) {
+            assertFalse(keepHostDepth);
+            calls.add("composite");
+            return true;
+        }
     }
 
     private static RendererFrameCoordinator coordinator(boolean window, Runnable onPresent) {

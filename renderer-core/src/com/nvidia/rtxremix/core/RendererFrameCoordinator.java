@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.CameraInfo;
 import com.nvidia.rtxremix.InteropInfo;
 import com.nvidia.rtxremix.RemixAPI;
 
+import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -32,7 +33,7 @@ public final class RendererFrameCoordinator {
         boolean compositeOpaque(T target, InteropInfo images, int terrainSections, boolean keepHostDepth);
     }
 
-    private enum Phase { IDLE, OPEN, OPAQUE, COMPOSITED, DONE }
+    private enum Phase { IDLE, OPEN, CAPTURING, OPAQUE, COMPOSITED, DONE }
 
     private final boolean windowOwnsPresentation;
     private final RemixFrameState nativeFrame;
@@ -42,6 +43,7 @@ public final class RendererFrameCoordinator {
     private final PassScope opaqueScope = () -> finishOpaque(false, false);
     private final PassScope reader = this::closeReader;
     private Phase phase = Phase.IDLE;
+    private Runnable capturedOpaque;
     private boolean entities;
     private boolean translucent;
     private boolean reading;
@@ -65,6 +67,7 @@ public final class RendererFrameCoordinator {
 
     public void beginWorld() {
         resetReaders();
+        capturedOpaque = null;
         phase = Phase.OPEN;
         resetHostDepth.run();
     }
@@ -79,24 +82,61 @@ public final class RendererFrameCoordinator {
             if (phase != Phase.OPAQUE) return;
             var camera = host.captureCamera(frame);
             if (phase != Phase.OPAQUE) return;
-            setupCamera.accept(camera);
-            int terrainSections = host.publishTerrain(frame);
-            if (phase != Phase.OPAQUE) return;
-            int entityParts = host.publishEntities(frame);
-            if (phase != Phase.OPAQUE) return;
-            if (terrainSections == 0 && entityParts == 0) {
-                submitRetirementFrame();
-                return;
-            }
-            host.prepareEnvironment(frame, target);
-            if (phase != Phase.OPAQUE) return;
-            var images = submitOpaqueFrame();
-            if (phase != Phase.OPAQUE) return;
-            boolean hasEntities = entityParts != 0;
-            boolean hasTranslucency = host.hasTranslucentGeometry();
-            if (host.compositeOpaque(target, images, terrainSections, hasEntities || hasTranslucency)) {
-                finishOpaque(hasEntities, hasTranslucency);
-            }
+            renderScene(host, frame, target, camera, true);
+        }
+    }
+
+    /** Captures the camera at the opaque hook, then lets the host capture the current world's entities. */
+    public <F, T> void beginOpaqueCapture(OpaqueHost<F, T> host, F frame) {
+        if (phase != Phase.OPEN) return;
+        phase = Phase.CAPTURING;
+        try {
+            T target = host.prepareTarget(frame);
+            if (target == null || phase != Phase.CAPTURING) return;
+            releaseNativeFrame();
+            if (phase != Phase.CAPTURING) return;
+            CameraInfo camera = host.captureCamera(frame);
+            if (phase != Phase.CAPTURING) return;
+            capturedOpaque = () -> {
+                if (Objects.equals(target, host.prepareTarget(frame)) && phase == Phase.OPAQUE) {
+                    renderScene(host, frame, target, camera, false);
+                }
+            };
+        } finally {
+            if (phase == Phase.CAPTURING && capturedOpaque == null) phase = Phase.DONE;
+        }
+    }
+
+    public void submitCapturedOpaque() {
+        if (phase != Phase.CAPTURING || capturedOpaque == null) return;
+        var submit = capturedOpaque;
+        capturedOpaque = null;
+        phase = Phase.OPAQUE;
+        try (var pass = opaqueScope) {
+            submit.run();
+        }
+    }
+
+    private <F, T> void renderScene(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera,
+            boolean entitiesDrawLater) {
+        setupCamera.accept(camera);
+        if (phase != Phase.OPAQUE) return;
+        int terrainSections = host.publishTerrain(frame);
+        if (phase != Phase.OPAQUE) return;
+        int entityParts = host.publishEntities(frame);
+        if (phase != Phase.OPAQUE) return;
+        if (terrainSections == 0 && entityParts == 0) {
+            submitRetirementFrame();
+            return;
+        }
+        host.prepareEnvironment(frame, target);
+        if (phase != Phase.OPAQUE) return;
+        var images = submitOpaqueFrame();
+        if (phase != Phase.OPAQUE) return;
+        boolean lateEntities = entitiesDrawLater && entityParts != 0;
+        boolean hasTranslucency = host.hasTranslucentGeometry();
+        if (host.compositeOpaque(target, images, terrainSections, lateEntities || hasTranslucency)) {
+            finishOpaque(lateEntities, hasTranslucency);
         }
     }
 
@@ -165,12 +205,14 @@ public final class RendererFrameCoordinator {
 
     public void invalidate() {
         resetReaders();
+        capturedOpaque = null;
         if (phase != Phase.IDLE) phase = Phase.DONE;
     }
 
     public void endWorld() {
         boolean stillOwnsFrame = phase == Phase.OPAQUE || phase == Phase.COMPOSITED;
         resetReaders();
+        capturedOpaque = null;
         phase = Phase.IDLE;
         if (stillOwnsFrame && !windowOwnsPresentation) releaseNativeFrame();
     }
