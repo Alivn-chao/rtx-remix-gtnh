@@ -841,9 +841,18 @@ final class RemixSession implements AutoCloseable {
     private enum DirectionalLight { SUN, MOON, SKY_UP, SKY_EAST, SKY_WEST, SKY_SOUTH, SKY_NORTH }
 
     void clearWorld() {
+        clearWorld(terrain::clearWorld);
+    }
+
+    void suspend() {
+        suspendFrameGeneration();
+        clearWorld(terrain::clearWorldAndAtlas);
+    }
+
+    private void clearWorld(Runnable releaseTerrain) {
         worldFrame.invalidate();
         finishFrame(false);
-        SceneCleanup.runAll(chests::clearWorld, terrain::clearWorld, cloudShadows::clear, this::releaseDirectLight,
+        SceneCleanup.runAll(chests::clearWorld, releaseTerrain, cloudShadows::clear, this::releaseDirectLight,
                 this::releaseSkyDome, this::restoreMachineBloom, this::resetWorldState);
     }
 
@@ -853,22 +862,23 @@ final class RemixSession implements AutoCloseable {
         atmosphereTick = Long.MIN_VALUE;
         atmosphereSunStep = Integer.MIN_VALUE;
         atmosphereRainStep = Integer.MIN_VALUE;
-        compositedFrames = 0;
         sunStep = Integer.MIN_VALUE;
         sunX = sunY = sunZ = 0;
+        SceneCleanup.runAll(() -> { if (atmosphere != null) atmosphere.resetDome(); }, this::resetWorldCoverage);
+    }
+
+    private void resetWorldCoverage() {
+        compositedFrames = 0;
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
-        SceneCleanup.runAll(() -> { if (atmosphere != null) atmosphere.resetDome(); }, composite::resetCoverage);
+        composite.resetCoverage();
     }
 
     void atlasRestitched() {
         worldFrame.invalidate();
         finishFrame(false);
-        chests.close();
-        terrain.atlasChanged();
-        composite.resetCoverage();
-        compositedFrames = 0;
+        SceneCleanup.runAll(chests::close, terrain::clearWorldAndAtlas, this::resetWorldCoverage);
     }
 
     void setGraphicsPreset(int preset) {
@@ -904,7 +914,7 @@ final class RemixSession implements AutoCloseable {
         return nativePresent;
     }
 
-    void suspendFrameGeneration() {
+    private void suspendFrameGeneration() {
         if (nativePresent) api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "False");
     }
 

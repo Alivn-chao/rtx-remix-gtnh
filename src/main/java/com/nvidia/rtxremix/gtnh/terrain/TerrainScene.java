@@ -55,7 +55,6 @@ public final class TerrainScene {
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
     private long nextHash = 1024;
     private TerrainAtlas atlas;
-    private boolean atlasChanged;
     private boolean waterUploadFailed;
     private long rejectedSections;
     private int submittedDistance;
@@ -114,11 +113,6 @@ public final class TerrainScene {
 
     public int updateAndDraw(Minecraft game, double cameraX, double cameraY, double cameraZ,
             int originX, int originZ, boolean drawWater, boolean solidDistantLeaves) {
-        if (atlasChanged) {
-            rendererScene.reloadTerrain(this::releaseAtlas);
-            clearHostMeshes();
-            atlasChanged = false;
-        }
         terrainMeshes.releaseReady();
         capture.pruneDisposed();
         for (Iterator<Mesh> it = meshes.values().iterator(); it.hasNext();) {
@@ -397,19 +391,21 @@ public final class TerrainScene {
         }
     }
 
-    public void atlasChanged() {
-        capture.clear();
-        if (atlas != null) atlas.discardAnimations();
-        atlasChanged = true;
+    /** The caller has released the current native frame and stopped captures for this atlas. */
+    public void clearWorldAndAtlas() {
+        clearWorld(() -> rendererScene.reloadTerrain(this::releaseAtlas));
     }
 
     public void recordAtlasUpload(int[] argb, int width, int height, int x, int y) {
-        if (!atlasChanged && atlas != null) atlas.animations.record(argb, width, height, x, y);
+        if (atlas != null) atlas.animations.record(argb, width, height, x, y);
     }
 
     public void clearWorld() {
-        capture.clear();
-        SceneCleanup.runAll(rendererScene::clearTerrain, this::clearHostMeshes, lights::close);
+        clearWorld(rendererScene::clearTerrain);
+    }
+
+    private void clearWorld(Runnable releaseTerrain) {
+        SceneCleanup.runAll(capture::clear, releaseTerrain, this::clearHostMeshes, lights::close);
     }
 
     public void close() {

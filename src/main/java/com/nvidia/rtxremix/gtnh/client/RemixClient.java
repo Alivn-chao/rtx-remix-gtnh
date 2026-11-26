@@ -110,9 +110,7 @@ public final class RemixClient {
             try {
                 // The offscreen bridge is process-scoped. Release the scene and reuse the
                 // device on the next switch instead of trying to start it a second time.
-                session.suspendFrameGeneration();
-                session.clearWorld();
-                session.terrain.atlasChanged();
+                session.suspend();
             } catch (RuntimeException | LinkageError error) {
                 fail(error);
             }

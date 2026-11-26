@@ -147,8 +147,6 @@ final class TerrainAtlas implements AutoCloseable {
                         .subsurfaceExt(scattering).build()).build());
     }
 
-    void discardAnimations() { animations.invalidate(); }
-
     private void releaseThickness() {
         if (foliageThickness != 0) { textures.destroy(foliageThickness); foliageThickness = 0; }
     }
