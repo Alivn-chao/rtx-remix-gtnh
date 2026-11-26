@@ -30,10 +30,11 @@ public final class RendererFrameCoordinator<T> {
         int publishEntities(F frame);
         void prepareEnvironment(F frame, T target);
         boolean hasTranslucentGeometry();
-        boolean compositeOpaque(T target, InteropInfo images, int terrainSections, boolean keepHostDepth);
+        boolean compositeOpaque(T target, InteropInfo images, int terrainSections, boolean keepHostDepth,
+                boolean preserveLaterRaster);
     }
 
-    private enum Phase { IDLE, OPEN, CAPTURING, OPAQUE, COMPOSITED, DONE }
+    private enum Phase { IDLE, OPEN, CAPTURING, CAPTURING_LATE, OPAQUE, COMPOSITED, DONE }
 
     private final boolean windowOwnsPresentation;
     private final RemixFrameState nativeFrame;
@@ -43,7 +44,7 @@ public final class RendererFrameCoordinator<T> {
     private final PassScope opaqueScope = () -> finishOpaque(false, false);
     private final PassScope reader = this::closeReader;
     private Phase phase = Phase.IDLE;
-    private Runnable capturedOpaque;
+    private Consumer<Boolean> capturedOpaque;
     private boolean entities;
     private boolean translucent;
     private boolean reading;
@@ -82,7 +83,7 @@ public final class RendererFrameCoordinator<T> {
             if (phase != Phase.OPAQUE) return;
             var camera = host.captureCamera(frame);
             if (phase != Phase.OPAQUE) return;
-            renderScene(host, frame, target, camera, true);
+            renderScene(host, frame, target, camera, true, false);
         }
     }
 
@@ -97,9 +98,9 @@ public final class RendererFrameCoordinator<T> {
             if (phase != Phase.CAPTURING) return;
             CameraInfo camera = host.captureCamera(frame);
             if (phase != Phase.CAPTURING) return;
-            capturedOpaque = () -> {
+            capturedOpaque = preserveLaterRaster -> {
                 if (Objects.equals(target, host.prepareTarget(frame)) && phase == Phase.OPAQUE) {
-                    renderScene(host, frame, target, camera, false);
+                    renderScene(host, frame, target, camera, false, preserveLaterRaster);
                 }
             };
         } finally {
@@ -109,18 +110,36 @@ public final class RendererFrameCoordinator<T> {
 
     public boolean hasOpaqueCapture() { return phase == Phase.CAPTURING && capturedOpaque != null; }
 
+    /** Keeps capture open if the host can preserve the raster passes that run before late submission. */
+    public boolean deferOpaqueCapture(BooleanSupplier checkpoint) {
+        if (!hasOpaqueCapture()) return false;
+        var capture = capturedOpaque;
+        if (!checkpoint.getAsBoolean() || phase != Phase.CAPTURING || capturedOpaque != capture) return false;
+        phase = Phase.CAPTURING_LATE;
+        return true;
+    }
+
     public void submitCapturedOpaque() {
-        if (!hasOpaqueCapture()) return;
+        if (hasOpaqueCapture()) submitCapture(false);
+    }
+
+    public boolean hasLateOpaqueCapture() { return phase == Phase.CAPTURING_LATE; }
+
+    public void submitLateCapturedOpaque() {
+        if (hasLateOpaqueCapture()) submitCapture(true);
+    }
+
+    private void submitCapture(boolean preserveLaterRaster) {
         var submit = capturedOpaque;
         capturedOpaque = null;
         phase = Phase.OPAQUE;
         try (var pass = opaqueScope) {
-            submit.run();
+            submit.accept(preserveLaterRaster);
         }
     }
 
     private <F> void renderScene(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera,
-            boolean entitiesDrawLater) {
+            boolean entitiesDrawLater, boolean preserveLaterRaster) {
         setupCamera.accept(camera);
         if (phase != Phase.OPAQUE) return;
         int terrainSections = host.publishTerrain(frame);
@@ -136,9 +155,10 @@ public final class RendererFrameCoordinator<T> {
         var images = submitOpaqueFrame();
         if (phase != Phase.OPAQUE) return;
         boolean lateEntities = entitiesDrawLater && entityParts != 0;
-        boolean hasTranslucency = host.hasTranslucentGeometry();
+        boolean hasTranslucency = !preserveLaterRaster && host.hasTranslucentGeometry();
         boolean keepHostDepth = lateEntities || hasTranslucency;
-        if (host.compositeOpaque(target, images, terrainSections, keepHostDepth) && phase == Phase.OPAQUE) {
+        if (host.compositeOpaque(target, images, terrainSections, keepHostDepth, preserveLaterRaster)
+                && phase == Phase.OPAQUE) {
             if (keepHostDepth) hostDepth.opaqueCaptured(target);
             finishOpaque(lateEntities, hasTranslucency);
         }

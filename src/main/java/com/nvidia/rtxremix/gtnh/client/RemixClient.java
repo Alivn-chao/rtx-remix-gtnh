@@ -375,6 +375,15 @@ public final class RemixClient {
         }
     }
 
+    public static void beforeRenderLast() {
+        if (!wantsTerrain() || worldRenderDepth != 1) return;
+        try {
+            session.beforeRenderLast();
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
     public static void beginWorldFrame() {
         if (++worldRenderDepth != 1 || !wantsTerrain()) return;
         var game = Minecraft.getMinecraft();

@@ -62,4 +62,14 @@ public abstract class EntityRendererMixin {
             float partialTicks, Operation<Void> original) {
         RemixClient.renderOpaqueEntities(() -> original.call(renderer, viewer, camera, partialTicks));
     }
+
+    @Inject(method = "renderWorld", at = {
+            @At(value = "INVOKE", remap = false,
+                    target = "Lnet/minecraftforge/client/ForgeHooksClient;dispatchRenderLast(Lnet/minecraft/client/renderer/RenderGlobal;F)V"),
+            @At(value = "INVOKE", remap = false,
+                    target = "Lnet/minecraftforge/client/ForgeHooksClient;renderFirstPersonHand(Lnet/minecraft/client/renderer/RenderGlobal;FI)Z")
+    }, require = 0)
+    private void remixGtnh$beforeRenderLast(float partialTicks, long finishTimeNano, CallbackInfo ci) {
+        RemixClient.beforeRenderLast();
+    }
 }

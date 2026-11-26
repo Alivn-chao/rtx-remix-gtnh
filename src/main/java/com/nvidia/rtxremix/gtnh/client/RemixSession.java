@@ -134,6 +134,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long tessellatorHandoffs;
     private long tessellatorReplays;
     private boolean tessellatorHandoffFailed;
+    private boolean lateRasterCheckpointFailed;
     private GeometryDepthMask specialMask;
     private GeometryDepthMask machineMask;
     private GeometryDepthMask leafMask;
@@ -334,7 +335,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
-            boolean keepHostDepth) {
+            boolean keepHostDepth, boolean preserveLaterRaster) {
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         int machineDepth = 0;
@@ -355,7 +356,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var params = camera.parameters();
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
-                params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff)) return false;
+                params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff, preserveLaterRaster)) return false;
         if (handoff != null) tessellatorHandoffs += handoff.commit();
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
@@ -479,14 +480,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void afterEntities(Minecraft game) {
         if (SAME_FRAME_SCENE) {
-            long before = compositedFrames;
-            try {
-                worldFrame.submitCapturedOpaque();
-                if (compositedFrames != before) sameFrameComposites++;
-            } finally {
-                chestCaptureReady = false;
-                entityCaptureReady = false;
+            if (tessellatorColor == null && !RemixClient.angelicaLoaded() && !game.gameSettings.anaglyph
+                    && !lateRasterCheckpointFailed && (chestCaptureReady || entityCaptureReady)) {
+                if (worldFrame.deferOpaqueCapture(() -> checkpointLateRaster(game))) return;
             }
+            if (!worldFrame.hasLateOpaqueCapture()) submitCapturedScene(false);
             return;
         }
         chestCaptureReady = false;
@@ -504,6 +502,34 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             } catch (RuntimeException | LinkageError error) {
                 disableChests(error);
             }
+        }
+    }
+
+    private boolean checkpointLateRaster(Minecraft game) {
+        try {
+            return composite.checkpointLateRaster(currentCompositeTarget(game.getFramebuffer()));
+        } catch (RuntimeException | LinkageError error) {
+            lateRasterCheckpointFailed = true;
+            RemixClient.LOG.warn("RTX Remix cannot preserve late Forge raster passes. Submitting after the first entity pass.",
+                    error);
+            return false;
+        }
+    }
+
+    void beforeRenderLast() {
+        if (worldFrame.hasLateOpaqueCapture()) submitCapturedScene(true);
+    }
+
+    private void submitCapturedScene(boolean late) {
+        long before = compositedFrames;
+        try {
+            if (late) worldFrame.submitLateCapturedOpaque();
+            else worldFrame.submitCapturedOpaque();
+            if (compositedFrames != before) sameFrameComposites++;
+        } finally {
+            composite.discardLateRasterCheckpoint();
+            chestCaptureReady = false;
+            entityCaptureReady = false;
         }
     }
 
@@ -640,6 +666,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void finishWorldFrame() {
         chestCaptureReady = false;
         if (SAME_FRAME_SCENE) {
+            composite.discardLateRasterCheckpoint();
             entityCaptureReady = false;
             chests.discardCapture();
             worldEntities.discardCapture();
@@ -648,7 +675,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void beforeWindowChange() {
-        if (SAME_FRAME_SCENE) worldFrame.invalidate();
+        if (SAME_FRAME_SCENE) {
+            worldFrame.invalidate();
+            composite.discardLateRasterCheckpoint();
+        }
         if (worldFrame.hasPendingNativeFrame() && SDL_GL_GetCurrentWindow() != 0) {
             if (DIAGNOSTICS) RemixClient.LOG.info("RTX Remix released the pending frame before changing the window.");
             worldFrame.discardPendingFrame();

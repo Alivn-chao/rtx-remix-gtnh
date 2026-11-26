@@ -97,6 +97,75 @@ class RendererFrameCoordinatorTest {
     }
 
     @Test
+    void lateScenePublishesBothEntityPassesAndReleasesWithoutWaitingForRasterReaders() {
+        var host = new OpaqueHost();
+        host.translucent = true;
+        var nativeFrame = new RemixFrameState(() -> host.calls.add("submit"), InteropInfo::new, images -> {},
+                (acquired, show) -> host.calls.add("release"));
+        var frame = new RendererFrameCoordinator<>(false, nativeFrame, new CompositeDepthFrame<String>(), () -> false,
+                camera -> assertSame(host.camera, camera));
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        host.capturedParts = 1;
+        assertTrue(frame.deferOpaqueCapture(() -> host.calls.add("checkpoint")));
+        frame.submitCapturedOpaque();
+        assertNull(frame.openReader(TRANSLUCENT));
+        assertEquals(List.of("camera", "checkpoint"), host.calls);
+
+        host.capturedParts++;
+        frame.submitLateCapturedOpaque();
+        frame.submitLateCapturedOpaque();
+        frame.endWorld();
+        assertEquals(List.of("camera", "checkpoint", "terrain", "entities 2", "environment", "submit",
+                "preserve raster", "release"), host.calls);
+        assertFalse(frame.hasPendingNativeFrame());
+    }
+
+    @Test
+    void rejectedCheckpointKeepsTheEarlyPathAndInvalidatedCheckpointCannotSubmit() {
+        var host = new OpaqueHost();
+        var releases = new AtomicInteger();
+        var frame = coordinator(false, releases::incrementAndGet);
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        assertFalse(frame.deferOpaqueCapture(() -> false));
+        frame.submitLateCapturedOpaque();
+        assertEquals(List.of("camera"), host.calls);
+        frame.submitCapturedOpaque();
+        assertEquals(1, releases.get());
+
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        assertFalse(frame.deferOpaqueCapture(() -> {
+            frame.invalidate();
+            return true;
+        }));
+        frame.submitCapturedOpaque();
+        frame.submitLateCapturedOpaque();
+        assertEquals(1, releases.get());
+    }
+
+    @Test
+    void changedTargetOrMissingLateHookCannotPublishDeferredGeometry() {
+        var host = new OpaqueHost();
+        var frame = coordinator(false, () -> fail("deferred frame was submitted"));
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        assertTrue(frame.deferOpaqueCapture(() -> true));
+        host.target = "replacement framebuffer";
+        frame.submitLateCapturedOpaque();
+        assertEquals(List.of("camera"), host.calls);
+
+        frame.beginWorld();
+        frame.beginOpaqueCapture(host, "world");
+        assertTrue(frame.deferOpaqueCapture(() -> true));
+        frame.endWorld();
+        frame.beginWorld();
+        frame.submitLateCapturedOpaque();
+        assertEquals(List.of("camera", "camera"), host.calls);
+    }
+
+    @Test
     void discardsUnsubmittedCaptureWhenTheTargetOrWorldChanges() {
         var frame = coordinator(false, () -> fail("captured opaque was presented"));
         var host = new OpaqueHost();
@@ -159,9 +228,9 @@ class RendererFrameCoordinatorTest {
         @Override public void prepareEnvironment(String frame, String target) { calls.add("environment"); }
         @Override public boolean hasTranslucentGeometry() { return translucent; }
         @Override public boolean compositeOpaque(String target, InteropInfo images, int terrainSections,
-                boolean keepHostDepth) {
-            assertEquals(translucent, keepHostDepth);
-            calls.add("composite");
+                boolean keepHostDepth, boolean preserveLaterRaster) {
+            assertEquals(translucent && !preserveLaterRaster, keepHostDepth);
+            calls.add(preserveLaterRaster ? "preserve raster" : "composite");
             return true;
         }
     }
