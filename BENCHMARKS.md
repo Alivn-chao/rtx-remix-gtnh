@@ -26,6 +26,8 @@
 
 同帧场景实验在同一构建上对比 `captureEntities` 与 `sameFrameScene`。记录移动对象的画面、遮挡、`same-frame scene composites`、呈现后端和场景覆盖；水面与透明场景单独记差异。待绘制范围一致后再比较帧时间。
 
+Forge 颜色接管实验单独采集 `Tessellator color handoffs` 和 `raster replays` 的增量，并检查接管和回退画面。快照、同步覆盖检查和实体重绘均计入实验开销，RTX 5070 数据待采集。
+
 ## 2026-11-24 实机初测
 
 使用 RTX 5070（12227 MiB）、NVIDIA 驱动 621.24、GTNH 2.9.0 和 LWJGL3ify 3.0.42。Angelica 组使用 2.2.43 的 Compact 布局，关闭后台限帧。两组都用窗口化 OpenGL 输出、1280×720 输出、853×480 光追、12 区块视距、DLSS Quality、Ray Reconstruction、最大 6 反弹，关闭垂直同步、帧生成和箱子与水面实验。静止测试各采集约 12 秒，移动测 240 个服务端刻，同一存档副本沿北向移动 420 格。机器场景使用同一小型测试室，完整 GT/AE2 工业基地需要另测。

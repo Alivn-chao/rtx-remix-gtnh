@@ -73,18 +73,20 @@ final class WorldEntityCapture {
         if (geometry.geometry() != null) capture(owner, surface, geometry.geometry(), source, camera);
     }
 
-    void captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera) {
+    boolean captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
+            Runnable onPublished) {
         if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing() || !batch.remixGtnh$hasTexture()
-                || batch.remixGtnh$primitive() != GL_QUADS || batch.remixGtnh$usedInts() == 0) return;
+                || batch.remixGtnh$primitive() != GL_QUADS || batch.remixGtnh$usedInts() == 0) return false;
         // Display list compilation also evaluates Tessellator vertices, but only replay draws the model.
         boolean recording = RemixClient.angelicaLoaded() ? GLStateManager.isRecordingDisplayList()
                 : glGetInteger(GL_LIST_INDEX) != 0;
-        if (recording) return;
+        if (recording) return false;
         var surface = currentSurface();
-        if (surface == null) return;
+        if (surface == null) return false;
         var vertices = LegacyEntityQuads.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 batch.remixGtnh$hasColor(), batch.remixGtnh$hasNormals());
-        if (vertices != null) capture(owner, surface, new CapturedEntityGeometry(vertices), source, camera);
+        return vertices != null && submitter.capture(owner, surface, new CapturedEntityGeometry(vertices),
+                source.currentModelToScene(camera), camera.originX(), camera.originZ(), onPublished);
     }
 
     private void capture(Object owner, Surface surface, CapturedEntityGeometry geometry, WorldCamera source,

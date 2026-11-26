@@ -37,9 +37,12 @@ class RemixEntitySubmitterTest {
             assertEquals(2, submitter.publish(owner -> true, key -> surface, 2048, 0));
             assertEquals(List.of("mesh", "add 100 at -1012.0", "add 101 at 0.0"), backend.calls);
 
-            submitter.capture(first, "cutout", geometry, pose, 2048, 0);
-            submitter.capture(second, "cutout", geometry, pose, 2048, 0);
+            var published = new ArrayList<Object>();
+            assertTrue(submitter.capture(first, "cutout", geometry, pose, 2048, 0, () -> published.add(first)));
+            assertTrue(submitter.capture(second, "cutout", geometry, pose, 2048, 0, () -> published.add(second)));
+            assertTrue(published.isEmpty());
             assertEquals(1, submitter.publish(owner -> owner == first, key -> surface, 2048, 0));
+            assertEquals(List.of(first), published);
             assertEquals(List.of("update 100 at 100.0", "remove 101"), backend.calls.subList(3, 5));
 
             assertEquals(0, submitter.publish(owner -> true, key -> surface, 2048, 0));

@@ -107,8 +107,10 @@ public final class RendererFrameCoordinator {
         }
     }
 
+    public boolean hasOpaqueCapture() { return phase == Phase.CAPTURING && capturedOpaque != null; }
+
     public void submitCapturedOpaque() {
-        if (phase != Phase.CAPTURING || capturedOpaque == null) return;
+        if (!hasOpaqueCapture()) return;
         var submit = capturedOpaque;
         capturedOpaque = null;
         phase = Phase.OPAQUE;

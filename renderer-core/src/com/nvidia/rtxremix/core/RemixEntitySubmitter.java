@@ -41,13 +41,20 @@ public final class RemixEntitySubmitter<T> {
 
     public boolean hasCaptureRoom() { return captured.size() < MAX_PARTS && capturedVertices < MAX_CAPTURE_VERTICES; }
 
-    public void capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
+    public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
             int originX, int originZ) {
-        if (!hasCaptureRoom() || capturedVertices + geometry.vertexCount() > MAX_CAPTURE_VERTICES) return;
+        return capture(owner, material, geometry, modelToScene, originX, originZ, null);
+    }
+
+    /** The optional acknowledgement runs only after the exact captured part has entered the native scene. */
+    public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
+            int originX, int originZ, Runnable onPublished) {
+        if (!hasCaptureRoom() || capturedVertices + geometry.vertexCount() > MAX_CAPTURE_VERTICES) return false;
         int slot = slots.merge(owner, 1, Integer::sum) - 1;
         captured.add(new Part<>(owner, slot, new MeshKey<>(material, geometry),
-                new Matrix4f(modelToScene), originX, originZ));
+                new Matrix4f(modelToScene), originX, originZ, onPublished));
         capturedVertices += geometry.vertexCount();
+        return true;
     }
 
     public int publish(Predicate<Object> isPresent, Function<T, SurfaceBinding> resolveSurface, int originX, int originZ) {
@@ -62,6 +69,7 @@ public final class RemixEntitySubmitter<T> {
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner(), part.slot(), store::newInstance)
                         .show(resident.mesh, nativePose, 0, resident.blend);
+                if (part.onPublished() != null) part.onPublished().run();
                 resident.frame = frame;
                 submitted++;
             }
@@ -137,7 +145,8 @@ public final class RemixEntitySubmitter<T> {
     }
 
     private record MeshKey<T>(T material, CapturedEntityGeometry geometry) {}
-    private record Part<T>(Object owner, int slot, MeshKey<T> key, Matrix4f pose, int originX, int originZ) {}
+    private record Part<T>(Object owner, int slot, MeshKey<T> key, Matrix4f pose, int originX, int originZ,
+                           Runnable onPublished) {}
 
     private static final class Resident {
         final Mesh mesh;

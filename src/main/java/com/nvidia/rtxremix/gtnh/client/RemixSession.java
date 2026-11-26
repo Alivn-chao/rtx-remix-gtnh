@@ -30,6 +30,7 @@ import me.eigenraven.lwjgl3ify.core.Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelChest;
 import net.minecraft.client.model.ModelRenderer;
+import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.block.material.Material;
 import net.minecraft.util.MathHelper;
@@ -48,6 +49,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 
@@ -77,6 +79,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final TerrainComposite composite;
     private final ChestScene chests;
     private final WorldEntityCapture worldEntities;
+    private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
     private final OffscreenResizeWindow resizeWindow;
     private final WorldCamera cameraCapture = new WorldCamera();
@@ -127,6 +130,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean entityCaptureFailed;
     private int entityParts;
     private long sameFrameComposites;
+    private long tessellatorHandoffs;
+    private long tessellatorReplays;
+    private boolean tessellatorHandoffFailed;
     private GeometryDepthMask specialMask;
     private GeometryDepthMask machineMask;
     private GeometryDepthMask leafMask;
@@ -134,7 +140,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
-    private static final boolean SAME_FRAME_SCENE = Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
+    private static final boolean TESSELLATOR_RTX_COLOR = Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
+    private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
     private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
@@ -224,6 +231,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var meshes = new QuadMeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
         worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene) : null;
+        tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
         terrain = new TerrainScene(api, meshes, scene);
         cloudShadows = new CloudShadows(scene);
     }
@@ -342,8 +350,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         var params = camera.parameters();
-        composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane, params.farPlane,
-                keepHostDepth, machineDepth, leafDepth);
+        var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
+        if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
+                params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff)) return false;
+        if (handoff != null && handoff.commit()) tessellatorHandoffs++;
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
@@ -362,12 +372,61 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    void captureWorldTessellator(Object owner, TessellatorAccessor batch) {
+    private boolean captureWorldTessellator(Object owner, TessellatorAccessor batch, Runnable onPublished) {
         try {
-            worldEntities.captureTessellator(owner, batch, cameraCapture, camera);
+            return worldEntities.captureTessellator(owner, batch, cameraCapture, camera, onPublished);
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
+            return false;
         }
+    }
+
+    int drawWorldTessellator(Object owner, TessellatorAccessor batch, IntSupplier draw) {
+        boolean candidate = tessellatorColor != null && tessellatorColor.hasCandidateSlot()
+                && batch.getClass().equals(Tessellator.class)
+                && tessellatorColor.canWithhold(
+                        currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()));
+        boolean captured = captureWorldTessellator(owner, batch, candidate ? tessellatorColor::markPublished : null);
+        if (candidate && captured) {
+            return tessellatorColor.drawDepthOnly(draw);
+        }
+        return draw.getAsInt();
+    }
+
+    boolean hasTessellatorColorHandoff() {
+        return tessellatorColor != null && !tessellatorHandoffFailed && entityCaptureReady && worldFrame.hasOpaqueCapture();
+    }
+
+    void renderOpaqueEntities(Minecraft game, Runnable draw, Consumer<Throwable> onFailure) {
+        try {
+            tessellatorColor.begin(currentCompositeTarget(game.getFramebuffer()));
+        } catch (RuntimeException | LinkageError error) {
+            tessellatorHandoffFailed = true;
+            RemixClient.LOG.warn("RTX Remix Tessellator color handoff is unavailable.", error);
+        }
+        Throwable submissionFailure = null;
+        boolean drawn = false;
+        try {
+            draw.run();
+            drawn = true;
+            try {
+                afterEntities(game);
+            } catch (RuntimeException | LinkageError error) {
+                submissionFailure = error;
+            }
+        } finally {
+            boolean replay = tessellatorColor.needsRestore() && drawn;
+            try {
+                tessellatorColor.restore();
+            } finally {
+                tessellatorColor.end();
+            }
+            if (replay) {
+                tessellatorReplays++;
+                draw.run();
+            }
+        }
+        if (submissionFailure != null) onFailure.accept(submissionFailure);
     }
 
     private void disableWorldEntityCapture(Throwable error) {
@@ -972,6 +1031,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public void resetWorldCoverage() {
         compositedFrames = 0;
         sameFrameComposites = 0;
+        tessellatorHandoffs = tessellatorReplays = 0;
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
@@ -1159,6 +1219,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
                         : ", " + entityParts + " world entity parts submitted")
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites" : "")
+                + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
+                        + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
                         + ", primary depth " + traceWidth + "x" + traceHeight);
     }
@@ -1171,6 +1233,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void closeHostResources() {
         SceneCleanup.runAll(quadIndices::close, this::restoreMachineBloom,
+                () -> { if (tessellatorColor != null) tessellatorColor.close(); },
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },

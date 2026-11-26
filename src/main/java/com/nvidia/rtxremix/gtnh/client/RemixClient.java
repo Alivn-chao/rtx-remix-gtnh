@@ -347,9 +347,9 @@ public final class RemixClient {
         if (owner != null) session.captureWorldModel(owner, model, scale);
     }
 
-    public static void captureWorldTessellator(TessellatorAccessor batch) {
+    public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {
         var owner = currentWorldEntity();
-        if (owner != null) session.captureWorldTessellator(owner, batch);
+        return owner == null ? draw.getAsInt() : session.drawWorldTessellator(owner, batch, draw);
     }
 
     private static Object currentWorldEntity() {
@@ -357,7 +357,16 @@ public final class RemixClient {
         return owner != null && worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture() ? owner : null;
     }
 
-    public static void afterEntities() {
+    public static void renderOpaqueEntities(Runnable draw) {
+        if (wantsTerrain() && worldRenderDepth == 1 && session.hasTessellatorColorHandoff()) {
+            session.renderOpaqueEntities(Minecraft.getMinecraft(), draw, RemixClient::fail);
+            return;
+        }
+        draw.run();
+        afterEntities();
+    }
+
+    private static void afterEntities() {
         if (!wantsTerrain() || worldRenderDepth != 1) return;
         try {
             session.afterEntities(Minecraft.getMinecraft());
