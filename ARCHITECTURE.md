@@ -44,6 +44,8 @@ GTNH 的 `EntityRendererMixin` 与 `RenderGlobalMixin` 当前在不透明地形�
 
 `-Drtxremix.gtnh.captureEntities=true` 在世界渲染期间为普通实体与 TESR 保存对象身份，在 Forge 的 `ModelRenderer` 显示列表调用处或 Angelica 的 `ModelPartBatcher.partDraw` 读取当前模型矩阵、纹理和深度/alpha 状态。标准 `ModelBox` 网格保存位置、法线、UV 和颜色。`RemixEntitySubmitter` 按材质与几何共享网格，按对象和部件槽保留实例，重新定位到提交帧的场景原点，并在对象卸载或部件消失时退役实例。
 
+场景持有通用实体提交器。世界切换先结束在途帧，再移除旧实例并保留可复用的网格。资源重载释放实例和网格，作废网格缓存，然后释放材质并通知宿主回收来源纹理。宿主负责模型读取、纹理上传和专用箱子采集。
+
 同一个实验也从 `Tessellator.draw` 复制普通实体和 TESR 直接提交的纹理四边形及独立三角形。位置、法线、UV 和顶点 RGBA 进入同一个部件提交路径。缺少有效法线时从对应面计算，显示列表编译时跳过该入口，避免模型回放与编译重复提交。表面保留深度写入及不透明或 `GREATER` 镂空语义。三角形保留原版颜色绘制，Forge 批次颜色接管目前只适用于四边形。
 
 `captureEntities` 在现有不透明提交时序里使用上一帧捕获的模型姿态。透明混合、直接 OpenGL 绘制、三角形批次、绕过这些入口的缓存 TESR、第一人称、动态贴图及叠层仍待接入。固定的 Java/JNI 网格结构可提交位置、法线、UV、颜色和 UV 边界，材质提供切线纹理入口，稳定实例传递连续变换。骨骼、顶点运动数据及透明混合需要后续按 Runtime 能力验证。

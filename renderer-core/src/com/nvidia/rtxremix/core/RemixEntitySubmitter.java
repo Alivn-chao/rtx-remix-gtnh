@@ -34,7 +34,7 @@ public final class RemixEntitySubmitter<T> {
     private int meshVertices;
     private long frame;
 
-    public RemixEntitySubmitter(MeshUploader uploader, RemixMeshStore store) {
+    RemixEntitySubmitter(MeshUploader uploader, RemixMeshStore store) {
         this.uploader = uploader;
         this.store = store;
     }
@@ -139,7 +139,7 @@ public final class RemixEntitySubmitter<T> {
     }
 
     /** Called after the shared mesh store has released its assets during a resource reload. */
-    public void forgetMeshes() {
+    void forgetMeshes() {
         meshes.clear();
         meshVertices = 0;
     }

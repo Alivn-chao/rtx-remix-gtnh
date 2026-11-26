@@ -10,7 +10,7 @@ import java.util.function.UnaryOperator;
 public final class RendererScene {
     public interface HostResources {
         void finishPendingFrame();
-        void clearEntityCapture();
+        void clearSpecialEntityPlacements();
         void releaseEntityTextures();
         void resetTerrainState();
         void releaseBlockAtlas();
@@ -34,6 +34,7 @@ public final class RendererScene {
     private final RemixLightStore skyLights;
     private final RemixDomeLight skyDome;
     private ChunkManager<?, ?, ?> chunks;
+    private RemixEntitySubmitter<?> worldEntities;
     private boolean closed;
 
     public RendererScene(RemixAPI api, boolean retainedTerrain) {
@@ -78,11 +79,18 @@ public final class RendererScene {
         return manager;
     }
 
+    public <S> RemixEntitySubmitter<S> attachEntities(MeshUploader uploader) {
+        if (closed || worldEntities != null) throw new IllegalStateException("Entities can only attach once to an open scene");
+        var submitter = new RemixEntitySubmitter<S>(uploader, entities);
+        worldEntities = submitter;
+        return submitter;
+    }
+
     /** Clears world placements after the host releases shared images. Suspension also drops the block atlas. */
     public void clearWorld(HostResources host, boolean releaseAtlas) {
         if (closed) return;
         host.finishPendingFrame();
-        SceneCleanup.runAll(host::clearEntityCapture, () -> clearWorldTerrain(host, releaseAtlas),
+        SceneCleanup.runAll(() -> clearEntityPlacements(host), () -> clearWorldTerrain(host, releaseAtlas),
                 host::clearCloudShadows, () -> clearSkyLights(host), host::resetWorldState);
     }
 
@@ -110,10 +118,17 @@ public final class RendererScene {
     }
 
     private void releaseEntities(HostResources host) {
-        SceneCleanup.runAll(host::clearEntityCapture, () -> {
+        SceneCleanup.runAll(() -> clearEntityPlacements(host), () -> {
             entities.clear();
+            if (worldEntities != null) worldEntities.forgetMeshes();
             entityMaterials.clear();
             host.releaseEntityTextures();
+        });
+    }
+
+    private void clearEntityPlacements(HostResources host) {
+        SceneCleanup.runAll(host::clearSpecialEntityPlacements, () -> {
+            if (worldEntities != null) worldEntities.clearWorld();
         });
     }
 

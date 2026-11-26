@@ -989,9 +989,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     @Override
-    public void clearEntityCapture() {
-        SceneCleanup.runAll(chests::clearWorld, () -> { if (worldEntities != null) worldEntities.clearWorld(); });
-    }
+    public void clearSpecialEntityPlacements() { chests.clearWorld(); }
 
     @Override
     public void releaseEntityTextures() {

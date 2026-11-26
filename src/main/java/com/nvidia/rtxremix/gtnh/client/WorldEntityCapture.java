@@ -59,7 +59,7 @@ final class WorldEntityCapture {
 
     WorldEntityCapture(MeshUploader uploader, RendererScene scene) {
         this.scene = scene;
-        submitter = new RemixEntitySubmitter<>(uploader, scene.entities());
+        submitter = scene.attachEntities(uploader);
     }
 
     void captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera) {
@@ -222,7 +222,6 @@ final class WorldEntityCapture {
     void clearWorld() { submitter.clearWorld(); }
 
     void releaseTextures() {
-        submitter.forgetMeshes();
         materials.clear();
         models.clear();
         var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {

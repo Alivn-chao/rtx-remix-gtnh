@@ -1,17 +1,50 @@
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.MaterialInfo;
+import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.MeshInfo;
 import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.Transform;
 import org.junit.jupiter.api.Test;
+import org.joml.Matrix4f;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class RendererSceneTest {
+    @Test
+    void sceneClearsEntityPlacementsAndReleasesMeshesBeforeReloadingHostTextures() {
+        var fixture = new Fixture(false);
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, memory -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, memory -> {});
+            var submitter = fixture.scene.<String>attachEntities(uploader);
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            var owner = new Object();
+            var pose = new Matrix4f();
+            submitter.capture(owner, "texture", geometry, pose, 0, 0);
+            submitter.publish(ignored -> true, key -> new RemixEntitySubmitter.SurfaceBinding(
+                    fixture.scene.entityMaterials().create(new MaterialInfo()), 0), 0, 0);
+
+            fixture.scene.clearWorld(fixture, false);
+            assertEquals(List.of("create", "add", "finish frame", "remove"), fixture.calls);
+
+            submitter.capture(owner, "texture", geometry, pose, 0, 0);
+            submitter.publish(ignored -> true, key -> fail("World clear retains reusable meshes"), 0, 0);
+            fixture.scene.reloadResources(fixture);
+            assertEquals(List.of("add", "finish frame", "remove", "destroy mesh", "destroy material",
+                    "release entity textures"), fixture.calls.subList(4, fixture.calls.size()));
+
+            submitter.capture(owner, "texture", geometry, pose, 0, 0);
+            assertEquals(1, submitter.publish(ignored -> true, key -> new RemixEntitySubmitter.SurfaceBinding(
+                    fixture.scene.entityMaterials().create(new MaterialInfo()), 0), 0, 0));
+            assertEquals(List.of("create", "add"), fixture.calls.subList(10, fixture.calls.size()));
+            fixture.scene.close(fixture);
+        }
+    }
+
     @Test
     void chunksDropInFlightUploadAfterSceneReloadAndKeepTheNewCapture() {
         var fixture = new Fixture(false);
@@ -120,7 +153,7 @@ class RendererSceneTest {
         assertEquals(List.of("create", "destroy mesh", "destroy material"), fixture.calls);
     }
 
-    private static final class Fixture implements RemixMeshStore.Backend {
+    private static final class Fixture implements RemixMeshStore.Backend, RendererScene.HostResources {
         final List<String> calls = new ArrayList<>();
         final RendererScene scene;
         final RemixMaterialStore.Material material;
@@ -160,5 +193,19 @@ class RendererSceneTest {
             calls.add("update");
         }
         @Override public void remove(long instance) { calls.add("remove"); }
+
+        @Override public void finishPendingFrame() { calls.add("finish frame"); }
+        @Override public void clearSpecialEntityPlacements() {}
+        @Override public void releaseEntityTextures() { calls.add("release entity textures"); }
+        @Override public void resetTerrainState() {}
+        @Override public void releaseBlockAtlas() {}
+        @Override public void releaseWaterMaterials() {}
+        @Override public void closeTerrainHostResources() {}
+        @Override public void clearCloudShadows() {}
+        @Override public void closeCloudShadows() {}
+        @Override public void resetSkyLightState() {}
+        @Override public void resetWorldState() {}
+        @Override public void resetWorldCoverage() {}
+        @Override public void closeHostResources() {}
     }
 }
