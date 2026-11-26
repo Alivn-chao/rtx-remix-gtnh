@@ -7,7 +7,7 @@ import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
-import com.nvidia.rtxremix.core.QuadMeshUploader;
+import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
@@ -45,7 +45,7 @@ final class ChestScene {
     private static final float SCALE = 1f / 16;
     private static final int MAX_PARTS = 384;
     private static final int MAX_TEXTURES = 24;
-    private final QuadMeshUploader meshUploader;
+    private final MeshUploader meshUploader;
     private final RendererScene scene;
     private final RetainedEntityPartRegistry<TileEntity, RemixMeshStore.Instance> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
@@ -55,7 +55,7 @@ final class ChestScene {
     private long nextHash = 1L << 55;
     private boolean logged;
 
-    ChestScene(QuadMeshUploader meshUploader, RendererScene scene) {
+    ChestScene(MeshUploader meshUploader, RendererScene scene) {
         this.meshUploader = meshUploader;
         this.scene = scene;
         retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
@@ -228,11 +228,11 @@ final class ChestScene {
         raw.flip();
         int vertices = raw.remaining() / 32;
         if (vertices == 0) return null;
-        var source = new QuadMeshUploader.Source(vertices, true, output -> {
+        var source = new MeshUploader.Source(vertices, true, output -> {
             TerrainVertexFormat.FORGE.transcode(raw, output);
-            return new QuadMeshUploader.WrittenSurface(vertices, material);
+            return new MeshUploader.WrittenSurface(vertices, material);
         });
-        var upload = meshUploader.upload(scene.entities(), List.of(source), QuadMeshUploader.DepthWinding.REMIX,
+        var upload = meshUploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX,
                 ChestScene::uploadDepthGeometry);
         return new ChestMesh(upload.mesh(), upload.depthGeometry(), QuadIndexBuffer.indexCount(vertices));
     }

@@ -23,7 +23,7 @@ public final class RemixEntitySubmitter<T> {
     private static final int MAX_CAPTURE_VERTICES = 96 * 1024;
     private static final int MAX_MESHES = 1024;
     private static final long MAX_MESH_VERTICES = 192 * 1024;
-    private final QuadMeshUploader uploader;
+    private final MeshUploader uploader;
     private final RemixMeshStore store;
     private final RetainedEntityPartRegistry<Object, Instance> instances = new RetainedEntityPartRegistry<>(Instance::close);
     private final IdentityHashMap<Object, Integer> slots = new IdentityHashMap<>();
@@ -34,7 +34,7 @@ public final class RemixEntitySubmitter<T> {
     private int meshVertices;
     private long frame;
 
-    public RemixEntitySubmitter(QuadMeshUploader uploader, RemixMeshStore store) {
+    public RemixEntitySubmitter(MeshUploader uploader, RemixMeshStore store) {
         this.uploader = uploader;
         this.store = store;
     }
@@ -89,11 +89,11 @@ public final class RemixEntitySubmitter<T> {
         if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
         var surface = resolveSurface.apply(key.material());
         if (surface == null) return null;
-        var source = new QuadMeshUploader.Source(vertices, false, output -> {
+        var source = new MeshUploader.Source(vertices, false, geometry.topology(), output -> {
             geometry.write(output);
-            return new QuadMeshUploader.WrittenSurface(vertices, surface.material());
+            return new MeshUploader.WrittenSurface(vertices, surface.material());
         });
-        var mesh = uploader.upload(store, List.of(source), QuadMeshUploader.DepthWinding.REMIX, null).mesh();
+        var mesh = uploader.upload(store, List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
         var resident = new Resident(mesh, surface.blend(), frame);
         meshes.put(key, resident);
         meshVertices += vertices;

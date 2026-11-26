@@ -17,7 +17,7 @@ import com.nvidia.rtxremix.core.CompositeDepthFrame;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
-import com.nvidia.rtxremix.core.QuadMeshUploader;
+import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
@@ -54,6 +54,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 
+import static org.lwjgl.opengl.GL11.GL_QUADS;
 import static org.lwjgl.opengl.GL45C.*;
 import static org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty;
 import static org.lwjgl.sdl.SDLVideo.*;
@@ -230,7 +231,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         worldFrame = new RendererFrameCoordinator<>(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
                 frameDepth, scene.terrain());
         skyDome = scene.skyDome();
-        var meshes = new QuadMeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
+        var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
         worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene) : null;
         tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
@@ -386,6 +387,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     int drawWorldTessellator(Object owner, TessellatorAccessor batch, IntSupplier draw) {
         boolean candidate = tessellatorColor != null && tessellatorColor.hasCandidateSlot()
                 && batch.getClass().equals(Tessellator.class)
+                && batch.remixGtnh$primitive() == GL_QUADS
                 && tessellatorColor.canWithhold(
                         currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()));
         boolean captured = captureWorldTessellator(owner, batch, candidate ? tessellatorColor.publicationReceipt() : null);

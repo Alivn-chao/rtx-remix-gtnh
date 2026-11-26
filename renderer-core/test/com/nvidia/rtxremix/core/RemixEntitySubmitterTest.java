@@ -15,6 +15,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RemixEntitySubmitterTest {
     @Test
+    void submitsCapturedTriangleWithRemixWinding() {
+        var backend = new RecordingBackend();
+        backend.expectedVertices = 3;
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var material = materialStore.create(new MaterialInfo());
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(3 * HardcodedVertex.STRIDE),
+                    MeshUploader.Topology.TRIANGLES);
+            assertTrue(submitter.capture(new Object(), "opaque", geometry, new Matrix4f(), 0, 0));
+            assertEquals(1, submitter.publish(owner -> true, key -> new RemixEntitySubmitter.SurfaceBinding(material, 23), 0, 0));
+            assertEquals(List.of("mesh", "add 100 at 0.0"), backend.calls);
+            submitter.clearWorld();
+            meshes.clear();
+            material.close();
+        }
+    }
+
+    @Test
     void sharesGeometryWhileKeepingOwnerPosesAndRetiringMissingParts() {
         var backend = new RecordingBackend();
         var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
@@ -22,7 +43,7 @@ class RemixEntitySubmitterTest {
         var surface = new RemixEntitySubmitter.SurfaceBinding(material, 23);
         var meshes = new RemixMeshStore(backend, materialStore, false);
         try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
-            var uploader = new QuadMeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
             var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
             var first = new Object();
             var second = new Object();
@@ -55,10 +76,17 @@ class RemixEntitySubmitterTest {
     private static final class RecordingBackend implements RemixMeshStore.Backend {
         private final List<String> calls = new ArrayList<>();
         private long nextInstance = 100;
+        private int expectedVertices = 4;
 
         @Override public long create(MeshInfo description) {
-            assertEquals(4, description.surfaces[0].vertexCount);
-            assertEquals(0, description.surfaces[0].vertexBuffer.get(0));
+            var surface = description.surfaces[0];
+            assertEquals(expectedVertices, surface.vertexCount);
+            assertEquals(0, surface.vertexBuffer.get(0));
+            var indices = surface.indexBuffer.asIntBuffer();
+            assertEquals(expectedVertices == 3 ? 3 : 6, surface.indexCount);
+            assertEquals(0, indices.get(0));
+            assertEquals(2, indices.get(1));
+            assertEquals(1, indices.get(2));
             calls.add("mesh");
             return 2;
         }

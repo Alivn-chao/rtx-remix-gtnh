@@ -15,24 +15,38 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 
-/** Builds native meshes and optional host depth geometry from canonical quad vertices. */
-public final class QuadMeshUploader {
+/** Builds native triangle meshes and optional host depth geometry from captured faces. */
+public final class MeshUploader {
     @FunctionalInterface
     public interface VertexWriter {
         WrittenSurface write(ByteBuffer vertices);
     }
 
-    public record Source(int maxVertices, boolean includeInDepth, VertexWriter writer) {}
+    public record Source(int maxVertices, boolean includeInDepth, Topology topology, VertexWriter writer) {
+        public Source(int maxVertices, boolean includeInDepth, VertexWriter writer) {
+            this(maxVertices, includeInDepth, Topology.QUADS, writer);
+        }
+    }
     public record WrittenSurface(int vertexCount, Material material) {}
     public record Upload<D>(Mesh mesh, D depthGeometry) {}
 
     public enum DepthWinding { REMIX, REVERSED }
 
+    public enum Topology {
+        QUADS(4), TRIANGLES(3);
+
+        private final int verticesPerFace;
+
+        Topology(int verticesPerFace) { this.verticesPerFace = verticesPerFace; }
+
+        public int verticesPerFace() { return verticesPerFace; }
+    }
+
     private final QuadIndexBuffer indices;
     private final IntFunction<ByteBuffer> allocate;
     private final Consumer<ByteBuffer> free;
 
-    public QuadMeshUploader(QuadIndexBuffer indices, IntFunction<ByteBuffer> allocate, Consumer<ByteBuffer> free) {
+    public MeshUploader(QuadIndexBuffer indices, IntFunction<ByteBuffer> allocate, Consumer<ByteBuffer> free) {
         this.indices = indices;
         this.allocate = allocate;
         this.free = free;
@@ -44,10 +58,10 @@ public final class QuadMeshUploader {
         if (sources.isEmpty()) throw new IllegalArgumentException("A mesh requires at least one surface");
         int maxVertices = 0;
         for (var source : sources) {
-            if (source.maxVertices() <= 0 || source.maxVertices() % 4 != 0) {
-                throw new IllegalArgumentException("Quad surface capacity must contain whole quads");
+            if (source.maxVertices() <= 0 || source.maxVertices() % source.topology().verticesPerFace() != 0) {
+                throw new IllegalArgumentException("Mesh surface capacity must contain whole faces");
             }
-            maxVertices = Math.max(maxVertices, source.maxVertices());
+            if (source.topology() == Topology.QUADS) maxVertices = Math.max(maxVertices, source.maxVertices());
         }
         var surfaces = new ArrayList<MeshInfoSurfaceTriangles>(sources.size());
         var materials = new ArrayList<Material>(sources.size());
@@ -61,20 +75,31 @@ public final class QuadMeshUploader {
                 surface.vertexBuffer = allocate.apply(capacity).order(ByteOrder.nativeOrder());
                 var result = source.writer().write(surface.vertexBuffer);
                 int count = result.vertexCount();
-                if (count <= 0 || count % 4 != 0 || count > source.maxVertices()
+                if (count <= 0 || count % source.topology().verticesPerFace() != 0 || count > source.maxVertices()
                         || surface.vertexBuffer.position() != 0
                         || surface.vertexBuffer.remaining() != count * HardcodedVertex.STRIDE) {
-                    throw new IllegalArgumentException("Quad writer returned inconsistent vertex data");
+                    throw new IllegalArgumentException("Mesh writer returned inconsistent vertex data");
                 }
                 surface.vertexCount = count;
-                surface.indexCount = QuadIndexBuffer.indexCount(count);
+                surface.indexCount = source.topology() == Topology.QUADS ? QuadIndexBuffer.indexCount(count) : count;
                 materials.add(result.material());
                 if (source.includeInDepth()) depthSurfaces.add(surface);
             }
             // Host vertex preparation can enter other adapters. Borrow index views only after it returns.
             indices.reserve(maxVertices);
-            for (var surface : surfaces) {
-                surface.indexBuffer = indices.prefix(surface.vertexCount);
+            for (int i = 0; i < surfaces.size(); i++) {
+                var surface = surfaces.get(i);
+                if (sources.get(i).topology() == Topology.QUADS) {
+                    surface.indexBuffer = indices.prefix(surface.vertexCount);
+                } else {
+                    var buffer = allocate.apply(Math.multiplyExact(surface.indexCount, Integer.BYTES))
+                            .order(ByteOrder.nativeOrder());
+                    surface.indexBuffer = buffer;
+                    for (int v = 0; v < surface.vertexCount; v += 3) {
+                        buffer.putInt(v).putInt(v + 2).putInt(v + 1);
+                    }
+                    buffer.flip();
+                }
                 meshBytes += (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
             }
             var info = MeshInfo.builder().surfaces(surfaces.toArray(MeshInfoSurfaceTriangles[]::new)).build();
@@ -90,8 +115,12 @@ public final class QuadMeshUploader {
                 throw error;
             }
         } finally {
-            for (var surface : surfaces) {
+            for (int i = 0; i < surfaces.size(); i++) {
+                var surface = surfaces.get(i);
                 if (surface.vertexBuffer != null) free.accept(surface.vertexBuffer);
+                if (sources.get(i).topology() == Topology.TRIANGLES && surface.indexBuffer != null) {
+                    free.accept(surface.indexBuffer);
+                }
             }
         }
     }

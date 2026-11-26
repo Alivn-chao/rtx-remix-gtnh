@@ -19,19 +19,29 @@ public enum TerrainVertexFormat {
     }
 
     public void transcode(ByteBuffer input, ByteBuffer output) {
+        transcode(input, output, 4);
+    }
+
+    public void transcode(ByteBuffer input, ByteBuffer output, int verticesPerFace) {
+        if (verticesPerFace != 3 && verticesPerFace != 4) throw new IllegalArgumentException("Expected triangles or quads");
         input.order(ByteOrder.LITTLE_ENDIAN);
         var positions = new Vector3f[] { new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f() };
         var normal = new Vector3f();
         var diagonal = new Vector3f();
-        for (int offset = 0; offset < input.limit(); offset += stride * 4) {
-            for (int i = 0; i < 4; i++) readPosition(input, offset + i * stride, positions[i]);
-            positions[2].sub(positions[0], normal);
-            positions[3].sub(positions[1], diagonal);
+        for (int offset = 0; offset < input.limit(); offset += stride * verticesPerFace) {
+            for (int i = 0; i < verticesPerFace; i++) readPosition(input, offset + i * stride, positions[i]);
+            if (verticesPerFace == 4) {
+                positions[2].sub(positions[0], normal);
+                positions[3].sub(positions[1], diagonal);
+            } else {
+                positions[1].sub(positions[0], normal);
+                positions[2].sub(positions[0], diagonal);
+            }
             normal.cross(diagonal);
             if (normal.lengthSquared() > 1e-12f) normal.normalize();
             else normal.set(0, 1, 0);
 
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < verticesPerFace; i++) {
                 int vertex = offset + i * stride;
                 var position = positions[i];
                 int start = output.position();

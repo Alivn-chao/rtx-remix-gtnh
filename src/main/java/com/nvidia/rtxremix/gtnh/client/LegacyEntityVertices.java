@@ -2,19 +2,20 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
+import com.nvidia.rtxremix.core.MeshUploader.Topology;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/** Copies a completed 1.7.10 Tessellator quad batch into the shared vertex layout. */
-final class LegacyEntityQuads {
+/** Copies a completed 1.7.10 Tessellator batch into the shared vertex layout. */
+final class LegacyEntityVertices {
     private static final int INTS_PER_VERTEX = 8;
 
-    private LegacyEntityQuads() {}
+    private LegacyEntityVertices() {}
 
-    static ByteBuffer decode(int[] raw, int used, boolean hasColor, boolean hasNormals) {
-        if (raw == null || used <= 0 || used > raw.length || used % (4 * INTS_PER_VERTEX) != 0
+    static ByteBuffer decode(int[] raw, int used, boolean hasColor, boolean hasNormals, Topology topology) {
+        if (raw == null || used <= 0 || used > raw.length || used % (topology.verticesPerFace() * INTS_PER_VERTEX) != 0
                 || used > CapturedEntityGeometry.MAX_VERTICES * INTS_PER_VERTEX) return null;
 
         var input = ByteBuffer.allocate(used * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
@@ -27,7 +28,7 @@ final class LegacyEntityQuads {
         }
         int count = used / INTS_PER_VERTEX;
         var output = ByteBuffer.allocate(count * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
-        TerrainVertexFormat.FORGE.transcode(input.flip(), output);
+        TerrainVertexFormat.FORGE.transcode(input.flip(), output, topology.verticesPerFace());
         for (int vertex = 0; vertex < count; vertex++) {
             int start = vertex * HardcodedVertex.STRIDE;
             int rawOffset = vertex * INTS_PER_VERTEX;

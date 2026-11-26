@@ -1,15 +1,16 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.core.MeshUploader.Topology;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class LegacyEntityQuadsTest {
+class LegacyEntityVerticesTest {
     @Test
     void preservesTextureCoordinatesTintAndPackedNormals() {
         int[] raw = quad();
-        var vertices = LegacyEntityQuads.decode(raw, raw.length, true, true);
+        var vertices = LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS);
 
         assertNotNull(vertices);
         assertEquals(4 * HardcodedVertex.STRIDE, vertices.remaining());
@@ -19,7 +20,7 @@ class LegacyEntityQuadsTest {
         assertEquals(0.75f, vertices.getFloat(28));
         assertEquals(0x80345678, vertices.getInt(32));
 
-        var withoutAttributes = LegacyEntityQuads.decode(raw, raw.length, false, false);
+        var withoutAttributes = LegacyEntityVertices.decode(raw, raw.length, false, false, Topology.QUADS);
         assertNotNull(withoutAttributes);
         assertEquals(0xffffffff, withoutAttributes.getInt(32));
         assertEquals(1.0f, withoutAttributes.getFloat(20));
@@ -28,10 +29,22 @@ class LegacyEntityQuadsTest {
     @Test
     void rejectsNonFiniteAndIncompleteBatches() {
         int[] raw = quad();
-        assertNull(LegacyEntityQuads.decode(raw, raw.length - 8, true, true));
-        assertNull(LegacyEntityQuads.decode(raw, raw.length + 32, true, true));
+        assertNull(LegacyEntityVertices.decode(raw, raw.length - 8, true, true, Topology.QUADS));
+        assertNull(LegacyEntityVertices.decode(raw, raw.length + 32, true, true, Topology.QUADS));
         raw[4] = Float.floatToRawIntBits(Float.NaN);
-        assertNull(LegacyEntityQuads.decode(raw, raw.length, true, true));
+        assertNull(LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS));
+    }
+
+    @Test
+    void readsOnlyCompleteTrianglesAndDerivesTheirNormals() {
+        int[] raw = quad();
+        assertNull(LegacyEntityVertices.decode(raw, raw.length, true, false, Topology.TRIANGLES));
+        var vertices = LegacyEntityVertices.decode(raw, 24, true, false, Topology.TRIANGLES);
+        assertNotNull(vertices);
+        assertEquals(3 * HardcodedVertex.STRIDE, vertices.remaining());
+        assertEquals(1f, vertices.getFloat(20));
+        assertEquals(4f, vertices.getFloat(2 * HardcodedVertex.STRIDE));
+        assertEquals(0x80345678, vertices.getInt(32));
     }
 
     private static int[] quad() {

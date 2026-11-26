@@ -10,7 +10,8 @@ import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
-import com.nvidia.rtxremix.core.QuadMeshUploader;
+import com.nvidia.rtxremix.core.MeshUploader;
+import com.nvidia.rtxremix.core.MeshUploader.Topology;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter.SurfaceBinding;
 import com.nvidia.rtxremix.core.RendererScene;
@@ -56,7 +57,7 @@ final class WorldEntityCapture {
     private final Map<Integer, InstanceInfoBlendEXT> blends = new HashMap<>();
     private int textureBytes;
 
-    WorldEntityCapture(QuadMeshUploader uploader, RendererScene scene) {
+    WorldEntityCapture(MeshUploader uploader, RendererScene scene) {
         this.scene = scene;
         submitter = new RemixEntitySubmitter<>(uploader, scene.entities());
     }
@@ -76,16 +77,22 @@ final class WorldEntityCapture {
     boolean captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
             Runnable onPublished) {
         if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing() || !batch.remixGtnh$hasTexture()
-                || batch.remixGtnh$primitive() != GL_QUADS || batch.remixGtnh$usedInts() == 0) return false;
+                || batch.remixGtnh$usedInts() == 0) return false;
+        var topology = switch (batch.remixGtnh$primitive()) {
+            case GL_QUADS -> Topology.QUADS;
+            case GL_TRIANGLES -> Topology.TRIANGLES;
+            default -> null;
+        };
+        if (topology == null) return false;
         // Display list compilation also evaluates Tessellator vertices, but only replay draws the model.
         boolean recording = RemixClient.angelicaLoaded() ? GLStateManager.isRecordingDisplayList()
                 : glGetInteger(GL_LIST_INDEX) != 0;
         if (recording) return false;
         var surface = currentSurface();
         if (surface == null) return false;
-        var vertices = LegacyEntityQuads.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
-                batch.remixGtnh$hasColor(), batch.remixGtnh$hasNormals());
-        return vertices != null && submitter.capture(owner, surface, new CapturedEntityGeometry(vertices),
+        var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
+                batch.remixGtnh$hasColor(), batch.remixGtnh$hasNormals(), topology);
+        return vertices != null && submitter.capture(owner, surface, new CapturedEntityGeometry(vertices, topology),
                 source.currentModelToScene(camera), camera.originX(), camera.originZ(), onPublished);
     }
 
