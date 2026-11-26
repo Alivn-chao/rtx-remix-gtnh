@@ -9,6 +9,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainCapturePressureTest {
     @Test
+    void hostRecaptureCanPublishAndInvalidateRemainingRequests() {
+        var pressure = new TerrainCapturePressure();
+        var first = new TerrainSection(0, 0, 0, new Object(), () -> false);
+        var second = new TerrainSection(16, 0, 0, new Object(), () -> false);
+        pressure.defer(first, 1);
+        pressure.defer(second, 1);
+        var rebuilt = new ArrayList<TerrainSection>();
+        pressure.drain(0, 0, true, section -> {
+            rebuilt.add(section);
+            pressure.accepted(section.key());
+            pressure.clear();
+            pressure.defer(second, 2);
+        });
+        assertEquals(List.of(first), rebuilt);
+        assertEquals(1, pressure.size());
+        assertTrue(pressure.hasNewerBuild(second, 1));
+    }
+
+    @Test
     void boundsTheQueueButLetsAnOversizedSectionProgressOnItsOwn() {
         var pressure = new TerrainCapturePressure();
         long overBudget = 100L * 1024 * 1024;

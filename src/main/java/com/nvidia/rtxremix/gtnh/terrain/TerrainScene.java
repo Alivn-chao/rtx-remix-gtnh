@@ -5,14 +5,12 @@ import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.ChunkManager;
 import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
-import com.nvidia.rtxremix.core.SectionCapture;
-import com.nvidia.rtxremix.core.SectionCapture.Snapshot;
 import com.nvidia.rtxremix.core.TerrainSection;
-import com.nvidia.rtxremix.core.TerrainSectionStore;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.biome.BiomeGenBase;
@@ -39,12 +37,11 @@ public final class TerrainScene {
     private final QuadMeshUploader meshUploader;
     private final BlockLights lights;
     private final WaterMaterial waterMaterial;
-    private final SectionCapture<TerrainSurface> capture;
+    private final ChunkManager<Minecraft, TerrainSurface, Mesh> chunks;
     private final Transform sectionTransform = new Transform();
     private final InstanceInfoBlendEXT terrainBlend =
             InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(TerrainAtlas.CUTOUT_ALPHA_THRESHOLD);
     private final InstanceInfoBlendEXT distantLeafBlend = InstanceInfoBlendEXT.textureTimesVertexColor();
-    private final TerrainSectionStore<Mesh> sections;
     private final List<DepthGeometry> visibleWater = new ArrayList<>();
     private final List<DepthGeometry> visibleMachines = new ArrayList<>();
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
@@ -60,8 +57,6 @@ public final class TerrainScene {
         this.rendererScene = rendererScene;
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(rendererScene.terrainLights());
-        sections = new TerrainSectionStore<>(mesh -> releaseLayers(mesh, false), mesh -> releaseLayers(mesh, true),
-                TerrainScene::freeDepthGeometry, this::updateSectionLights);
         waterMaterial = new WaterMaterial(rendererScene);
         distantLeafBlend.textureAlphaArg1Source = InstanceInfoBlendEXT.RT_TEXTURE_ARG_VERTEX_COLOR;
         distantLeafBlend.textureAlphaOperation = InstanceInfoBlendEXT.RT_TEX_OP_SELECT_ARG1;
@@ -69,11 +64,12 @@ public final class TerrainScene {
             terrainBlend.freeNative();
             throw new IllegalStateException("Unable to allocate the terrain blend states");
         }
-        capture = new SectionCapture<>(Boolean.getBoolean("rtxremix.gtnh.asyncTerrain"), TerrainSurface::prepare);
+        chunks = rendererScene.attachTerrain(new CapturedTerrain(), Boolean.getBoolean("rtxremix.gtnh.asyncTerrain"),
+                TerrainSurface::prepare);
     }
 
     public void accept(TerrainSection section, int buildTime, List<RawSurface> sources) {
-        if (!sections.accepts(section, buildTime) || capture.hasNewerBuild(section, buildTime)) return;
+        if (!chunks.accepts(section, buildTime)) return;
 
         long bytes = 0;
         long preparedBytes = 0;
@@ -86,7 +82,7 @@ public final class TerrainScene {
                 rejectedSections++;
             }
         }
-        capture.accept(section, buildTime, bytes, preparedBytes, () -> copySurfaces(sources));
+        chunks.accept(section, buildTime, bytes, preparedBytes, () -> copySurfaces(sources));
     }
 
     private static List<TerrainSurface> copySurfaces(List<RawSurface> sources) {
@@ -107,19 +103,7 @@ public final class TerrainScene {
 
     public int updateAndDraw(Minecraft game, double cameraX, double cameraY, double cameraZ,
             int originX, int originZ, boolean drawWater, boolean solidDistantLeaves) {
-        terrainMeshes.releaseReady();
-        capture.pruneDisposed();
-        sections.pruneDisposed();
-        if (capture.pendingCount() != 0) {
-            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene, () -> nextHash++);
-            if (atlas != null) {
-                capture.upload(cameraX, cameraY, cameraZ, terrainMeshes::hasUploadBudget,
-                        this::splitCeleritasFoliage, (snapshot, surfaces) -> publish(game, snapshot, surfaces));
-            }
-        }
-        capture.drainRecaptures(terrainMeshes.hasUploadBudget(),
-                section -> game.renderGlobal.markBlocksForUpdate(section.x(), section.y(), section.z(),
-                        section.x() + 15, section.y() + 15, section.z() + 15));
+        if (!chunks.update(game, cameraX, cameraY, cameraZ)) return 0;
         int drawn = 0;
         double farthestSquared = 0;
         visibleWater.clear();
@@ -127,7 +111,7 @@ public final class TerrainScene {
         distantLeaves.clear();
         if (atlas != null) atlas.animations.beginFrame();
         boolean gatherLights = lights.beginFrame(cameraX, cameraY, cameraZ, originX, originZ);
-        for (var resident : sections.residents()) {
+        for (var resident : chunks.residents()) {
             var mesh = resident.assets();
             boolean waterVisible = drawWater && !waterUploadFailed && mesh.water().available();
             boolean hasOpaque = mesh.opaque().available();
@@ -179,16 +163,36 @@ public final class TerrainScene {
     public List<DepthGeometry> visibleMachines() { return visibleMachines; }
     public List<DepthGeometry> distantLeaves() { return distantLeaves; }
 
-    private void publish(Minecraft game, Snapshot<TerrainSurface> snapshot, List<TerrainSurface> surfaces) {
-        var section = snapshot.section();
-        sections.publish(section, snapshot.buildTime(),
-                () -> upload(game, section, surfaces, BlockLights.read(game.theWorld, section)));
-    }
+    private final class CapturedTerrain implements ChunkManager.Host<Minecraft, TerrainSurface, Mesh> {
+        @Override
+        public boolean prepareMaterials(Minecraft game) {
+            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene, () -> nextHash++);
+            return atlas != null;
+        }
 
-    private void updateSectionLights(Mesh previous, Mesh replacement) {
-        var previousLights = previous == null ? List.of() : previous.lightSources();
-        var newLights = replacement == null ? List.of() : replacement.lightSources();
-        if (!newLights.equals(previousLights)) lights.invalidate();
+        @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
+            return splitCeleritasFoliage(surfaces);
+        }
+
+        @Override public Mesh buildSection(Minecraft game, TerrainSection section, List<TerrainSurface> surfaces) {
+            return upload(game, section, surfaces, BlockLights.read(game.theWorld, section));
+        }
+
+        @Override public void requestRebuild(Minecraft game, TerrainSection section) {
+            game.renderGlobal.markBlocksForUpdate(section.x(), section.y(), section.z(),
+                    section.x() + 15, section.y() + 15, section.z() + 15);
+        }
+
+        @Override public void retireSection(Mesh mesh) { releaseLayers(mesh, false); }
+        @Override public void discardSection(Mesh mesh) { releaseLayers(mesh, true); }
+        @Override public void releaseHostSection(Mesh mesh) { freeDepthGeometry(mesh); }
+
+        @Override
+        public void sectionChanged(Mesh previous, Mesh replacement) {
+            var previousLights = previous == null ? List.of() : previous.lightSources();
+            var newLights = replacement == null ? List.of() : replacement.lightSources();
+            if (!newLights.equals(previousLights)) lights.invalidate();
+        }
     }
 
     private Mesh upload(Minecraft game, TerrainSection section, List<TerrainSurface> surfaces,
@@ -338,24 +342,26 @@ public final class TerrainScene {
         if (atlas != null) atlas.animations.record(argb, width, height, x, y);
     }
 
-    public void discardCapture() { capture.clear(); }
-
-    public void clearHostResources() {
-        SceneCleanup.runAll(this::clearHostMeshes, lights::reset);
+    public void resetHostState() {
+        visibleWater.clear();
+        visibleMachines.clear();
+        distantLeaves.clear();
+        submittedDistance = 0;
+        lights.reset();
     }
 
     public void closeHostResources() {
-        SceneCleanup.runAll(capture::close, this::clearHostResources,
-                terrainBlend::freeNative, distantLeafBlend::freeNative);
+        SceneCleanup.runAll(this::resetHostState, terrainBlend::freeNative, distantLeafBlend::freeNative);
     }
 
     public String status() {
+        var capture = chunks.captureStatus();
         return (terrainMeshes.retained() ? "retained terrain, " : "immediate terrain, ")
-                + sections.size() + " uploaded sections, " + capture.pendingCount() + " queued ("
-                + (capture.pendingBytes() >> 20) + " MiB), "
-                + (capture.async() ? capture.preparingCount() + " async sections, "
-                        + capture.deferredCount() + " deferred captures, " : "")
-                + (atlas == null && capture.pendingCount() != 0 ? "waiting for block atlas, " : "")
+                + chunks.residentCount() + " uploaded sections, " + capture.pending() + " queued ("
+                + (capture.bytes() >> 20) + " MiB), "
+                + (capture.asynchronous() ? capture.preparing() + " async sections, "
+                        + capture.deferred() + " deferred captures, " : "")
+                + (atlas == null && capture.pending() != 0 ? "waiting for block atlas, " : "")
                 + (terrainMeshes.retained() ? terrainMeshes.retirementCount() + " retiring meshes, " : "")
                 + submittedDistance + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
@@ -365,14 +371,6 @@ public final class TerrainScene {
     }
 
     public int indicatorCount() { return lights.indicatorCount(); }
-
-    private void clearHostMeshes() {
-        visibleWater.clear();
-        visibleMachines.clear();
-        distantLeaves.clear();
-        submittedDistance = 0;
-        sections.clearHostResources();
-    }
 
     private static void freeDepthGeometry(Mesh mesh) {
         SceneCleanup.runAll(() -> freeDepthGeometry(mesh.opaque()), () -> freeDepthGeometry(mesh.water()),

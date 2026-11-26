@@ -13,6 +13,45 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RendererSceneTest {
     @Test
+    void chunksDropInFlightUploadAfterSceneReloadAndKeepTheNewCapture() {
+        var fixture = new Fixture(false);
+        var events = new ArrayList<String>();
+        var section = new TerrainSection(0, 0, 0, new Object(), () -> false);
+        class TerrainHost implements ChunkManager.Host<String, String, String> {
+            ChunkManager<String, String, String> manager;
+
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public String buildSection(String frame, TerrainSection current, List<String> surfaces) {
+                if (frame.equals("old atlas")) {
+                    fixture.scene.reloadTerrain(() -> events.add("release old atlas"));
+                    manager.accept(section, 2, 10, 20, () -> List.of("fresh"));
+                }
+                return surfaces.get(0);
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
+            @Override public void retireSection(String assets) { fail("No replaced resident"); }
+            @Override public void discardSection(String assets) { events.add("discard " + assets); }
+            @Override public void releaseHostSection(String assets) { events.add("release " + assets); }
+            @Override public void sectionChanged(String previous, String replacement) { events.add("publish " + replacement); }
+        }
+        var host = new TerrainHost();
+        var manager = fixture.scene.attachTerrain(host, false, value -> value);
+        host.manager = manager;
+
+        manager.accept(section, 1, 10, 20, () -> List.of("stale"));
+        assertFalse(manager.update("old atlas", 0, 0, 0));
+        assertEquals(0, manager.residentCount());
+        assertEquals(1, manager.captureStatus().pending());
+
+        assertTrue(manager.update("new atlas", 0, 0, 0));
+        assertEquals(1, manager.residentCount());
+        assertEquals(0, manager.captureStatus().pending());
+        fixture.scene.clearTerrain();
+        assertEquals(List.of("release old atlas", "discard stale", "publish fresh", "release fresh"), events);
+    }
+
+    @Test
     void retainedMeshKeepsMaterialThroughPresentationAndUpdatesOnlyWhenNeeded() {
         var fixture = new Fixture(true);
         var mesh = fixture.createMesh();

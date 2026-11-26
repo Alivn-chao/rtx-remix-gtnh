@@ -992,8 +992,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public void releaseEntityTextures() {
         SceneCleanup.runAll(chests::releaseTextures, () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
-    @Override public void discardTerrainCapture() { terrain.discardCapture(); }
-    @Override public void clearTerrainHostResources() { terrain.clearHostResources(); }
+    @Override public void resetTerrainState() { terrain.resetHostState(); }
     @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
     @Override public void releaseWaterMaterials() { terrain.releaseWaterMaterials(); }
     @Override public void closeTerrainHostResources() { terrain.closeHostResources(); }

@@ -16,8 +16,8 @@
 | 上游模块 | 边界与 GTNH 接入方式 |
 | --- | --- |
 | `RendererFrameCoordinator`、`RemixFrameState` | 前者定义帧阶段顺序，后者保证一次只存在一个已提交待呈现的原生帧。GTNH 的不透明地形、实体和半透明合成分布在不同 Forge 钩子中，采用同样的提交状态约束，呈现仍由窗口适配层驱动。 |
-| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | GTNH 会话通过 `RendererScene` 管理地形、箱子和云影的网格与材质，以及地形和箱子的持久实例。网格存储持有材质引用，材质存储管理原生句柄。方块灯沿用核心的 `RetainedLightRegistry`。 |
-| `SectionCapture`、`BlockMeshBuilder`、`ChunkManager` | GTNH 的核心 `SectionCapture` 持有区块快照，按距离调度 CPU 准备和渲染线程上传。Forge Tessellator 与 Celeritas 提供各自的捕获和顶点转换。GTNH 的机器叠层、群系着色及深度遮罩仍由适配层提供。 |
+| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | 场景拥有地形、实体和云影的网格与材质，以及持久实例、方块灯和天空光源的原生资源。网格持有材质引用，材质和穹顶灯持有纹理引用。 |
+| `SectionCapture`、`BlockMeshBuilder`、`ChunkManager` | 场景持有 `ChunkManager`，它统一驱动快照准备、上传、驻留、卸载和请求重建。Forge Tessellator 与 Celeritas 提供捕获和顶点转换。GTNH 适配层提供图集、机器叠层、群系着色及深度遮罩。 |
 | `SectionBuildConcurrency`、`LocalChunkBatchPacing`、`RenderRegionStoragePool` | 对应构建并发上限、现代区块批次节流和区域内存复用。GTNH 可复用限流与缓冲区所有权设计，区块进入和离开以 Forge/Celeritas 的事件为准。 |
 | `RemixEntitySubmitter`、`EntityTopology`、`RetainedEntityPartRegistry`、`RetainedLightRegistry` | 拓扑与持久资源映射可复用。1.7.10 模型与 TESR 状态在游戏渲染线程读取，转换后的独立 CPU 数据可以异步处理。上游区块灯按帧绘制以支持剔除，持久实体状态与灯资源需要分别管理。 |
 | `GlInterop` | 官方实现位于现代 Minecraft 目标的宿主层。GTNH 已有 Win32 外部内存、时间线信号量、SDL 主线程 Vulkan Present 与缩放适配，迁移第一步继续使用该宿主实现。 |
@@ -32,7 +32,7 @@
 
 ## NVIDIA 完整场景通路
 
-本阶段核对 NVIDIA `main` 的 `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`。该提交更新了运行时文件暂存，与上表参考版本的场景绘制代码相同。GTNH 继续使用上表记录的发行 facade、JNI 和 Runtime 配对。
+本阶段核对 NVIDIA `main` 的 `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`。它和 `v0.1.1` 的 C API 头文件及 Packman Windows Runtime 版本一致，分别为 `0.16.1` 和 `minecraft-rtx2-a00da12a-win64-release`。`main` 的 facade 和 JNI 已增加水面法线生成、进程环境和崩溃目录等入口。本阶段使用同一套 `v0.1.1` 发行 facade、JNI 和 Runtime。 [上游 main 快照](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8) [发行配对](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/releases/tag/v0.1.1)
 
 - **地形与层。** 官方拦截区块建造、更新和卸载，通过块模型与流体的四边形采集建立地形场景。在可运行 RTX 场景中，世界 Mixin 跳过原版地形层、云和部分其他宿主绘制。实体采集的材质层保留不透明、镂空及透明类型，提交器依据实际贴图、表面类型和用途决定遮罩、混合和实例类别。 [世界 Mixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java) [实体提交器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java)
 - **实体、TESR 与第一人称。** 官方在原版渲染器本来求值模型的时机向其提供采集用的顶点消费者，将材质层、拓扑和姿态分别交给提交器。普通实体也处理部分视锥外的模型，以支持画面外投影和反射。第一人称用独立的世界变换及视模型类别提交，保留原版后续叠层。稳定实例和部件变换为 Runtime 提供跨帧连续性。 [实体采集模块](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/tree/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity) [游戏渲染 Mixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/GameRendererMixin.java)

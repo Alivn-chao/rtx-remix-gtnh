@@ -1,6 +1,8 @@
 package com.nvidia.rtxremix.core;
 
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -30,16 +32,22 @@ final class TerrainCapturePressure {
     void drain(int queued, long queuedBytes, boolean uploadAllowed, Consumer<TerrainSection> rebuild) {
         if (deferred.isEmpty()) return;
         boolean retry = uploadAllowed && queued <= MAX_SNAPSHOTS / 2 && queuedBytes <= MAX_BYTES / 2;
-        int remaining = RECAPTURES_PER_FRAME;
+        List<Deferred> requests = retry ? new ArrayList<>(RECAPTURES_PER_FRAME) : null;
         for (var it = deferred.values().iterator(); it.hasNext();) {
-            var section = it.next().section();
-            if (section.isDisposed()) {
+            var request = it.next();
+            if (request.section().isDisposed()) {
                 it.remove();
-            } else if (retry && remaining > 0) {
-                rebuild.accept(section);
-                it.remove();
-                remaining--;
+            } else if (requests != null && requests.size() < RECAPTURES_PER_FRAME) {
+                requests.add(request);
             }
+        }
+        if (requests == null) return;
+        // A host rebuild can complete immediately or invalidate this scene through a reload.
+        for (var request : requests) {
+            long key = request.section().key();
+            if (deferred.get(key) != request) continue;
+            rebuild.accept(request.section());
+            if (deferred.get(key) == request) deferred.remove(key);
         }
     }
 

@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TexturePatchInfo;
 
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /** Coordinates canonical native scene assets. Loader adapters own capture and host GL resources. */
 public final class RendererScene {
@@ -11,8 +12,7 @@ public final class RendererScene {
         void finishPendingFrame();
         void clearEntityCapture();
         void releaseEntityTextures();
-        void discardTerrainCapture();
-        void clearTerrainHostResources();
+        void resetTerrainState();
         void releaseBlockAtlas();
         void releaseWaterMaterials();
         void closeTerrainHostResources();
@@ -33,6 +33,7 @@ public final class RendererScene {
     private final RemixLightStore terrainLights;
     private final RemixLightStore skyLights;
     private final RemixDomeLight skyDome;
+    private ChunkManager<?, ?, ?> chunks;
     private boolean closed;
 
     public RendererScene(RemixAPI api, boolean retainedTerrain) {
@@ -69,6 +70,14 @@ public final class RendererScene {
     public RemixLightStore skyLights() { return skyLights; }
     public RemixDomeLight skyDome() { return skyDome; }
 
+    public <F, S, A> ChunkManager<F, S, A> attachTerrain(ChunkManager.Host<F, S, A> host, boolean asynchronous,
+            UnaryOperator<S> prepare) {
+        if (closed || chunks != null) throw new IllegalStateException("Terrain can only attach once to an open scene");
+        var manager = new ChunkManager<>(terrain, host, asynchronous, prepare);
+        chunks = manager;
+        return manager;
+    }
+
     /** Clears world placements after the host releases shared images. Suspension also drops the block atlas. */
     public void clearWorld(HostResources host, boolean releaseAtlas) {
         if (closed) return;
@@ -90,15 +99,14 @@ public final class RendererScene {
         if (closed) return;
         closed = true;
         SceneCleanup.runAll(host::finishPendingFrame, () -> releaseEntities(host), host::closeCloudShadows,
-                host::discardTerrainCapture,
                 () -> closeTerrain(host::releaseBlockAtlas, host::releaseWaterMaterials),
-                host::closeTerrainHostResources, () -> clearSkyLights(host), this::closeTextures,
+                this::closeTerrainCapture, host::closeTerrainHostResources, () -> clearSkyLights(host), this::closeTextures,
                 host::closeHostResources);
     }
 
     private void clearWorldTerrain(HostResources host, boolean releaseAtlas) {
         Runnable releaseTerrain = releaseAtlas ? () -> reloadTerrain(host::releaseBlockAtlas) : this::clearTerrain;
-        SceneCleanup.runAll(host::discardTerrainCapture, releaseTerrain, host::clearTerrainHostResources);
+        SceneCleanup.runAll(releaseTerrain, host::resetTerrainState);
     }
 
     private void releaseEntities(HostResources host) {
@@ -119,7 +127,16 @@ public final class RendererScene {
     }
 
     /** Call after finishing the pending native frame. Materials can be reused in the next world. */
-    void clearTerrain() { SceneCleanup.runAll(terrain::clear, terrainLights::clear); }
+    void clearTerrain() {
+        if (chunks != null) chunks.discardCapture();
+        SceneCleanup.runAll(terrain::clear, terrainLights::clear, () -> {
+            if (chunks != null) chunks.releaseResidents();
+        });
+    }
+
+    private void closeTerrainCapture() {
+        if (chunks != null) chunks.closeCapture();
+    }
 
     /** The adapter may release the atlas textures once its material references are closed. */
     void reloadTerrain(Runnable releaseAtlas) {
