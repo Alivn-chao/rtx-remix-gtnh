@@ -4,16 +4,13 @@ import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.gtnh.client.GraphicsSettings.Option;
 import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoDistantEXT;
-import com.nvidia.rtxremix.LightInfoDomeEXT;
 import com.nvidia.rtxremix.InteropInfo;
 import com.nvidia.rtxremix.PresentInfo;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.StartupInfo;
-import com.nvidia.rtxremix.TextureBatchEntry;
 import com.nvidia.rtxremix.TextureFormat;
-import com.nvidia.rtxremix.TextureFromMemoryInfo;
-import com.nvidia.rtxremix.TexturePatch;
-import com.nvidia.rtxremix.TexturePatchInfo;
+import com.nvidia.rtxremix.core.RemixDomeLight;
+import com.nvidia.rtxremix.core.RemixDomeLight.ImageLayout;
 import com.nvidia.rtxremix.core.RemixFrameState;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
@@ -58,6 +55,10 @@ final class RemixSession implements AutoCloseable {
     private static final float SUN_RADIANCE = 30f;
     private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
     private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
+    private static final ImageLayout ATMOSPHERE_DOME = new ImageLayout(SkyAtmosphere.WIDTH, SkyAtmosphere.HEIGHT,
+            TextureFormat.RGBA16_SFLOAT, SkyAtmosphere.WIDTH * SkyAtmosphere.BYTES_PER_PIXEL);
+    private static final ImageLayout DIMENSION_DOME = new ImageLayout(32, 16, TextureFormat.RGBA32_SFLOAT,
+            32 * 4 * Float.BYTES);
     private static final float SKY_FILL_RADIANCE = 5f;
     private static final float SKY_FILL_SIDE_XZ = (float) Math.sin(Math.toRadians(55));
     private static final float SKY_FILL_SIDE_Y = -(float) Math.cos(Math.toRadians(55));
@@ -93,8 +94,7 @@ final class RemixSession implements AutoCloseable {
     private long nextLightHash = 1L << 60;
     private final RetainedLightRegistry<DirectionalLight, LightInfo> directionalLights;
     private DirectionalLight directLight;
-    private long sky;
-    private long skyTexture;
+    private final RemixDomeLight skyDome;
     private final Map<Option, String> localGraphics = new EnumMap<>(Option.class);
     private boolean skyFillDirty, skyFillUnavailable;
     private long compositedFrames;
@@ -205,6 +205,7 @@ final class RemixSession implements AutoCloseable {
         this.worldFrame = new RendererFrameCoordinator(nativePresent, () -> finishFrame(false));
         this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
         scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        skyDome = new RemixDomeLight(api, scene.textures(), () -> nextLightHash++);
         chests = new ChestScene(quadIndices, scene);
         terrain = new TerrainScene(api, quadIndices, scene);
         cloudShadows = new CloudShadows(scene);
@@ -611,7 +612,7 @@ final class RemixSession implements AutoCloseable {
         if (game.theWorld.provider.hasNoSky) return;
         prepareSky(game, partialTicks);
         directionalLights.draw(directLight);
-        if (sky != 0) api.drawLightInstance(sky);
+        skyDome.draw();
         if (atmosphere != null && supportsAtmosphere(game) && sunY > 0f && !skyFillUnavailable) {
             drawSkyFill();
         }
@@ -644,6 +645,7 @@ final class RemixSession implements AutoCloseable {
     private void prepareSky(Minecraft game, float partialTicks) {
         var world = game.theWorld;
         boolean atmospheric = supportsAtmosphere(game) && !atmosphereFailed;
+        boolean refreshFallbackDome = false;
         if (atmospheric && atmosphere != null) {
             try {
                 var data = atmosphere.pollDome();
@@ -653,8 +655,8 @@ final class RemixSession implements AutoCloseable {
                 }
             } catch (RuntimeException | LinkageError error) {
                 failAtmosphere(error);
-                refreshSkyDome(game, partialTicks);
                 atmospheric = false;
+                refreshFallbackDome = true;
             }
         }
         int step = (int) (Math.floorMod(world.getWorldTime(), 24000) / 40);
@@ -703,7 +705,7 @@ final class RemixSession implements AutoCloseable {
             rainStep = rain;
         }
         if (atmospheric) updateAtmosphere(game, partialTicks, clear);
-        else if (changed) refreshSkyDome(game, partialTicks);
+        else if (changed || refreshFallbackDome) refreshSkyDome(game, partialTicks);
     }
 
     private static boolean supportsAtmosphere(Minecraft game) {
@@ -740,26 +742,9 @@ final class RemixSession implements AutoCloseable {
     }
 
     private void uploadAtmosphere(ByteBuffer data) {
-        if (skyTexture == 0) {
-            skyTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextLightHash++)
-                    .format(TextureFormat.RGBA16_SFLOAT).pixelData(data)
-                    .size(SkyAtmosphere.WIDTH, SkyAtmosphere.HEIGHT).build());
-            createSkyDome(ATMOSPHERE_DOME_RADIANCE_SCALE);
+        if (skyDome.upload(ATMOSPHERE_DOME, ATMOSPHERE_DOME_RADIANCE_SCALE, data)) {
             RemixClient.LOG.info("RTX Remix initialized atmospheric sky and environment lighting.");
-            return;
         }
-        var patch = new TexturePatch();
-        patch.width = SkyAtmosphere.WIDTH;
-        patch.height = SkyAtmosphere.HEIGHT;
-        patch.rowPitch = SkyAtmosphere.WIDTH * SkyAtmosphere.BYTES_PER_PIXEL;
-        patch.format = TextureFormat.RGBA16_SFLOAT;
-        patch.pixelData = data;
-        var entry = new TextureBatchEntry();
-        entry.handle = skyTexture;
-        entry.patches = new TexturePatch[]{patch};
-        var update = new TexturePatchInfo();
-        update.entries = new TextureBatchEntry[]{entry};
-        api.updateTextureFromMemory(update);
     }
 
     private void failAtmosphere(Throwable error) {
@@ -821,9 +806,10 @@ final class RemixSession implements AutoCloseable {
     }
 
     private void refreshSkyDome(Minecraft game, float partialTicks) {
-        releaseSkyDome();
+        skyFillDirty = false;
+        releaseSkyFill();
         var color = game.theWorld.getSkyColor(game.renderViewEntity, partialTicks);
-        int width = 32, height = 16;
+        int width = DIMENSION_DOME.width(), height = DIMENSION_DOME.height();
         try (var stack = MemoryStack.stackPush()) {
             var image = stack.malloc(width * height * 4 * Float.BYTES);
             for (int y = 0; y < height; y++) {
@@ -836,27 +822,13 @@ final class RemixSession implements AutoCloseable {
                 }
             }
             image.flip();
-            skyTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextLightHash++)
-                    .format(TextureFormat.RGBA32_SFLOAT).pixelData(image).size(width, height).build());
+            skyDome.replace(DIMENSION_DOME, 1f, image);
         }
-        createSkyDome(1f);
-    }
-
-    private void createSkyDome(float radianceScale) {
-        var dome = new LightInfoDomeEXT();
-        dome.setColorTexture(skyTexture);
-        sky = api.createLight(LightInfo.builder().hash(nextLightHash++)
-                .radiance(radianceScale, radianceScale, radianceScale).domeExt(dome).build());
     }
 
     private void releaseSkyDome() {
         skyFillDirty = false;
-        SceneCleanup.runAll(this::releaseSkyFill, this::releaseDomeTexture);
-    }
-
-    private void releaseDomeTexture() {
-        if (sky != 0) { api.destroyLight(sky); sky = 0; }
-        if (skyTexture != 0) { api.destroyTexture(skyTexture); skyTexture = 0; }
+        SceneCleanup.runAll(this::releaseSkyFill, skyDome::close);
     }
 
     private void releaseDirectLight() {
@@ -1079,8 +1051,8 @@ final class RemixSession implements AutoCloseable {
     public void close() {
         worldFrame.invalidate();
         SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close,
-                scene::closeTextures, quadIndices::close,
-                this::releaseDirectLight, this::releaseSkyDome, this::restoreMachineBloom,
+                this::releaseDirectLight, this::releaseSkyDome, scene::closeTextures,
+                quadIndices::close, this::restoreMachineBloom,
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },

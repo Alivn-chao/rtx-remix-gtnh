@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Owns native material textures and their dependencies on the render thread. */
+/** Owns native textures and their dependencies on the render thread. */
 public final class RemixTextureStore {
     private final RemixAPI api;
     private final Map<Long, Texture> live = new LinkedHashMap<>();
@@ -35,7 +35,7 @@ public final class RemixTextureStore {
     public void destroy(long handle) {
         var texture = live.get(handle);
         if (texture == null) return;
-        if (texture.references != 0) throw new IllegalStateException("Texture is still referenced by scene materials");
+        if (texture.references != 0) throw new IllegalStateException("Texture is still referenced by scene assets");
         api.destroyTexture(handle);
         live.remove(handle);
     }
@@ -65,11 +65,14 @@ public final class RemixTextureStore {
 
     private void addReferences(Set<Texture> references, long... handles) {
         for (long handle : handles) {
-            if (handle == 0) continue;
-            var texture = live.get(handle);
-            if (texture == null) throw new IllegalArgumentException("Material references a texture outside this scene");
-            references.add(texture);
+            if (handle != 0) references.add(reference(handle));
         }
+    }
+
+    Texture reference(long handle) {
+        var texture = live.get(handle);
+        if (texture == null) throw new IllegalArgumentException("Texture is outside this scene");
+        return texture;
     }
 
     static final class Texture {
