@@ -233,7 +233,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
-        worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene) : null;
+        worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE) : null;
         tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
         terrain = new TerrainScene(api, meshes, scene);
         cloudShadows = new CloudShadows(scene);
@@ -375,12 +375,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    private boolean captureWorldTessellator(Object owner, TessellatorAccessor batch, Runnable onPublished) {
+    private WorldEntityCapture.BatchCapture captureWorldTessellator(Object owner, TessellatorAccessor batch,
+            Runnable onPublished) {
         try {
             return worldEntities.captureTessellator(owner, batch, cameraCapture, camera, onPublished);
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
-            return false;
+            return WorldEntityCapture.BatchCapture.NONE;
         }
     }
 
@@ -390,8 +391,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && batch.remixGtnh$primitive() == GL_QUADS
                 && tessellatorColor.canWithhold(
                         currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()));
-        boolean captured = captureWorldTessellator(owner, batch, candidate ? tessellatorColor.publicationReceipt() : null);
-        if (candidate && captured) {
+        var captured = captureWorldTessellator(owner, batch, candidate ? tessellatorColor.publicationReceipt() : null);
+        if (candidate && captured == WorldEntityCapture.BatchCapture.DEPTH_WRITING) {
             return tessellatorColor.drawDepthOnly(draw);
         }
         return draw.getAsInt();
@@ -1214,7 +1215,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (chestParts == 0 ? "" : composite.matchedChest() ? ", ray-traced chest visible"
                         : ", " + chestParts + " chest model parts submitted")
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
-                        : ", " + entityParts + " world entity parts submitted")
+                        : ", " + entityParts + " world entity parts submitted"
+                                + (SAME_FRAME_SCENE && entityParts > 0 ? ", " + worldEntities.blendedParts()
+                                        + " blended entity parts" : ""))
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites" : "")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")

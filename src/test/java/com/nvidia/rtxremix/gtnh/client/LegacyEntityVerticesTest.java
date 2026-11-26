@@ -10,7 +10,7 @@ class LegacyEntityVerticesTest {
     @Test
     void preservesTextureCoordinatesTintAndPackedNormals() {
         int[] raw = quad();
-        var vertices = LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS);
+        var vertices = LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS, 0x00000000);
 
         assertNotNull(vertices);
         assertEquals(4 * HardcodedVertex.STRIDE, vertices.remaining());
@@ -20,7 +20,7 @@ class LegacyEntityVerticesTest {
         assertEquals(0.75f, vertices.getFloat(28));
         assertEquals(0x80345678, vertices.getInt(32));
 
-        var withoutAttributes = LegacyEntityVertices.decode(raw, raw.length, false, false, Topology.QUADS);
+        var withoutAttributes = LegacyEntityVertices.decode(raw, raw.length, false, false, Topology.QUADS, -1);
         assertNotNull(withoutAttributes);
         assertEquals(0xffffffff, withoutAttributes.getInt(32));
         assertEquals(1.0f, withoutAttributes.getFloat(20));
@@ -29,22 +29,31 @@ class LegacyEntityVerticesTest {
     @Test
     void rejectsNonFiniteAndIncompleteBatches() {
         int[] raw = quad();
-        assertNull(LegacyEntityVertices.decode(raw, raw.length - 8, true, true, Topology.QUADS));
-        assertNull(LegacyEntityVertices.decode(raw, raw.length + 32, true, true, Topology.QUADS));
+        assertNull(LegacyEntityVertices.decode(raw, raw.length - 8, true, true, Topology.QUADS, -1));
+        assertNull(LegacyEntityVertices.decode(raw, raw.length + 32, true, true, Topology.QUADS, -1));
         raw[4] = Float.floatToRawIntBits(Float.NaN);
-        assertNull(LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS));
+        assertNull(LegacyEntityVertices.decode(raw, raw.length, true, true, Topology.QUADS, -1));
     }
 
     @Test
     void readsOnlyCompleteTrianglesAndDerivesTheirNormals() {
         int[] raw = quad();
-        assertNull(LegacyEntityVertices.decode(raw, raw.length, true, false, Topology.TRIANGLES));
-        var vertices = LegacyEntityVertices.decode(raw, 24, true, false, Topology.TRIANGLES);
+        assertNull(LegacyEntityVertices.decode(raw, raw.length, true, false, Topology.TRIANGLES, -1));
+        var vertices = LegacyEntityVertices.decode(raw, 24, true, false, Topology.TRIANGLES, -1);
         assertNotNull(vertices);
         assertEquals(3 * HardcodedVertex.STRIDE, vertices.remaining());
         assertEquals(1f, vertices.getFloat(20));
         assertEquals(4f, vertices.getFloat(2 * HardcodedVertex.STRIDE));
         assertEquals(0x80345678, vertices.getInt(32));
+    }
+
+    @Test
+    void copiesTheFixedFunctionTintWhenTheBatchHasNoColorArray() {
+        int[] raw = quad();
+        var vertices = LegacyEntityVertices.decode(raw, raw.length, false, true, Topology.QUADS, 0x40557F91);
+        for (int i = 0; i < 4; i++) {
+            assertEquals(0x40557F91, vertices.getInt(i * HardcodedVertex.STRIDE + 32));
+        }
     }
 
     private static int[] quad() {

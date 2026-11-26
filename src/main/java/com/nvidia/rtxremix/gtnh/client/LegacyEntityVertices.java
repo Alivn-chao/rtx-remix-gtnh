@@ -14,7 +14,7 @@ final class LegacyEntityVertices {
 
     private LegacyEntityVertices() {}
 
-    static ByteBuffer decode(int[] raw, int used, boolean hasColor, boolean hasNormals, Topology topology) {
+    static ByteBuffer decode(int[] raw, int used, boolean hasColor, boolean hasNormals, Topology topology, int currentColor) {
         if (raw == null || used <= 0 || used > raw.length || used % (topology.verticesPerFace() * INTS_PER_VERTEX) != 0
                 || used > CapturedEntityGeometry.MAX_VERTICES * INTS_PER_VERTEX) return null;
 
@@ -36,7 +36,7 @@ final class LegacyEntityVertices {
                 // The terrain converter reserves alpha for terrain AO. Entity alpha belongs to the surface.
                 int color = (output.getInt(start + 32) & 0x00ffffff) | (raw[rawOffset + 5] & 0xff000000);
                 output.putInt(start + 32, color);
-            }
+            } else output.putInt(start + 32, currentColor);
             if (hasNormals) {
                 int packed = raw[rawOffset + 6];
                 float x = (byte) packed;

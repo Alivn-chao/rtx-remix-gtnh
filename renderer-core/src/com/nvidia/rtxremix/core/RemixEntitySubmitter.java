@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
-/** Publishes the host's complete opaque/cutout parts into the native world scene. */
+/** Publishes captured entity parts into the native world scene. */
 public final class RemixEntitySubmitter<T> {
     public record SurfaceBinding(Material material, long blend) {}
 

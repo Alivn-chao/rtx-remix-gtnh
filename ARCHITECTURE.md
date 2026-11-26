@@ -46,7 +46,9 @@ GTNH 的 `EntityRendererMixin` 与 `RenderGlobalMixin` 当前在不透明地形�
 
 场景持有通用实体提交器。世界切换先结束在途帧，再移除旧实例并保留可复用的网格。资源重载释放实例和网格，作废网格缓存，然后释放材质并通知宿主回收来源纹理。宿主负责模型读取、纹理上传和专用箱子采集。
 
-同一个实验也从 `Tessellator.draw` 复制普通实体和 TESR 直接提交的纹理四边形及独立三角形。位置、法线、UV 和顶点 RGBA 进入同一个部件提交路径。缺少有效法线时从对应面计算，显示列表编译时跳过该入口，避免模型回放与编译重复提交。表面保留深度写入及不透明或 `GREATER` 镂空语义。三角形保留原版颜色绘制，Forge 批次颜色接管目前只适用于四边形。
+同一个实验也从 `Tessellator.draw` 复制普通实体和 TESR 直接提交的纹理四边形及独立三角形。位置、法线、UV 和顶点 RGBA 进入同一个部件提交路径。缺少有效法线时从对应面计算，显示列表编译时跳过该入口，避免模型回放与编译重复提交。逐帧实验采集写深度的不透明和 `GREATER` 镂空表面。三角形保留原版颜色绘制，Forge 批次颜色接管目前只适用于符合条件的不透明和镂空四边形。
+
+同帧实验还能采集使用 `SRC_ALPHA / ONE_MINUS_SRC_ALPHA` 的纹理模型及 TESR 批次。公共实体表面同时描述材质和实例的 Alpha 状态。纹理透明度乘以顶点 Alpha，未提供顶点颜色时使用宿主的当前颜色。加法、预乘 Alpha、模板测试和不受支持的深度比较由宿主绘制。透明批次保留宿主颜色绘制和原有的深度写入行为。`/rtxremix status` 记录已进入原生场景的混合部件数。 [NVIDIA 实体材质提交器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java)
 
 `captureEntities` 在现有不透明提交时序里使用上一帧捕获的模型姿态。透明混合、直接 OpenGL 绘制、三角形批次、绕过这些入口的缓存 TESR、第一人称、动态贴图及叠层仍待接入。固定的 Java/JNI 网格结构可提交位置、法线、UV、颜色和 UV 边界，材质提供切线纹理入口，稳定实例传递连续变换。骨骼、顶点运动数据及透明混合需要后续按 Runtime 能力验证。
 
