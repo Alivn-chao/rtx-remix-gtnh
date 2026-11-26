@@ -206,7 +206,7 @@ final class RemixSession implements AutoCloseable {
         var scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
         chests = new ChestScene(api, quadIndices, scene);
         terrain = new TerrainScene(api, quadIndices, scene);
-        cloudShadows = new CloudShadows(api);
+        cloudShadows = new CloudShadows(scene);
     }
 
     void beginWorldFrame() {
@@ -634,7 +634,7 @@ final class RemixSession implements AutoCloseable {
             try {
                 cloudShadows.close();
             } catch (RuntimeException | LinkageError cleanup) {
-                error.addSuppressed(cleanup);
+                if (cleanup != error) error.addSuppressed(cleanup);
             }
             RemixClient.LOG.warn("RTX Remix cloud shadow meshes unavailable. Keeping sky clouds enabled.", error);
         }

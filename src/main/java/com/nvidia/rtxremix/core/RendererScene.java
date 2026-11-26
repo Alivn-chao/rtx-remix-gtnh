@@ -8,6 +8,8 @@ public final class RendererScene {
     private final RemixMeshStore terrain;
     private final RemixMaterialStore entityMaterials;
     private final RemixMeshStore entities;
+    private final RemixMaterialStore cloudMaterials;
+    private final RemixMeshStore clouds;
 
     public RendererScene(RemixAPI api, boolean retainedTerrain) {
         this(new RemixMaterialStore(api::createMaterial, api::destroyMaterial), new RemixMeshStore.NativeBackend(api),
@@ -19,12 +21,16 @@ public final class RendererScene {
         terrain = new RemixMeshStore(backend, materials, retainedTerrain);
         entityMaterials = materials.separateScope();
         entities = new RemixMeshStore(backend, entityMaterials, false);
+        cloudMaterials = materials.separateScope();
+        clouds = new RemixMeshStore(backend, cloudMaterials, false);
     }
 
     public RemixMaterialStore materials() { return materials; }
     public RemixMeshStore terrain() { return terrain; }
     public RemixMaterialStore entityMaterials() { return entityMaterials; }
     public RemixMeshStore entities() { return entities; }
+    public RemixMaterialStore cloudMaterials() { return cloudMaterials; }
+    public RemixMeshStore clouds() { return clouds; }
 
     /** Call after finishing the pending native frame. Materials can be reused in the next world. */
     public void clearTerrain() { terrain.clear(); }
@@ -46,5 +52,13 @@ public final class RendererScene {
         entities.clear();
         entityMaterials.clear();
         releaseTextures.run();
+    }
+
+    /** The host has finished the pending frame and invalidated the cloud tile snapshots. */
+    public void clearClouds() { clouds.clear(); }
+
+    public void closeClouds() {
+        clearClouds();
+        cloudMaterials.clear();
     }
 }

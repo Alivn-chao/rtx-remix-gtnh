@@ -14,7 +14,7 @@
 | 上游模块 | 边界与 GTNH 接入方式 |
 | --- | --- |
 | `RendererFrameCoordinator`、`RemixFrameState` | 前者定义帧阶段顺序，后者保证一次只存在一个已提交待呈现的原生帧。GTNH 的不透明地形、实体和半透明合成分布在不同 Forge 钩子中，采用同样的提交状态约束，呈现仍由窗口适配层驱动。 |
-| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | GTNH 会话通过 `RendererScene` 管理地形和箱子网格、材质及实例。网格存储持有材质引用，材质存储管理原生句柄。方块灯沿用核心的 `RetainedLightRegistry`。GTNH 提供图集、水面与箱子材质参数和光源描述。 |
+| `RendererScene`、`RemixMeshStore`、`RemixMaterialStore`、`RemixLightStore` | GTNH 会话通过 `RendererScene` 管理地形、箱子和云影的网格与材质，以及地形和箱子的持久实例。网格存储持有材质引用，材质存储管理原生句柄。方块灯沿用核心的 `RetainedLightRegistry`。 |
 | `SectionCapture`、`BlockMeshBuilder`、`ChunkManager` | GTNH 的核心 `SectionCapture` 持有区块快照，按距离调度 CPU 准备和渲染线程上传。Forge Tessellator 与 Celeritas 提供各自的捕获和顶点转换。GTNH 的机器叠层、群系着色及深度遮罩仍由适配层提供。 |
 | `SectionBuildConcurrency`、`LocalChunkBatchPacing`、`RenderRegionStoragePool` | 对应构建并发上限、现代区块批次节流和区域内存复用。GTNH 可复用限流与缓冲区所有权设计，区块进入和离开以 Forge/Celeritas 的事件为准。 |
 | `RemixEntitySubmitter`、`EntityTopology`、`RetainedEntityPartRegistry`、`RetainedLightRegistry` | 拓扑与持久资源映射可复用。1.7.10 模型与 TESR 状态在游戏渲染线程读取，转换后的独立 CPU 数据可以异步处理。上游区块灯按帧绘制以支持剔除，持久实体状态与灯资源需要分别管理。 |
@@ -68,8 +68,12 @@ Angelica 2.2.43 的 Celeritas 透明阶段会写入主帧缓冲的深度，也�
 
 `RetainedEntityPartRegistry` 在渲染线程按对象标识和稳定部件槽位保存实例。Forge 箱子适配器以箱体、盖和锁扣作为槽位，继续共享已有材质与网格缓存。启用 `-Drtxremix.gtnh.retainedChests=true` 后，实例只在部件首次出现、变换变化或网格替换时调用 JNI。每帧移除未捕获的部件，世界切换和资源重载清理注册表。持续使用上一帧 TESR 捕获结果，并在提交时将位移换算到当前相机原点。默认保留原有逐帧提交。
 
-多个箱子的同一个模型部件可以共享核心网格，各自保留独立的变换和实例句柄。地形和箱子共用进程级网格 ID 分配，箱子缓存和云影的网格 ID 使用不同范围。世界切换移除箱子实例，保留网格与材质供下一个世界复用。资源重载和会话关闭依次释放实例、网格、材质、箱子贴图。核心会阻止释放仍被实例引用的网格和仍被网格引用的材质。
+多个箱子的同一个模型部件可以共享核心网格，各自保留独立的变换和实例句柄。地形、箱子和云影共用进程级网格 ID 分配。世界切换移除箱子实例，保留网格与材质供下一个世界复用。资源重载和会话关闭依次释放实例、网格、材质、箱子贴图。核心会阻止释放仍被实例引用的网格和仍被网格引用的材质。
 
 Angelica 2.2.43 的箱子捕获由 `-Drtxremix.gtnh.angelicaChests=true` 启用。TESR 调度方法在执行期间提供方块实体身份，适配器从 `ModelChest.renderAll` 或 Angelica 的 `VanillaModelMeshes.renderChest` 取得模型和姿态。缓存路径按资源名查找宿主载入的贴图，普通路径读取宿主当前绑定。相机基矩阵和当前模型矩阵都读取 Angelica 的 GLSM 矩阵栈。两路共用箱子部件、材质、深度遮罩和上一帧提交机制，宿主仍执行原有绘制。绕过这两个模型入口的 TESR 继续走宿主路径。
 
 静态地形和箱子部件共用会话持有的 `QuadIndexBuffer`。各表面借用对应长度的只读索引前缀，沿用 RTX 的顺时针绕序，也保留 GL 深度几何的反向转换。索引前缀供当次 `CreateMesh` 和深度几何拷贝使用，场景转换无需重建模板，会话结束后释放直接内存。
+
+## 云影资源
+
+云影 worker 生成瓦片的顶点和索引。渲染线程只接受仍匹配当前瓦片请求的结果，每帧最多发布一个新网格。瓦片移出范围后释放网格，天气变化时先创建替换网格，再释放旧网格。云影网格共用场景材质，世界切换或关闭云影时作废待处理请求并释放网格，关闭会话时再释放材质。失败的网格释放由场景保留，后续清理可以重试。

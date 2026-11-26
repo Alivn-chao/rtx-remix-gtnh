@@ -5,6 +5,7 @@
  */
 package com.nvidia.rtxremix.minecraft.cloud;
 
+import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
 import com.nvidia.rtxremix.minecraft.community.clouds.CloudField;
 import com.nvidia.rtxremix.minecraft.community.clouds.CloudNoise;
 
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BiFunction;
 
 /**
  * The sunward cloud field around the visible terrain, meshed in tiles for ray visibility.
@@ -25,10 +27,8 @@ import java.util.concurrent.Executors;
  * rebuilt only when the weather parameters change. Meshing runs on one low-priority worker and
  * hands back plain vertex arrays tagged with the generation they were started under; the render
  * thread publishes at most one tile per frame and owns every Remix handle.
- *
- * @param <M> the published mesh type, a Remix mesh in game and a stand-in in tests
  */
-final class VolumetricCloudTiles<M> {
+final class VolumetricCloudTiles {
 
     /** Density at the mesh surface; thinner wisps belong to the far layer's look only. */
     static final float ISO_DENSITY = 0.08f;
@@ -39,21 +39,17 @@ final class VolumetricCloudTiles<M> {
     private static final int KEEP_MARGIN = TILE_SIZE + 64;
     private static final int MAX_IN_FLIGHT = 2;
 
-    interface MeshSink<M> {
-        M create(float[] vertices, int[] indices);
-        void destroy(M mesh);
-    }
-
     record TileKey(long x, long z) {}
 
-    record GeneratedTile(long epoch, TileKey key, CloudField.Params params, float[] vertices, int[] indices,
-                         RuntimeException failure) {}
+    private record BuildRequest(long epoch, TileKey key, CloudField.Params params) {}
 
-    static final class Tile<M> {
+    private record GeneratedTile(BuildRequest request, float[] vertices, int[] indices, RuntimeException failure) {}
+
+    static final class Tile {
         final TileKey key;
-        M mesh;
+        Mesh mesh;
         CloudField.Params params;
-        boolean pending;
+        private BuildRequest pending;
 
         Tile(TileKey key) {
             this.key = key;
@@ -62,8 +58,8 @@ final class VolumetricCloudTiles<M> {
 
     private static ExecutorService executor;
 
-    private final MeshSink<M> sink;
-    private final Map<TileKey, Tile<M>> tiles = new HashMap<>();
+    private final BiFunction<float[], int[], Mesh> createMesh;
+    private final Map<TileKey, Tile> tiles = new HashMap<>();
     private final ConcurrentLinkedQueue<GeneratedTile> completed = new ConcurrentLinkedQueue<>();
     private final List<TileKey> wanted = new ArrayList<>();
     private volatile long epoch;
@@ -72,8 +68,8 @@ final class VolumetricCloudTiles<M> {
     private long cameraTileX;
     private long cameraTileZ;
 
-    VolumetricCloudTiles(MeshSink<M> sink) {
-        this.sink = sink;
+    VolumetricCloudTiles(BiFunction<float[], int[], Mesh> createMesh) {
+        this.createMesh = createMesh;
     }
 
     /**
@@ -96,13 +92,13 @@ final class VolumetricCloudTiles<M> {
             if (inFlight >= MAX_IN_FLIGHT) {
                 break;
             }
-            Tile<M> tile = tiles.computeIfAbsent(key, Tile::new);
-            if (tile.pending) {
+            Tile tile = tiles.computeIfAbsent(key, Tile::new);
+            if (tile.pending != null) {
                 continue;
             }
-            tile.pending = true;
+            tile.pending = new BuildRequest(epoch, key, params);
             inFlight++;
-            schedule(noise, key, params);
+            schedule(noise, tile.pending);
         }
         return failure;
     }
@@ -110,25 +106,24 @@ final class VolumetricCloudTiles<M> {
     private RuntimeException publishOne() {
         GeneratedTile result;
         while ((result = completed.poll()) != null) {
-            if (result.epoch() != epoch) {
+            var request = result.request();
+            if (request.epoch() != epoch) {
                 continue;
             }
             inFlight = Math.max(0, inFlight - 1);
-            Tile<M> tile = tiles.get(result.key());
-            if (tile == null) {
+            Tile tile = tiles.get(request.key());
+            if (tile == null || tile.pending != request) {
                 continue;
             }
-            tile.pending = false;
+            tile.pending = null;
             if (result.failure() != null) {
                 return result.failure();
             }
-            if (tile.mesh != null) {
-                sink.destroy(tile.mesh);
-                tile.mesh = null;
-            }
-            tile.params = result.params();
-            if (result.indices().length > 0) {
-                tile.mesh = sink.create(result.vertices(), result.indices());
+            var replacement = result.indices().length == 0 ? null : createMesh.apply(result.vertices(), result.indices());
+            if (tile.mesh != null) tile.mesh.retire();
+            tile.mesh = replacement;
+            tile.params = request.params();
+            if (replacement != null) {
                 // One Remix mesh per frame keeps the upload off the frame time.
                 return null;
             }
@@ -138,12 +133,12 @@ final class VolumetricCloudTiles<M> {
 
     private void retireDistant(double fieldX, double fieldZ) {
         double keep = nearRadius + KEEP_MARGIN;
-        Iterator<Tile<M>> iterator = tiles.values().iterator();
+        Iterator<Tile> iterator = tiles.values().iterator();
         while (iterator.hasNext()) {
-            Tile<M> tile = iterator.next();
+            Tile tile = iterator.next();
             if (tileDistance(tile.key, fieldX, fieldZ) > keep) {
                 if (tile.mesh != null) {
-                    sink.destroy(tile.mesh);
+                    tile.mesh.retire();
                 }
                 iterator.remove();
             }
@@ -159,8 +154,8 @@ final class VolumetricCloudTiles<M> {
                 if (tileDistance(key, fieldX, fieldZ) > nearRadius) {
                     continue;
                 }
-                Tile<M> tile = tiles.get(key);
-                if (tile == null || (!tile.pending && !params.equals(tile.params))) {
+                Tile tile = tiles.get(key);
+                if (tile == null || (tile.pending == null && !params.equals(tile.params))) {
                     wanted.add(key);
                 }
             }
@@ -177,17 +172,16 @@ final class VolumetricCloudTiles<M> {
         return Math.sqrt(dx * dx + dz * dz);
     }
 
-    private void schedule(CloudNoise noise, TileKey key, CloudField.Params params) {
-        long scheduledEpoch = epoch;
+    private void schedule(CloudNoise noise, BuildRequest request) {
         executor().execute(() -> {
-            if (scheduledEpoch != epoch) {
+            if (request.epoch() != epoch) {
                 return;
             }
             try {
-                MarchingCubes.MeshData data = mesh(noise, key, params);
-                completed.add(new GeneratedTile(scheduledEpoch, key, params, data.vertices(), data.indices(), null));
+                MarchingCubes.MeshData data = mesh(noise, request.key(), request.params());
+                completed.add(new GeneratedTile(request, data.vertices(), data.indices(), null));
             } catch (RuntimeException failure) {
-                completed.add(new GeneratedTile(scheduledEpoch, key, params, null, null, failure));
+                completed.add(new GeneratedTile(request, null, null, failure));
             }
         });
     }
@@ -253,33 +247,17 @@ final class VolumetricCloudTiles<M> {
         });
     }
 
-    Iterable<Tile<M>> tiles() {
+    Iterable<Tile> tiles() {
         return tiles.values();
     }
 
-    /** Drops every tile and any work in flight. */
-    void clear() {
+    /** Invalidates snapshots and queued work before the scene releases the native meshes. */
+    void discard() {
         epoch++;
         inFlight = 0;
         completed.clear();
-        RuntimeException failure = null;
-        for (Tile<M> tile : tiles.values()) {
-            if (tile.mesh != null) {
-                try {
-                    sink.destroy(tile.mesh);
-                } catch (RuntimeException e) {
-                    if (failure == null) {
-                        failure = e;
-                    } else {
-                        failure.addSuppressed(e);
-                    }
-                }
-            }
-        }
         tiles.clear();
-        if (failure != null) {
-            throw failure;
-        }
+        wanted.clear();
     }
 
     private static synchronized ExecutorService executor() {
