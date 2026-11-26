@@ -9,7 +9,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Orders the host's world hooks and bounds which passes may read the acquired Remix images. */
-public final class RendererFrameCoordinator {
+public final class RendererFrameCoordinator<T> {
     public enum LatePass { ENTITIES, TRANSLUCENT }
 
     @FunctionalInterface
@@ -37,7 +37,7 @@ public final class RendererFrameCoordinator {
 
     private final boolean windowOwnsPresentation;
     private final RemixFrameState nativeFrame;
-    private final Runnable resetHostDepth;
+    private final CompositeDepthFrame<T> hostDepth;
     private final BooleanSupplier needsRetirementFrame;
     private final Consumer<CameraInfo> setupCamera;
     private final PassScope opaqueScope = () -> finishOpaque(false, false);
@@ -49,18 +49,18 @@ public final class RendererFrameCoordinator {
     private boolean reading;
 
     public RendererFrameCoordinator(RemixAPI api, boolean windowOwnsPresentation, Consumer<InteropInfo> acquireInterop,
-            Presenter presenter, Runnable resetHostDepth, RemixMeshStore terrain) {
+            Presenter presenter, CompositeDepthFrame<T> hostDepth, RemixMeshStore terrain) {
         this(windowOwnsPresentation, new RemixFrameState(api, acquireInterop, (acquired, show) -> {
             presenter.present(acquired, show);
             terrain.framePresented();
-        }), resetHostDepth, terrain::needsRetirementFrame, api::setupCamera);
+        }), hostDepth, terrain::needsRetirementFrame, api::setupCamera);
     }
 
-    RendererFrameCoordinator(boolean windowOwnsPresentation, RemixFrameState nativeFrame, Runnable resetHostDepth,
+    RendererFrameCoordinator(boolean windowOwnsPresentation, RemixFrameState nativeFrame, CompositeDepthFrame<T> hostDepth,
             BooleanSupplier needsRetirementFrame, Consumer<CameraInfo> setupCamera) {
         this.windowOwnsPresentation = windowOwnsPresentation;
         this.nativeFrame = nativeFrame;
-        this.resetHostDepth = resetHostDepth;
+        this.hostDepth = hostDepth;
         this.needsRetirementFrame = needsRetirementFrame;
         this.setupCamera = setupCamera;
     }
@@ -69,10 +69,10 @@ public final class RendererFrameCoordinator {
         resetReaders();
         capturedOpaque = null;
         phase = Phase.OPEN;
-        resetHostDepth.run();
+        hostDepth.reset();
     }
 
-    public <F, T> void renderOpaque(OpaqueHost<F, T> host, F frame) {
+    public <F> void renderOpaque(OpaqueHost<F, T> host, F frame) {
         var pass = openOpaque();
         if (pass == null) return;
         try (pass) {
@@ -87,7 +87,7 @@ public final class RendererFrameCoordinator {
     }
 
     /** Captures the camera at the opaque hook, then lets the host capture the current world's entities. */
-    public <F, T> void beginOpaqueCapture(OpaqueHost<F, T> host, F frame) {
+    public <F> void beginOpaqueCapture(OpaqueHost<F, T> host, F frame) {
         if (phase != Phase.OPEN) return;
         phase = Phase.CAPTURING;
         try {
@@ -119,7 +119,7 @@ public final class RendererFrameCoordinator {
         }
     }
 
-    private <F, T> void renderScene(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera,
+    private <F> void renderScene(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera,
             boolean entitiesDrawLater) {
         setupCamera.accept(camera);
         if (phase != Phase.OPAQUE) return;
@@ -137,10 +137,14 @@ public final class RendererFrameCoordinator {
         if (phase != Phase.OPAQUE) return;
         boolean lateEntities = entitiesDrawLater && entityParts != 0;
         boolean hasTranslucency = host.hasTranslucentGeometry();
-        if (host.compositeOpaque(target, images, terrainSections, lateEntities || hasTranslucency)) {
+        boolean keepHostDepth = lateEntities || hasTranslucency;
+        if (host.compositeOpaque(target, images, terrainSections, keepHostDepth) && phase == Phase.OPAQUE) {
+            if (keepHostDepth) hostDepth.opaqueCaptured(target);
             finishOpaque(lateEntities, hasTranslucency);
         }
     }
+
+    public boolean hasHostDepth(T target) { return hostDepth.hasOpaque(target); }
 
     PassScope openOpaque() {
         if (phase != Phase.OPEN) return null;
@@ -176,7 +180,7 @@ public final class RendererFrameCoordinator {
         try {
             nativeFrame.transferAndPresent(transferHostFramebuffer);
         } finally {
-            resetHostDepth.run();
+            hostDepth.reset();
         }
     }
 
@@ -206,6 +210,7 @@ public final class RendererFrameCoordinator {
     }
 
     public void invalidate() {
+        hostDepth.reset();
         resetReaders();
         capturedOpaque = null;
         if (phase != Phase.IDLE) phase = Phase.DONE;
@@ -216,6 +221,7 @@ public final class RendererFrameCoordinator {
         resetReaders();
         capturedOpaque = null;
         phase = Phase.IDLE;
+        hostDepth.reset();
         if (stillOwnsFrame && !windowOwnsPresentation) releaseNativeFrame();
     }
 
@@ -235,7 +241,7 @@ public final class RendererFrameCoordinator {
         try {
             nativeFrame.finish(false);
         } finally {
-            resetHostDepth.run();
+            hostDepth.reset();
         }
     }
 

@@ -1,4 +1,4 @@
-package com.nvidia.rtxremix.gtnh.client;
+package com.nvidia.rtxremix.core;
 
 import org.junit.jupiter.api.Test;
 
@@ -9,10 +9,9 @@ class CompositeDepthFrameTest {
 
     @Test
     void differentFramebuffersResolutionsAndDepthAttachmentsCannotShareSnapshots() {
-        var depth = new CompositeDepthFrame();
+        var depth = new CompositeDepthFrame<CompositeDepthFrame.Target>();
         depth.opaqueCaptured(MAIN);
-        depth.beforeTranslucentCaptured(MAIN);
-        depth.translucentCaptured(MAIN);
+        depth.finishTranslucent(depth.beginTranslucent(MAIN, () -> {}));
         assertTrue(depth.hasOpaque(MAIN));
         assertTrue(depth.hasTranslucent(MAIN));
 
@@ -28,22 +27,33 @@ class CompositeDepthFrameTest {
 
     @Test
     void reusedTexturesRequireFreshCapturesForEachPassAndFrame() {
-        var depth = new CompositeDepthFrame();
-        assertThrows(IllegalStateException.class, () -> depth.translucentCaptured(MAIN));
+        var depth = new CompositeDepthFrame<CompositeDepthFrame.Target>();
+        assertNull(depth.beginTranslucent(MAIN, () -> fail("No current opaque depth")));
         depth.opaqueCaptured(MAIN);
-        assertThrows(IllegalStateException.class, () -> depth.translucentCaptured(MAIN));
-        depth.beforeTranslucentCaptured(MAIN);
-        depth.translucentCaptured(MAIN);
+        depth.finishTranslucent(depth.beginTranslucent(MAIN, () -> {}));
         depth.discardTranslucent();
         assertTrue(depth.hasOpaque(MAIN));
         assertFalse(depth.hasTranslucent(MAIN));
 
-        depth.beforeTranslucentCaptured(MAIN);
-        depth.translucentCaptured(MAIN);
+        var stale = depth.beginTranslucent(MAIN, () -> {});
+        depth.finishTranslucent(stale);
         depth.reset();
         assertFalse(depth.hasOpaque(MAIN));
         assertFalse(depth.hasTranslucent(MAIN));
         depth.opaqueCaptured(MAIN);
+        var current = depth.beginTranslucent(MAIN, () -> {});
+        depth.finishTranslucent(stale);
+        assertFalse(depth.hasTranslucent(MAIN));
+        depth.finishTranslucent(current);
+        assertTrue(depth.hasTranslucent(MAIN));
+    }
+
+    @Test
+    void sceneInvalidationDuringHostDepthCopyDiscardsTheCapture() {
+        var depth = new CompositeDepthFrame<CompositeDepthFrame.Target>();
+        depth.opaqueCaptured(MAIN);
+        assertNull(depth.beginTranslucent(MAIN, depth::reset));
+        assertFalse(depth.hasOpaque(MAIN));
         assertFalse(depth.hasTranslucent(MAIN));
     }
 }

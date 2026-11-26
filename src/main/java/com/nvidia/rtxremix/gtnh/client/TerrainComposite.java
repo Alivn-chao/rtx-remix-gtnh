@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.CameraInfoParameterizedEXT;
+import com.nvidia.rtxremix.core.CompositeDepthFrame;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -283,7 +284,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int[] textureBindings = new int[10];
     private final int[] samplerBindings = new int[10];
     private final int[] viewport = new int[4];
-    private final CompositeDepthFrame frameDepth = new CompositeDepthFrame();
+    private final CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth;
     private final int program;
     private final int vao;
     private final int clipPlanes;
@@ -327,7 +328,8 @@ final class TerrainComposite implements AutoCloseable {
     private int aerialSky;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
 
-    TerrainComposite() {
+    TerrainComposite(CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth) {
+        this.frameDepth = frameDepth;
         program = GlProgram.fullscreen(FRAGMENT);
         vao = glCreateVertexArrays();
         clipPlanes = glGetUniformLocation(program, "clipPlanes");
@@ -383,18 +385,11 @@ final class TerrainComposite implements AutoCloseable {
         return new CompositeDepthFrame.Target(framebuffer, width, height, depthType, depthName);
     }
 
-    void resetFrameDepth() { frameDepth.reset(); }
-
-    boolean hasTerrainDepth(CompositeDepthFrame.Target target) { return frameDepth.hasOpaque(target); }
-
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff) {
-        frameDepth.reset();
         if (color == 0 || depth == 0 || (handoff != null && leaves != 0)) return false;
         resizeDepth(target.width(), target.height());
-        if (!draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves, handoff)) return false;
-        if (keepTerrainDepth) frameDepth.opaqueCaptured(target);
-        return true;
+        return draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves, handoff);
     }
 
     boolean drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
@@ -547,9 +542,10 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     TranslucentDepthReplay.Pass beginTranslucentDepth(CompositeDepthFrame.Target target) {
-        if (!captureBeforeTranslucent(target)) return null;
+        var capture = captureBeforeTranslucent(target);
+        if (capture == null) return null;
         ensureTranslucentDepth(target.width(), target.height());
-        var pass = new TranslucentDepthPass(target);
+        var pass = new TranslucentDepthPass(capture);
         try {
             glCopyImageSubData(depthCopy, GL_TEXTURE_2D, 0, 0, 0, 0,
                     waterDepth, GL_TEXTURE_2D, 0, 0, 0, 0, target.width(), target.height(), 1);
@@ -566,19 +562,16 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
-    boolean captureBeforeTranslucent(CompositeDepthFrame.Target target) {
-        frameDepth.discardTranslucent();
-        if (!frameDepth.hasOpaque(target)) return false;
-        copyHostDepth(target, depthCopy);
-        frameDepth.beforeTranslucentCaptured(target);
-        return true;
+    CompositeDepthFrame.Capture<CompositeDepthFrame.Target> captureBeforeTranslucent(CompositeDepthFrame.Target target) {
+        return frameDepth.beginTranslucent(target, () -> copyHostDepth(target, depthCopy));
     }
 
-    void captureAfterTranslucent(CompositeDepthFrame.Target target) {
-        if (!frameDepth.hasBeforeTranslucent(target)) return;
+    void captureAfterTranslucent(CompositeDepthFrame.Capture<CompositeDepthFrame.Target> capture) {
+        if (!frameDepth.canFinishTranslucent(capture)) return;
+        var target = capture.target();
         ensureWaterDepth(target.width(), target.height());
         copyHostDepth(target, waterDepth);
-        frameDepth.translucentCaptured(target);
+        frameDepth.finishTranslucent(capture);
     }
 
     private static void copyHostDepth(CompositeDepthFrame.Target target, int texture) {
@@ -615,13 +608,15 @@ final class TerrainComposite implements AutoCloseable {
 
     @Lwjgl3Aware
     private final class TranslucentDepthPass implements TranslucentDepthReplay.Pass {
-        private final CompositeDepthFrame.Target target;
+        private final CompositeDepthFrame.Capture<CompositeDepthFrame.Target> capture;
         private final int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         private final int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         private final boolean depthWrite = glGetBoolean(GL_DEPTH_WRITEMASK);
         private boolean drew;
 
-        private TranslucentDepthPass(CompositeDepthFrame.Target target) { this.target = target; }
+        private TranslucentDepthPass(CompositeDepthFrame.Capture<CompositeDepthFrame.Target> capture) {
+            this.capture = capture;
+        }
 
         @Override
         public void markDrawn() { drew = true; }
@@ -639,7 +634,7 @@ final class TerrainComposite implements AutoCloseable {
                     glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
                 }
             }
-            if (captured && frameDepth.hasBeforeTranslucent(target)) frameDepth.translucentCaptured(target);
+            if (captured) frameDepth.finishTranslucent(capture);
         }
     }
 
@@ -810,7 +805,6 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void resetCoverage() {
-        resetFrameDepth();
         if (coverageQuery != 0) glDeleteQueries(coverageQuery);
         coverageQuery = 0;
         coveragePending = false;

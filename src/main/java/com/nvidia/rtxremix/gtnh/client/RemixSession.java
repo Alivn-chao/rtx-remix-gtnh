@@ -13,6 +13,7 @@ import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.core.RemixDomeLight;
 import com.nvidia.rtxremix.core.RemixDomeLight.ImageLayout;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator;
+import com.nvidia.rtxremix.core.CompositeDepthFrame;
 import com.nvidia.rtxremix.core.RendererFrameCoordinator.LatePass;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.QuadIndexBuffer;
@@ -88,7 +89,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private SceneCamera horizonCamera = camera;
     private final PresentInfo present = new PresentInfo();
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
-    private final RendererFrameCoordinator worldFrame;
+    private final RendererFrameCoordinator<CompositeDepthFrame.Target> worldFrame;
     private int sunStep = Integer.MIN_VALUE;
     private int rainStep = Integer.MIN_VALUE;
     private float sunX;
@@ -199,9 +200,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "False");
             }
             interop = new GlInterop(api.dxvkGetInteropInfo());
-            composite = new TerrainComposite();
+            var frameDepth = new CompositeDepthFrame<CompositeDepthFrame.Target>();
+            composite = new TerrainComposite(frameDepth);
             if (nativePresent) RemixClient.LOG.info("RTX Remix native window presentation enabled.");
-            return new RemixSession(api, interop, composite, nativePresent, resizeWindow);
+            return new RemixSession(api, interop, composite, frameDepth, nativePresent, resizeWindow);
         } catch (RuntimeException | LinkageError error) {
             try {
                 if (composite != null) composite.close();
@@ -215,7 +217,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    private RemixSession(RemixAPI api, GlInterop interop, TerrainComposite composite, boolean nativePresent,
+    private RemixSession(RemixAPI api, GlInterop interop, TerrainComposite composite,
+            CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth, boolean nativePresent,
             OffscreenResizeWindow resizeWindow) {
         this.api = api;
         this.interop = interop;
@@ -224,8 +227,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.resizeWindow = resizeWindow;
         scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
         directionalLights = scene.skyLights().registry(Function.identity());
-        worldFrame = new RendererFrameCoordinator(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
-                composite::resetFrameDepth, scene.terrain());
+        worldFrame = new RendererFrameCoordinator<>(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
+                frameDepth, scene.terrain());
         skyDome = scene.skyDome();
         var meshes = new QuadMeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
@@ -489,7 +492,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try (reader) {
             try {
                 var target = currentCompositeTarget(game.getFramebuffer());
-                if (!composite.hasTerrainDepth(target)) return;
+                if (!worldFrame.hasHostDepth(target)) return;
                 if (specialMask == null) specialMask = new GeometryDepthMask();
                 int depth = chests.drawDepth(specialMask, camera, target.width(), target.height());
                 var params = camera.parameters();
@@ -519,14 +522,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         CompositeDepthFrame.Target target = null;
         TranslucentDepthReplay.Pass capture = null;
-        boolean captureHostDepth = false;
+        CompositeDepthFrame.Capture<CompositeDepthFrame.Target> captureHostDepth = null;
         boolean celeritas = RemixClient.angelicaLoaded();
         int mask = 0;
         try {
             target = currentCompositeTarget(framebuffer);
             boolean stencilCompatible = !glIsEnabled(GL_STENCIL_TEST) || (glGetInteger(GL_STENCIL_FUNC) == GL_ALWAYS
                     && glGetInteger(GL_STENCIL_BACK_FUNC) == GL_ALWAYS);
-            if (composite.hasTerrainDepth(target) && stencilCompatible) {
+            if (worldFrame.hasHostDepth(target) && stencilCompatible) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
                 mask = specialMask.renderWater(target.width(), target.height(), camera, terrain.visibleWater(), !celeritas);
                 if (mask != 0) {
@@ -539,10 +542,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         boolean captured = capture != null && TranslucentDepthReplay.capture(capture, draw::getAsInt, this::failWater);
         int count = draw.getAsInt();
-        if (!captured && !captureHostDepth) return count;
+        if (!captured && captureHostDepth == null) return count;
         try {
             if (target.equals(currentCompositeTarget(game.getFramebuffer()))) {
-                if (captureHostDepth) composite.captureAfterTranslucent(target);
+                if (captureHostDepth != null) composite.captureAfterTranslucent(captureHostDepth);
                 waterComposited = composite.drawWater(target, interop.getTexture(), interop.getDepthTexture(),
                         mask, camera.parameters(), waterDaylight(game), number(Option.WATER_SCATTERING) / 100f)
                         && composite.matchedWater();

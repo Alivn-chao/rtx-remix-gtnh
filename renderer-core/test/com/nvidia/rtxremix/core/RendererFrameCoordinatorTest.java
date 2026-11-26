@@ -81,7 +81,7 @@ class RendererFrameCoordinatorTest {
         var host = new OpaqueHost();
         var nativeFrame = new RemixFrameState(() -> host.calls.add("submit"), InteropInfo::new, images -> {},
                 (acquired, show) -> host.calls.add("release"));
-        var frame = new RendererFrameCoordinator(false, nativeFrame, () -> {}, () -> false,
+        var frame = new RendererFrameCoordinator<>(false, nativeFrame, new CompositeDepthFrame<String>(), () -> false,
                 camera -> assertSame(host.camera, camera));
 
         frame.beginWorld();
@@ -120,11 +120,28 @@ class RendererFrameCoordinatorTest {
         assertEquals(List.of("camera", "camera", "camera"), host.calls);
     }
 
+    @Test
+    void successfulCompositePublishesHostDepthOnlyUntilTheWorldIsInvalidated() {
+        var host = new OpaqueHost();
+        host.translucent = true;
+        var frame = coordinator(false, () -> {});
+        frame.beginWorld();
+        frame.renderOpaque(host, "world");
+        assertTrue(frame.hasHostDepth(host.target));
+        assertFalse(frame.hasHostDepth("different framebuffer"));
+        try (var reader = frame.openReader(TRANSLUCENT)) {
+            assertNotNull(reader);
+            frame.discardPendingFrame();
+        }
+        assertFalse(frame.hasHostDepth(host.target));
+    }
+
     private static final class OpaqueHost implements RendererFrameCoordinator.OpaqueHost<String, String> {
         final List<String> calls = new ArrayList<>();
         final CameraInfo camera = new CameraInfo();
         String target = "framebuffer";
         int capturedParts;
+        boolean translucent;
 
         @Override public String prepareTarget(String frame) { return target; }
         @Override public CameraInfo captureCamera(String frame) {
@@ -140,18 +157,18 @@ class RendererFrameCoordinatorTest {
             return capturedParts;
         }
         @Override public void prepareEnvironment(String frame, String target) { calls.add("environment"); }
-        @Override public boolean hasTranslucentGeometry() { return false; }
+        @Override public boolean hasTranslucentGeometry() { return translucent; }
         @Override public boolean compositeOpaque(String target, InteropInfo images, int terrainSections,
                 boolean keepHostDepth) {
-            assertFalse(keepHostDepth);
+            assertEquals(translucent, keepHostDepth);
             calls.add("composite");
             return true;
         }
     }
 
-    private static RendererFrameCoordinator coordinator(boolean window, Runnable onPresent) {
+    private static RendererFrameCoordinator<String> coordinator(boolean window, Runnable onPresent) {
         var nativeFrame = new RemixFrameState(() -> {}, InteropInfo::new, frame -> {},
                 (acquired, show) -> onPresent.run());
-        return new RendererFrameCoordinator(window, nativeFrame, () -> {}, () -> false, camera -> {});
+        return new RendererFrameCoordinator<>(window, nativeFrame, new CompositeDepthFrame<>(), () -> false, camera -> {});
     }
 }

@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.core.CompositeDepthFrame;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryStack;
 
