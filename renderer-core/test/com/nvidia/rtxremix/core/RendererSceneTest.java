@@ -89,7 +89,9 @@ class RendererSceneTest {
 
         Fixture(boolean retained) {
             var materials = new RemixMaterialStore(info -> 1, handle -> calls.add("destroy material"));
-            scene = new RendererScene(materials, this, retained);
+            var terrainLights = new RemixLightStore(null, 1, info -> 1, handle -> {}, handle -> {});
+            var skyLights = new RemixLightStore(null, 2, info -> 2, handle -> {}, handle -> {});
+            scene = new RendererScene(materials, this, retained, terrainLights, skyLights, patch -> {});
             material = materials.create(new MaterialInfo());
         }
 

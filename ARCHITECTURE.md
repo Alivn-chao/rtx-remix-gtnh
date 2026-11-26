@@ -88,9 +88,9 @@ Forge 与 Celeritas 的适配层在核心确认快照有容量后复制游戏顶
 
 ## 光源资源
 
-`RetainedLightRegistry` 管理分析光源的实例标识和原生句柄。方块灯以世界坐标和发光类型识别，机器面板灯保留完整的发光面描述以区分同方块内的多个灯。光源仍逐帧提交；亮度、方向或坐标原点改变时，按 SDK 约定使用同一 `hash` 重建句柄。失去覆盖或离开选定集合后释放，世界切换会清理所有方块灯。选灯预算、发光颜色和形状均沿用当前规则。[RTX Remix SDK](https://github.com/NVIDIAGameWorks/dxvk-remix/blob/main/documentation/RemixSDK.md#resources)
+`RendererScene` 按地形和天空作用域持有 `RemixLightStore`。注册表将方块灯、机器面板灯、太阳、月亮和方向性天光映射到稳定 ID，原生创建、逐帧提交与释放统一经存储。强度、朝向或原点变化时，用同一 `hash` 重建分析光源。GTNH 适配器提供选灯规则和光源描述，场景在图集重载时清理地形灯，在换世界或关闭时同时清理两个作用域。 [NVIDIA 光源存储](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/asset/RemixLightStore.java)
 
-太阳、月亮和五个方向的天空补光也由注册表管理。太阳或月亮各自活跃时，时间、天气和设置变化会保留本光源的 ID。日夜交接时切换到不同光源。`RemixDomeLight` 持有天空穹顶光源对纹理的引用，先销毁光源再释放纹理。大气天空原地更新现有环境图，维度简化天空沿用替换策略。初次创建光源失败时清理未发布的纹理。
+天空穹顶由核心场景管理。存储从 `LightInfoDomeEXT` 取得环境图引用，先销毁光源再释放纹理。销毁失败时会保留句柄与纹理引用。大气天空原地更新现有环境图，维度简化天空使用替换策略。
 
 ## 合成深度
 

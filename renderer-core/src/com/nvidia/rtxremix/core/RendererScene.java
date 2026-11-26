@@ -1,6 +1,9 @@
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.TexturePatchInfo;
+
+import java.util.function.Consumer;
 
 /** Coordinates canonical native scene assets. Loader adapters own capture and host GL resources. */
 public final class RendererScene {
@@ -15,7 +18,7 @@ public final class RendererScene {
         void closeTerrainHostResources();
         void clearCloudShadows();
         void closeCloudShadows();
-        void clearSkyLights();
+        void resetSkyLightState();
         void resetWorldState();
         void resetWorldCoverage();
         void closeHostResources();
@@ -27,14 +30,27 @@ public final class RendererScene {
     private final RemixMeshStore entities;
     private final RemixMaterialStore cloudMaterials;
     private final RemixMeshStore clouds;
+    private final RemixLightStore terrainLights;
+    private final RemixLightStore skyLights;
+    private final RemixDomeLight skyDome;
     private boolean closed;
 
     public RendererScene(RemixAPI api, boolean retainedTerrain) {
-        this(new RemixMaterialStore(api), new RemixMeshStore.NativeBackend(api), retainedTerrain);
+        this(api, new RemixMaterialStore(api), retainedTerrain);
     }
 
-    RendererScene(RemixMaterialStore materials, RemixMeshStore.Backend backend, boolean retainedTerrain) {
+    private RendererScene(RemixAPI api, RemixMaterialStore materials, boolean retainedTerrain) {
+        this(materials, new RemixMeshStore.NativeBackend(api), retainedTerrain,
+                new RemixLightStore(api, materials.textures(), 1L << 59),
+                new RemixLightStore(api, materials.textures(), 1L << 60), api::updateTextureFromMemory);
+    }
+
+    RendererScene(RemixMaterialStore materials, RemixMeshStore.Backend backend, boolean retainedTerrain,
+            RemixLightStore terrainLights, RemixLightStore skyLights, Consumer<TexturePatchInfo> patchDome) {
         this.materials = materials;
+        this.terrainLights = terrainLights;
+        this.skyLights = skyLights;
+        skyDome = new RemixDomeLight(patchDome, materials.textures(), skyLights);
         terrain = new RemixMeshStore(backend, materials, retainedTerrain);
         entityMaterials = materials.separateScope();
         entities = new RemixMeshStore(backend, entityMaterials, false);
@@ -49,13 +65,16 @@ public final class RendererScene {
     public RemixMaterialStore cloudMaterials() { return cloudMaterials; }
     public RemixMeshStore clouds() { return clouds; }
     public RemixTextureStore textures() { return materials.textures(); }
+    public RemixLightStore terrainLights() { return terrainLights; }
+    public RemixLightStore skyLights() { return skyLights; }
+    public RemixDomeLight skyDome() { return skyDome; }
 
     /** Clears world placements after the host releases shared images. Suspension also drops the block atlas. */
     public void clearWorld(HostResources host, boolean releaseAtlas) {
         if (closed) return;
         host.finishPendingFrame();
         SceneCleanup.runAll(host::clearEntityCapture, () -> clearWorldTerrain(host, releaseAtlas),
-                host::clearCloudShadows, host::clearSkyLights, host::resetWorldState);
+                host::clearCloudShadows, () -> clearSkyLights(host), host::resetWorldState);
     }
 
     /** Removes assets that may be bound to the old host textures before the reload completes. */
@@ -73,7 +92,8 @@ public final class RendererScene {
         SceneCleanup.runAll(host::finishPendingFrame, () -> releaseEntities(host), host::closeCloudShadows,
                 host::discardTerrainCapture,
                 () -> closeTerrain(host::releaseBlockAtlas, host::releaseWaterMaterials),
-                host::closeTerrainHostResources, host::clearSkyLights, this::closeTextures, host::closeHostResources);
+                host::closeTerrainHostResources, () -> clearSkyLights(host), this::closeTextures,
+                host::closeHostResources);
     }
 
     private void clearWorldTerrain(HostResources host, boolean releaseAtlas) {
@@ -94,8 +114,12 @@ public final class RendererScene {
         if (textures != null) textures.clear();
     }
 
+    private void clearSkyLights(HostResources host) {
+        SceneCleanup.runAll(skyLights::clear, skyDome::close, host::resetSkyLightState);
+    }
+
     /** Call after finishing the pending native frame. Materials can be reused in the next world. */
-    void clearTerrain() { terrain.clear(); }
+    void clearTerrain() { SceneCleanup.runAll(terrain::clear, terrainLights::clear); }
 
     /** The adapter may release the atlas textures once its material references are closed. */
     void reloadTerrain(Runnable releaseAtlas) {

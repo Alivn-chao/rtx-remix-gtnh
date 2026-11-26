@@ -59,7 +59,7 @@ public final class TerrainScene {
         this.meshUploader = meshUploader;
         this.rendererScene = rendererScene;
         terrainMeshes = rendererScene.terrain();
-        lights = new BlockLights(api);
+        lights = new BlockLights(rendererScene.terrainLights());
         sections = new TerrainSectionStore<>(mesh -> releaseLayers(mesh, false), mesh -> releaseLayers(mesh, true),
                 TerrainScene::freeDepthGeometry, this::updateSectionLights);
         waterMaterial = new WaterMaterial(rendererScene);
@@ -341,7 +341,7 @@ public final class TerrainScene {
     public void discardCapture() { capture.clear(); }
 
     public void clearHostResources() {
-        SceneCleanup.runAll(this::clearHostMeshes, lights::close);
+        SceneCleanup.runAll(this::clearHostMeshes, lights::reset);
     }
 
     public void closeHostResources() {

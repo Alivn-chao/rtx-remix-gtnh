@@ -103,7 +103,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int atmosphereSunStep = Integer.MIN_VALUE;
     private int atmosphereRainStep = Integer.MIN_VALUE;
     private SkyCloudDome.Frame lastCloudFrame;
-    private long nextLightHash = 1L << 60;
     private final RetainedLightRegistry<DirectionalLight, LightInfo> directionalLights;
     private DirectionalLight directLight;
     private final RemixDomeLight skyDome;
@@ -223,11 +222,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.composite = composite;
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
-        this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
         scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        directionalLights = scene.skyLights().registry(Function.identity());
         worldFrame = new RendererFrameCoordinator(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
                 composite::resetFrameDepth, scene.terrain());
-        skyDome = new RemixDomeLight(api, scene.textures(), () -> nextLightHash++);
+        skyDome = scene.skyDome();
         var meshes = new QuadMeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
         worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene) : null;
@@ -961,11 +960,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    private void releaseSkyDome() {
-        skyFillDirty = false;
-        SceneCleanup.runAll(this::releaseSkyFill, skyDome::close);
-    }
-
     private void releaseDirectLight() {
         if (directLight != null) {
             directionalLights.remove(directLight);
@@ -1007,8 +1001,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override public void closeCloudShadows() { cloudShadows.close(); }
 
     @Override
-    public void clearSkyLights() {
-        SceneCleanup.runAll(this::releaseDirectLight, this::releaseSkyDome);
+    public void resetSkyLightState() {
+        directLight = null;
+        skyFillDirty = false;
     }
 
     @Override

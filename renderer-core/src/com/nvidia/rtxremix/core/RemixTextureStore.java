@@ -9,20 +9,33 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongConsumer;
+import java.util.function.ToLongFunction;
 
 /** Owns native textures and their dependencies on the render thread. */
 public final class RemixTextureStore {
-    private final RemixAPI api;
+    private final ToLongFunction<TextureFromMemoryInfo> createFromMemory;
+    private final ToLongFunction<String> createFromFile;
+    private final LongConsumer destroy;
     private final Map<Long, Texture> live = new LinkedHashMap<>();
 
-    RemixTextureStore(RemixAPI api) { this.api = api; }
+    RemixTextureStore(RemixAPI api) {
+        this(api::createTextureFromMemory, api::createTextureFromFile, api::destroyTexture);
+    }
+
+    RemixTextureStore(ToLongFunction<TextureFromMemoryInfo> createFromMemory,
+            ToLongFunction<String> createFromFile, LongConsumer destroy) {
+        this.createFromMemory = createFromMemory;
+        this.createFromFile = createFromFile;
+        this.destroy = destroy;
+    }
 
     public long createFromMemory(TextureFromMemoryInfo description) {
-        return register(api.createTextureFromMemory(description));
+        return register(createFromMemory.applyAsLong(description));
     }
 
     public long createFromFile(String path) {
-        return register(api.createTextureFromFile(path));
+        return register(createFromFile.applyAsLong(path));
     }
 
     private long register(long handle) {
@@ -36,7 +49,7 @@ public final class RemixTextureStore {
         var texture = live.get(handle);
         if (texture == null) return;
         if (texture.references != 0) throw new IllegalStateException("Texture is still referenced by scene assets");
-        api.destroyTexture(handle);
+        destroy.accept(handle);
         live.remove(handle);
     }
 

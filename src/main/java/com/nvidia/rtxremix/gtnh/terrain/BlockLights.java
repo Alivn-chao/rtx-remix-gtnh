@@ -4,7 +4,7 @@ import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoRectEXT;
 import com.nvidia.rtxremix.LightInfoSphereEXT;
-import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.core.RemixLightStore;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
@@ -17,7 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 
-final class BlockLights implements AutoCloseable {
+final class BlockLights {
     private static final int LOCAL_RADIUS = 28;
     private static final int LOCAL_LIGHTS = 64;
     private static final int MAX_LIGHTS = 256;
@@ -36,10 +36,8 @@ final class BlockLights implements AutoCloseable {
     private int originX, originZ;
     private boolean dirty = true;
     private int indicatorCount;
-    private long nextHash = 1L << 59;
-
-    BlockLights(RemixAPI api) {
-        active = new RetainedLightRegistry<>(api, () -> nextHash++, BlockLights::describe);
+    BlockLights(RemixLightStore lights) {
+        active = lights.registry(BlockLights::describe);
     }
 
     static List<Source> read(World world, TerrainSection section) {
@@ -190,14 +188,12 @@ final class BlockLights implements AutoCloseable {
     int activeCount() { return active.size(); }
     int indicatorCount() { return indicatorCount; }
 
-    @Override
-    public void close() {
+    void reset() {
         selected.clear();
         placements.clear();
         candidates.clear();
         indicatorCount = 0;
         invalidate();
-        active.clear();
     }
 
     enum Emitter { TORCH, LAVA, GENERIC }

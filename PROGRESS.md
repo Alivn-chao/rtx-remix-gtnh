@@ -4,7 +4,7 @@
 
 实机验收从 `codex/renderer-next` 的 `532058c` 开始。地形核心迁移构建 `1eac06b` 已通过 Gradle 构建和 59 项 JVM 测试，实机证据见[兼容矩阵](COMPATIBILITY.md#地形接入-renderer-core-后的验证)。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。
 
-### 先在 RTX 5070 上验收当前实现
+### RTX 5070 实机验收与基准（排在当前架构阶段之后）
 
 - [x] 拉取 `codex/renderer-next`，使用 [README 的构建和安装流程](README.md#构建) 准备 A、B 两个构建。使用 Windows 上的 GTNH 2.9.0 测试实例和存档副本。Windows 原生 Runtime、JNI 和 Java facade 使用 [架构文档中的固定版本](ARCHITECTURE.md#渲染架构与上游版本)。
 - [ ] 按 [基准流程](BENCHMARKS.md) 先跑 A 再跑 B。Forge 和 Angelica/Celeritas 分组比较。A 启用 RTX 并使用旧版提交，B 同时开启 `-Drtxremix.gtnh.retainedTerrain=true` 和 `-Drtxremix.gtnh.asyncTerrain=true`。组内固定配置、场景和相机路线，关闭帧生成，并保持 Celeritas 水面、Angelica 箱子和持久箱子实验关闭。跑静止地形、快速移动和工业基地，保存帧时间、CPU/GPU 耗时、显存、截图和 `/rtxremix status`。记录画面覆盖差异，覆盖一致时再比较性能。
@@ -25,6 +25,7 @@
 
 ## 2026-11-26
 
+- 将实际使用的方块灯、太阳、月亮、方向性天光和天空穹顶统一接到场景的 `RemixLightStore`。加入穹顶灯销毁失败时保持环境图引用、允许重新清理的回归用例。实机验证列入后续矩阵。
 - 箱子网格、材质和持久实例迁入核心。保留 Forge 和 Angelica 的采集与深度合成，补齐实例对共享网格的持有关系，并消除箱子和云影的网格 ID 分配重叠。Gradle 编译和打包通过，按本轮安排跳过测试。
 - 云影网格与材质迁入核心。每个后台瓦片结果绑定自己的请求，旧结果不会被同位置新建的瓦片接收。清理失败时核心保留未释放网格，材质在网格释放完毕后再清理。
 - 图集、PBR、水面和箱子贴图采用统一的纹理资源管理。材质从实际提交给 facade 的说明中取得贴图引用，引用未释放时拒绝销毁贴图。会话关闭时重试未释放的独立纹理。

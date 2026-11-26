@@ -1,36 +1,21 @@
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.LightInfo;
-import com.nvidia.rtxremix.RemixAPI;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
-import java.util.function.LongConsumer;
-import java.util.function.LongSupplier;
-import java.util.function.ToLongFunction;
 
-/** Render-thread ownership of analytic lights with stable Remix IDs. */
+/** Associates host sources with stable Remix IDs on the render thread. */
 public final class RetainedLightRegistry<K, S> {
-    private final Map<K, Light<S>> lights = new HashMap<>();
-    private final LongSupplier allocateHash;
+    private final Map<K, Entry<S>> lights = new HashMap<>();
+    private final RemixLightStore store;
     private final Function<S, LightInfo> describe;
-    private final ToLongFunction<LightInfo> create;
-    private final LongConsumer destroy;
-    private final LongConsumer draw;
 
-    public RetainedLightRegistry(RemixAPI api, LongSupplier allocateHash, Function<S, LightInfo> describe) {
-        this(allocateHash, describe, api::createLight, api::destroyLight, api::drawLightInstance);
-    }
-
-    RetainedLightRegistry(LongSupplier allocateHash, Function<S, LightInfo> describe,
-            ToLongFunction<LightInfo> create, LongConsumer destroy, LongConsumer draw) {
-        this.allocateHash = allocateHash;
+    RetainedLightRegistry(RemixLightStore store, Function<S, LightInfo> describe) {
+        this.store = store;
         this.describe = describe;
-        this.create = create;
-        this.destroy = destroy;
-        this.draw = draw;
     }
 
     public void reconcile(Map<K, S> selected) {
@@ -46,26 +31,25 @@ public final class RetainedLightRegistry<K, S> {
     }
 
     public void update(K key, S state) {
-        var light = lights.computeIfAbsent(key, unused -> new Light<>(allocateHash.getAsLong()));
-        if (light.handle != 0 && Objects.equals(state, light.state)) return;
+        var light = lights.computeIfAbsent(key, unused -> new Entry<>(store.allocateHash()));
+        if (light.asset != null && light.asset.isAlive() && Objects.equals(state, light.state)) return;
 
         LightInfo info = describe.apply(state);
-        info.hash = light.hash;
         // The SDK updates analytic lights by recreating them with the same hash.
         release(light);
-        light.handle = create.applyAsLong(info);
+        light.asset = store.create(info, light.hash);
         light.state = state;
     }
 
     public void drawAll() {
         for (var light : lights.values()) {
-            if (light.handle != 0) draw.accept(light.handle);
+            if (light.asset != null) light.asset.draw();
         }
     }
 
     public void draw(K key) {
         var light = lights.get(key);
-        if (light != null && light.handle != 0) draw.accept(light.handle);
+        if (light != null && light.asset != null) light.asset.draw();
     }
 
     public void remove(K key) {
@@ -77,23 +61,19 @@ public final class RetainedLightRegistry<K, S> {
 
     public int size() { return lights.size(); }
 
-    public void clear() {
-        var cleanup = lights.keySet().stream()
-                .map(key -> (Runnable) () -> remove(key)).toArray(Runnable[]::new);
-        SceneCleanup.runAll(cleanup);
+    void forget() { lights.clear(); }
+
+    private static void release(Entry<?> light) {
+        if (light.asset == null) return;
+        light.asset.close();
+        light.asset = null;
     }
 
-    private void release(Light<S> light) {
-        if (light.handle == 0) return;
-        destroy.accept(light.handle);
-        light.handle = 0;
-    }
-
-    private static final class Light<S> {
+    private static final class Entry<S> {
         private final long hash;
-        private long handle;
+        private RemixLightStore.Light asset;
         private S state;
 
-        private Light(long hash) { this.hash = hash; }
+        private Entry(long hash) { this.hash = hash; }
     }
 }
