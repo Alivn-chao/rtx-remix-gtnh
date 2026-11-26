@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.mixin;
 
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainCoverage;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
@@ -33,17 +34,24 @@ public abstract class RenderRegionManagerMixin {
             if (result.output() instanceof ChunkBuildOutput build && !build.render.isDisposed()) {
                 var buffers = new ArrayList<TerrainScene.RawSurface>(2);
                 CeleritasWaterCapture.Input translucent = null;
+                boolean opaqueComplete = true;
                 for (var entry : build.meshes.entrySet()) {
                     var pass = entry.getKey();
                     boolean water = RemixClient.wantsCeleritasWater() && pass.name().equals("translucent")
                             && pass.primitiveType() == QuadPrimitiveType.TRIANGULATED;
-                    if (!water && !pass.name().equals("solid") && !pass.name().equals("cutout_mipped")) continue;
+                    if (!water && !CeleritasTerrainCoverage.captures(pass)) continue;
                     var vertices = entry.getValue().vertexBuffer();
-                    if (vertices == null) continue;
+                    if (vertices == null) {
+                        if (!water) opaqueComplete = false;
+                        continue;
+                    }
                     TerrainVertexFormat format;
                     if (pass.vertexType() == ChunkMeshFormats.COMPACT) format = TerrainVertexFormat.COMPACT;
                     else if (pass.vertexType() == ChunkMeshFormats.VANILLA_LIKE) format = TerrainVertexFormat.VANILLA_LIKE;
-                    else continue;
+                    else {
+                        if (!water) opaqueComplete = false;
+                        continue;
+                    }
                     if (water) {
                         translucent = new CeleritasWaterCapture.Input(format, vertices.getDirectBuffer());
                         continue;
@@ -53,8 +61,10 @@ public abstract class RenderRegionManagerMixin {
                 }
                 var section = build.render;
                 RemixClient.capture(new TerrainSection(section.getOriginX(), section.getOriginY(),
-                        section.getOriginZ(), section, section::isDisposed), build.buildTime, buffers, translucent);
+                        section.getOriginZ(), section, section::isDisposed, opaqueComplete), build.buildTime, buffers,
+                        translucent);
             }
         }
     }
+
 }

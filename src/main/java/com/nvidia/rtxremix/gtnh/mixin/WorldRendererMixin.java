@@ -32,7 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 @Mixin(WorldRenderer.class)
-public abstract class WorldRendererMixin {
+public abstract class WorldRendererMixin implements ForgeTerrainBuild {
     @Unique private ArrayList<TerrainScene.RawSurface> remixGtnh$surfaces;
     @Unique private final ArrayList<int[]> remixGtnh$specialRanges = new ArrayList<>();
     @Unique private static final Map<Block, TerrainScene.Layer> remixGtnh$blockLayers = new IdentityHashMap<>();
@@ -40,11 +40,23 @@ public abstract class WorldRendererMixin {
     @Unique private static final TerrainScene.Layer[] remixGtnh$layers = TerrainScene.Layer.values();
     @Unique private int remixGtnh$pass;
     @Unique private boolean remixGtnh$trackedTranslucentBlocks;
+    @Unique private boolean remixGtnh$opaqueSupported;
+    @Unique private boolean remixGtnh$sawOpaqueBlock;
+    @Unique private boolean remixGtnh$capturedOpaque;
+    @Unique private int remixGtnh$buildVersion;
+
+    @Override
+    public int remixGtnh$terrainBuildVersion() { return remixGtnh$buildVersion; }
 
     @Inject(method = "updateRenderer", at = @At("HEAD"))
     private void remixGtnh$startCapture(EntityLivingBase viewer, CallbackInfo ci) {
-        remixGtnh$surfaces = RemixClient.wantsTerrainCapture() && !RemixClient.angelicaLoaded()
-                && ((WorldRenderer) (Object) this).needsUpdate ? new ArrayList<>(3) : null;
+        boolean rebuilding = ((WorldRenderer) (Object) this).needsUpdate;
+        if (rebuilding) remixGtnh$buildVersion++;
+        remixGtnh$surfaces = rebuilding && RemixClient.wantsTerrainCapture() && !RemixClient.angelicaLoaded()
+                ? new ArrayList<>(3) : null;
+        remixGtnh$opaqueSupported = true;
+        remixGtnh$sawOpaqueBlock = false;
+        remixGtnh$capturedOpaque = false;
         remixGtnh$specialRanges.clear();
     }
 
@@ -71,6 +83,10 @@ public abstract class WorldRendererMixin {
             }
             layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
         } else {
+            remixGtnh$sawOpaqueBlock = true;
+            int type = block.getRenderType();
+            // Other render IDs dispatch to an ISimpleBlockRenderingHandler that can record its own GL commands.
+            if (type < -1 || type == 22 || type > 41) remixGtnh$opaqueSupported = false;
             layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
             captureAlbedo = !renderer.hasOverrideBlockTexture()
                     && remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo);
@@ -144,6 +160,7 @@ public abstract class WorldRendererMixin {
         int[] raw = source.remixGtnh$vertices();
         if (pass == 0) {
             remixGtnh$addOpaque(raw, size, source.remixGtnh$hasColor());
+            remixGtnh$capturedOpaque = true;
         } else if (remixGtnh$trackedTranslucentBlocks) {
             remixGtnh$addWater(raw, size);
         } else {
@@ -293,7 +310,8 @@ public abstract class WorldRendererMixin {
         var originWorld = renderer.worldObj;
         var section = new TerrainSection(x, y, z, renderer, () -> renderer.worldObj != originWorld
                 || renderer.posX != x || renderer.posY != y || renderer.posZ != z
-                || (renderer.skipRenderPass[0] && renderer.skipRenderPass[1]));
-        RemixClient.capture(section, 0, surfaces);
+                || (renderer.skipRenderPass[0] && renderer.skipRenderPass[1]),
+                remixGtnh$opaqueSupported && remixGtnh$sawOpaqueBlock && remixGtnh$capturedOpaque);
+        RemixClient.capture(section, remixGtnh$buildVersion, surfaces);
     }
 }

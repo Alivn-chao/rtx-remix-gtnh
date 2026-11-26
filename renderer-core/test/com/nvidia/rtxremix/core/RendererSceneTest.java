@@ -92,7 +92,7 @@ class RendererSceneTest {
     void regionPlacementUsesTheSceneOriginAndRetiresAllLayersBeforeNativeMeshRelease() {
         var fixture = new Fixture(true);
         var disposed = new AtomicBoolean();
-        var section = new TerrainSection(160, 64, -48, new Object(), disposed::get);
+        var section = new TerrainSection(160, 64, -48, new Object(), disposed::get, true);
         var releasedDepth = new ArrayList<String>();
         var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
             @Override public boolean prepareMaterials(String frame) { return true; }
@@ -109,7 +109,12 @@ class RendererSceneTest {
             @Override public void sectionChanged(String previous, String replacement) {}
         }, false, value -> value);
         manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
+        assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 1));
         assertTrue(manager.update("world", 32, 72, -40));
+        assertTrue(manager.coversOpaque(160, 64, -48, section.owner(), 1));
+        assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 2));
+        assertFalse(manager.coversOpaque(160, 64, -48, new Object(), 1));
+        assertFalse(manager.coversOpaque(144, 64, -48, section.owner(), 1));
         var far = new ChunkManager.DrawState(32, 72, -40, 128, -64, true, true, 17, 29);
         assertEquals(3, manager.draw(far, (metadata, usesAtlas, machines, leaves, water) -> {
             assertEquals("section data", metadata);
@@ -132,6 +137,7 @@ class RendererSceneTest {
         assertEquals("remove", fixture.calls.get(fixture.calls.size() - 1));
 
         disposed.set(true);
+        assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 1));
         manager.update("world", 110, 72, -40);
         assertEquals(0, manager.residentCount());
         assertEquals(List.of("machine depth", "water depth", "leaf depth"), releasedDepth);

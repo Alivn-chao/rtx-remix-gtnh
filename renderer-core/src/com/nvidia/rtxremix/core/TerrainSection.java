@@ -3,8 +3,19 @@ package com.nvidia.rtxremix.core;
 import java.util.function.BooleanSupplier;
 
 /** Position and lifetime supplied by a loader's render section. */
-public record TerrainSection(int x, int y, int z, Object owner, BooleanSupplier discarded) {
-    public long key() {
+public record TerrainSection(int x, int y, int z, Object owner, BooleanSupplier discarded, boolean opaqueComplete) {
+    @FunctionalInterface
+    public interface OpaqueCoverage {
+        boolean covers(int x, int y, int z, Object owner, int buildTime);
+    }
+
+    public TerrainSection(int x, int y, int z, Object owner, BooleanSupplier discarded) {
+        this(x, y, z, owner, discarded, false);
+    }
+
+    public long key() { return key(x, y, z); }
+
+    static long key(int x, int y, int z) {
         return ((long) x & 0x3ffffffL) << 38 | ((long) z & 0x3ffffffL) << 12 | (y & 0xfffL);
     }
 

@@ -49,6 +49,18 @@ public final class ChunkManager<F, S, D, M> {
         return sections.accepts(section, buildTime) && !capture.hasNewerBuild(section, buildTime);
     }
 
+    /** Requires the current loader build and at least one live native opaque or cutout mesh. */
+    public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null || resident.buildTime() != buildTime) return false;
+        var section = resident.section();
+        var assets = resident.assets();
+        return section.owner() == owner && section.opaqueComplete() && !section.isDisposed()
+                && (assets.opaque != null || assets.leaves != null)
+                && (assets.opaque == null || available(assets.opaque))
+                && (assets.leaves == null || available(assets.leaves));
+    }
+
     public void accept(TerrainSection section, int buildTime, long bytes, long preparedBytes, Supplier<List<S>> copy) {
         if (accepts(section, buildTime)) capture.accept(section, buildTime, bytes, preparedBytes, copy);
     }

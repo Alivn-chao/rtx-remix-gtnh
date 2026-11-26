@@ -72,6 +72,8 @@ public final class TerrainSectionStore<A> {
 
     public Iterable<Resident<A>> residents() { return residents; }
 
+    Resident<A> resident(long sectionKey) { return active.get(sectionKey); }
+
     public int size() { return active.size(); }
 
     /** The scene owns the native mesh teardown. Drop the remaining host resources separately. */

@@ -70,6 +70,7 @@ public final class TerrainScene {
 
         long bytes = 0;
         long preparedBytes = 0;
+        boolean opaqueComplete = section.opaqueComplete();
         for (RawSurface source : sources) {
             int length = source.vertices().remaining();
             if (validSurface(source, length)) {
@@ -77,7 +78,11 @@ public final class TerrainScene {
                 preparedBytes += (long) (length / source.format().stride) * HardcodedVertex.STRIDE;
             } else {
                 rejectedSections++;
+                if (!source.layer().isWater()) opaqueComplete = false;
             }
+        }
+        if (section.opaqueComplete() && !opaqueComplete) {
+            section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(), section.discarded(), false);
         }
         chunks.accept(section, buildTime, bytes, preparedBytes, () -> copySurfaces(sources));
     }
@@ -100,7 +105,20 @@ public final class TerrainScene {
 
     public int updateAndDraw(Minecraft game, double cameraX, double cameraY, double cameraZ,
             int originX, int originZ, boolean drawWater, boolean solidDistantLeaves) {
-        if (!chunks.update(game, cameraX, cameraY, cameraZ)) return 0;
+        if (!prepare(game, cameraX, cameraY, cameraZ)) return 0;
+        return drawPrepared(cameraX, cameraY, cameraZ, originX, originZ, drawWater, solidDistantLeaves);
+    }
+
+    public boolean prepare(Minecraft game, double x, double y, double z) {
+        return chunks.update(game, x, y, z);
+    }
+
+    public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
+        return chunks.coversOpaque(x, y, z, owner, buildTime);
+    }
+
+    public int drawPrepared(double cameraX, double cameraY, double cameraZ, int originX, int originZ,
+            boolean drawWater, boolean solidDistantLeaves) {
         visibleWater.clear();
         visibleMachines.clear();
         distantLeaves.clear();

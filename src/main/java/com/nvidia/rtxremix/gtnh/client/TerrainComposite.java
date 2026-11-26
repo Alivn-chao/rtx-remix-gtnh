@@ -25,6 +25,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform sampler2D beforeLateColor;
             uniform sampler2D beforeLateDepth;
             uniform bool preserveLaterRaster;
+            uniform bool primaryTerrain;
             uniform vec2 clipPlanes;
             uniform vec2 projectionSpread;
             uniform vec4 waterView;
@@ -209,6 +210,14 @@ final class TerrainComposite implements AutoCloseable {
                 return mix(rayColor, vec3(0.29, 0.36, 0.42) * waterView.w, scattering);
             }
             void main() {
+                vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
+                float traced = texture(remixDepth, tracedUv).r;
+                if (primaryTerrain) {
+                    if (!surface(traced)) discard;
+                    color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(traced)), 1.0);
+                    gl_FragDepth = traced;
+                    return;
+                }
                 if (preserveLaterRaster) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     if (texelFetch(beforeLateDepth, pixel, 0).r != texelFetch(terrainDepth, pixel, 0).r
@@ -216,8 +225,6 @@ final class TerrainComposite implements AutoCloseable {
                         discard;
                     }
                 }
-                vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
-                float traced = texture(remixDepth, tracedUv).r;
                 float rasterDepth = texture(terrainDepth, uv).r;
                 gl_FragDepth = rasterDepth;
                 if (tessellatorColor) {
@@ -313,6 +320,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int solidLeaves;
     private final int tessellatorColor;
     private final int preserveLaterRaster;
+    private final int primaryTerrain;
     private int depthCopy;
     private int depthWidth;
     private int depthHeight;
@@ -365,6 +373,7 @@ final class TerrainComposite implements AutoCloseable {
         solidLeaves = glGetUniformLocation(program, "solidLeaves");
         tessellatorColor = glGetUniformLocation(program, "tessellatorColor");
         preserveLaterRaster = glGetUniformLocation(program, "preserveLaterRaster");
+        primaryTerrain = glGetUniformLocation(program, "primaryTerrain");
         glProgramUniform1i(program, glGetUniformLocation(program, "remixColor"), 0);
         glProgramUniform1i(program, glGetUniformLocation(program, "remixDepth"), 1);
         glProgramUniform1i(program, glGetUniformLocation(program, "terrainDepth"), 2);
@@ -410,7 +419,7 @@ final class TerrainComposite implements AutoCloseable {
         if (target == null) return false;
         int depthFormat = lateDepthCopyFormat(target);
         if (depthFormat == 0) return false;
-        int color = lateColorAttachment(target);
+        int color = rasterColorAttachment(target);
         if (color == 0) return false;
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         try {
@@ -456,7 +465,7 @@ final class TerrainComposite implements AutoCloseable {
         return 0;
     }
 
-    private static int lateColorAttachment(CompositeDepthFrame.Target target) {
+    private static int rasterColorAttachment(CompositeDepthFrame.Target target) {
         int framebuffer = target.framebuffer();
         if (glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer || glGetInteger(GL_DRAW_BUFFER0) != GL_COLOR_ATTACHMENT0
                 || glGetNamedFramebufferAttachmentParameteri(framebuffer, GL_COLOR_ATTACHMENT0,
@@ -470,18 +479,44 @@ final class TerrainComposite implements AutoCloseable {
                 && glGetTextureLevelParameteri(texture, 0, GL_TEXTURE_HEIGHT) >= target.height() ? texture : 0;
     }
 
+    boolean supportsPrimaryTerrain(CompositeDepthFrame.Target target) {
+        if (target == null || rasterColorAttachment(target) == 0 || lateDepthCopyFormat(target) == 0
+                || glGetInteger(GL_DRAW_BUFFER1) != GL_NONE || glIsEnabled(GL_STENCIL_TEST)
+                || glIsEnabled(GL_SCISSOR_TEST) || !glIsEnabled(GL_DEPTH_TEST) || !glGetBoolean(GL_DEPTH_WRITEMASK)
+                || glIsEnabled(GL_POLYGON_OFFSET_FILL) || glIsEnabled(GL_RASTERIZER_DISCARD)
+                || glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT
+                || glGetInteger(GL_CLIP_DEPTH_MODE) != GL_NEGATIVE_ONE_TO_ONE) return false;
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        if (viewport[0] != 0 || viewport[1] != 0 || viewport[2] != target.width() || viewport[3] != target.height()) {
+            return false;
+        }
+        try (var stack = MemoryStack.stackPush()) {
+            var depthRange = stack.mallocDouble(2);
+            var colorMask = stack.malloc(4);
+            glGetDoublev(GL_DEPTH_RANGE, depthRange);
+            glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+            return depthRange.get(0) == 0 && depthRange.get(1) == 1
+                    && colorMask.get(0) != 0 && colorMask.get(1) != 0 && colorMask.get(2) != 0;
+        }
+    }
+
+    boolean drawPrimaryTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far) {
+        if (color == 0 || depth == 0 || !supportsPrimaryTerrain(target)) return false;
+        return draw(target, color, depth, near, far, 0, false, false, 0, 0, null, false, true);
+    }
+
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster) {
         if (color == 0 || depth == 0 || (handoff != null && (leaves != 0 || preserveRaster))) return false;
         if (preserveRaster) {
             if (lateRaster == null || !lateRaster.target().equals(target)
-                    || lateRaster.colorAttachment() != lateColorAttachment(target)
+                    || lateRaster.colorAttachment() != rasterColorAttachment(target)
                     || depthCopyFormat != lateDepthCopyFormat(target)) return false;
         } else {
             resizeDepth(target.width(), target.height(), GL_DEPTH_COMPONENT24);
         }
         return draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves, handoff,
-                preserveRaster);
+                preserveRaster, false);
     }
 
     boolean drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
@@ -490,7 +525,7 @@ final class TerrainComposite implements AutoCloseable {
             if (mask == 0 || color == 0 || depth == 0 || !frameDepth.hasTranslucent(target)) return false;
             glProgramUniform4f(program, waterView, camera.right.y, camera.up.y, camera.forward.y, daylight);
             glProgramUniform1f(program, waterScatteringScale, scattering);
-            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0, null, false);
+            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0, null, false, false);
             return true;
         } finally {
             frameDepth.discardTranslucent();
@@ -499,25 +534,27 @@ final class TerrainComposite implements AutoCloseable {
 
     void drawChest(CompositeDepthFrame.Target target, int color, int depth, float near, float far, int chest) {
         if (chest != 0 && color != 0 && depth != 0 && frameDepth.hasOpaque(target)) {
-            draw(target, color, depth, near, far, 0, false, true, chest, 0, null, false);
+            draw(target, color, depth, near, far, 0, false, true, chest, 0, null, false, false);
         }
     }
 
     private boolean draw(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             int mask, boolean keepTerrainDepth, boolean special, int shape, int leaves, TessellatorColorHandoff handoff,
-            boolean preserveRaster) {
+            boolean preserveRaster, boolean primary) {
         int framebuffer = target.framebuffer();
         int width = target.width(), height = target.height();
         boolean water = mask != 0;
-        int units = preserveRaster ? 12 : leaves != 0 ? 10 : aerialSky != 0 ? 9 : shape != 0 ? 8 : 7;
-        boolean checkCoverage = special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage();
+        int units = primary ? (aerialSky != 0 ? 9 : 2)
+                : preserveRaster ? 12 : leaves != 0 ? 10 : aerialSky != 0 ? 9 : shape != 0 ? 8 : 7;
+        boolean checkCoverage = !primary && (special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage());
+        boolean writeDepth = primary || leaves != 0;
 
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         int previousVao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
-        int previousDepthFunc = leaves == 0 ? 0 : glGetInteger(GL_DEPTH_FUNC);
-        boolean previousDepthMask = leaves != 0 && glGetBoolean(GL_DEPTH_WRITEMASK);
+        int previousDepthFunc = writeDepth ? glGetInteger(GL_DEPTH_FUNC) : 0;
+        boolean previousDepthMask = writeDepth && glGetBoolean(GL_DEPTH_WRITEMASK);
         int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
         glGetIntegerv(GL_VIEWPORT, viewport);
         for (int i = 0; i < enabled.length; i++) enabled[i] = glIsEnabled(CAPABILITIES[i]);
@@ -528,11 +565,13 @@ final class TerrainComposite implements AutoCloseable {
             samplerBindings[i] = glGetIntegeri(GL_SAMPLER_BINDING, i);
         }
         try {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-            if (preserveRaster && glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
-            if (!water) glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
-            if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
-            glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
+            if (!primary) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+                if (preserveRaster && glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
+                if (!water) glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
+                if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
+                glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
+            }
             if (handoff != null && !handoff.validate(target, depthCopy, rasterColor, depth, near, far)) return false;
             if (keepTerrainDepth) {
                 if (terrainBeforeEntities == 0) terrainBeforeEntities = makeDepthTexture(width, height);
@@ -546,16 +585,16 @@ final class TerrainComposite implements AutoCloseable {
                 logChestDepth(depth, shape, width, height, near, far);
                 loggedChestDepth = true;
             }
-            if (!water && DIAGNOSTICS && matchedTerrain && !loggedDepth) {
+            if (!primary && !water && DIAGNOSTICS && matchedTerrain && !loggedDepth) {
                 logDepth(depth, width, height, near, far);
                 loggedDepth = true;
             }
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
             glViewport(0, 0, width, height);
             for (int capability : CAPABILITIES) glDisable(capability);
-            if (leaves != 0) {
+            if (writeDepth) {
                 glEnable(GL_DEPTH_TEST);
-                glDepthFunc(GL_ALWAYS);
+                glDepthFunc(primary ? GL_LEQUAL : GL_ALWAYS);
                 glDepthMask(true);
             }
             glUseProgram(program);
@@ -569,14 +608,17 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, solidLeaves, leaves == 0 ? 0 : 1);
             glProgramUniform1i(program, tessellatorColor, handoff == null ? 0 : 1);
             glProgramUniform1i(program, preserveLaterRaster, preserveRaster ? 1 : 0);
+            glProgramUniform1i(program, primaryTerrain, primary ? 1 : 0);
             glProgramUniform1i(program, repairEdges,
                     DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);
             glBindVertexArray(vao);
             for (int i = 0; i < units; i++) glBindSampler(i, 0);
             glBindTextureUnit(0, color);
             glBindTextureUnit(1, depth);
-            glBindTextureUnit(2, water ? waterDepth : depthCopy);
-            glBindTextureUnit(6, rasterColor);
+            if (!primary) {
+                glBindTextureUnit(2, water ? waterDepth : depthCopy);
+                glBindTextureUnit(6, rasterColor);
+            }
             if (preserveRaster) {
                 glBindTextureUnit(10, beforeLateColor);
                 glBindTextureUnit(11, beforeLateDepth);
@@ -619,7 +661,7 @@ final class TerrainComposite implements AutoCloseable {
             glActiveTexture(activeTexture);
             glBindVertexArray(previousVao);
             glUseProgram(previousProgram);
-            if (leaves != 0) {
+            if (writeDepth) {
                 glDepthFunc(previousDepthFunc);
                 glDepthMask(previousDepthMask);
                 glDisable(GL_DEPTH_TEST);

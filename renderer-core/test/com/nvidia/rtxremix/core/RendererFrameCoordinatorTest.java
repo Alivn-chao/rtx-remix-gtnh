@@ -205,12 +205,62 @@ class RendererFrameCoordinatorTest {
         assertFalse(frame.hasHostDepth(host.target));
     }
 
-    private static final class OpaqueHost implements RendererFrameCoordinator.OpaqueHost<String, String> {
+    @Test
+    void primaryTerrainClaimsTheHostLayerAfterOneNativeColorAndDepthSubmission() {
+        var host = new OpaqueHost();
+        var nativeFrame = new RemixFrameState(() -> host.calls.add("submit"), InteropInfo::new,
+                images -> host.calls.add("acquire"), (acquired, show) -> host.calls.add("release"));
+        var frame = new RendererFrameCoordinator<>(false, nativeFrame, new CompositeDepthFrame<String>(), () -> false,
+                camera -> assertSame(host.camera, camera));
+        frame.beginWorld();
+        assertTrue(frame.renderPrimaryTerrain(host, "world", () -> host.calls.add("covered")));
+        frame.renderOpaque(host, "world");
+        assertNull(frame.openReader(TRANSLUCENT));
+        assertEquals(List.of("camera", "prepare coverage", "covered", "primary terrain", "environment",
+                "submit", "acquire", "primary output", "release"), host.calls);
+    }
+
+    @Test
+    void incompleteOrChangedCoverageKeepsTheRasterLayerAndAllowsHybridSubmission() {
+        var host = new OpaqueHost();
+        var frame = coordinator(false, () -> {});
+        frame.beginWorld();
+        assertFalse(frame.renderPrimaryTerrain(host, "world", () -> false));
+        assertEquals(List.of("camera", "prepare coverage"), host.calls);
+        frame.renderOpaque(host, "world");
+        assertEquals(List.of("camera", "prepare coverage", "camera", "terrain", "entities 0", "environment",
+                "composite"), host.calls);
+
+        frame.beginWorld();
+        host.calls.clear();
+        assertFalse(frame.renderPrimaryTerrain(host, "world", () -> {
+            host.target = "replaced target";
+            return true;
+        }));
+        assertEquals(List.of("camera", "prepare coverage"), host.calls);
+    }
+
+    @Test
+    void primaryOutputFailurePreservesTheHostDrawAndReleasesTheAcquiredFrame() {
+        var host = new OpaqueHost();
+        host.primaryOutput = false;
+        var releases = new AtomicInteger();
+        var frame = coordinator(false, releases::incrementAndGet);
+        frame.beginWorld();
+        assertFalse(frame.renderPrimaryTerrain(host, "world", () -> true));
+        frame.renderOpaque(host, "world");
+        assertEquals(List.of("camera", "prepare coverage", "primary terrain", "environment", "primary output"), host.calls);
+        assertEquals(1, releases.get());
+        assertFalse(frame.hasPendingNativeFrame());
+    }
+
+    private static final class OpaqueHost implements RendererFrameCoordinator.PrimaryTerrainHost<String, String> {
         final List<String> calls = new ArrayList<>();
         final CameraInfo camera = new CameraInfo();
         String target = "framebuffer";
         int capturedParts;
         boolean translucent;
+        boolean primaryOutput = true;
 
         @Override public String prepareTarget(String frame) { return target; }
         @Override public CameraInfo captureCamera(String frame) {
@@ -227,6 +277,18 @@ class RendererFrameCoordinatorTest {
         }
         @Override public void prepareEnvironment(String frame, String target) { calls.add("environment"); }
         @Override public boolean hasTranslucentGeometry() { return translucent; }
+        @Override public boolean prepareTerrainCoverage(String frame, String target) {
+            calls.add("prepare coverage");
+            return true;
+        }
+        @Override public int publishPrimaryTerrain(String frame) {
+            calls.add("primary terrain");
+            return 1;
+        }
+        @Override public boolean compositePrimaryTerrain(String target, InteropInfo images) {
+            calls.add("primary output");
+            return primaryOutput;
+        }
         @Override public boolean compositeOpaque(String target, InteropInfo images, int terrainSections,
                 boolean keepHostDepth, boolean preserveLaterRaster) {
             assertEquals(translucent && !preserveLaterRaster, keepHostDepth);

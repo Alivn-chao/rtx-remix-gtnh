@@ -5,6 +5,7 @@
 | 路径 | 旧版已知范围 | 新架构需要验证 |
 | --- | --- | --- |
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |
+| RTX 主地形输出实验 | 混合合成 | `-Drtxremix.gtnh.primaryTerrain=true`。在 Forge 普通模式以及无 Iris 光影包的 Angelica OpenGL 上，检查 `RTX primary terrain frames` 随稳定且覆盖完整的场景增长。对照快速加载、资源重载和自定义绘制回退，核对实体、水面、手持物及 HUD。游戏内验证待完成。 |
 | Forge 持久箱子 | 现有 Forge 箱子的盖、锁扣和箱体 | 可单独启用 `-Drtxremix.gtnh.retainedChests=true` 检查开关盖、替换、卸载、坐标原点偏移和资源包重载 |
 | 通用模型捕获实验 | 箱子走已有专用捕获，其他实体及 TESR 用宿主画面 | `-Drtxremix.gtnh.captureEntities=true`。RTX 5070 待验证。Forge 与 Angelica 分别检查移动的原版生物、第三人称玩家、使用标准模型的 TESR 和直接绘制纹理四边形的 TESR。结合 `world entity parts submitted`、阴影、反射、卸载、资源重载和维度切换结果判定。对照移除开关后的同一画面，确认镂空边缘、半透明实体及自定义绘制回退正确。 |
 | 同帧场景输出实验 | 不透明地形先提交，实体用宿主绘制和各自的晚期合成 | `-Drtxremix.gtnh.sameFrameScene=true`，自动启用通用捕获。RTX 5070 游戏实测待完成。在 Forge、Angelica Compact 与 Vanilla-like 上核对 `same-frame scene composites` 和 `late raster composites` 增长，使用第二轮实体或 TESR 核对遮挡与反射。检查名牌、手持物、附魔光效、水面和玻璃边界，以及退出和窗口/资源变化时的回退。分别运行默认 OpenGL 和可选 RTX Vulkan Native Present。 |

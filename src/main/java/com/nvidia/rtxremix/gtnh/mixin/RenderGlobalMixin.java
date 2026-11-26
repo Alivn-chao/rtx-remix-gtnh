@@ -3,17 +3,39 @@ package com.nvidia.rtxremix.gtnh.mixin;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
+import net.minecraft.client.renderer.WorldRenderer;
+import net.minecraft.client.Minecraft;
 import net.minecraft.util.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 
+import java.util.List;
+
 @Mixin(RenderGlobal.class)
 public abstract class RenderGlobalMixin {
     @Shadow private WorldClient theWorld;
+    @Shadow private List<WorldRenderer> glRenderLists;
+
+    @WrapOperation(method = "renderSortedRenderers", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/RenderGlobal;renderAllRenderLists(ID)V"), require = 0)
+    private void remixGtnh$submitOpaqueLayer(RenderGlobal renderer, int pass, double partialTicks,
+            Operation<Void> original) {
+        if (pass == 0 && !RemixClient.angelicaLoaded() && !Minecraft.getMinecraft().gameSettings.advancedOpengl
+                && !glRenderLists.isEmpty() && RemixClient.claimPrimaryTerrain(covered -> {
+                    for (WorldRenderer section : glRenderLists) {
+                        if (section.needsUpdate || !(section instanceof ForgeTerrainBuild version)
+                                || !covered.covers(section.posX, section.posY, section.posZ, section,
+                                        version.remixGtnh$terrainBuildVersion())) return false;
+                    }
+                    return true;
+                })) return;
+        original.call(renderer, pass, partialTicks);
+    }
 
     @WrapMethod(method = "loadRenderers")
     private void remixGtnh$acknowledgeTerrainReload(Operation<Void> original) {

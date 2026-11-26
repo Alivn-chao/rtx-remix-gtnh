@@ -21,6 +21,7 @@ import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
@@ -53,6 +54,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 
 import static org.lwjgl.opengl.GL11.GL_QUADS;
 import static org.lwjgl.opengl.GL45C.*;
@@ -61,7 +63,7 @@ import static org.lwjgl.sdl.SDLVideo.*;
 
 @Lwjgl3Aware
 final class RemixSession implements AutoCloseable, RendererScene.HostResources,
-        RendererFrameCoordinator.OpaqueHost<RemixSession.OpaqueInput, CompositeDepthFrame.Target> {
+        RendererFrameCoordinator.PrimaryTerrainHost<RemixSession.OpaqueInput, CompositeDepthFrame.Target> {
     private static final float SUN_RADIANCE = 30f;
     private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
     private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
@@ -111,6 +113,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final Map<Option, String> localGraphics = new EnumMap<>(Option.class);
     private boolean skyFillDirty, skyFillUnavailable;
     private long compositedFrames;
+    private long primaryTerrainFrames;
+    private float primaryTerrainTicks = Float.NaN;
+    private boolean primaryTerrainAttempted;
+    private boolean primaryTerrainDrawn;
     private int outputWidth;
     private int outputHeight;
     private int traceWidth;
@@ -147,6 +153,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
     private static final boolean TESSELLATOR_RTX_COLOR = Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
+    private static final boolean PRIMARY_TERRAIN = Boolean.getBoolean("rtxremix.gtnh.primaryTerrain");
     private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
@@ -259,6 +266,29 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         else worldFrame.renderOpaque(this, frame);
     }
 
+    int renderHostOpaqueTerrain(Minecraft game, float partialTicks, IntSupplier draw) {
+        if (PRIMARY_TERRAIN) primaryTerrainTicks = partialTicks;
+        primaryTerrainAttempted = false;
+        primaryTerrainDrawn = false;
+        try {
+            return RemixClient.angelicaLoaded() ? draw.getAsInt() : renderHorizonFog(game, partialTicks, draw);
+        } finally {
+            primaryTerrainTicks = Float.NaN;
+        }
+    }
+
+    boolean claimPrimaryTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered) {
+        if (!Float.isFinite(primaryTerrainTicks)) return false;
+        if (primaryTerrainAttempted) return primaryTerrainDrawn;
+        primaryTerrainAttempted = true;
+        if (!RemixClient.canCheckpointWorldRaster() || game.renderViewEntity.isInsideOfMaterial(Material.water)
+                || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return false;
+        var input = new OpaqueInput(game, primaryTerrainTicks, false, false);
+        primaryTerrainDrawn = worldFrame.renderPrimaryTerrain(this, input, () -> covered.test(terrain::coversOpaque));
+        if (primaryTerrainDrawn) primaryTerrainFrames++;
+        return primaryTerrainDrawn;
+    }
+
     record OpaqueInput(Minecraft minecraft, float partialTicks, boolean translucentHookSeen, boolean sameFrame) {}
 
     @Override
@@ -300,6 +330,31 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return terrain.updateAndDraw(minecraft,
                 camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
+    }
+
+    @Override
+    public boolean prepareTerrainCoverage(OpaqueInput frame, CompositeDepthFrame.Target target) {
+        return composite.supportsPrimaryTerrain(target)
+                && terrain.prepare(frame.minecraft(), camera.eyeX(), camera.eyeY(), camera.eyeZ());
+    }
+
+    @Override
+    public int publishPrimaryTerrain(OpaqueInput frame) {
+        // Only terrain owns this output. The following host passes draw current entities and transparency.
+        chestCaptureReady = false;
+        entityCaptureReady = false;
+        chests.clearWorld();
+        if (worldEntities != null) worldEntities.clearWorld();
+        return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
+                false, enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
+    }
+
+    @Override
+    public boolean compositePrimaryTerrain(CompositeDepthFrame.Target target, InteropInfo images) {
+        if (images.depthWidth <= 0 || images.depthHeight <= 0 || images.width <= 0 || images.height <= 0) return false;
+        var params = camera.parameters();
+        return composite.drawPrimaryTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
+                params.farPlane);
     }
 
     @Override
@@ -1080,6 +1135,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void resetWorldCoverage() {
         compositedFrames = 0;
+        primaryTerrainFrames = 0;
         sameFrameComposites = 0;
         lateRasterComposites = 0;
         tessellatorHandoffs = tessellatorReplays = 0;
@@ -1262,6 +1318,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     String status() {
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
+                + (PRIMARY_TERRAIN ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")

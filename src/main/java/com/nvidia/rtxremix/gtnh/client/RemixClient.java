@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 
 public final class RemixClient {
     static final Logger LOG = LogManager.getLogger("RTXRemixGTNH");
@@ -296,10 +297,20 @@ public final class RemixClient {
     public static int renderOpaqueTerrain(float partialTicks, IntSupplier draw) {
         var game = Minecraft.getMinecraft();
         if (wantsTerrain() && worldRenderDepth == 1 && game.theWorld != null && game.theWorld == world
-                && game.renderViewEntity != null && !game.gameSettings.anaglyph && !angelicaLoaded()) {
-            return session.renderHorizonFog(game, partialTicks, draw);
+                && game.renderViewEntity != null && !game.gameSettings.anaglyph) {
+            return session.renderHostOpaqueTerrain(game, partialTicks, draw);
         }
         return draw.getAsInt();
+    }
+
+    public static boolean claimPrimaryTerrain(Predicate<TerrainSection.OpaqueCoverage> covered) {
+        if (!wantsTerrainCapture() || worldRenderDepth != 1) return false;
+        try {
+            return session.claimPrimaryTerrain(Minecraft.getMinecraft(), covered);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+            return false;
+        }
     }
 
     public static TileEntity beginChestRender(TileEntity tile) {
