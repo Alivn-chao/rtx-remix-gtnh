@@ -17,6 +17,8 @@ import java.util.function.Predicate;
 
 /** Publishes the host's complete opaque/cutout parts into the native world scene. */
 public final class RemixEntitySubmitter<T> {
+    public record SurfaceBinding(Material material, long blend) {}
+
     private static final int MAX_PARTS = 768;
     private static final int MAX_CAPTURE_VERTICES = 96 * 1024;
     private static final int MAX_MESHES = 1024;
@@ -48,17 +50,18 @@ public final class RemixEntitySubmitter<T> {
         capturedVertices += geometry.vertexCount();
     }
 
-    public int publish(Predicate<Object> isPresent, Function<T, Material> resolveMaterial, int originX, int originZ) {
+    public int publish(Predicate<Object> isPresent, Function<T, SurfaceBinding> resolveSurface, int originX, int originZ) {
         frame++;
         instances.beginFrame();
         int submitted = 0;
         try {
             for (var part : captured) {
                 if (!isPresent.test(part.owner())) continue;
-                var resident = mesh(part.key(), resolveMaterial);
+                var resident = mesh(part.key(), resolveSurface);
                 if (resident == null) continue;
                 writePose(part, originX, originZ, nativePose.matrix);
-                instances.retain(part.owner(), part.slot(), store::newInstance).show(resident.mesh, nativePose, 0, 0);
+                instances.retain(part.owner(), part.slot(), store::newInstance)
+                        .show(resident.mesh, nativePose, 0, resident.blend);
                 resident.frame = frame;
                 submitted++;
             }
@@ -70,20 +73,20 @@ public final class RemixEntitySubmitter<T> {
         }
     }
 
-    private Resident mesh(MeshKey<T> key, Function<T, Material> resolveMaterial) {
+    private Resident mesh(MeshKey<T> key, Function<T, SurfaceBinding> resolveSurface) {
         var existing = meshes.get(key);
         if (existing != null) return existing;
         var geometry = key.geometry();
         int vertices = geometry.vertexCount();
         if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
-        Material material = resolveMaterial.apply(key.material());
-        if (material == null) return null;
+        var surface = resolveSurface.apply(key.material());
+        if (surface == null) return null;
         var source = new QuadMeshUploader.Source(vertices, false, output -> {
             geometry.write(output);
-            return new QuadMeshUploader.WrittenSurface(vertices, material);
+            return new QuadMeshUploader.WrittenSurface(vertices, surface.material());
         });
         var mesh = uploader.upload(store, List.of(source), QuadMeshUploader.DepthWinding.REMIX, null).mesh();
-        var resident = new Resident(mesh, frame);
+        var resident = new Resident(mesh, surface.blend(), frame);
         meshes.put(key, resident);
         meshVertices += vertices;
         return resident;
@@ -138,10 +141,12 @@ public final class RemixEntitySubmitter<T> {
 
     private static final class Resident {
         final Mesh mesh;
+        final long blend;
         long frame;
 
-        Resident(Mesh mesh, long frame) {
+        Resident(Mesh mesh, long blend, long frame) {
             this.mesh = mesh;
+            this.blend = blend;
             this.frame = frame;
         }
     }

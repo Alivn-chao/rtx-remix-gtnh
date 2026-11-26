@@ -11,4 +11,6 @@ public interface TessellatorAccessor {
     @Accessor("drawMode") int remixGtnh$primitive();
     @Accessor("hasColor") boolean remixGtnh$hasColor();
     @Accessor("hasTexture") boolean remixGtnh$hasTexture();
+    @Accessor("hasNormals") boolean remixGtnh$hasNormals();
+    @Accessor("isDrawing") boolean remixGtnh$isDrawing();
 }

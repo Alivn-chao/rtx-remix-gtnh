@@ -20,6 +20,7 @@ import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
+import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
 import com.nvidia.rtxremix.minecraft.gl.GlInterop;
@@ -352,6 +353,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void captureWorldModel(Object owner, ModelRenderer model, float scale) {
         try {
             worldEntities.captureModel(owner, model, scale, cameraCapture, camera);
+        } catch (RuntimeException | LinkageError error) {
+            disableWorldEntityCapture(error);
+        }
+    }
+
+    void captureWorldTessellator(Object owner, TessellatorAccessor batch) {
+        try {
+            worldEntities.captureTessellator(owner, batch, cameraCapture, camera);
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
         }

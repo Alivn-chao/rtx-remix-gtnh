@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
+import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -342,9 +343,18 @@ public final class RemixClient {
     }
 
     public static void captureWorldModel(ModelRenderer model, float scale) {
+        var owner = currentWorldEntity();
+        if (owner != null) session.captureWorldModel(owner, model, scale);
+    }
+
+    public static void captureWorldTessellator(TessellatorAccessor batch) {
+        var owner = currentWorldEntity();
+        if (owner != null) session.captureWorldTessellator(owner, batch);
+    }
+
+    private static Object currentWorldEntity() {
         var owner = renderingWorldEntity.get();
-        if (owner == null || worldRenderDepth != 1 || !wantsTerrain() || !session.wantsWorldEntityCapture()) return;
-        session.captureWorldModel(owner, model, scale);
+        return owner != null && worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture() ? owner : null;
     }
 
     public static void afterEntities() {

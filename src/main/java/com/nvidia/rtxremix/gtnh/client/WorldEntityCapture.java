@@ -1,20 +1,23 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.glsm.GLStateManager;
 import com.gtnewhorizons.angelica.glsm.GLSMEnable;
 import com.gtnewhorizons.angelica.glsm.GLSMQueries;
 import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.InstanceInfoBlendEXT;
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
 import com.nvidia.rtxremix.core.QuadMeshUploader;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter;
-import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
+import com.nvidia.rtxremix.core.RemixEntitySubmitter.SurfaceBinding;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.ModelBoxAccessor;
+import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.model.ModelBox;
@@ -34,6 +37,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_FUNC;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_REF;
+import static org.lwjgl.opengl.GL11.GL_LIST_INDEX;
+import static org.lwjgl.opengl.GL11.GL_QUADS;
 import static org.lwjgl.opengl.GL45C.*;
 
 /** Adapts ordinary Minecraft model draws to the shared entity scene. */
@@ -47,7 +52,8 @@ final class WorldEntityCapture {
     private final RemixEntitySubmitter<Surface> submitter;
     private final Map<ModelRenderer, ModelGeometry> models = new WeakHashMap<>();
     private final Map<Integer, Texture> textures = new HashMap<>();
-    private final Map<Surface, Material> materials = new HashMap<>();
+    private final Map<Surface, SurfaceBinding> materials = new HashMap<>();
+    private final Map<Integer, InstanceInfoBlendEXT> blends = new HashMap<>();
     private int textureBytes;
 
     WorldEntityCapture(QuadMeshUploader uploader, RendererScene scene) {
@@ -64,14 +70,34 @@ final class WorldEntityCapture {
             geometry = new ModelGeometry(scale, readModel(model, scale));
             models.put(model, geometry);
         }
-        if (geometry.geometry() != null) submitter.capture(owner, surface, geometry.geometry(),
-                source.currentModelToScene(camera), camera.originX(), camera.originZ());
+        if (geometry.geometry() != null) capture(owner, surface, geometry.geometry(), source, camera);
+    }
+
+    void captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera) {
+        if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing() || !batch.remixGtnh$hasTexture()
+                || batch.remixGtnh$primitive() != GL_QUADS || batch.remixGtnh$usedInts() == 0) return;
+        // Display list compilation also evaluates Tessellator vertices, but only replay draws the model.
+        boolean recording = RemixClient.angelicaLoaded() ? GLStateManager.isRecordingDisplayList()
+                : glGetInteger(GL_LIST_INDEX) != 0;
+        if (recording) return;
+        var surface = currentSurface();
+        if (surface == null) return;
+        var vertices = LegacyEntityQuads.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
+                batch.remixGtnh$hasColor(), batch.remixGtnh$hasNormals());
+        if (vertices != null) capture(owner, surface, new CapturedEntityGeometry(vertices), source, camera);
+    }
+
+    private void capture(Object owner, Surface surface, CapturedEntityGeometry geometry, WorldCamera source,
+            SceneCamera camera) {
+        submitter.capture(owner, surface, geometry, source.currentModelToScene(camera), camera.originX(), camera.originZ());
     }
 
     private static Surface currentSurface() {
         boolean angelica = RemixClient.angelicaLoaded();
+        int activeTexture = angelica ? GLSMQueries.glGetInteger(GL_ACTIVE_TEXTURE) : glGetInteger(GL_ACTIVE_TEXTURE);
+        if (activeTexture != GL_TEXTURE0) return null;
         int texture = angelica ? GLSMTextures.getBoundTextureForServerState(0) : glGetInteger(GL_TEXTURE_BINDING_2D);
-        if (texture <= 0 || (!angelica && glGetInteger(GL_ACTIVE_TEXTURE) != GL_TEXTURE0)) return null;
+        if (texture <= 0) return null;
         boolean textured = angelica ? GLSMEnable.glIsEnabled(GL_TEXTURE_2D) : glIsEnabled(GL_TEXTURE_2D);
         boolean blended = angelica ? GLSMEnable.glIsEnabled(GL_BLEND) : glIsEnabled(GL_BLEND);
         boolean depthTest = angelica ? GLSMEnable.glIsEnabled(GL_DEPTH_TEST) : glIsEnabled(GL_DEPTH_TEST);
@@ -111,7 +137,7 @@ final class WorldEntityCapture {
     }
 
     int publish(World world, SceneCamera camera) {
-        return submitter.publish(owner -> isPresent(owner, world), this::material, camera.originX(), camera.originZ());
+        return submitter.publish(owner -> isPresent(owner, world), this::bindSurface, camera.originX(), camera.originZ());
     }
 
     private static boolean isPresent(Object owner, World world) {
@@ -125,20 +151,29 @@ final class WorldEntityCapture {
         return false;
     }
 
-    private Material material(Surface surface) {
+    private SurfaceBinding bindSurface(Surface surface) {
         if (!glIsTexture(surface.texture())) return null;
         var existing = materials.get(surface);
         if (existing != null) return existing;
         if (materials.size() >= MAX_MATERIALS) return null;
         var texture = textures.computeIfAbsent(surface.texture(), this::uploadTexture);
         if (texture == null) return null;
+        var blend = blends.computeIfAbsent(surface.alphaReference(), WorldEntityCapture::allocateBlend);
         var material = scene.entityMaterials().create(MaterialInfo.builder().hash(NEXT_HASH.getAndIncrement())
                 .albedoTexture(texture.handle()).filterMode(0)
                 .opaqueExt(MaterialInfoOpaqueEXT.builder().roughnessConstant(0.85f)
                         .alphaTestType(surface.alphaReference() < 0 ? 7 : 4)
                         .alphaReferenceValue(Math.max(0, surface.alphaReference())).build()).build());
-        materials.put(surface, material);
-        return material;
+        var binding = new SurfaceBinding(material, blend.nativePtr);
+        materials.put(surface, binding);
+        return binding;
+    }
+
+    private static InstanceInfoBlendEXT allocateBlend(int alphaReference) {
+        var blend = alphaReference < 0 ? InstanceInfoBlendEXT.textureTimesVertexColor()
+                : InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(alphaReference);
+        if (blend.allocNative(0) == 0) throw new IllegalStateException("Unable to allocate entity surface state");
+        return blend;
     }
 
     private Texture uploadTexture(int glTexture) {
@@ -186,7 +221,10 @@ final class WorldEntityCapture {
             textureBytes -= entry.getValue().bytes();
             textures.remove(entry.getKey());
         }).toArray(Runnable[]::new);
-        SceneCleanup.runAll(releases);
+        SceneCleanup.runAll(() -> SceneCleanup.runAll(releases), () -> {
+            blends.values().forEach(InstanceInfoBlendEXT::freeNative);
+            blends.clear();
+        });
     }
 
     private record Surface(int texture, int alphaReference) {}
