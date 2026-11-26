@@ -1,0 +1,148 @@
+package com.nvidia.rtxremix.core;
+
+import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
+import com.nvidia.rtxremix.core.RemixMeshStore.Instance;
+import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+/** Publishes the host's complete opaque/cutout parts into the native world scene. */
+public final class RemixEntitySubmitter<T> {
+    private static final int MAX_PARTS = 768;
+    private static final int MAX_CAPTURE_VERTICES = 96 * 1024;
+    private static final int MAX_MESHES = 1024;
+    private static final long MAX_MESH_VERTICES = 192 * 1024;
+    private final QuadMeshUploader uploader;
+    private final RemixMeshStore store;
+    private final RetainedEntityPartRegistry<Object, Instance> instances = new RetainedEntityPartRegistry<>(Instance::close);
+    private final IdentityHashMap<Object, Integer> slots = new IdentityHashMap<>();
+    private final List<Part<T>> captured = new ArrayList<>();
+    private final Map<MeshKey<T>, Resident> meshes = new HashMap<>();
+    private final Transform nativePose = new Transform();
+    private int capturedVertices;
+    private int meshVertices;
+    private long frame;
+
+    public RemixEntitySubmitter(QuadMeshUploader uploader, RemixMeshStore store) {
+        this.uploader = uploader;
+        this.store = store;
+    }
+
+    public boolean hasCaptureRoom() { return captured.size() < MAX_PARTS && capturedVertices < MAX_CAPTURE_VERTICES; }
+
+    public void capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
+            int originX, int originZ) {
+        if (!hasCaptureRoom() || capturedVertices + geometry.vertexCount() > MAX_CAPTURE_VERTICES) return;
+        int slot = slots.merge(owner, 1, Integer::sum) - 1;
+        captured.add(new Part<>(owner, slot, new MeshKey<>(material, geometry),
+                new Matrix4f(modelToScene), originX, originZ));
+        capturedVertices += geometry.vertexCount();
+    }
+
+    public int publish(Predicate<Object> isPresent, Function<T, Material> resolveMaterial, int originX, int originZ) {
+        frame++;
+        instances.beginFrame();
+        int submitted = 0;
+        try {
+            for (var part : captured) {
+                if (!isPresent.test(part.owner())) continue;
+                var resident = mesh(part.key(), resolveMaterial);
+                if (resident == null) continue;
+                writePose(part, originX, originZ, nativePose.matrix);
+                instances.retain(part.owner(), part.slot(), store::newInstance).show(resident.mesh, nativePose, 0, 0);
+                resident.frame = frame;
+                submitted++;
+            }
+            instances.endFrame();
+            releaseUnusedMeshes();
+            return submitted;
+        } finally {
+            discardCapture();
+        }
+    }
+
+    private Resident mesh(MeshKey<T> key, Function<T, Material> resolveMaterial) {
+        var existing = meshes.get(key);
+        if (existing != null) return existing;
+        var geometry = key.geometry();
+        int vertices = geometry.vertexCount();
+        if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
+        Material material = resolveMaterial.apply(key.material());
+        if (material == null) return null;
+        var source = new QuadMeshUploader.Source(vertices, false, output -> {
+            geometry.write(output);
+            return new QuadMeshUploader.WrittenSurface(vertices, material);
+        });
+        var mesh = uploader.upload(store, List.of(source), QuadMeshUploader.DepthWinding.REMIX, null).mesh();
+        var resident = new Resident(mesh, frame);
+        meshes.put(key, resident);
+        meshVertices += vertices;
+        return resident;
+    }
+
+    private void releaseUnusedMeshes() {
+        var iterator = meshes.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            if (frame - entry.getValue().frame < 2) continue;
+            entry.getValue().mesh.retire();
+            meshVertices -= entry.getKey().geometry().vertexCount();
+            iterator.remove();
+        }
+    }
+
+    private static void writePose(Part<?> part, int originX, int originZ, float[] matrix) {
+        var pose = part.pose();
+        matrix[0] = pose.m00();
+        matrix[1] = pose.m10();
+        matrix[2] = pose.m20();
+        matrix[3] = pose.m30() + (part.originX() - originX);
+        matrix[4] = pose.m01();
+        matrix[5] = pose.m11();
+        matrix[6] = pose.m21();
+        matrix[7] = pose.m31();
+        matrix[8] = pose.m02();
+        matrix[9] = pose.m12();
+        matrix[10] = pose.m22();
+        matrix[11] = pose.m32() + (part.originZ() - originZ);
+    }
+
+    public void discardCapture() {
+        slots.clear();
+        captured.clear();
+        capturedVertices = 0;
+    }
+
+    public void clearWorld() {
+        discardCapture();
+        instances.clear();
+    }
+
+    /** Called after the shared mesh store has released its assets during a resource reload. */
+    public void forgetMeshes() {
+        meshes.clear();
+        meshVertices = 0;
+    }
+
+    private record MeshKey<T>(T material, CapturedEntityGeometry geometry) {}
+    private record Part<T>(Object owner, int slot, MeshKey<T> key, Matrix4f pose, int originX, int originZ) {}
+
+    private static final class Resident {
+        final Mesh mesh;
+        long frame;
+
+        Resident(Mesh mesh, long frame) {
+            this.mesh = mesh;
+            this.frame = frame;
+        }
+    }
+}

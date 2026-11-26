@@ -30,6 +30,22 @@
 
 持久模式下，常规卸载和替换立即移除实例，网格在下一次成功呈现后才可销毁。常规帧最多销毁 16 个网格，待销毁的顶点与索引估算达到 128 MiB 时暂停新网格发布。世界切换和图集重拼都先结束在途帧，再由核心移除实例并清理网格。世界切换保留材质和纹理供下一世界复用。重拼释放旧图集的材质再释放纹理，关闭会话时也按此顺序释放水面资源。 [NVIDIA 场景生命周期](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/core/RendererScene.java)
 
+## NVIDIA 完整场景通路
+
+本阶段核对 NVIDIA `main` 的 `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`。该提交更新了运行时文件暂存，与上表参考版本的场景绘制代码相同。GTNH 继续使用上表记录的发行 facade、JNI 和 Runtime 配对。
+
+- **地形与层。** 官方拦截区块建造、更新和卸载，通过块模型与流体的四边形采集建立地形场景。在可运行 RTX 场景中，世界 Mixin 跳过原版地形层、云和部分其他宿主绘制。实体采集的材质层保留不透明、镂空及透明类型，提交器依据实际贴图、表面类型和用途决定遮罩、混合和实例类别。 [世界 Mixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java) [实体提交器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java)
+- **实体、TESR 与第一人称。** 官方在原版渲染器本来求值模型的时机向其提供采集用的顶点消费者，将材质层、拓扑和姿态分别交给提交器。普通实体也处理部分视锥外的模型，以支持画面外投影和反射。第一人称用独立的世界变换及视模型类别提交，保留原版后续叠层。稳定实例和部件变换为 Runtime 提供跨帧连续性。 [实体采集模块](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/tree/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity) [游戏渲染 Mixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/GameRendererMixin.java)
+- **输出及回退。** 官方在手部阶段之后和 HUD 之前提交世界帧，把 RTX 输出合入游戏目标；天气等专门的宿主效果可在 RTX 输出上绘制。需要宿主 UI 的原生呈现路径将最终帧缓冲经 GL/Vulkan 互操作送回交换链。世界阶段的捕获入口会依据 RTX 状态保留原版调用。 [帧末提交](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/MinecraftClientRuntime.java) [OpenGL 互操作](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java)
+
+GTNH 的 `EntityRendererMixin` 与 `RenderGlobalMixin` 当前在不透明地形阶段触发提交，实体与透明层随后绘制。`RemixSession` 合成时仍会调用 `TerrainComposite` 对齐原版深度，`GeometryDepthMask` 为机器、树叶、箱子和水面补充几何深度，`GlInterop` 导入 RTX 色深图像并服务窗口输出。配套的主渲染实验需要让当帧几何先进入 RTX，再用已验证的覆盖来选择 RTX 色深。保留原版宿主绘制用于不完整捕获、特殊效果和失败回退。
+
+### GTNH 通用模型捕获实验
+
+`-Drtxremix.gtnh.captureEntities=true` 在世界渲染期间为普通实体与 TESR 保存对象身份，在 Forge 的 `ModelRenderer` 显示列表调用处或 Angelica 的 `ModelPartBatcher.partDraw` 读取当前模型矩阵、纹理和深度/alpha 状态。标准 `ModelBox` 网格保存位置、法线、UV 和颜色。`RemixEntitySubmitter` 按材质与几何共享网格，按对象和部件槽保留实例，重新定位到提交帧的场景原点，并在对象卸载或部件消失时退役实例。
+
+现有不透明提交时序使用上一帧捕获的模型姿态。实验将支持的模型交给 RTX 世界场景，并保留宿主原版颜色。透明混合、直接 OpenGL 绘制、独立 Tessellator 批次、绕过该模型入口的缓存 TESR、第一人称、动态贴图及叠层颜色仍待接入。固定的 Java/JNI 网格结构可提交位置、法线、UV、颜色和 UV 边界，材质提供切线纹理入口，稳定实例传递连续变换。骨骼、顶点运动数据及透明混合需要后续按 Runtime 能力验证。
+
 ## 原生帧生命周期
 
 移植的 `RemixFrameState` 在 JNI 提交后立即记住待呈现帧，单独记录 GL 共享图像是否已取得。宿主为实体、水面和窗口呈现保留共享图像。正常结束时 GL 发出完成信号，宿主在对应线程调用 Present。取图失败后的清理尝试跳过交换链呈现，并使用零等待值。提交或呈现报告错误时，停止在当前会话重试该操作，以免重复执行已被原生端接受的调用。

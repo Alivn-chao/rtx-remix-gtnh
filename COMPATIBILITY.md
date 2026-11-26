@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |
 | Forge 持久箱子 | 现有 Forge 箱子的盖、锁扣和箱体 | 可单独启用 `-Drtxremix.gtnh.retainedChests=true` 检查开关盖、替换、卸载、坐标原点偏移和资源包重载 |
+| 通用模型捕获实验 | 箱子走已有专用捕获，其他实体及 TESR 用宿主画面 | `-Drtxremix.gtnh.captureEntities=true`。RTX 5070 待验证。Forge 与 Angelica 分别检查移动的原版生物、第三人称玩家、使用标准模型的 TESR，结合 `world entity parts submitted`、阴影、反射、卸载、资源重载和维度切换结果判定。对照移除开关后的同一画面，确认镂空边缘、半透明实体及自定义绘制回退正确。 |
 | Angelica 箱子实验 | 箱子由 Angelica 绘制 | `-Drtxremix.gtnh.angelicaChests=true`。分别设定 `config/angelica-modules.cfg` 中的 `enableTESRChestCache` 为 `true` 和 `false`，重启后检查普通箱、双箱、末影箱的开盖、受光、前景遮挡、资源包重载和维度切换。再用 `-Drtxremix.gtnh.retainedChests=true` 验证持久实例，并确认水晶箱及陈列物品仍由宿主正确渲染。 |
 | Angelica/Celeritas | Compact 与 Vanilla-like 网格。不透明与镂空地形进入 RTX，透明层由游戏渲染。 | 两种顶点布局、区块段卸载与复用、Iris 暂停与恢复 |
 | Celeritas 原版水面实验 | Angelica 的透明层由游戏渲染 | `-Drtxremix.gtnh.celeritasWater=true`，检查静水、流水、群系、区块边界、贴图重载、玻璃和模组流体遮挡，两种顶点布局分别测试 |

@@ -1,0 +1,74 @@
+package com.nvidia.rtxremix.core;
+
+import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.MaterialInfo;
+import com.nvidia.rtxremix.MeshInfo;
+import com.nvidia.rtxremix.Transform;
+import org.joml.Matrix4f;
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class RemixEntitySubmitterTest {
+    @Test
+    void sharesGeometryWhileKeepingOwnerPosesAndRetiringMissingParts() {
+        var backend = new RecordingBackend();
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var material = materialStore.create(new MaterialInfo());
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+            var uploader = new QuadMeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
+            var first = new Object();
+            var second = new Object();
+            var vertices = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE);
+            var geometry = new CapturedEntityGeometry(vertices);
+            var pose = new Matrix4f().translation(12, 5, 2);
+
+            submitter.capture(first, "cutout", geometry, pose, 1024, 0);
+            submitter.capture(second, "cutout", new CapturedEntityGeometry(vertices), new Matrix4f(), 2048, 0);
+            vertices.put(0, (byte) 1);
+            pose.translation(100, 0, 0);
+            assertEquals(2, submitter.publish(owner -> true, key -> material, 2048, 0));
+            assertEquals(List.of("mesh", "add 100 at -1012.0", "add 101 at 0.0"), backend.calls);
+
+            submitter.capture(first, "cutout", geometry, pose, 2048, 0);
+            submitter.capture(second, "cutout", geometry, pose, 2048, 0);
+            assertEquals(1, submitter.publish(owner -> owner == first, key -> material, 2048, 0));
+            assertEquals(List.of("update 100 at 100.0", "remove 101"), backend.calls.subList(3, 5));
+
+            assertEquals(0, submitter.publish(owner -> true, key -> material, 2048, 0));
+            assertEquals(0, submitter.publish(owner -> true, key -> material, 2048, 0));
+            assertEquals(List.of("remove 100", "destroy"), backend.calls.subList(5, 7));
+            material.close();
+        }
+    }
+
+    private static final class RecordingBackend implements RemixMeshStore.Backend {
+        private final List<String> calls = new ArrayList<>();
+        private long nextInstance = 100;
+
+        @Override public long create(MeshInfo description) {
+            assertEquals(4, description.surfaces[0].vertexCount);
+            assertEquals(0, description.surfaces[0].vertexBuffer.get(0));
+            calls.add("mesh");
+            return 2;
+        }
+
+        @Override public void destroy(long mesh) { calls.add("destroy"); }
+        @Override public void draw(long mesh, Transform transform, int category, long blend) { fail("Expected retained part"); }
+        @Override public long add(long mesh, Transform transform, int category, long blend) {
+            long instance = nextInstance++;
+            calls.add("add " + instance + " at " + transform.matrix[3]);
+            return instance;
+        }
+        @Override public void update(long instance, long mesh, Transform transform, int category, long blend) {
+            calls.add("update " + instance + " at " + transform.matrix[3]);
+        }
+        @Override public void remove(long instance) { calls.add("remove " + instance); }
+    }
+}

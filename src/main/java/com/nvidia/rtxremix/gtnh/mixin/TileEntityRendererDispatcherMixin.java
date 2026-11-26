@@ -14,9 +14,11 @@ public abstract class TileEntityRendererDispatcherMixin {
     private void remixGtnh$captureWorldTile(TileEntity tile,
             double x, double y, double z, float partialTicks, Operation<Void> original) {
         var previous = RemixClient.beginChestRender(tile);
+        var previousEntity = RemixClient.beginWorldEntityRender(tile);
         try {
             original.call(tile, x, y, z, partialTicks);
         } finally {
+            RemixClient.endWorldEntityRender(previousEntity);
             RemixClient.endChestRender(previous);
         }
     }

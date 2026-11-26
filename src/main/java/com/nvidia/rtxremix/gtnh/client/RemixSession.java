@@ -28,6 +28,7 @@ import me.eigenraven.lwjgl3ify.client.MainThreadExec;
 import me.eigenraven.lwjgl3ify.core.Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelChest;
+import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.block.material.Material;
 import net.minecraft.util.MathHelper;
@@ -74,6 +75,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final GlInterop interop;
     private final TerrainComposite composite;
     private final ChestScene chests;
+    private final WorldEntityCapture worldEntities;
     private final boolean nativePresent;
     private final OffscreenResizeWindow resizeWindow;
     private final WorldCamera cameraCapture = new WorldCamera();
@@ -120,6 +122,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean chestCaptureReady;
     private boolean chestFailed;
     private int chestParts;
+    private boolean entityCaptureReady;
+    private boolean entityCaptureFailed;
+    private int entityParts;
     private GeometryDepthMask specialMask;
     private GeometryDepthMask machineMask;
     private GeometryDepthMask leafMask;
@@ -127,6 +132,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
+    private static final boolean CAPTURE_WORLD_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.captureEntities");
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
         if (!System.getProperty("os.name").startsWith("Windows")
@@ -214,6 +220,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         skyDome = new RemixDomeLight(api, scene.textures(), () -> nextLightHash++);
         var meshes = new QuadMeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
+        worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene) : null;
         terrain = new TerrainScene(api, meshes, scene);
         cloudShadows = new CloudShadows(scene);
     }
@@ -223,6 +230,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
+        if (!entityCaptureReady && worldEntities != null) worldEntities.discardCapture();
+        entityCaptureReady = false;
+        entityParts = 0;
     }
 
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
@@ -254,6 +264,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var view = cameraCapture.capture(camera, frame.minecraft().renderViewEntity, frame.partialTicks());
         horizonCamera = camera;
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
+        entityCaptureReady = worldEntities != null && !entityCaptureFailed;
         var params = camera.parameters();
         composite.setProjection(params.fovYInDegrees, params.aspect);
         return view;
@@ -274,7 +285,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public int publishEntities(OpaqueInput frame) {
         chestParts = submitChestParts(frame.minecraft());
-        return chestParts;
+        if (worldEntities != null) {
+            if (entityCaptureReady) {
+                try {
+                    entityParts = worldEntities.publish(frame.minecraft().theWorld, camera);
+                } catch (RuntimeException | LinkageError error) {
+                    disableWorldEntityCapture(error);
+                }
+            }
+            if (entityCaptureFailed) worldEntities.clearWorld();
+        }
+        return chestParts + entityParts;
     }
 
     @Override
@@ -325,6 +346,23 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     boolean wantsChestCapture() { return chestCaptureReady; }
+
+    boolean wantsWorldEntityCapture() { return entityCaptureReady; }
+
+    void captureWorldModel(Object owner, ModelRenderer model, float scale) {
+        try {
+            worldEntities.captureModel(owner, model, scale, cameraCapture, camera);
+        } catch (RuntimeException | LinkageError error) {
+            disableWorldEntityCapture(error);
+        }
+    }
+
+    private void disableWorldEntityCapture(Throwable error) {
+        entityCaptureReady = false;
+        entityCaptureFailed = true;
+        worldEntities.discardCapture();
+        RemixClient.LOG.warn("RTX Remix world entity capture unavailable. Using the game's entity renderer.", error);
+    }
 
     void captureChest(TileEntity chest, ModelChest model, ResourceLocation textureLocation) {
         int textureId;
@@ -862,8 +900,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         worldFrame.discardPendingFrame();
     }
 
-    @Override public void clearEntityCapture() { chests.clearWorld(); }
-    @Override public void releaseEntityTextures() { chests.releaseTextures(); }
+    @Override
+    public void clearEntityCapture() {
+        SceneCleanup.runAll(chests::clearWorld, () -> { if (worldEntities != null) worldEntities.clearWorld(); });
+    }
+
+    @Override
+    public void releaseEntityTextures() {
+        SceneCleanup.runAll(chests::releaseTextures, () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
+    }
     @Override public void discardTerrainCapture() { terrain.discardCapture(); }
     @Override public void clearTerrainHostResources() { terrain.clearHostResources(); }
     @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
@@ -899,6 +944,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
+        entityCaptureReady = false;
+        entityParts = 0;
         composite.resetCoverage();
     }
 
@@ -1078,6 +1125,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")
                 + (chestParts == 0 ? "" : composite.matchedChest() ? ", ray-traced chest visible"
                         : ", " + chestParts + " chest model parts submitted")
+                + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
+                        : ", " + entityParts + " world entity parts submitted")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
                         + ", primary depth " + traceWidth + "x" + traceHeight);
     }

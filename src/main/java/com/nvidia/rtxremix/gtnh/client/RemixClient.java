@@ -16,6 +16,7 @@ import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiOptions;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.model.ModelChest;
+import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.texture.TextureMap;
@@ -50,6 +51,7 @@ public final class RemixClient {
     private static boolean presentHookSeen;
     private static int worldRenderDepth;
     private static TileEntity renderingChest;
+    private static final ThreadLocal<Object> renderingWorldEntity = new ThreadLocal<>();
     private static String failure;
     private static boolean startOnJoin;
     private static boolean runtimeProbe;
@@ -320,6 +322,29 @@ public final class RemixClient {
         } catch (RuntimeException | LinkageError error) {
             session.disableChests(error);
         }
+    }
+
+    public static Object beginWorldEntityRender(Object owner) {
+        var previous = renderingWorldEntity.get();
+        if (worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture()
+                && Minecraft.getMinecraft().func_152345_ab()
+                && !(owner instanceof TileEntity tile && isOpaqueChest(tile))) {
+            renderingWorldEntity.set(owner);
+        } else if (previous != null) {
+            renderingWorldEntity.remove();
+        }
+        return previous;
+    }
+
+    public static void endWorldEntityRender(Object previous) {
+        if (previous != null) renderingWorldEntity.set(previous);
+        else renderingWorldEntity.remove();
+    }
+
+    public static void captureWorldModel(ModelRenderer model, float scale) {
+        var owner = renderingWorldEntity.get();
+        if (owner == null || worldRenderDepth != 1 || !wantsTerrain() || !session.wantsWorldEntityCapture()) return;
+        session.captureWorldModel(owner, model, scale);
     }
 
     public static void afterEntities() {
