@@ -1,9 +1,9 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
-import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.RemixTextureStore;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryUtil;
 
@@ -27,12 +27,12 @@ final class WaterWaveNormals {
 
     private WaterWaveNormals() {}
 
-    static long upload(RemixAPI api, long hash) {
+    static long upload(RemixTextureStore textures, long hash) {
         int width = TILE_PIXELS * COLUMNS, height = TILE_PIXELS * ROWS;
         var pixels = MemoryUtil.memAlloc(width * height * 2);
         try {
             generate(pixels, width);
-            return api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(hash).size(width, height)
+            return textures.createFromMemory(TextureFromMemoryInfo.builder().hash(hash).size(width, height)
                     .format(TextureFormat.RG8_UNORM).purpose(TexturePurpose.NORMAL_OTH).pixelData(pixels).build());
         } finally {
             MemoryUtil.memFree(pixels);

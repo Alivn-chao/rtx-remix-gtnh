@@ -66,7 +66,7 @@ public final class TerrainScene {
         this.rendererScene = rendererScene;
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(api);
-        waterMaterial = new WaterMaterial(api, rendererScene.materials());
+        waterMaterial = new WaterMaterial(rendererScene);
         distantLeafBlend.textureAlphaArg1Source = InstanceInfoBlendEXT.RT_TEXTURE_ARG_VERTEX_COLOR;
         distantLeafBlend.textureAlphaOperation = InstanceInfoBlendEXT.RT_TEX_OP_SELECT_ARG1;
         if (terrainBlend.allocNative(0) == 0 || distantLeafBlend.allocNative(0) == 0) {
@@ -130,7 +130,7 @@ public final class TerrainScene {
             }
         }
         if (capture.pendingCount() != 0) {
-            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene.materials(), () -> nextHash++);
+            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene, () -> nextHash++);
             if (atlas != null) {
                 capture.upload(cameraX, cameraY, cameraZ, terrainMeshes::hasUploadBudget,
                         this::splitCeleritasFoliage, (snapshot, surfaces) -> publish(game, snapshot, surfaces));

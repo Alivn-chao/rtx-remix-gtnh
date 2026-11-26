@@ -12,8 +12,7 @@ public final class RendererScene {
     private final RemixMeshStore clouds;
 
     public RendererScene(RemixAPI api, boolean retainedTerrain) {
-        this(new RemixMaterialStore(api::createMaterial, api::destroyMaterial), new RemixMeshStore.NativeBackend(api),
-                retainedTerrain);
+        this(new RemixMaterialStore(api), new RemixMeshStore.NativeBackend(api), retainedTerrain);
     }
 
     RendererScene(RemixMaterialStore materials, RemixMeshStore.Backend backend, boolean retainedTerrain) {
@@ -31,6 +30,10 @@ public final class RendererScene {
     public RemixMeshStore entities() { return entities; }
     public RemixMaterialStore cloudMaterials() { return cloudMaterials; }
     public RemixMeshStore clouds() { return clouds; }
+    public RemixTextureStore textures() { return materials.textures(); }
+
+    /** Gives partially published texture groups a final cleanup attempt. */
+    public void closeTextures() { textures().clear(); }
 
     /** Call after finishing the pending native frame. Materials can be reused in the next world. */
     public void clearTerrain() { terrain.clear(); }

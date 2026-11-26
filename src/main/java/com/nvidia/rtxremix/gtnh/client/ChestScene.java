@@ -5,7 +5,6 @@ import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.MeshInfo;
 import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
-import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
@@ -46,7 +45,6 @@ final class ChestScene implements AutoCloseable {
     private static final float SCALE = 1f / 16;
     private static final int MAX_PARTS = 384;
     private static final int MAX_TEXTURES = 24;
-    private final RemixAPI api;
     private final QuadIndexBuffer quadIndices;
     private final RendererScene scene;
     private final RetainedEntityPartRegistry<TileEntity, RemixMeshStore.Instance> retained;
@@ -59,8 +57,7 @@ final class ChestScene implements AutoCloseable {
     private long nextHash = 1L << 55;
     private boolean logged;
 
-    ChestScene(RemixAPI api, QuadIndexBuffer quadIndices, RendererScene scene) {
-        this.api = api;
+    ChestScene(QuadIndexBuffer quadIndices, RendererScene scene) {
         this.quadIndices = quadIndices;
         this.scene = scene;
         retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
@@ -179,7 +176,7 @@ final class ChestScene implements AutoCloseable {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(textureId, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-            texture = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
+            texture = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
                     .size(width, height).pixelData(pixels).build());
             var normals = MemoryUtil.memAlloc(pixels.capacity());
             try {
@@ -188,7 +185,7 @@ final class ChestScene implements AutoCloseable {
                         relief.writeNormal(normals, (y * width + x) * 4, pixels, width, x, y, 0, 0, width, height);
                     }
                 }
-                normal = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
+                normal = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
                         .size(width, height).format(TextureFormat.RGBA8_UNORM).purpose(TexturePurpose.NORMAL_DX)
                         .pixelData(normals).build());
             } finally {
@@ -200,8 +197,14 @@ final class ChestScene implements AutoCloseable {
                             .alphaTestType(4).alphaReferenceValue(26).build()).build());
             return new ChestTexture(texture, normal, material);
         } catch (RuntimeException | LinkageError error) {
-            if (normal != 0) api.destroyTexture(normal);
-            if (texture != 0) api.destroyTexture(texture);
+            long failedNormal = normal;
+            long failedColor = texture;
+            try {
+                SceneCleanup.runAll(() -> scene.textures().destroy(failedNormal),
+                        () -> scene.textures().destroy(failedColor));
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
+            }
             throw error;
         } finally {
             glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
@@ -299,8 +302,8 @@ final class ChestScene implements AutoCloseable {
                 iterator.remove();
             }
             SceneCleanup.runAll(
-                    () -> { if (normal != 0) { api.destroyTexture(normal); normal = 0; } },
-                    () -> { if (color != 0) { api.destroyTexture(color); color = 0; } });
+                    () -> { if (normal != 0) { scene.textures().destroy(normal); normal = 0; } },
+                    () -> { if (color != 0) { scene.textures().destroy(color); color = 0; } });
         }
     }
 

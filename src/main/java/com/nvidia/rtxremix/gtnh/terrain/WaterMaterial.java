@@ -2,10 +2,11 @@ package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoTranslucentEXT;
-import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.core.RemixMaterialStore;
 import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
+import com.nvidia.rtxremix.core.RemixTextureStore;
+import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.apache.logging.log4j.LogManager;
@@ -19,22 +20,22 @@ import java.util.EnumMap;
 final class WaterMaterial implements AutoCloseable {
     static final float NORMAL_TILE_SIZE = 9.0f;
     private static final long HASH_BASE = 1L << 58;
-    private final RemixAPI api;
+    private final RemixTextureStore textures;
     private final RemixMaterialStore materialStore;
     private long white;
     private long normal;
     private final EnumMap<TerrainScene.Layer, Material> materials = new EnumMap<>(TerrainScene.Layer.class);
 
-    WaterMaterial(RemixAPI api, RemixMaterialStore materialStore) {
-        this.api = api;
-        this.materialStore = materialStore;
+    WaterMaterial(RendererScene scene) {
+        textures = scene.textures();
+        materialStore = scene.materials();
     }
 
     Material get(Path gameDirectory, TerrainScene.Layer layer) {
         if (white == 0) {
             try (var stack = MemoryStack.stackPush()) {
                 normal = createNormals(gameDirectory);
-                white = api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(HASH_BASE)
+                white = textures.createFromMemory(TextureFromMemoryInfo.builder().hash(HASH_BASE)
                         .size(1, 1).pixelData(stack.bytes((byte) -1, (byte) -1, (byte) -1, (byte) -1)).build());
             }
             LogManager.getLogger("RTXRemixGTNH").info("RTX Remix initialized its refractive water material.");
@@ -63,7 +64,7 @@ final class WaterMaterial implements AutoCloseable {
     private long createNormals(Path gameDirectory) {
         var logger = LogManager.getLogger("RTXRemixGTNH");
         try {
-            long generated = WaterWaveNormals.upload(api, HASH_BASE + 2);
+            long generated = WaterWaveNormals.upload(textures, HASH_BASE + 2);
             logger.info("RTX Remix uploaded the procedural water waves.");
             return generated;
         } catch (RuntimeException error) {
@@ -72,7 +73,7 @@ final class WaterMaterial implements AutoCloseable {
         var waterNormals = gameDirectory.resolve("textures/water_normals_flipbook.dds").toAbsolutePath();
         if (Files.isRegularFile(waterNormals)) {
             try {
-                return api.createTextureFromFile(waterNormals.toString());
+                return textures.createFromFile(waterNormals.toString());
             } catch (RuntimeException error) {
                 logger.warn("Using flat water normals", error);
             }
@@ -86,7 +87,7 @@ final class WaterMaterial implements AutoCloseable {
                 .toArray(Runnable[]::new));
         materials.clear();
         SceneCleanup.runAll(
-                () -> { if (normal != 0) { api.destroyTexture(normal); normal = 0; } },
-                () -> { if (white != 0) { api.destroyTexture(white); white = 0; } });
+                () -> { if (normal != 0) { textures.destroy(normal); normal = 0; } },
+                () -> { if (white != 0) { textures.destroy(white); white = 0; } });
     }
 }

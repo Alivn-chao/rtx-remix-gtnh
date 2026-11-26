@@ -1,9 +1,9 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
-import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
@@ -29,7 +29,7 @@ import java.util.function.LongSupplier;
 final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
-    private final RemixAPI api;
+    private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
     private static final int ATLAS_CELL = 32;
     private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
@@ -41,8 +41,8 @@ final class AtlasMaterials implements AutoCloseable {
     private long metallic;
     private long emission;
 
-    AtlasMaterials(RemixAPI api) {
-        this.api = api;
+    AtlasMaterials(RemixTextureStore textures) {
+        this.textures = textures;
     }
 
     void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo) {
@@ -413,7 +413,7 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     private long upload(ByteBuffer pixels, int width, int height, long hash, int format, int purpose) {
-        return api.createTextureFromMemory(TextureFromMemoryInfo.builder().hash(hash).size(width, height)
+        return textures.createFromMemory(TextureFromMemoryInfo.builder().hash(hash).size(width, height)
                 .format(format).purpose(purpose).pixelData(pixels).build());
     }
 
@@ -442,10 +442,10 @@ final class AtlasMaterials implements AutoCloseable {
         lamps.clear();
         foliage.clear();
         SceneCleanup.runAll(
-                () -> { if (emission != 0) { api.destroyTexture(emission); emission = 0; } },
-                () -> { if (normal != 0) { api.destroyTexture(normal); normal = 0; } },
-                () -> { if (roughness != 0) { api.destroyTexture(roughness); roughness = 0; } },
-                () -> { if (metallic != 0) { api.destroyTexture(metallic); metallic = 0; } });
+                () -> { if (emission != 0) { textures.destroy(emission); emission = 0; } },
+                () -> { if (normal != 0) { textures.destroy(normal); normal = 0; } },
+                () -> { if (roughness != 0) { textures.destroy(roughness); roughness = 0; } },
+                () -> { if (metallic != 0) { textures.destroy(metallic); metallic = 0; } });
     }
 
     @Lwjgl3Aware

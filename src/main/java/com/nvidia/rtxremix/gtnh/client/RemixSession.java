@@ -64,6 +64,7 @@ final class RemixSession implements AutoCloseable {
     private static final List<DirectionalLight> SKY_FILL_LIGHTS = List.of(DirectionalLight.SKY_UP,
             DirectionalLight.SKY_EAST, DirectionalLight.SKY_WEST, DirectionalLight.SKY_SOUTH, DirectionalLight.SKY_NORTH);
     final TerrainScene terrain;
+    private final RendererScene scene;
     private final RemixAPI api;
     private final GlInterop interop;
     private final TerrainComposite composite;
@@ -203,8 +204,8 @@ final class RemixSession implements AutoCloseable {
         this.frameState = new RemixFrameState(api, this::acquireInterop, this::presentNativeFrame);
         this.worldFrame = new RendererFrameCoordinator(nativePresent, () -> finishFrame(false));
         this.directionalLights = new RetainedLightRegistry<>(api, () -> nextLightHash++, Function.identity());
-        var scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
-        chests = new ChestScene(api, quadIndices, scene);
+        scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        chests = new ChestScene(quadIndices, scene);
         terrain = new TerrainScene(api, quadIndices, scene);
         cloudShadows = new CloudShadows(scene);
     }
@@ -1077,7 +1078,8 @@ final class RemixSession implements AutoCloseable {
     @Override
     public void close() {
         worldFrame.invalidate();
-        SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close, quadIndices::close,
+        SceneCleanup.runAll(() -> finishFrame(false), chests::close, cloudShadows::close, terrain::close,
+                scene::closeTextures, quadIndices::close,
                 this::releaseDirectLight, this::releaseSkyDome, this::restoreMachineBloom,
                 () -> { if (specialMask != null) specialMask.close(); },
                 () -> { if (machineMask != null) machineMask.close(); },
