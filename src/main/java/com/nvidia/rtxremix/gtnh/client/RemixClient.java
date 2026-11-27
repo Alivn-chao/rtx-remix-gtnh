@@ -366,6 +366,7 @@ public final class RemixClient {
 
     public static Object beginWorldEntityRender(Object owner) {
         var previous = renderingWorldEntity.get();
+        if (previous != null && session != null && session.isFirstPersonOwner(previous)) return previous;
         if (worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture()
                 && Minecraft.getMinecraft().func_152345_ab()
                 && !(owner instanceof TileEntity tile && isOpaqueChest(tile))) {
@@ -421,10 +422,41 @@ public final class RemixClient {
         }
     }
 
-    public static void beforeRenderLast() {
+    public static void beforeRenderLast(boolean stockHandCamera) {
         if (!wantsTerrain() || worldRenderDepth != 1) return;
         try {
-            session.beforeRenderLast();
+            session.beforeRenderLast(Minecraft.getMinecraft(), stockHandCamera);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void afterForgeHand(boolean handled) {
+        if (!wantsTerrain() || worldRenderDepth != 1) return;
+        try {
+            session.afterForgeHand(Minecraft.getMinecraft(), handled);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    public static void renderFirstPersonItem(Runnable draw) {
+        if (!wantsTerrain() || worldRenderDepth != 1 || !session.hasHandBackground()) {
+            draw.run();
+            return;
+        }
+        var active = session;
+        var previous = renderingWorldEntity.get();
+        var owner = active.beginFirstPersonItem();
+        if (owner != null) renderingWorldEntity.set(owner);
+        try {
+            draw.run();
+        } finally {
+            endWorldEntityRender(previous);
+        }
+        if (session != active || !wantsTerrain()) return;
+        try {
+            active.afterFirstPersonItem();
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }
@@ -457,10 +489,10 @@ public final class RemixClient {
         terrainReload.endHostReload(atlasGeneration);
     }
 
-    public static void finishWorldFrame() {
+    public static void finishWorldFrame(boolean completed) {
         if (--worldRenderDepth != 0 || session == null) return;
         try {
-            session.finishWorldFrame();
+            session.finishWorldFrame(completed);
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }

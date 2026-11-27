@@ -5,6 +5,7 @@ import com.gtnewhorizons.angelica.glsm.GLSMEnable;
 import com.gtnewhorizons.angelica.glsm.GLSMQueries;
 import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
@@ -66,7 +67,14 @@ final class WorldEntityCapture {
     private int textureBytes;
     private int blendedParts;
     private int cachedTesrParts;
+    private final Object viewModelOwner = new Object();
+    private int viewModelParts;
     private final Runnable countBlendedPart = () -> blendedParts++;
+    private final Runnable countViewModelPart = () -> viewModelParts++;
+    private final Runnable countBlendedViewModelPart = () -> {
+        viewModelParts++;
+        blendedParts++;
+    };
     private final Runnable countCachedTesrPart = () -> cachedTesrParts++;
     private final Runnable countBlendedCachedTesrPart = () -> {
         blendedParts++;
@@ -94,8 +102,7 @@ final class WorldEntityCapture {
         boolean blended = surface.state().blended();
         int color = currentColor(RemixClient.angelicaLoaded());
         if (color != -1) vertices = vertices.withUniformColor(color);
-        submitter.capture(owner, surface, vertices, source.currentModelToScene(camera), camera.originX(),
-                camera.originZ(), blended ? countBlendedPart : null);
+        capturePart(owner, surface, vertices, source, camera, blended ? countBlendedPart : null);
     }
 
     BatchCapture captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
@@ -115,10 +122,20 @@ final class WorldEntityCapture {
         int currentColor = hasColor ? -1 : currentColor(RemixClient.angelicaLoaded());
         var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
-        if (vertices == null || !submitter.capture(owner, surface, new CapturedEntityGeometry(vertices, topology),
-                source.currentModelToScene(camera), camera.originX(), camera.originZ(),
+        if (vertices == null || !capturePart(owner, surface, new CapturedEntityGeometry(vertices, topology), source, camera,
                 blended ? countBlendedPart : onPublished)) return BatchCapture.NONE;
         return blended ? BatchCapture.BLENDED : BatchCapture.DEPTH_WRITING;
+    }
+
+    private boolean capturePart(Object owner, Surface surface, CapturedEntityGeometry geometry, WorldCamera source,
+            SceneCamera camera, Runnable onPublished) {
+        if (owner == viewModelOwner) {
+            return submitter.capture(owner, surface, geometry, source.currentViewModelToScene(camera), camera.originX(),
+                    camera.originZ(), InstanceCategoryBit.VIEW_MODEL,
+                    surface.state().blended() ? countBlendedViewModelPart : countViewModelPart);
+        }
+        return submitter.capture(owner, surface, geometry, source.currentModelToScene(camera), camera.originX(),
+                camera.originZ(), onPublished);
     }
 
     boolean acceptsCachedTesr(boolean blended) {
@@ -219,11 +236,15 @@ final class WorldEntityCapture {
     int publish(World world, SceneCamera camera) {
         blendedParts = 0;
         cachedTesrParts = 0;
-        return submitter.publish(owner -> isPresent(owner, world), this::bindSurface, camera.originX(), camera.originZ());
+        viewModelParts = 0;
+        return submitter.publish(owner -> owner == viewModelOwner || isPresent(owner, world), this::bindSurface,
+                camera.originX(), camera.originZ());
     }
 
     int blendedParts() { return blendedParts; }
     int cachedTesrParts() { return cachedTesrParts; }
+    int viewModelParts() { return viewModelParts; }
+    Object viewModelOwner() { return viewModelOwner; }
 
     private static boolean isPresent(Object owner, World world) {
         if (owner instanceof Entity entity) {

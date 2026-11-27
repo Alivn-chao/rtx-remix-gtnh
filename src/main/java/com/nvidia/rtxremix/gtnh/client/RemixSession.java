@@ -146,6 +146,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long tessellatorReplays;
     private boolean tessellatorHandoffFailed;
     private boolean lateRasterCheckpointFailed;
+    private boolean handCheckpointFailed;
     private GeometryDepthMask specialMask;
     private GeometryDepthMask fallbackTranslucencyMask;
     private final List<TerrainScene.DepthGeometry> deferredWaterGeometry = new ArrayList<>();
@@ -160,6 +161,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
     private static final boolean PRIMARY_SCENE = RemixClient.primarySceneEnabled();
+    private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
     private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
@@ -380,6 +382,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (entityCaptureReady) {
                 try {
                     entityParts = worldEntities.publish(frame.minecraft().theWorld, camera);
+                    if (worldEntities.viewModelParts() > 0) api.setupCamera(camera.viewModelInfo());
                 } catch (RuntimeException | LinkageError error) {
                     disableWorldEntityCapture(error);
                 }
@@ -418,7 +421,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             machineDepth = machineMask.render(target.width(), target.height(), camera, terrain.visibleMachines());
         }
         int leafDepth = 0;
-        if (!terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
+        if (!composite.hasHandBackground() && !terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
             try {
                 if (leafMask == null) leafMask = new GeometryDepthMask();
                 leafDepth = leafMask.renderLeaves(target.width(), target.height(), camera, terrain.distantLeaves());
@@ -627,7 +630,53 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    void beforeRenderLast() {
+    void beforeRenderLast(Minecraft game, boolean stockHandCamera) {
+        if (worldFrame.hasLateOpaqueCapture() && (!stockHandCamera || !wantsStockHand(game))) {
+            submitCapturedScene(true);
+        }
+    }
+
+    private boolean wantsStockHand(Minecraft game) {
+        return CAPTURE_FIRST_PERSON && !handCheckpointFailed && entityCaptureReady
+                && game.thePlayer != null && game.renderViewEntity == game.thePlayer
+                && game.gameSettings.thirdPersonView == 0 && !game.gameSettings.hideGUI && !game.gameSettings.anaglyph
+                && !game.thePlayer.isPlayerSleeping() && game.playerController != null
+                && !game.playerController.enableEverythingIsScrewedUpMode() && RemixClient.canCheckpointWorldRaster();
+    }
+
+    void afterForgeHand(Minecraft game, boolean handled) {
+        if (!worldFrame.hasLateOpaqueCapture()) return;
+        if (!handled && wantsStockHand(game)) {
+            try {
+                if (composite.checkpointBeforeHand(currentCompositeTarget(game.getFramebuffer()))) return;
+            } catch (RuntimeException | LinkageError error) {
+                handCheckpointFailed = true;
+                RemixClient.LOG.warn("RTX Remix cannot preserve the stock hand framebuffer.", error);
+            }
+        }
+        submitCapturedScene(true);
+    }
+
+    boolean hasHandBackground() {
+        return worldFrame.hasLateOpaqueCapture() && composite.hasHandBackground();
+    }
+
+    boolean isFirstPersonOwner(Object owner) {
+        return worldEntities != null && owner == worldEntities.viewModelOwner();
+    }
+
+    Object beginFirstPersonItem() {
+        composite.markHandDrawn();
+        try {
+            return entityCaptureReady && cameraCapture.captureHandProjection() ? worldEntities.viewModelOwner() : null;
+        } catch (RuntimeException | LinkageError error) {
+            handCheckpointFailed = true;
+            RemixClient.LOG.warn("RTX Remix cannot read the first-person projection.", error);
+            return null;
+        }
+    }
+
+    void afterFirstPersonItem() {
         if (worldFrame.hasLateOpaqueCapture()) submitCapturedScene(true);
     }
 
@@ -821,16 +870,20 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 framebuffer.framebufferWidth, framebuffer.framebufferHeight);
     }
 
-    void finishWorldFrame() {
-        chestCaptureReady = false;
-        if (SAME_FRAME_SCENE) {
-            composite.discardLateRasterCheckpoint();
-            clearDeferredWater();
-            entityCaptureReady = false;
-            chests.discardCapture();
-            worldEntities.discardCapture();
+    void finishWorldFrame(boolean completed) {
+        try {
+            if (completed && hasHandBackground()) submitCapturedScene(true);
+        } finally {
+            chestCaptureReady = false;
+            if (SAME_FRAME_SCENE) {
+                composite.discardLateRasterCheckpoint();
+                clearDeferredWater();
+                entityCaptureReady = false;
+                chests.discardCapture();
+                worldEntities.discardCapture();
+            }
+            worldFrame.endWorld();
         }
-        worldFrame.endWorld();
     }
 
     void beforeWindowChange() {
@@ -1413,7 +1466,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + (RemixClient.angelicaLoaded() && entityParts > 0 ? ", "
                                         + worldEntities.cachedTesrParts() + " cached TESR parts" : "")
                                 + (SAME_FRAME_SCENE && entityParts > 0 ? ", " + worldEntities.blendedParts()
-                                        + " blended entity parts" : ""))
+                                        + " blended entity parts" : "")
+                                + (CAPTURE_FIRST_PERSON ? ", " + worldEntities.viewModelParts() + " first-person parts" : ""))
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
                         + lateRasterComposites + " late raster composites, "
                         + deferredWaterFrames + " deferred water composites" : "")

@@ -11,10 +11,12 @@ import org.joml.Vector3f;
 public final class SceneCamera {
     private static final int ORIGIN_STEP = 1024;
     private static final int ORIGIN_RADIUS = 768;
+    private static final float VIEW_MODEL_SCALE = 0.1f;
     private final Matrix4f inverseView = new Matrix4f();
     private final Matrix4f rasterProjection = new Matrix4f();
     private final Matrix4f modelInScene = new Matrix4f();
     private final CameraInfo info = new CameraInfo();
+    private final CameraInfo viewModelInfo = new CameraInfo();
     private final CameraInfoParameterizedEXT parameters = new CameraInfoParameterizedEXT();
     private double renderX;
     private double renderY;
@@ -24,15 +26,22 @@ public final class SceneCamera {
     private double eyeZ;
     private int originX;
     private int originZ;
+    private float projectionX;
+    private float projectionY;
 
     public SceneCamera() {
         info.type = CameraType.WORLD;
         info.parameterizedExt = parameters;
+        viewModelInfo.type = CameraType.VIEW_MODEL;
+        // The pose is corrected for the hand FOV before submission, so both native cameras use the same projection.
+        viewModelInfo.parameterizedExt = parameters;
     }
 
     public CameraInfo update(Matrix4fc modelView, Matrix4fc projection, double renderX, double renderY, double renderZ) {
         modelView.invert(inverseView);
         projection.mul(modelView, rasterProjection);
+        projectionX = projection.m00();
+        projectionY = projection.m11();
         this.renderX = renderX;
         this.renderY = renderY;
         this.renderZ = renderZ;
@@ -62,6 +71,7 @@ public final class SceneCamera {
     }
 
     public CameraInfoParameterizedEXT parameters() { return parameters; }
+    public CameraInfo viewModelInfo() { return viewModelInfo; }
     public double eyeX() { return eyeX; }
     public double eyeY() { return eyeY; }
     public double eyeZ() { return eyeZ; }
@@ -81,6 +91,17 @@ public final class SceneCamera {
     /** Returns a borrowed transform in this capture's rebased scene coordinates. */
     public Matrix4f modelToScene(Matrix4fc modelView) {
         inverseView.mul(modelView, modelInScene);
+        return translateModelToScene();
+    }
+
+    /** Converts the stock hand's eye-space transform to the scene's camera and projection. */
+    public Matrix4fc viewModelToScene(Matrix4fc handModelView, float handProjectionX, float handProjectionY) {
+        inverseView.scale(VIEW_MODEL_SCALE * handProjectionX / projectionX,
+                VIEW_MODEL_SCALE * handProjectionY / projectionY, VIEW_MODEL_SCALE, modelInScene).mul(handModelView);
+        return translateModelToScene();
+    }
+
+    private Matrix4f translateModelToScene() {
         return modelInScene.setTranslation(
                 (float) (modelInScene.m30() + (renderX - originX)),
                 (float) (modelInScene.m31() + renderY),

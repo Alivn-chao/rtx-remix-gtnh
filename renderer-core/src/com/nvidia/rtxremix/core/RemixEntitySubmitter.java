@@ -49,10 +49,15 @@ public final class RemixEntitySubmitter<T> {
     /** The optional acknowledgement runs only after the exact captured part has entered the native scene. */
     public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
             int originX, int originZ, Runnable onPublished) {
+        return capture(owner, material, geometry, modelToScene, originX, originZ, 0, onPublished);
+    }
+
+    public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
+            int originX, int originZ, int category, Runnable onPublished) {
         if (!hasCaptureRoom() || capturedVertices + geometry.vertexCount() > MAX_CAPTURE_VERTICES) return false;
         int slot = slots.merge(owner, 1, Integer::sum) - 1;
         captured.add(new Part<>(owner, slot, new MeshKey<>(material, geometry),
-                new Matrix4f(modelToScene), originX, originZ, onPublished));
+                new Matrix4f(modelToScene), originX, originZ, category, onPublished));
         capturedVertices += geometry.vertexCount();
         return true;
     }
@@ -68,7 +73,7 @@ public final class RemixEntitySubmitter<T> {
                 if (resident == null) continue;
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner(), part.slot(), store::newInstance)
-                        .show(resident.mesh, nativePose, 0, resident.blend);
+                        .show(resident.mesh, nativePose, part.category(), resident.blend);
                 if (part.onPublished() != null) part.onPublished().run();
                 resident.frame = frame;
                 submitted++;
@@ -145,7 +150,7 @@ public final class RemixEntitySubmitter<T> {
     }
 
     private record MeshKey<T>(T material, CapturedEntityGeometry geometry) {}
-    private record Part<T>(Object owner, int slot, MeshKey<T> key, Matrix4f pose, int originX, int originZ,
+    private record Part<T>(Object owner, int slot, MeshKey<T> key, Matrix4f pose, int originX, int originZ, int category,
                            Runnable onPublished) {}
 
     private static final class Resident {

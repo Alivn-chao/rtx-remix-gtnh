@@ -6,6 +6,7 @@ import com.nvidia.rtxremix.core.SceneCamera;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.entity.EntityLivingBase;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 
 import static org.lwjgl.opengl.GL11.GL_MODELVIEW_MATRIX;
 import static org.lwjgl.opengl.GL11.GL_PROJECTION_MATRIX;
@@ -16,24 +17,45 @@ final class WorldCamera {
     private final Matrix4f modelView = new Matrix4f();
     private final Matrix4f projection = new Matrix4f();
     private final float[] glMatrix = new float[16];
+    private float handProjectionX;
+    private float handProjectionY;
 
     CameraInfo capture(SceneCamera camera, EntityLivingBase viewer, float partialTicks) {
         readModelView();
-        if (RemixClient.angelicaLoaded()) {
-            projection.set(GLSMMatrices.getProjectionMatrix());
-        } else {
-            glGetFloatv(GL_PROJECTION_MATRIX, glMatrix);
-            projection.set(glMatrix);
-        }
+        readProjection();
         double x = viewer.lastTickPosX + (viewer.posX - viewer.lastTickPosX) * partialTicks;
         double y = viewer.lastTickPosY + (viewer.posY - viewer.lastTickPosY) * partialTicks;
         double z = viewer.lastTickPosZ + (viewer.posZ - viewer.lastTickPosZ) * partialTicks;
         return camera.update(modelView, projection, x, y, z);
     }
 
+    boolean captureHandProjection() {
+        readProjection();
+        handProjectionX = projection.m00();
+        handProjectionY = projection.m11();
+        return Float.isFinite(handProjectionX) && handProjectionX > 0f
+                && Float.isFinite(handProjectionY) && handProjectionY > 0f && projection.m23() == -1f
+                && projection.m20() == 0f && projection.m21() == 0f
+                && projection.m30() == 0f && projection.m31() == 0f;
+    }
+
+    private void readProjection() {
+        if (RemixClient.angelicaLoaded()) {
+            projection.set(GLSMMatrices.getProjectionMatrix());
+        } else {
+            glGetFloatv(GL_PROJECTION_MATRIX, glMatrix);
+            projection.set(glMatrix);
+        }
+    }
+
     Matrix4f currentModelToScene(SceneCamera camera) {
         readModelView();
         return camera.modelToScene(modelView);
+    }
+
+    Matrix4fc currentViewModelToScene(SceneCamera camera) {
+        readModelView();
+        return camera.viewModelToScene(modelView, handProjectionX, handProjectionY);
     }
 
     private void readModelView() {

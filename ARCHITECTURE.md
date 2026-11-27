@@ -64,7 +64,9 @@ Angelica OpenGL 的缓存 TESR 在提交 `TemplateBuffer` 时提供世界中的�
 
 ### 完整场景提交与宿主回退
 
-同一宿主帧继续采集两轮实体、TESR 和透明层，在 `RenderWorldLastEvent` 前提交完整场景。普通 Forge 和未启用 Iris 光影包的 Angelica OpenGL 在首轮实体之后保存宿主颜色和深度，逐像素保护透明地形、第二轮实体及其他宿主绘制造成的变化。Forge 的深度渲染缓冲和 Angelica 的深度纹理使用同一套合成，快照按附件实际精度选择 24 位或 32 位浮点深度。Angelica SDL_GPU、单独启用的批次颜色实验及无法保存快照的帧缓冲沿用首轮后提交。目标变化或错过提交钩子时取消待提交捕获。HUD、手持物和特殊后续绘制仍走宿主入口，Vulkan 窗口只呈现完成宿主合成的图像。
+同一宿主帧继续采集两轮实体、TESR 和透明层，默认在 `RenderWorldLastEvent` 前提交完整场景。普通 Forge 和未启用 Iris 光影包的 Angelica OpenGL 在首轮实体之后保存宿主颜色和深度，逐像素保护透明地形、第二轮实体及其他宿主绘制造成的变化。Forge 的深度渲染缓冲和 Angelica 的深度纹理使用同一套合成，快照按附件实际精度选择 24 位或 32 位浮点深度。Angelica SDL_GPU、单独启用的批次颜色实验及无法保存快照的帧缓冲沿用首轮后提交。目标变化或错过提交钩子时取消待提交捕获。HUD、手持物和特殊后续绘制仍走宿主入口，Vulkan 窗口只呈现完成宿主合成的图像。
+
+主场景的 `captureFirstPerson` 实验将最终提交延后到标准手臂和手持物绘制之后、屏幕叠层之前。宿主在清除世界深度之前保存颜色和深度，合成时用保存的世界深度，并用手持物的深度和颜色变化保护前景。手持物路径暂用远处实心叶片合成的采样槽位，该帧保留原有地形底图。Forge 接管手绘制、相机处于非标准模式或帧缓冲无法保存时，继续执行宿主绘制和对应的世界提交。标准 `ModelRenderer` 和 Tessellator 部件共用 `RemixEntitySubmitter`，按手持物和世界投影的比例校正模型，使用与世界相同的场景原点和 `VIEW_MODEL` 原生相机类别。 [NVIDIA RemixFirstPersonPass](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/RemixFirstPersonPass.java)
 
 该实验保留 `Tessellator` 的模组顶点接口，箱子沿用当帧宿主深度进行合成。`/rtxremix status` 中的 `late raster composites` 统计完成延后合成的帧。
 

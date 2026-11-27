@@ -32,6 +32,8 @@
 
 `-Drtxremix.gtnh.primaryScene=true` 启用 RTX 主场景实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 在确认不透明和镂空地形完整覆盖后，由 RTX 输出地形颜色与深度，并继续提交同帧实体、TESR 和水面。旧参数 `primaryTerrain` 和 `sameFrameScene` 兼容同一模式。用 `/rtxremix status` 查看 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。移除主场景参数并重启可恢复原有混合路径。 [架构记录](ARCHITECTURE.md#rtx-主场景)
 
+在主场景模式中加上 `-Drtxremix.gtnh.captureFirstPerson=true`，可将标准第一人称手臂及手持物中可采集的模型和 Tessellator 几何同帧提交给 RTX。`/rtxremix status` 中的 `first-person parts` 统计已提交部件。游戏画面继续保留原版手持物与第一人称叠层，RTX 5070 游戏验证待完成。
+
 可独立添加 `-Drtxremix.gtnh.asyncTerrain=true`，把 Forge 和 Celeritas 顶点解码交给后台 worker。`/rtxremix status` 会显示正在转换或等待上传的 `async sections` 数量，以及等待区块重建的 `deferred captures` 数量。
 
 Angelica 2.2.43 可用 `-Drtxremix.gtnh.angelicaChests=true` 试用普通箱、双箱和末影箱的光追合成，待 RTX 5070 实机验证。可叠加 `-Drtxremix.gtnh.retainedChests=true` 测试持久实体部件。

@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MeshInfo;
 import com.nvidia.rtxremix.Transform;
@@ -73,8 +74,39 @@ class RemixEntitySubmitterTest {
         }
     }
 
+    @Test
+    void submitsViewModelAndWorldInstancesWithTheSameMesh() {
+        var backend = new RecordingBackend();
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        try (var material = materialStore.create(new MaterialInfo());
+                var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+            var surface = new RemixEntitySubmitter.SurfaceBinding(material, 23);
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            var world = new Object();
+            var hand = new Object();
+            var pose = new Matrix4f();
+
+            assertTrue(submitter.capture(world, "opaque", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(hand, "opaque", geometry, pose, 0, 0, InstanceCategoryBit.VIEW_MODEL, null));
+            assertEquals(2, submitter.publish(owner -> true, key -> surface, 0, 0));
+            assertEquals(List.of("mesh", "add 100 at 0.0", "add 101 at 0.0"), backend.calls);
+            assertEquals(List.of(0, InstanceCategoryBit.VIEW_MODEL), backend.categories);
+
+            pose.translation(1, 0, 0);
+            assertTrue(submitter.capture(world, "opaque", geometry, pose, 0, 0));
+            assertEquals(1, submitter.publish(owner -> true, key -> surface, 0, 0));
+            assertEquals(List.of("update 100 at 1.0", "remove 101"), backend.calls.subList(3, 5));
+            submitter.clearWorld();
+            meshes.clear();
+        }
+    }
+
     private static final class RecordingBackend implements RemixMeshStore.Backend {
         private final List<String> calls = new ArrayList<>();
+        private final List<Integer> categories = new ArrayList<>();
         private long nextInstance = 100;
         private int expectedVertices = 4;
 
@@ -95,6 +127,7 @@ class RemixEntitySubmitterTest {
         @Override public void draw(long mesh, Transform transform, int category, long blend) { fail("Expected retained part"); }
         @Override public long add(long mesh, Transform transform, int category, long blend) {
             assertEquals(23, blend);
+            categories.add(category);
             long instance = nextInstance++;
             calls.add("add " + instance + " at " + transform.matrix[3]);
             return instance;

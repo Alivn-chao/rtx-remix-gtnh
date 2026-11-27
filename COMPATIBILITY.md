@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |
 | RTX 主场景 | 混合合成 | `-Drtxremix.gtnh.primaryScene=true`。在 Forge 和 Angelica/Celeritas OpenGL 的 Compact 与 Vanilla-like 布局中，核对同一场景的 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。对照区块加载、资源重载、第二轮 TESR、水面、玻璃、其他流体和叠层。分别运行 OpenGL 和 RTX Vulkan Native Present，检查手持物、HUD、画面节奏及帧生成。游戏实测待完成。 |
+| 第一人称同帧提交 | 手臂、手持物和叠层由游戏渲染 | 在主场景上添加 `-Drtxremix.gtnh.captureFirstPerson=true`。对照空手、方块、工具、弓和 Forge 自定义手持物，核对 `first-person parts`、挥手、换物、切换第三人称、倒影、水面遮挡和水下叠层。检查调用 Forge 自定义手绘制事件的回退。原版手臂和手持物颜色保留，RTX 5070 游戏实测待完成。 |
 | Forge 持久箱子 | 现有 Forge 箱子的盖、锁扣和箱体 | 可单独启用 `-Drtxremix.gtnh.retainedChests=true` 检查开关盖、替换、卸载、坐标原点偏移和资源包重载 |
 | 通用模型捕获实验 | 箱子走已有专用捕获，其他实体及 TESR 用宿主画面 | `-Drtxremix.gtnh.captureEntities=true`。RTX 5070 待验证。Forge 与 Angelica 分别检查移动的原版生物、第三人称玩家、使用标准模型的 TESR 和直接绘制纹理四边形的 TESR。结合 `world entity parts submitted`、阴影、反射、卸载、资源重载和维度切换结果判定。对照移除开关后的同一画面，确认镂空边缘、半透明实体及自定义绘制回退正确。 |
 | Forge 批次颜色接管 | 同帧实验仍绘制原版颜色 | `-Drtxremix.gtnh.tessellatorRtxColor=true`。需要常规 RGBA8/D24 无模板帧缓冲和 OpenGL 兼容模式。RTX 5070 待验证。检查多个兼容纹理四边形以及近处批次遮挡远处批次时 `Tessellator color handoffs` 是否增长。加入中间的非候选颜色或深度绘制，再检查 `raster replays` 和画面回退。记录窗口变化、资源重载和 Vulkan 呈现结果。 |
