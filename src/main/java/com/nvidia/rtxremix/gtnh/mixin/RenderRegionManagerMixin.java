@@ -3,6 +3,8 @@ package com.nvidia.rtxremix.gtnh.mixin;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasAe2Build;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainBuild;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainCoverage;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;

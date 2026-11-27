@@ -6,6 +6,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.CaptureDisposition;
+import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainBuild;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 import net.minecraft.block.Block;

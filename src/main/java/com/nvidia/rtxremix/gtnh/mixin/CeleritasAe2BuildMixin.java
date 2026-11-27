@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.SectionSnapshot;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasAe2Build;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Unique;

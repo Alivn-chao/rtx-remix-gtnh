@@ -3,7 +3,6 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.gtnewhorizons.angelica.rendering.celeritas.AngelicaRenderSectionManager;
 import com.gtnewhorizons.angelica.rendering.celeritas.BlockRenderLayer;
 import com.nvidia.rtxremix.core.TerrainSection;
-import com.nvidia.rtxremix.gtnh.mixin.CeleritasTerrainBuild;
 import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
 import org.embeddedt.embeddium.impl.render.chunk.region.RenderRegion;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;

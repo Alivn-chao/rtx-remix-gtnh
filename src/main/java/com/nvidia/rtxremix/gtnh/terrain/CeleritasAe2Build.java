@@ -1,4 +1,4 @@
-package com.nvidia.rtxremix.gtnh.mixin;
+package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.SectionSnapshot;
 

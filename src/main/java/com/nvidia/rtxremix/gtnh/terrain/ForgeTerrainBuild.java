@@ -1,4 +1,4 @@
-package com.nvidia.rtxremix.gtnh.mixin;
+package com.nvidia.rtxremix.gtnh.terrain;
 
 public interface ForgeTerrainBuild {
     int remixGtnh$terrainBuildVersion();
