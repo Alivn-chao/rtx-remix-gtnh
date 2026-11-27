@@ -1,6 +1,53 @@
-# Gemini → Codex 透明材质专项交接文档 (`GEMINI_HANDOFF.md`)
+# Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
-## Round 2 增量交付摘要（独立拆分，便于逐项审查）
+## Round 3：GTNH 2.9.0 AE2 模型采集专项（ME 智能线缆 + ME 接口）
+
+- **基准 Commit**：`fdb0716` (`codex/renderer-next`)
+- **独立分支 / Worktree**：`gemini/ae2-capture-audit` (`G:\work\rtx-remix-gtnh-ae2-capture`，未修改 Codex 主工作区与主渲染核心类，保留原版绘制)
+- **测试结果**：`gradlew.bat test :renderer-core:test` **132/132 全部通过（root 58 + renderer-core 74）**
+- **实机视觉状态**：游戏内光追显示与自发光效果标为**待 RTX 5070 实机验证**（未启动游戏）
+
+### 可单独 Cherry-Pick 的提交
+
+| 顺序 | Commit SHA | 内容 | 冲突风险 |
+| --- | --- | --- | --- |
+| 1 | `67acfe8` | `Add first-batch AE2 smart cable and interface capture classifier and offline tests`（新增 `Ae2ModelCapture.java` 与 `Ae2ModelCaptureTest.java`，零修改核心类） | **无**（纯新增文件） |
+| 2 | 本次文档提交（见 `git log -n 1`） | `Add GTNH 2.9.0 AE2 render entrypoint audit and Codex integration handoff`（新增 `AE2_MODEL_CAPTURE.md`，更新 `GEMINI_HANDOFF.md`） | 仅 `GEMINI_HANDOFF.md` 增量 |
+
+### 1. Forge & Angelica 实际渲染入口汇总（详证见 `AE2_MODEL_CAPTURE.md` §1）
+
+- **完整方块 ME 接口（`appliedenergistics2:tile.BlockInterface` / `TileInterface`）**：
+  - `WorldRender.INSTANCE`（ISBRH，`@ThreadSafeISBRH(perThread=true)`）-> `RenderBlockInterface.renderInWorld` -> `RenderBlocks.renderStandardBlock`（或堵料时 `renderStandardBlockWithColorMultiplier`）-> `Tessellator`。
+  - **无 TESR**（`hasTESR()==false`）、**无缓存模板**、世界渲染**无原始 `GL11`**；Forge 走 Pass 0，Angelica 走工作线程 `IsbrhDispatch` -> **`solid` pass**（`isOpaque==true`）。
+- **ME 智能线缆（`PartCableSmart`）与面板 ME 接口（`PartInterface`）**：
+  - 挂载于 `appliedenergistics2:tile.BlockCableBus` / `TileCableBus`。两者均返回 `requireDynamicRender()==false`，因此**无 TESR**（仅当同一总线挂了动态部件时才升级为 `TileCableBusTESR` 绑定 `TESRWrapper`）。
+  - 经 `WorldRender` -> `RendererCableBus.renderInWorld` -> `CableBusContainer.renderStatic` -> `CableRenderHelper.renderStatic` -> `RenderBlocksWorkaround` (`extends RenderBlocks`) -> `Tessellator`，世界渲染**无原始 `GL11`**。
+  - `ISimplifiedBundle` 实为 `RenderBlocksWorkaround$LightingCache`（仅缓存 AO/亮度，**不是**网格/显示列表模板，每次重建仍实时写 `Tessellator`）。
+  - **关键 Pass 与叠层特征**：GTNH 2.9.0 配置确认 `B:AlphaPass=true`，`BlockCableBus.canRenderInPass(0)` 和 `canRenderInPass(1)` 均为 `true`，但 `PartCableSmart` 与 `PartInterface` **仅在 Pass 0 输出顶点**（Pass 1 输出 0 顶点）；其中 `PartCableSmart` 每条连接臂暴露面同平面叠绘 **3 层**（底色 + 暗频道 + 亮频道），`PartInterface` 第 3 盒 4 个侧面同平面叠绘 **2 层**（底面 + `PartMonitorSidesStatusLights`）。Forge 走 Pass 0（目前进 `Layer.MACHINE`），Angelica 走工作线程 `IsbrhDispatch` -> **`cutout_mipped` pass**（`Layer.CUTOUT`）。
+
+### 2. 已复用现有接口的最小实现与离线用例（`67acfe8`）
+
+- **`Ae2ModelCapture.java`**：
+  - `classify(registryId, BusSnapshot)` / `inspectBlock(block, tile)`（无 AE2 编译期强依赖的安全反射桥）：精确识别 `BlockInterface` (`NATIVE_OPAQUE_INTERFACE`)、纯 `PartCableSmart`/`PartInterface` 总线 (`NATIVE_CABLE_BUS_PASS0`)、清空总线 (`EMPTY_BUS`)，其余未知部件/伪装板 (`IFacadeContainer`)/动态 TESR (`TileCableBusTESR`) 统一判为 `HOST_FALLBACK`。
+  - `splitPass0Surface(TerrainScene.RawSurface, BlockDispositionAt)`：复用现有 `TerrainScene.Layer.MACHINE`（自动触发 `TerrainFaceLayers.separate` 消除共面 Z-fighting）与 `TerrainScene.Layer.HOST_CUTOUT`（未知部件/伪装板/TESR/同面超过 3 层的未知叠层整块原子回退宿主）。
+- **`Ae2ModelCaptureTest.java`**（覆盖 `FORGE`、`VANILLA_LIKE`、`COMPACT` 三后端）：
+  - 线缆连接拓扑变化（孤立中心 -> 2 向连接 3 层共面频道条分离验证 -> 挂载 `PartInterface` 状态灯分离验证）；
+  - 部件移除与整块清空（通过 `TerrainSectionStore` 验证 `PartInterface` 移除精准减面并退役旧网格、清空为 `EMPTY_BUS` 与 Forge `isDisposed` 后干净退役无残留）；
+  - 未知 4 层叠层整块回退 `HOST_CUTOUT` + 不支持部件/伪装板/TESR 回退 + `BlockInterface` 堵料染色同区块共存验证。
+
+### 3. 需由 Codex 整合的主渲染管线入口（详见 `AE2_MODEL_CAPTURE.md` §2）
+
+1. **Forge Pass 0（`WorldRendererMixin.java` L100-L108, L153-L156）— `[AE2-GAP-01]` & `[AE2-GAP-04]`**：
+   - 在 `if (!remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;` 前查询 `Ae2ModelCapture.inspectBlock(block, renderer.blockAccess.getTileEntity(x, y, z))`；
+   - `isNativeCapturable()` 时路由至 `Layer.MACHINE` 且**不**置位 `opaqueSupported = false`；`EMPTY_BUS` 不置位 `opaqueSupported = false`；`BlockCableBus` 返回 `HOST_FALLBACK` 时路由至 `Layer.HOST_CUTOUT` 并置 `opaqueSupported = false`（保留宿主绘制）。
+2. **Forge Pass 1（`WorldRendererMixin.java` L85-L89）— `[AE2-GAP-02]`**：
+   - 针对 `B:AlphaPass=true` 下 `BlockCableBus.canRenderInPass(1) == true` 的空绘制，当 `disposition.isPass1NoOp()` 且本次 `draw.call` 实际 `end == start`（0 顶点）时，**不**将 `remixGtnh$translucentSupported` 置为 `false`，避免有 AE2 智能线缆的区块连带关闭 RTX 水/玻璃/冰。
+3. **Angelica / Celeritas Pass 0（`RenderRegionManagerMixin.java` L60 / `RemixClient.capture`）— `[AE2-GAP-03]`**：
+   - 在主线程对 `Layer.CUTOUT` 表面调用 `Ae2ModelCapture.splitPass0Surface(cutout, dispositionAt)`（与 `CeleritasTranslucentCapture.captureClearGlass` 并列），将已核验的 `BlockCableBus` 切入 `Layer.MACHINE` 复用 `TerrainScene.java:390-392` 的 `TerrainFaceLayers.separate`，消除 Angelica 下智能线缆 3 层频道条与面板接口状态灯的共面 Z-fighting；未知/不支持总线切入 `Layer.HOST_CUTOUT` 保留宿主绘制。
+
+---
+
+## Round 2 增量交付摘要（历史归档，已整合至 `fdb0716`）
 
 - **当前开发分支与历史**：`gemini/translucent-materials`（独立 Worktree `G:\work\rtx-remix-gtnh-translucent`，保留原提交历史未 rebase）
 - **审查读取基准**：`5a39ff9478aa19140c8d8f12b618fc2170570ded` (`codex/renderer-next`，只读审查，未触碰 Codex 工作区及 `WorldRendererMixin` / `CeleritasTranslucentCapture` / `TerrainScene` / `TerrainAtlas` / `RemixSession` / `TerrainComposite` / `renderer-core` 提交入口，未运行游戏)
