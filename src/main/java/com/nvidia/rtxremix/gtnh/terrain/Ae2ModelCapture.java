@@ -10,8 +10,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -22,7 +24,7 @@ import java.util.Set;
  * <p>Reuses {@link TerrainScene.RawSurface}, {@link TerrainScene.Layer#MACHINE} (which triggers
  * {@link TerrainFaceLayers#separate(ByteBuffer, int)} for coplanar channel/status overlays), and
  * {@link TerrainScene.Layer#HOST_CUTOUT} (to preserve host rendering for unsupported parts,
- * facades, dynamic TESR buses, and unknown stacked overlays).
+ * facades, dynamic TESR buses, and unknown or partially overlapping coplanar overlays).
  */
 public final class Ae2ModelCapture {
     public static final String BLOCK_CABLE_BUS_ID = "appliedenergistics2:tile.BlockCableBus";
@@ -93,6 +95,74 @@ public final class Ae2ModelCapture {
         CaptureDisposition at(int localX, int localY, int localZ);
     }
 
+    /**
+     * Build-version-bound sparse snapshot of AE2 block dispositions recorded during chunk meshing
+     * (e.g. inside {@code AngelicaChunkBuilderMeshingTask.drawBlock} and attached to
+     * {@code ChunkBuildOutput} at {@code finalizeSection}).
+     */
+    public static final class SectionSnapshot {
+        private final int buildTime;
+        private final Map<Integer, CaptureDisposition> dispositions;
+
+        SectionSnapshot(int buildTime, Map<Integer, CaptureDisposition> dispositions) {
+            this.buildTime = buildTime;
+            this.dispositions = dispositions.isEmpty()
+                    ? Map.of() : Collections.unmodifiableMap(new HashMap<>(dispositions));
+        }
+
+        public int buildTime() {
+            return buildTime;
+        }
+
+        public boolean isEmpty() {
+            return dispositions.isEmpty();
+        }
+
+        public CaptureDisposition at(int localX, int localY, int localZ) {
+            if ((localX | localY | localZ) < 0 || localX >= 16 || localY >= 16 || localZ >= 16) {
+                return CaptureDisposition.NOT_AE2;
+            }
+            return dispositions.getOrDefault(cellKey(localX, localY, localZ), CaptureDisposition.NOT_AE2);
+        }
+
+        public static SectionSnapshotBuilder builder() {
+            return new SectionSnapshotBuilder();
+        }
+
+        private static int cellKey(int localX, int localY, int localZ) {
+            return (localX & 15) | ((localY & 15) << 4) | ((localZ & 15) << 8);
+        }
+    }
+
+    /**
+     * Accumulates per-cell AE2 dispositions while a section is being meshed. Uses a SeqLock-style
+     * before/after check so concurrent main-thread mutations on {@code TileCableBus} (such as a
+     * player removing a facade while a worker thread is drawing) conservatively downgrade to
+     * {@link CaptureDisposition#HOST_FALLBACK}.
+     */
+    public static final class SectionSnapshotBuilder {
+        private final Map<Integer, CaptureDisposition> dispositions = new HashMap<>();
+
+        SectionSnapshotBuilder() {}
+
+        public void recordBlock(int localX, int localY, int localZ,
+                CaptureDisposition beforeDraw, CaptureDisposition afterDraw) {
+            if (beforeDraw == null || beforeDraw == CaptureDisposition.NOT_AE2) {
+                if (afterDraw == null || afterDraw == CaptureDisposition.NOT_AE2) return;
+            }
+            CaptureDisposition resolved = (beforeDraw != afterDraw || beforeDraw == null)
+                    ? CaptureDisposition.HOST_FALLBACK : beforeDraw;
+            int key = SectionSnapshot.cellKey(localX, localY, localZ);
+            dispositions.merge(key, resolved, (prev, next) ->
+                    (prev == CaptureDisposition.HOST_FALLBACK || next == CaptureDisposition.HOST_FALLBACK || prev != next)
+                            ? CaptureDisposition.HOST_FALLBACK : next);
+        }
+
+        public SectionSnapshot build(int buildTime) {
+            return new SectionSnapshot(buildTime, dispositions);
+        }
+    }
+
     private Ae2ModelCapture() {}
 
     /** Qualifies a block registry ID and optional bus snapshot against first-batch AE2 rules. */
@@ -138,10 +208,11 @@ public final class Ae2ModelCapture {
 
     /**
      * Reads occupied part class names, facade presence, and dynamic-TESR flag from an AE2
-     * {@code TileCableBus} instance via reflection. Returns {@code null} on any mismatch so the
-     * caller safely falls back to {@link CaptureDisposition#HOST_FALLBACK}.
+     * {@code TileCableBus} (or {@code TileCableBusTESR}) instance via reflection. Returns
+     * {@code null} on any mismatch so the caller safely falls back to
+     * {@link CaptureDisposition#HOST_FALLBACK}.
      */
-    static BusSnapshot snapshotFromTile(TileEntity tile) {
+    public static BusSnapshot snapshotFromTile(TileEntity tile) {
         if (tile == null) return null;
         try {
             var bridge = ReflectionBridge.forTile(tile.getClass());
@@ -163,6 +234,34 @@ public final class Ae2ModelCapture {
     }
 
     /**
+     * Version-checked entry point for Angelica / Celeritas {@code uploadMeshes}.
+     *
+     * <p>When {@code buildSnapshot} matches {@code meshBuildTime}, every cell uses the exact
+     * build-time disposition recorded while that mesh was generated (preventing stale facade or
+     * unsupported-part quads from leaking into {@code MACHINE} if the player modified the bus
+     * before upload). When no version-matched snapshot is available, any cable bus cell observed
+     * in {@code liveWorldFallback} is conservatively downgraded to
+     * {@link CaptureDisposition#HOST_FALLBACK}; only stateless full-block
+     * {@link CaptureDisposition#NATIVE_OPAQUE_INTERFACE} may still enter {@code MACHINE}.
+     */
+    public static List<TerrainScene.RawSurface> splitPass0SurfaceVersioned(
+            TerrainScene.RawSurface source, int meshBuildTime,
+            SectionSnapshot buildSnapshot, BlockDispositionAt liveWorldFallback) {
+        if (buildSnapshot != null && buildSnapshot.buildTime() == meshBuildTime) {
+            return splitPass0Surface(source, buildSnapshot::at);
+        }
+        if (liveWorldFallback == null) return source == null ? List.of() : List.of(source);
+        return splitPass0Surface(source, (x, y, z) -> {
+            var live = liveWorldFallback.at(x, y, z);
+            if (live == null || live == CaptureDisposition.NOT_AE2
+                    || live == CaptureDisposition.NATIVE_OPAQUE_INTERFACE) {
+                return live;
+            }
+            return CaptureDisposition.HOST_FALLBACK;
+        });
+    }
+
+    /**
      * Splits a Pass-0 {@link TerrainScene.Layer#CUTOUT} (or {@link TerrainScene.Layer#SOLID})
      * surface into:
      * <ul>
@@ -170,8 +269,9 @@ public final class Ae2ModelCapture {
      *       {@link TerrainFaceLayers#separate(ByteBuffer, int)} on coplanar cable/interface
      *       overlays under both Forge and Angelica/Celeritas),</li>
      *   <li>{@link TerrainScene.Layer#HOST_CUTOUT} for unsupported AE2 cable buses, facades,
-     *       dynamic TESR buses, or blocks whose coplanar overlay stack exceeds
-     *       {@link #MAX_KNOWN_COPLANAR_LAYERS}, and</li>
+     *       dynamic TESR buses, blocks whose coplanar overlay stack exceeds
+     *       {@link #MAX_KNOWN_COPLANAR_LAYERS}, or blocks with any partially overlapping
+     *       different-sized coplanar overlay, and</li>
      *   <li>the original {@code source.layer()} for all non-AE2 terrain quads.</li>
      * </ul>
      */
@@ -191,7 +291,7 @@ public final class Ae2ModelCapture {
         byte[] bucket = new byte[quadCount];
         int[] owners = new int[quadCount];
         var fallbackOwners = new BitSet();
-        var coplanarCounts = new HashMap<BlockFaceKey, Integer>();
+        var planes = new HashMap<PlaneKey, List<FaceRect>>();
         var corners = new Vector3f[] {new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
         var normal = new Vector3f();
         var diagonal = new Vector3f();
@@ -225,18 +325,14 @@ public final class Ae2ModelCapture {
                 continue;
             }
 
-            // Guard against unknown stacked overlays on a native AE2 block:
-            // full-block ME Interface allows at most 1 layer per face; cable bus allows up to 3.
+            // Guard against unknown stacked or partially overlapping coplanar overlays:
+            // full-block ME Interface allows at most 1 layer per face; cable bus allows up to 3
+            // identical-bounds layers per face, and rejects any different-sized interior overlap
+            // (which TerrainFaceLayers.separate cannot separate).
             int maxLayers = disposition == CaptureDisposition.NATIVE_OPAQUE_INTERFACE
                     ? 1 : MAX_KNOWN_COPLANAR_LAYERS;
-            var faceKey = BlockFaceKey.of(owner, corners, normal);
-            if (faceKey == null) {
-                bucket[quad] = 2;
-                fallbackOwners.set(owner);
-                continue;
-            }
-            int stackDepth = coplanarCounts.merge(faceKey, 1, Integer::sum);
-            if (stackDepth > maxLayers) {
+            var face = PlaneFace.of(owner, corners, normal);
+            if (face == null || !recordPlaneFace(planes, face.plane(), face.rect(), maxLayers)) {
                 bucket[quad] = 2;
                 fallbackOwners.set(owner);
             } else {
@@ -246,7 +342,7 @@ public final class Ae2ModelCapture {
 
         if (!sawAe2) return List.of(source);
 
-        // Enforce atomic whole-block fallback if any quad in that block exceeded known overlay depth.
+        // Enforce atomic whole-block fallback if any quad in that block failed overlay validation.
         if (!fallbackOwners.isEmpty()) {
             for (int quad = 0; quad < quadCount; quad++) {
                 if (owners[quad] != 0 && fallbackOwners.get(owners[quad])) {
@@ -277,6 +373,29 @@ public final class Ae2ModelCapture {
     }
 
     /**
+     * Validates a new coplanar rectangle against existing rectangles on the same block plane.
+     *
+     * @return {@code true} if the rectangle is either disjoint in 2D interior area from all
+     *         existing rectangles (e.g. edge-touching cable hub + arms on the same plane) or an
+     *         exact-bounds layer within {@code maxLayers}; {@code false} on any partial/smaller
+     *         interior overlap or stack depth exceeding {@code maxLayers}.
+     */
+    private static boolean recordPlaneFace(Map<PlaneKey, List<FaceRect>> planes,
+            PlaneKey key, FaceRect rect, int maxLayers) {
+        var existing = planes.computeIfAbsent(key, ignored -> new ArrayList<>(4));
+        int identicalCount = 1;
+        for (var other : existing) {
+            if (other.equals(rect)) {
+                identicalCount++;
+            } else if (other.overlapsInterior(rect)) {
+                return false;
+            }
+        }
+        existing.add(rect);
+        return identicalCount <= maxLayers;
+    }
+
+    /**
      * Transcodes a {@link TerrainScene.RawSurface} into Remix {@link HardcodedVertex} layout and
      * applies {@link TerrainFaceLayers#separate(ByteBuffer, int)} when the layer is
      * {@link TerrainScene.Layer#MACHINE}, mirroring {@code TerrainScene.prepareSurface}.
@@ -296,8 +415,17 @@ public final class Ae2ModelCapture {
         return value >= 0f && value < 16f;
     }
 
-    private record BlockFaceKey(int owner, int direction, int plane, int minA, int minB, int maxA, int maxB) {
-        private static BlockFaceKey of(int owner, Vector3f[] corners, Vector3f normal) {
+    private record PlaneKey(int owner, int direction, int plane) {}
+
+    private record FaceRect(int minA, int minB, int maxA, int maxB) {
+        boolean overlapsInterior(FaceRect other) {
+            return minA < other.maxA && other.minA < maxA
+                    && minB < other.maxB && other.minB < maxB;
+        }
+    }
+
+    private record PlaneFace(PlaneKey plane, FaceRect rect) {
+        private static PlaneFace of(int owner, Vector3f[] corners, Vector3f normal) {
             for (int axis = 0; axis < 3; axis++) {
                 float n = axis == 0 ? normal.x : axis == 1 ? normal.y : normal.z;
                 if (Math.abs(n) < 0.999f) continue;
@@ -313,8 +441,10 @@ public final class Ae2ModelCapture {
                     minB = Math.min(minB, cb);
                     maxB = Math.max(maxB, cb);
                 }
-                return new BlockFaceKey(owner, n > 0 ? axis + 1 : -(axis + 1),
-                        grid(component(corners[0], axis)), minA, minB, maxA, maxB);
+                if (minA >= maxA || minB >= maxB) return null;
+                return new PlaneFace(
+                        new PlaneKey(owner, n > 0 ? axis + 1 : -(axis + 1), grid(component(corners[0], axis))),
+                        new FaceRect(minA, minB, maxA, maxB));
             }
             return null;
         }
@@ -329,8 +459,12 @@ public final class Ae2ModelCapture {
     }
 
     private static final class ReflectionBridge {
-        private static volatile ReflectionBridge cached;
-        private static volatile Class<?> cachedTileClass;
+        private static final ClassValue<ReflectionBridge> CACHE = new ClassValue<>() {
+            @Override
+            protected ReflectionBridge computeValue(Class<?> tileClass) {
+                return resolve(tileClass);
+            }
+        };
 
         final Method getCableBus;
         final Method isRequiresDynamicRender;
@@ -350,7 +484,10 @@ public final class Ae2ModelCapture {
         }
 
         static ReflectionBridge forTile(Class<?> tileClass) {
-            if (cachedTileClass == tileClass) return cached;
+            return CACHE.get(tileClass);
+        }
+
+        private static ReflectionBridge resolve(Class<?> tileClass) {
             try {
                 Method getCableBus = tileClass.getMethod("getCableBus");
                 Class<?> containerClass = getCableBus.getReturnType();
@@ -361,10 +498,7 @@ public final class Ae2ModelCapture {
                         tileClass.getClassLoader());
                 Method getPart = containerClass.getMethod("getPart", dirClass);
                 Object[] dirs = (Object[]) dirClass.getMethod("values").invoke(null);
-                var bridge = new ReflectionBridge(getCableBus, isDynamic, getFacade, facadeEmpty, getPart, dirs);
-                cached = bridge;
-                cachedTileClass = tileClass;
-                return bridge;
+                return new ReflectionBridge(getCableBus, isDynamic, getFacade, facadeEmpty, getPart, dirs);
             } catch (ReflectiveOperationException | RuntimeException ignored) {
                 return null;
             }

@@ -3,12 +3,19 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionStore;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -256,6 +263,307 @@ class Ae2ModelCaptureTest {
             // + (5,2,5) unsupported HOST_FALLBACK bus (6 quads) = 29 quads (116 vertices)
             assertEquals(116, vertexCount(hostCutout),
                     "Unknown-overlay cable must fall back atomically as a whole block alongside HOST_FALLBACK bus");
+        }
+    }
+
+    @Test
+    void partialOverlapSmallerOverlayFallsBackWhileThreeLayerAndDisjointCoplanarStayMachine() {
+        for (var format : TerrainVertexFormat.values()) {
+            // Section cells on (x, 2, 5):
+            // x=2: CONTROL — normal 3-layer full-size channel arm (+X) + center hub (edge-touching on y=11/16)
+            // x=3: CONTROL — coplanar but disjoint/edge-touching quads on y=11/16 (center + both X arms + 2 gapped patches)
+            // x=4: BUG REPRO — 3 full-size channel layers + 1 SMALLER contained coplanar overlay [12..15]x[6..10]
+            // x=5: BUG REPRO — 3 full-size channel layers + 1 SMALLER straddling coplanar overlay [10..13]x[6..10]
+            // x=6: BUG REPRO — 2 full-size layers + 1 SMALLER overlapping overlay (even depth<=3 cannot be separated!)
+            var raw = ByteBuffer.allocate(160 * 4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+
+            // x=2: normal 3-layer smart cable (6 center + 16 east arm = 22 quads)
+            putSmartCableRaw(raw, format, 2, 2, 5, true, false, false, 0);
+
+            // x=3: coplanar non-overlapping control:
+            //   - center [5..11] (1 layer on y=11/16), -X arm [0..5] (3 layers), +X arm [11..16] (3 layers)
+            //   - plus 2 separated coplanar patches on y=12/16: [1..4]x[6..10] and [12..15]x[6..10] (disjoint!)
+            putSmartCableRaw(raw, format, 3, 2, 5, true, true, false, 0);
+            putYQuad(raw, format, 3f + 1f / 16f, 3f + 4f / 16f, 2f + 12f / 16f, 5f + 6f / 16f, 5f + 10f / 16f, true, -1);
+            putYQuad(raw, format, 3f + 12f / 16f, 3f + 15f / 16f, 2f + 12f / 16f, 5f + 6f / 16f, 5f + 10f / 16f, true, -1);
+            int x3Quads = 6 + 16 + 16 + 2; // 40 quads
+
+            // x=4: 3 full-size channel layers + 1 SMALLER contained overlay on +Y of east arm
+            putSmartCableRaw(raw, format, 4, 2, 5, true, false, false, 0);
+            putYQuad(raw, format, 4f + 12f / 16f, 4f + 15f / 16f, 2f + BASE_MAX,
+                    5f + 6f / 16f, 5f + 10f / 16f, true, 0xffff00ff);
+            int x4Quads = 22 + 1;
+
+            // x=5: 3 full-size channel layers + 1 SMALLER straddling overlay crossing x=11/16 seam
+            putSmartCableRaw(raw, format, 5, 2, 5, true, false, false, 0);
+            putYQuad(raw, format, 5f + 10f / 16f, 5f + 13f / 16f, 2f + BASE_MAX,
+                    5f + 6f / 16f, 5f + 10f / 16f, true, 0xff00ffff);
+            int x5Quads = 22 + 1;
+
+            // x=6: 1 base quad + 1 smaller overlapping quad on y=11/16 (depth 2 <= 3, but mismatched bounds)
+            putCube(raw, format, 6f + BASE_MIN, 6f + BASE_MAX, 2f + BASE_MIN, 2f + BASE_MAX,
+                    5f + BASE_MIN, 5f + BASE_MAX, -1);
+            putYQuad(raw, format, 6f + 6f / 16f, 6f + 10f / 16f, 2f + BASE_MAX,
+                    5f + 6f / 16f, 5f + 10f / 16f, true, 0xff00ff00);
+            int x6Quads = 6 + 1;
+            raw.flip();
+
+            Ae2ModelCapture.BlockDispositionAt at = (x, y, z) ->
+                    (y == 2 && z == 5 && x >= 2 && x <= 6)
+                            ? Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0
+                            : Ae2ModelCapture.CaptureDisposition.NOT_AE2;
+
+            var split = Ae2ModelCapture.splitPass0Surface(
+                    new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, raw), at);
+            assertEquals(2, split.size(), "Expected MACHINE (controls) + HOST_CUTOUT (partial overlaps) for format=" + format);
+
+            var machine = findLayer(split, TerrainScene.Layer.MACHINE);
+            var hostCutout = findLayer(split, TerrainScene.Layer.HOST_CUTOUT);
+
+            assertEquals((22 + x3Quads) * 4, vertexCount(machine),
+                    "Normal 3-layer cable and coplanar-disjoint cable must stay in MACHINE for format=" + format);
+            assertEquals((x4Quads + x5Quads + x6Quads) * 4, vertexCount(hostCutout),
+                    "All partially overlapping smaller-overlay blocks must fall back whole-block to HOST_CUTOUT for format=" + format);
+
+            var machineRemix = Ae2ModelCapture.prepareMachineVertices(machine);
+            assertTrue(TranslucentGeometryValidator.inspect(machineRemix).isClean(),
+                    "Separated MACHINE controls must have 0 coplanar duplicates for format=" + format);
+        }
+    }
+
+    @Test
+    void staleMeshWithRemovedFacadeFallsBackWithVersionedSnapshotAndConservativeGuard() {
+        for (var format : TerrainVertexFormat.values()) {
+            // Section has:
+            // (2,2,5): stateless full-block BlockInterface (6 quads)
+            // (3,2,5): BlockCableBus that HAD a Facade at T0 (buildTime=10), producing 6 cable quads +
+            //          1 uncovered facade face on -Y (does NOT trigger >3 layers or partial overlap!).
+            var t0Raw = ByteBuffer.allocate(16 * 4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            putCube(t0Raw, format, 2f, 3f, 2f, 3f, 5f, 6f, -1); // BlockInterface
+            putSmartCableRaw(t0Raw, format, 3, 2, 5, false, false, false, 0); // 6 smart cable quads
+            putYQuad(t0Raw, format, 3f, 4f, 2f, 5f, 6f, false, -1); // 1 stale Facade quad on -Y
+            t0Raw.flip();
+            var t0Surface = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, t0Raw);
+
+            // Build-time snapshot recorded during T0 meshing (buildTime=10): facade was present -> HOST_FALLBACK.
+            var t0Builder = Ae2ModelCapture.SectionSnapshot.builder();
+            t0Builder.recordBlock(2, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_OPAQUE_INTERFACE,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_OPAQUE_INTERFACE);
+            t0Builder.recordBlock(3, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                    Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK);
+            var t0Snapshot = t0Builder.build(10);
+
+            // At T1 (BEFORE uploadMeshes runs for T0!), player removes the Facade from live world!
+            Ae2ModelCapture.BlockDispositionAt liveWorldAtT1 = (x, y, z) -> {
+                if (y != 2 || z != 5) return Ae2ModelCapture.CaptureDisposition.NOT_AE2;
+                if (x == 2) return Ae2ModelCapture.CaptureDisposition.NATIVE_OPAQUE_INTERFACE;
+                if (x == 3) return Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0;
+                return Ae2ModelCapture.CaptureDisposition.NOT_AE2;
+            };
+
+            // 1) Demonstrate the race: naive live-world lookup leaks the stale T0 facade mesh into MACHINE!
+            var naiveSplit = Ae2ModelCapture.splitPass0Surface(t0Surface, liveWorldAtT1);
+            assertEquals(1, naiveSplit.size(), "Naive live lookup wrongly puts stale facade mesh into MACHINE");
+            assertEquals(TerrainScene.Layer.MACHINE, naiveSplit.get(0).layer());
+            assertEquals(13 * 4, vertexCount(naiveSplit.get(0)));
+
+            // 2) Version-matched T0 snapshot keeps stale T0 facade bus in HOST_CUTOUT while BlockInterface enters MACHINE.
+            var versionedSplit = Ae2ModelCapture.splitPass0SurfaceVersioned(t0Surface, 10, t0Snapshot, liveWorldAtT1);
+            assertEquals(2, versionedSplit.size(), "format=" + format);
+            assertEquals(6 * 4, vertexCount(findLayer(versionedSplit, TerrainScene.Layer.MACHINE)));
+            assertEquals(7 * 4, vertexCount(findLayer(versionedSplit, TerrainScene.Layer.HOST_CUTOUT)));
+
+            // 3) Missing (null) or mismatched-version snapshot conservatively forces cable bus to HOST_CUTOUT.
+            var noSnapshotSplit = Ae2ModelCapture.splitPass0SurfaceVersioned(t0Surface, 10, null, liveWorldAtT1);
+            assertEquals(6 * 4, vertexCount(findLayer(noSnapshotSplit, TerrainScene.Layer.MACHINE)));
+            assertEquals(7 * 4, vertexCount(findLayer(noSnapshotSplit, TerrainScene.Layer.HOST_CUTOUT)));
+
+            var mismatchedSnapshot = Ae2ModelCapture.SectionSnapshot.builder();
+            mismatchedSnapshot.recordBlock(2, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_OPAQUE_INTERFACE,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_OPAQUE_INTERFACE);
+            mismatchedSnapshot.recordBlock(3, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0);
+            var t1Snapshot = mismatchedSnapshot.build(11);
+
+            var mismatchSplit = Ae2ModelCapture.splitPass0SurfaceVersioned(t0Surface, 10, t1Snapshot, liveWorldAtT1);
+            assertEquals(6 * 4, vertexCount(findLayer(mismatchSplit, TerrainScene.Layer.MACHINE)));
+            assertEquals(7 * 4, vertexCount(findLayer(mismatchSplit, TerrainScene.Layer.HOST_CUTOUT)));
+
+            // 4) Mid-draw concurrent tear (before != after) conservatively records HOST_FALLBACK.
+            var tornBuilder = Ae2ModelCapture.SectionSnapshot.builder();
+            tornBuilder.recordBlock(3, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0);
+            assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK, tornBuilder.build(10).at(3, 2, 5));
+
+            // 5) Once the T1 rebuild (buildTime=11, without facade quads) arrives with t1Snapshot, both enter MACHINE.
+            var t1Raw = ByteBuffer.allocate(12 * 4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            putCube(t1Raw, format, 2f, 3f, 2f, 3f, 5f, 6f, -1);
+            putSmartCableRaw(t1Raw, format, 3, 2, 5, false, false, false, 0);
+            t1Raw.flip();
+            var t1Surface = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, t1Raw);
+            var t1Split = Ae2ModelCapture.splitPass0SurfaceVersioned(t1Surface, 11, t1Snapshot, liveWorldAtT1);
+            assertEquals(1, t1Split.size());
+            assertEquals(TerrainScene.Layer.MACHINE, t1Split.get(0).layer());
+            assertEquals(12 * 4, vertexCount(t1Split.get(0)));
+        }
+    }
+
+    @Test
+    void reflectionBridgeInspectsRealAe2MethodContractForSmartCableFacadeAndDynamicTesr() throws Exception {
+        var loader = new SyntheticAe2ClassLoader(getClass().getClassLoader());
+        Object smartCablePart = loader.newInstance(Ae2ModelCapture.PART_CABLE_SMART_CLASS);
+        Object interfacePart = loader.newInstance(Ae2ModelCapture.PART_INTERFACE_CLASS);
+        Object terminalPart = loader.newInstance("appeng.parts.reporting.PartTerminal");
+
+        // 1) Pure ME Smart Cable on standard TileCableBus
+        var smartContainer = new FakeCableBusContainer(false, true);
+        smartContainer.setPart(ForgeDirection.UNKNOWN, smartCablePart);
+        TileEntity smartTile = new FakeTileCableBus(smartContainer);
+
+        var smartSnapshot = Ae2ModelCapture.snapshotFromTile(smartTile);
+        assertNotNull(smartSnapshot);
+        assertFalse(smartSnapshot.hasFacade());
+        assertFalse(smartSnapshot.requiresDynamicRender());
+        assertEquals(List.of(Ae2ModelCapture.PART_CABLE_SMART_CLASS), smartSnapshot.occupiedPartClassNames());
+        assertEquals(Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0,
+                Ae2ModelCapture.classifyBus(smartSnapshot));
+
+        // 2) Smart Cable + Part ME Interface on same TileCableBus
+        smartContainer.setPart(ForgeDirection.SOUTH, interfacePart);
+        var comboSnapshot = Ae2ModelCapture.snapshotFromTile(smartTile);
+        assertNotNull(comboSnapshot);
+        assertEquals(2, comboSnapshot.occupiedPartClassNames().size());
+        assertEquals(Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0,
+                Ae2ModelCapture.classifyBus(comboSnapshot));
+
+        // 3) Smart Cable + Facade (IFacadeContainer.isEmpty() == false) -> HOST_FALLBACK
+        var facadeContainer = new FakeCableBusContainer(false, false);
+        facadeContainer.setPart(ForgeDirection.UNKNOWN, smartCablePart);
+        var facadeSnapshot = Ae2ModelCapture.snapshotFromTile(new FakeTileCableBus(facadeContainer));
+        assertNotNull(facadeSnapshot);
+        assertTrue(facadeSnapshot.hasFacade());
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                Ae2ModelCapture.classifyBus(facadeSnapshot));
+
+        // 4) Dynamic TESR bus (distinct TileCableBusTESR subclass, isRequiresDynamicRender() == true) -> HOST_FALLBACK
+        var tesrContainer = new FakeCableBusContainer(true, true);
+        tesrContainer.setPart(ForgeDirection.UNKNOWN, smartCablePart);
+        TileEntity tesrTile = new FakeTileCableBusTESR(tesrContainer);
+        var tesrSnapshot = Ae2ModelCapture.snapshotFromTile(tesrTile);
+        assertNotNull(tesrSnapshot);
+        assertTrue(tesrSnapshot.requiresDynamicRender());
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                Ae2ModelCapture.classifyBus(tesrSnapshot));
+
+        // 5) Unsupported AE2 part on cable bus -> HOST_FALLBACK
+        var terminalContainer = new FakeCableBusContainer(false, true);
+        terminalContainer.setPart(ForgeDirection.UNKNOWN, smartCablePart);
+        terminalContainer.setPart(ForgeDirection.NORTH, terminalPart);
+        var terminalSnapshot = Ae2ModelCapture.snapshotFromTile(new FakeTileCableBus(terminalContainer));
+        assertNotNull(terminalSnapshot);
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                Ae2ModelCapture.classifyBus(terminalSnapshot));
+
+        // 6) Non-AE2 TileEntity fails reflection cleanly -> null -> HOST_FALLBACK
+        assertNull(Ae2ModelCapture.snapshotFromTile(new TileEntity()));
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK, Ae2ModelCapture.classifyBus(null));
+    }
+
+    /** Public method contract matching {@code appeng.api.parts.IFacadeContainer}. */
+    public static final class FakeFacadeContainer {
+        private final boolean empty;
+        FakeFacadeContainer(boolean empty) { this.empty = empty; }
+        public boolean isEmpty() { return empty; }
+    }
+
+    /** Public method contract matching {@code appeng.parts.CableBusContainer}. */
+    public static final class FakeCableBusContainer {
+        private final boolean requiresDynamicRender;
+        private final FakeFacadeContainer facades;
+        private final Map<ForgeDirection, Object> parts = new EnumMap<>(ForgeDirection.class);
+
+        FakeCableBusContainer(boolean requiresDynamicRender, boolean facadeEmpty) {
+            this.requiresDynamicRender = requiresDynamicRender;
+            this.facades = new FakeFacadeContainer(facadeEmpty);
+        }
+
+        void setPart(ForgeDirection dir, Object part) { parts.put(dir, part); }
+        public boolean isRequiresDynamicRender() { return requiresDynamicRender; }
+        public FakeFacadeContainer getFacadeContainer() { return facades; }
+        public Object getPart(ForgeDirection dir) { return parts.get(dir); }
+    }
+
+    /** Public method contract matching {@code appeng.tile.networking.TileCableBus}. */
+    public static class FakeTileCableBus extends TileEntity {
+        private final FakeCableBusContainer container;
+        FakeTileCableBus(FakeCableBusContainer container) { this.container = container; }
+        public FakeCableBusContainer getCableBus() { return container; }
+    }
+
+    /** Distinct subclass matching {@code appeng.tile.networking.TileCableBusTESR} to test ClassValue caching. */
+    public static final class FakeTileCableBusTESR extends FakeTileCableBus {
+        FakeTileCableBusTESR(FakeCableBusContainer container) { super(container); }
+    }
+
+    /** Defines empty classes with exact AE2 FQCNs in-memory so reflection tests run offline without AE2 JAR. */
+    private static final class SyntheticAe2ClassLoader extends ClassLoader {
+        SyntheticAe2ClassLoader(ClassLoader parent) { super(parent); }
+
+        Object newInstance(String fqcn) throws Exception {
+            byte[] bytecode = emptyPublicClass(fqcn.replace('.', '/'));
+            Class<?> defined = defineClass(fqcn, bytecode, 0, bytecode.length);
+            return defined.getDeclaredConstructor().newInstance();
+        }
+
+        private static byte[] emptyPublicClass(String internalName) throws IOException {
+            var bytes = new ByteArrayOutputStream();
+            var out = new DataOutputStream(bytes);
+            out.writeInt(0xCAFEBABE);
+            out.writeShort(0);
+            out.writeShort(52); // Java 8 classfile
+            out.writeShort(10); // constant pool count (1..9)
+            writeUtf8(out, internalName);           // #1
+            out.writeByte(7); out.writeShort(1);    // #2 Class -> #1
+            writeUtf8(out, "java/lang/Object");     // #3
+            out.writeByte(7); out.writeShort(3);    // #4 Class -> #3
+            writeUtf8(out, "<init>");               // #5
+            writeUtf8(out, "()V");                  // #6
+            writeUtf8(out, "Code");                 // #7
+            out.writeByte(12); out.writeShort(5); out.writeShort(6); // #8 NameAndType
+            out.writeByte(10); out.writeShort(4); out.writeShort(8); // #9 Methodref Object.<init>
+            out.writeShort(0x0021); // ACC_PUBLIC | ACC_SUPER
+            out.writeShort(2);      // this_class
+            out.writeShort(4);      // super_class
+            out.writeShort(0);      // interfaces
+            out.writeShort(0);      // fields
+            out.writeShort(1);      // 1 method (<init>)
+            out.writeShort(0x0001); // ACC_PUBLIC
+            out.writeShort(5);      // name <init>
+            out.writeShort(6);      // desc ()V
+            out.writeShort(1);      // 1 attr (Code)
+            out.writeShort(7);      // Code
+            out.writeInt(17);       // attr len
+            out.writeShort(1);      // max_stack
+            out.writeShort(1);      // max_locals
+            out.writeInt(5);        // code len
+            out.writeByte(0x2A);    // aload_0
+            out.writeByte(0xB7); out.writeShort(9); // invokespecial #9
+            out.writeByte(0xB1);    // return
+            out.writeShort(0);      // exception_table_length
+            out.writeShort(0);      // code attrs
+            out.writeShort(0);      // class attrs
+            out.flush();
+            return bytes.toByteArray();
+        }
+
+        private static void writeUtf8(DataOutputStream out, String value) throws IOException {
+            out.writeByte(1);
+            out.writeUTF(value);
         }
     }
 
