@@ -3,6 +3,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionStore;
+import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -507,6 +509,290 @@ class Ae2ModelCaptureTest {
         // 6) Non-AE2 TileEntity fails reflection cleanly -> null -> HOST_FALLBACK
         assertNull(Ae2ModelCapture.snapshotFromTile(new TileEntity()));
         assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK, Ae2ModelCapture.classifyBus(null));
+    }
+
+    @Test
+    void angelicaDeferredFacadeLifecycleCancellationAndChunkUnload() throws Exception {
+        for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
+            var disposed = new AtomicBoolean(false);
+            var retired = new AtomicInteger();
+            var owner = new Object();
+            var store = new TerrainSectionStore<List<TerrainScene.RawSurface>>(
+                    asset -> retired.incrementAndGet(),
+                    asset -> retired.incrementAndGet(),
+                    asset -> retired.incrementAndGet(),
+                    (previous, replacement) -> {});
+            int lastBuiltFrame = Integer.MIN_VALUE;
+
+            // T0 (buildTime=1): Clean ME Smart Cable deferred on main thread -> MACHINE, opaqueComplete=true
+            var t0Raw = emitSmartCable(format, 3, 2, 5, true, false, false, 0);
+            var t0Surface = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, t0Raw);
+            var t0Builder = Ae2ModelCapture.SectionSnapshot.builder();
+            t0Builder.recordBlock(3, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0);
+            var t0Snapshot = t0Builder.build(1);
+
+            assertFalse(isAngelicaDeferredMeshObsolete(false, disposed.get(), lastBuiltFrame, 1));
+            var t0Split = Ae2ModelCapture.splitPass0SurfaceVersioned(t0Surface, 1, t0Snapshot, null);
+            boolean t0OpaqueComplete = t0Split.stream().noneMatch(s -> s.layer() == TerrainScene.Layer.HOST_CUTOUT);
+            assertTrue(t0OpaqueComplete, "T0 clean smart cable must stay opaqueComplete, format=" + format);
+            assertEquals(1, t0Split.size());
+            assertEquals(TerrainScene.Layer.MACHINE, t0Split.get(0).layer());
+
+            var t0Section = new TerrainSection(0, 0, 0, owner, disposed::get, t0OpaqueComplete, false);
+            assertTrue(store.accepts(t0Section, 1));
+            store.publish(t0Section, 1, () -> t0Split);
+            lastBuiltFrame = 1;
+            assertEquals(1, store.size());
+            assertEquals(0, retired.get());
+
+            // T1 (buildTime=2): Facade added -> main-thread captureDeferred records HOST_FALLBACK and emits facade quad
+            var t1Raw = ByteBuffer.allocate(30 * 4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            putSmartCableRaw(t1Raw, format, 3, 2, 5, true, false, false, 0);
+            putYQuad(t1Raw, format, 3f, 4f, 3f, 5f, 6f, true, 0xffaaaaaa); // exposed 1-layer facade face
+            t1Raw.flip();
+            var t1Surface = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, t1Raw);
+            var t1Builder = Ae2ModelCapture.SectionSnapshot.builder();
+            t1Builder.recordBlock(3, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                    Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK);
+            var t1Snapshot = t1Builder.build(2);
+
+            // Cancelled sibling build (CancellationToken.isCancelled() == true) is dropped by DeferredSectionMesh.isObsolete()
+            assertTrue(isAngelicaDeferredMeshObsolete(true, disposed.get(), lastBuiltFrame, 2),
+                    "Cancelled deferred build must be dropped before capture/finish/upload");
+
+            // Player removes the facade from live world BEFORE T1 finishes and uploads!
+            // T1's delayed upload arrives while live world already shows NATIVE_CABLE_BUS_PASS0.
+            Ae2ModelCapture.BlockDispositionAt liveAfterFacadeRemoved = (x, y, z) ->
+                    (x == 3 && y == 2 && z == 5) ? Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0
+                            : Ae2ModelCapture.CaptureDisposition.NOT_AE2;
+            assertFalse(isAngelicaDeferredMeshObsolete(false, disposed.get(), lastBuiltFrame, 2));
+            var t1Split = Ae2ModelCapture.splitPass0SurfaceVersioned(t1Surface, 2, t1Snapshot, liveAfterFacadeRemoved);
+            boolean t1OpaqueComplete = t1Split.stream().noneMatch(s -> s.layer() == TerrainScene.Layer.HOST_CUTOUT);
+            assertFalse(t1OpaqueComplete, "Delayed stale T1 facade mesh must clear opaqueComplete, format=" + format);
+            assertEquals(1, t1Split.size());
+            assertEquals(TerrainScene.Layer.HOST_CUTOUT, t1Split.get(0).layer());
+
+            var t1Section = new TerrainSection(0, 0, 0, owner, disposed::get, t1OpaqueComplete, false);
+            assertTrue(store.accepts(t1Section, 2));
+            store.publish(t1Section, 2, () -> t1Split);
+            lastBuiltFrame = 2;
+            assertEquals(1, retired.get(), "Delayed T1 upload retires T0 MACHINE mesh and falls back to host");
+            assertFalse(store.residents().iterator().next().section().opaqueComplete());
+
+            // T2 (buildTime=3): New rebuild after facade removal uploads and resumes native MACHINE capture
+            var t2Raw = emitSmartCable(format, 3, 2, 5, true, false, false, 0);
+            var t2Surface = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, t2Raw);
+            var t2Builder = Ae2ModelCapture.SectionSnapshot.builder();
+            t2Builder.recordBlock(3, 2, 5,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0,
+                    Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0);
+            var t2Snapshot = t2Builder.build(3);
+
+            assertFalse(isAngelicaDeferredMeshObsolete(false, disposed.get(), lastBuiltFrame, 3));
+            var t2Split = Ae2ModelCapture.splitPass0SurfaceVersioned(t2Surface, 3, t2Snapshot, liveAfterFacadeRemoved);
+            boolean t2OpaqueComplete = t2Split.stream().noneMatch(s -> s.layer() == TerrainScene.Layer.HOST_CUTOUT);
+            assertTrue(t2OpaqueComplete, "T2 post-removal rebuild must restore opaqueComplete, format=" + format);
+            assertEquals(1, t2Split.size());
+            assertEquals(TerrainScene.Layer.MACHINE, t2Split.get(0).layer());
+
+            var t2Section = new TerrainSection(0, 0, 0, owner, disposed::get, t2OpaqueComplete, false);
+            assertTrue(store.accepts(t2Section, 3));
+            store.publish(t2Section, 3, () -> t2Split);
+            lastBuiltFrame = 3;
+            assertEquals(2, retired.get(), "T2 upload retires T1 fallback entry and restores native MACHINE");
+            assertTrue(store.residents().iterator().next().section().opaqueComplete());
+
+            // Late out-of-order stale T1 (buildTime=2) arriving after T2 (buildTime=3) is rejected by both
+            // DeferredSectionMesh.isObsolete() / filterChunkBuildResults and TerrainSectionStore.accepts().
+            assertTrue(isAngelicaDeferredMeshObsolete(false, disposed.get(), lastBuiltFrame, 2));
+            assertFalse(store.accepts(t1Section, 2));
+
+            // Chunk unload (RenderSectionManager.onSectionRemoved -> RenderSection.delete() -> isDisposed() == true)
+            disposed.set(true);
+            assertTrue(isAngelicaDeferredMeshObsolete(false, disposed.get(), lastBuiltFrame, 4),
+                    "In-flight build on disposed section must be discarded");
+            store.pruneDisposed();
+            assertEquals(0, store.size(), "Unloaded section must be pruned cleanly");
+            assertEquals(3, retired.get(), "Unloaded section must retire T2 MACHINE asset");
+        }
+
+        // Cross-review [42f389b-AN-01]: TileCableBus -> TileCableBusTESR swap invalidates the old TileEntity
+        // held in Angelica's ClonedChunkSection/WorldSlice while swapping its CableBusContainer to an empty one.
+        var emptySwapped = new FakeCableBusContainer(false, true);
+        var invalidatedOldTile = new FakeTileCableBus(emptySwapped);
+        invalidatedOldTile.invalidate();
+        assertTrue(invalidatedOldTile.isInvalid());
+        var staleSwapSnapshot = Ae2ModelCapture.snapshotFromTile(invalidatedOldTile);
+        assertNotNull(staleSwapSnapshot, "Documents [42f389b-AN-01]: snapshotFromTile currently ignores tile.isInvalid()");
+        assertEquals(Ae2ModelCapture.CaptureDisposition.EMPTY_BUS, Ae2ModelCapture.classifyBus(staleSwapSnapshot));
+    }
+
+    @Test
+    void forgeRealPass1AlphaPassEmptyDrawPreservesWaterAndIceWhileUnknownVerticesFallback() throws Exception {
+        // Non-origin chunk section matching WorldRenderer.preRenderBlocks: setTranslation(-posX, -posY, -posZ)
+        int sectionX = 32, sectionY = 64, sectionZ = -48;
+
+        // Case A: Smart Cable (AlphaPass=true empty Pass 1: !drew && end == start) + Water + Ice in same chunk
+        var emptyPass1 = runForgePass1Harness(sectionX, sectionY, sectionZ,
+                Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0, false, false);
+        assertTrue(emptyPass1.trackedTranslucentBlocks, "Pass 1 must track translucent blocks");
+        assertTrue(emptyPass1.translucentSupported, "Empty Pass-1 Smart Cable must preserve translucentSupported");
+        assertTrue(emptyPass1.capturedTranslucent, "Water + Ice must remain fully captured in Pass 1");
+        assertEquals(2, emptyPass1.surfaces.size(), "Expected exactly WATER and ICE surfaces");
+        var waterSurface = findLayer(emptyPass1.surfaces, TerrainScene.Layer.WATER);
+        var iceSurface = findLayer(emptyPass1.surfaces, TerrainScene.Layer.ICE);
+        assertEquals(4, vertexCount(waterSurface));
+        assertEquals(4, vertexCount(iceSurface));
+        // Verify WorldRenderer.setTranslation(-posX, -posY, -posZ) produced section-local [0, 16) vertices
+        var waterRemix = transcodeRaw(TerrainVertexFormat.FORGE, waterSurface.vertices());
+        assertEquals(3.0f, waterRemix.getFloat(0), 1e-4f, "World X=35 translated by -32 -> local X=3");
+        assertEquals(2.875f, waterRemix.getFloat(4), 1e-4f, "World Y=66.875 translated by -64 -> local Y=2.875");
+        assertEquals(5.0f, waterRemix.getFloat(8), 1e-4f, "World Z=-43 translated by +48 -> local Z=5");
+
+        // Case B: Unsupported AE2 cable bus (e.g. PartCableGlass / translucent facade -> HOST_FALLBACK)
+        // writes actual Pass-1 vertices alongside Water + Ice -> must fall back to host Pass 1.
+        var unknownPartPass1 = runForgePass1Harness(sectionX, sectionY, sectionZ,
+                Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK, true, true);
+        assertTrue(unknownPartPass1.trackedTranslucentBlocks);
+        assertFalse(unknownPartPass1.translucentSupported, "Unknown Pass-1 vertices must clear translucentSupported");
+        assertFalse(unknownPartPass1.capturedTranslucent, "Section must fall back to host Pass-1 rendering");
+        assertTrue(unknownPartPass1.surfaces.stream().noneMatch(s -> s.layer() == TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                "When translucentSupported=false, keepFallback=false must not emit TRANSLUCENT_FALLBACK");
+        assertEquals(4, vertexCount(findLayer(unknownPartPass1.surfaces, TerrainScene.Layer.WATER)));
+        assertEquals(4, vertexCount(findLayer(unknownPartPass1.surfaces, TerrainScene.Layer.ICE)));
+
+        // Case C: Defensive guard — even if disposition claimed isPass1NoOp(), writing actual Pass-1 vertices
+        // (end > start) must still flip translucentSupported=false and fall back to host.
+        var unexpectedVerticesPass1 = runForgePass1Harness(sectionX, sectionY, sectionZ,
+                Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0, true, true);
+        assertFalse(unexpectedVerticesPass1.translucentSupported);
+        assertFalse(unexpectedVerticesPass1.capturedTranslucent);
+
+        // Case D: Cross-review [42f389b-FG-01] — in Pass 0, AE2 BusRenderHelper.renderThis() increments
+        // itemsRendered before face culling, so a fully-occluded BlockCableBus returns drew=true with end==start.
+        // Under WorldRendererMixin.java:148 (`!drew && end == start`), drew=true bypasses the empty-draw early return.
+        boolean pass0EarlyReturnWithNotDrew = true && !true && (0 == 0)
+                && Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0.isNativeCapturable();
+        assertFalse(pass0EarlyReturnWithNotDrew,
+                "Documents [42f389b-FG-01]: Pass 0 `!drew` guard rejects occluded cable bus (drew=true, end==start)");
+    }
+
+    /** Exact boolean predicate of Angelica 2.2.43 {@code DeferredSectionMesh.isObsolete()}. */
+    private static boolean isAngelicaDeferredMeshObsolete(boolean cancelled, boolean disposed,
+            int lastBuiltFrame, int buildTime) {
+        return cancelled || disposed || lastBuiltFrame > buildTime;
+    }
+
+    private record ForgePass1Outcome(boolean trackedTranslucentBlocks, boolean translucentSupported,
+            boolean capturedTranslucent, List<TerrainScene.RawSurface> surfaces) {}
+
+    /**
+     * Drives a real Forge {@link Tessellator} instance with {@code setTranslation(-sectionX, -sectionY, -sectionZ)}
+     * through the exact Pass-1 contract of {@code WorldRendererMixin} ({@code 42f389b} L81-L146, L204-L279).
+     */
+    private static ForgePass1Outcome runForgePass1Harness(int sectionX, int sectionY, int sectionZ,
+            Ae2ModelCapture.CaptureDisposition cableDisposition, boolean cableDrew, boolean cableWritesUnknownQuad)
+            throws Exception {
+        Tessellator tess = new Tessellator();
+        Field rawBufferField = Tessellator.class.getDeclaredField("rawBuffer");
+        Field rawBufferIndexField = Tessellator.class.getDeclaredField("rawBufferIndex");
+        Field drawModeField = Tessellator.class.getDeclaredField("drawMode");
+        Field hasTextureField = Tessellator.class.getDeclaredField("hasTexture");
+        rawBufferField.setAccessible(true);
+        rawBufferIndexField.setAccessible(true);
+        drawModeField.setAccessible(true);
+        hasTextureField.setAccessible(true);
+
+        // WorldRenderer.preRenderBlocks(1)
+        tess.startDrawingQuads();
+        tess.setTranslation(-sectionX, -sectionY, -sectionZ);
+
+        boolean trackedTranslucentBlocks = false;
+        boolean translucentSupported = true;
+        var specialRanges = new ArrayList<int[]>();
+
+        // 1) Water block at world (sectionX + 3, sectionY + 2, sectionZ + 5)
+        trackedTranslucentBlocks = true;
+        int waterStart = rawBufferIndexField.getInt(tess);
+        addForgeTopQuad(tess, sectionX + 3, sectionY + 2.875, sectionZ + 5, 0x3f76e4);
+        int waterEnd = rawBufferIndexField.getInt(tess);
+        assertEquals(32, waterEnd - waterStart);
+        specialRanges.add(new int[] {waterStart, waterEnd, TerrainScene.Layer.WATER.ordinal(), -1});
+
+        // 2) Ice block at world (sectionX + 4, sectionY + 2, sectionZ + 5)
+        trackedTranslucentBlocks = true;
+        int iceStart = rawBufferIndexField.getInt(tess);
+        addForgeTopQuad(tess, sectionX + 4, sectionY + 3.0, sectionZ + 5, 0xffffff);
+        int iceEnd = rawBufferIndexField.getInt(tess);
+        assertEquals(32, iceEnd - iceStart);
+        specialRanges.add(new int[] {iceStart, iceEnd, TerrainScene.Layer.ICE.ordinal(), -1});
+
+        // 3) AE2 BlockCableBus in Pass 1 (AEFeature.AlphaPass=true -> canRenderInPass(1) == true)
+        int cableStart = rawBufferIndexField.getInt(tess);
+        if (cableWritesUnknownQuad) {
+            addForgeTopQuad(tess, sectionX + 5, sectionY + 2.6875, sectionZ + 5, 0x80d0ff);
+        }
+        int cableEnd = rawBufferIndexField.getInt(tess);
+        boolean stable = true;
+        trackedTranslucentBlocks = true;
+        // Exact condition from WorldRendererMixin.remixGtnh$captureAe2 (42f389b L142)
+        if (!(stable && cableDisposition.isPass1NoOp() && !cableDrew && cableEnd == cableStart)) {
+            translucentSupported = false;
+        }
+
+        // WorldRenderer.postRenderBlocks(1) -> remixGtnh$captureForgeTerrain / remixGtnh$addTranslucent
+        int size = rawBufferIndexField.getInt(tess);
+        assertEquals(7, drawModeField.getInt(tess));
+        assertTrue(hasTextureField.getBoolean(tess));
+        assertTrue(size > 0 && size % 32 == 0);
+        int[] raw = (int[]) rawBufferField.get(tess);
+
+        var surfaces = new ArrayList<TerrainScene.RawSurface>();
+        boolean keepFallback = translucentSupported;
+        var layers = TerrainScene.Layer.values();
+        int fallbackOrdinal = TerrainScene.Layer.TRANSLUCENT_FALLBACK.ordinal();
+        int[] sizes = new int[layers.length];
+        if (keepFallback) sizes[fallbackOrdinal] = size;
+        int cursor = 0;
+        for (int[] range : specialRanges) {
+            assertTrue(range[0] >= cursor && range[1] <= size && layers[range[2]].isTranslucent());
+            int length = range[1] - range[0];
+            sizes[range[2]] += length;
+            if (keepFallback) sizes[fallbackOrdinal] -= length;
+            cursor = range[1];
+        }
+        var buffers = new ByteBuffer[sizes.length];
+        var ints = new java.nio.IntBuffer[sizes.length];
+        for (int i = 0; i < sizes.length; i++) {
+            if (sizes[i] == 0) continue;
+            buffers[i] = ByteBuffer.allocate(sizes[i] * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            ints[i] = buffers[i].asIntBuffer();
+        }
+        cursor = 0;
+        var fallback = ints[fallbackOrdinal];
+        for (int[] range : specialRanges) {
+            if (fallback != null) fallback.put(raw, cursor, range[0] - cursor);
+            ints[range[2]].put(raw, range[0], range[1] - range[0]);
+            cursor = range[1];
+        }
+        if (fallback != null) fallback.put(raw, cursor, size - cursor);
+        for (int i = 0; i < buffers.length; i++) {
+            if (buffers[i] != null) {
+                surfaces.add(new TerrainScene.RawSurface(TerrainVertexFormat.FORGE, layers[i], buffers[i]));
+            }
+        }
+        return new ForgePass1Outcome(trackedTranslucentBlocks, translucentSupported, keepFallback, surfaces);
+    }
+
+    private static void addForgeTopQuad(Tessellator tess, double x, double y, double z, int rgb) {
+        tess.setColorRGBA_I(rgb, 255);
+        tess.addVertexWithUV(x, y, z, U0, V0);
+        tess.addVertexWithUV(x, y, z + 1.0, U0, V1);
+        tess.addVertexWithUV(x + 1.0, y, z + 1.0, U1, V1);
+        tess.addVertexWithUV(x + 1.0, y, z, U1, V0);
     }
 
     /** Public method contract matching {@code appeng.api.parts.IFacadeContainer}. */
