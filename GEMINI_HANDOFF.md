@@ -4,7 +4,7 @@
 
 - **当前开发分支与历史**：`gemini/translucent-materials`（独立 Worktree `G:\work\rtx-remix-gtnh-translucent`，保留原提交历史未 rebase）
 - **审查读取基准**：`5a39ff9478aa19140c8d8f12b618fc2170570ded` (`codex/renderer-next`，只读审查，未触碰 Codex 工作区及 `WorldRendererMixin` / `CeleritasTranslucentCapture` / `TerrainScene` / `TerrainAtlas` / `RemixSession` / `TerrainComposite` / `renderer-core` 提交入口，未运行游戏)
-- **测试结果**：`gradlew.bat test :renderer-core:test` **117/117 全部通过（root 44 + renderer-core 73）**
+- **测试结果**：`gradlew.bat test :renderer-core:test` **121/121 全部通过（root 48 + renderer-core 73）**
 
 ### Round 2 新增提交（Round 1 的 `61616be`、`7f954e3`、`831b55f`、`2ebf1b9` 已整合至 `5a39ff9`）
 
@@ -12,7 +12,8 @@
 | --- | --- | --- | --- |
 | 5 | `ee1007e` | `Align GT and BartWorks glass profiles with verified bytecode and PNG alpha`（纯材质规则与单测校准：`gt.blockglass1@0` 校准为图集透射、`BW_TieredGlass` / `BW_ExtraGlass` 统一 `IOR=1.47`、新增首批工业玻璃契约与单方块 `host_raster` 单测） | **无**（仅修改 `TranslucentMaterialRegistry.java` 与 `TranslucentMaterialRegistryTest.java`） |
 | 6 | `44833e6` | `Add 5a39ff9 clear glass and water/glass occlusion review`（**独立交付 Part A**：`5a39ff9` 清玻璃与水/玻璃遮挡的 5 项可复现风险 + Round 1 闭环核对） | **无**（仅更新 `GEMINI_REVIEW.md`） |
-| 7 | 文档提交（见 `git log -n 1`） | `Add verified GTNH industrial glass qualification, Pass 0 contract, and Round 2 handoff`（**独立交付 Part B**：首批工业玻璃字节码/PNG 证据、工业 Pass 0 覆盖条件、Pass 1 差异与交接） | 仅 `GEMINI_HANDOFF.md` 需与 `5a39ff9` 合并注释行 |
+| 7 | `91d68bf` | `Add verified GTNH industrial glass qualification, Pass 0 contract, and Round 2 handoff`（**独立交付 Part B**：首批工业玻璃字节码/PNG 证据、工业 Pass 0 覆盖条件、Pass 1 差异与交接） | 仅 `GEMINI_HANDOFF.md` 需与 `5a39ff9` 合并注释行 |
+| 8 | 本次提交（见 `git log -n 1`） | `Verify GT meta 10 overlay UV limits and meta 6 grate fallback`（**Part B 续**：`gt.blockglass1@10` 有/无 `RenderOverlay` 覆盖板 UV 识别可靠性字节码实证、`TranslucentGeometryValidator.inspectOverlaySafety`、4 组跨三后端单测含 `meta 6` 格栅相邻回退验证） | **无**（仅修改 `TranslucentGeometryValidator.java`、`TranslucentGeometryPipelineTest.java` 及文档） |
 
 ### Part A：`5a39ff9` 清玻璃与水/玻璃遮挡可复现风险（详见 `GEMINI_REVIEW.md`）
 
@@ -30,8 +31,9 @@
    - **材质多路与边界**：`DrawGroup.CLEAR_VOLUME` 按 `BlockMatch.profile().id()` 绑定 `gtnh:ic2_reinforced_glass`（IOR `1.54`，`useDiffuseLayer=true, sampleAtlasTransmittance=false`），复用现有 `TerrainSectionMeshes.ClearGlass` 结构；`CLEAR_VOLUME` 须做跨介质分离（`BlockTexGlass` 仅剔除同方块）。
 2. **首批 Pass 1 工业玻璃**：
    - **BartWorks (`BW_TieredGlass@0..10`, `BW_ExtraGlass@0..5`)**：无 ISBRH（`renderType=0`），Forge/Celeritas 直通；因 `BWBlocksGlass` 跨 `0..10` 全部档位剔除共享面，`ee1007e` 已将全部 BartWorks 硼硅玻璃统一为 `IOR=1.47`；`BW_ExtraGlass@1..5` 保持 `useDiffuseLayer=true, sampleAtlasTransmittance=false`；注意 `BW_TieredGlass` 与 `BW_ExtraGlass` 相邻时不剔除面，需跨介质分离。
-   - **GregTech (`gregtech:gt.blockglass1@10` 强化玻璃，兼核 `0..9`)**：实测返回自定义 ISBRH `GTRendererCasing.mRenderID`（非 `0`），其 `renderWorldBlock` 无原始 `GL11` 调用；Celeritas 侧通过 `GlassSprite.sides` 可自动过滤带 `RenderOverlay` 覆盖板的方块，Forge 侧须对无覆盖板且非 `meta 6` 的 `BlockGlass1` 放行白名单；`meta 10` 为纯二值贴图 (`useDiffuseLayer=true`)，`meta 0` 已在 `ee1007e` 校准为图集透射 (`sampleAtlasTransmittance=true`)。
-3. **显式保持宿主回退**：`gregtech:gt.blockglass1@6`（格栅，`CUTOUT`）、AE2/TecTech/EnderIO/Railcraft/Chisel（CTM/自定义 ISBRH）、所有储罐与 `IronChest:BlockIronChest@5` 水晶箱（TESR）。
+   - **GregTech (`gregtech:gt.blockglass1@10` 强化玻璃，兼核 `0..9`)**：实测返回自定义 ISBRH `GTRendererCasing.mRenderID`（非 `0`），其 `renderWorldBlock` 无原始 `GL11` 调用；`meta 10` 为纯二值贴图 (`useDiffuseLayer=true`)，`meta 0` 已在 `ee1007e` 校准为图集透射 (`sampleAtlasTransmittance=true`)。
+   - **覆盖板 (`RenderOverlay`) UV 识别实证结论（详见 `TRANSLUCENT_MATERIALS.md` §3.4）**：**不能仅凭 UV 100% 可靠识别**——异贴图 Pass-1 覆盖板与 Angelica CTM 可被 UV 拦截，但同贴图/染色/发光叠加覆盖板经 `SBRWorldContext` 两次 `Math.nextDown`/`Math.nextUp`（仅 `double` ULP 偏移）在 `float` 与 Celeritas `COMPACT` 下量化为完全同面的重复四边形且 UV 仍在 `REINFORCED_GLASS` 内，实测会绕过当前纯 UV `CeleritasTranslucentCapture.capture`。建议双保险：**主闸门查询 `RenderOverlay.get(world, x, y, z)` 非空即回退宿主**，**副闸门在分类循环为每块维护 6-bit 轴向面掩码（同主轴面出现第 2 个四边形即置位 `incompleteGlass`）**。
+3. **显式保持宿主回退（已补 `meta 6` 格栅相邻单测）**：`gregtech:gt.blockglass1@6`（格栅，`CUTOUT`，Pass 1 与 `meta 10` 同区块相邻时 100% 路由至 `TRANSLUCENT_FALLBACK` 且 `TranslucentMediaBoundary` 不对其内收）、AE2/TecTech/EnderIO/Railcraft/Chisel（CTM/自定义 ISBRH）、所有储罐与 `IronChest:BlockIronChest@5` 水晶箱（TESR）。
 
 ---
 

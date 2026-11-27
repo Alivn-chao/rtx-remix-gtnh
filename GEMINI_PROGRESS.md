@@ -50,3 +50,9 @@
 ### 2. 拆分交付：`5a39ff9` 清玻璃/水遮挡审查 (`44833e6`) vs 工业 Pass 0 覆盖条件
 - **`GEMINI_REVIEW.md` (`44833e6`)**：独立交付 `5a39ff9` 的 5 项可复现风险（重点包含 `[5a39ff9-CG-01]` 严重缺陷：前景不透明墙体或实体遮挡后方清玻璃时 `TerrainComposite.java:288` 直接 `discard` 截断终帧 RTX 合成），并逐项核对 Round 1 `[R-01]`~`[R-06]` 在 `5a39ff9` 中的修复状态。
 - **`TRANSLUCENT_MATERIALS.md`**：独立交付 §3.1 首批工业玻璃字节码与 PNG 实测表、§3.2 工业 Pass 0 覆盖条件（含 Forge `remixGtnh$usesStandardAlbedo` 去方向阴影/AO 条件、Angelica `CUTOUT_MIPPED` 路由实证与 `CLEAR_VOLUME` 多材质绑定）及 §3.3 Pass 1 工业玻璃接入差异（BartWorks 无 ISBRH 直通 vs GregTech `GTRendererCasing` + `RenderOverlay` 保护）与显式回退清单。
+
+### 3. GregTech `gt.blockglass1@10` 覆盖板 UV 识别可靠性与 `meta 6` 格栅回退验证
+- 全链路反汇编 `GTRendererCasing`、`RenderOverlay`、`SBRWorldContext`、`GTCopiedBlockTextureRender`、`GTRenderedTexture`、`GTMultiTextureRender`、`IIconContainer.canRenderInPass`、`GTCustomAlphaBlockIconContainer`、`AngelicaChunkBuilderMeshingTask` 及 GTNH 2.9.0 全 Mod JAR 内所有 `RenderOverlay` 调用方（含 `vendingmachine.OverlayHelper`）。
+- 证实：**仅凭 UV 不完全可靠**——异贴图 Pass-1 覆盖板与 Angelica CTM 可被 UV 拦截，但同贴图/染色/发光叠加的 `RenderOverlay` 经 `SBRWorldContext` 两次 `Math.nextDown`/`Math.nextUp`（仅 `double` ULP 偏移）在 `float` 与 Celeritas `COMPACT` 下量化为完全同面的重复四边形且 UV 仍在 `REINFORCED_GLASS` 内，会绕过纯 UV 检查。
+- 在 `TranslucentGeometryValidator` 新增 `inspectOverlaySafety(...)`（UV + 区块格 6-bit 轴向面唯一性 + 染色检查），在 `TranslucentGeometryPipelineTest` 新增 4 组覆盖 `FORGE` / `VANILLA_LIKE` / `COMPACT` 的自动化测试，分别验证：无覆盖板 `meta 10` 正常采集、异贴图覆盖板整块 UV 回退、同贴图覆盖板绕过纯 UV 但被重复面守卫捕获、以及 `meta 6` 格栅与 `meta 10` 同区块相邻时 100% 保持宿主回退且不触发跨介质误内收。
+- 在 `TRANSLUCENT_MATERIALS.md` §3.4 与 `GEMINI_HANDOFF.md` 补充完整证据与双保险接入建议（`RenderOverlay.get` 主闸门 + 6-bit 轴向面唯一性副闸门）。

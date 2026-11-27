@@ -187,6 +187,35 @@ typedef struct remixapi_MaterialInfoTranslucentEXT {
   - 自定义 CTM / 非标准 ISBRH：`appliedenergistics2:tile.BlockQuartzGlass` / `BlockQuartzLamp`、`tectech:tile.quantumGlass` / `spatiallyTranscendentGravitationalLens`、`EnderIO:blockFusedQuartz`、`Railcraft:glass`、`chisel:glass` / `glass2` / `glass_pane` / `ice`
   - TESR / 动态内部液面与展示物：`ae2fc:certus_quartz_tank`、`OpenBlocks:tank`、`BuildCraft|Factory:tankBlock`、`TConstruct:LavaTank`、`IronChest:BlockIronChest@5`（水晶箱）
 
+### 3.4 GregTech `gt.blockglass1@10` 覆盖板 (`RenderOverlay`) UV 识别可靠性与 `meta 6` 格栅回退实证
+
+针对“能否仅凭 UV 可靠识别 `gregtech:gt.blockglass1@10` 上的覆盖板，以及 `meta 6` 格栅能否安全回退”进行全链路字节码反汇编与跨三后端自动化单测验证：
+
+#### 1. 字节码机制实证（`gregtech-5.09.54.265.jar` + `angelica-2.2.43.jar` + `vendingmachine-0.4.103.jar`）
+- **方块属性**：`BlockGlass1 extends BlockCasingsAbstract` 注册了 `NOT_TILE_ENTITY`，本身**不能**挂载机器 Cover（`CoverBehavior`）；其在世界中的唯一覆盖板入口是 `GTRendererCasing.renderWorldBlock` 读取的 `gregtech.api.render.RenderOverlay.get(IBlockAccess, x, y, z)`（GTNH 2.9.0 全 Mod JAR 扫描共 9 个调用源：`MTEAirFilterBase`、`MTEIndustrialCentrifuge`、`MTELargeTurbineBase`/`Legacy`、`MTEHatchTurbine`、`MTEIsaMill`、`GTUtilityClient.setTurbineOverlay`、`vendingmachine.OverlayHelper` 等）。
+- **无覆盖板 (`RenderOverlay.get == null`)**：
+  - `textureArray[side] = { TextureFactory.of(block, 10, side), null }`（槽 0 为 `GTCopiedBlockTextureRender(BlockGlass1, side, 10)`）。
+  - `SBRWorldContext.render*Facing` 将边界外推 **1 个 `double` ULP**（`Math.nextDown(0.0)` / `Math.nextUp(1.0)`）并输出**每面恰好 1 个四边形**；转为 `float`（Forge / Vanilla-like）或 `1/65536` 定点数（Celeritas Compact）后与标准单位立方体坐标完全一致。
+  - 若加载 Angelica，`GTCopiedBlockTextureRender.getIcon` 会调用 `CTMUtils.getBlockIcon(...)`，资源包若对该方块启用 CTM 则 UV 会离开 `REINFORCED_GLASS`，可被 UV 检查识别回退。
+- **有覆盖板 (`RenderOverlay.get != null`, `textureArray[side][1] = overlay[side]`) 的 4 种实际分支**：
+  1. **Pass-0 `IIconContainer` 覆盖板**（默认 `IIconContainer.getRenderIconPass() == 0`，如 `TURBINE_NEW` / `OVERLAY_*` / `vendingmachine`）：在正常 Forge 与 Angelica `AngelicaChunkBuilderMeshingTask`（`setRenderPass(1)`）中，`BlockGlass1` 仅在 Pass 1 调用 `GTRendererCasing`，`GTRenderedTexture.canRenderInPass` 返回 `false`，槽 1 不输出四边形（仅当外部渲染器以 `worldRenderPass == -1` 调用时才输出）。
+  2. **Pass-1 异贴图覆盖板**（`GTCustomAlphaBlockIconContainer` `getRenderIconPass() == 1` 或异方块 `GTCopiedBlockTextureRender`）：`SBRWorldContext` 对槽 0 和槽 1 连续执行 `Math.nextDown`/`Math.nextUp` 并发射**同面 2 个四边形**（底图 UV + 异贴图 UV）——**仅凭 UV 即可触发 `incompleteGlass` 将整块回退至 `TRANSLUCENT_FALLBACK`**。
+  3. **挖掘裂纹覆盖 (`RenderBlocks.hasOverrideBlockTexture()`)**：`SBRWorldContext.renderOverrideFace` 发射 `destroy_stage_*` 异 UV 四边形，可被 UV 检查与 Forge `!hasOverrideBlockTexture()` 拦截。
+  4. **同贴图 / 染色 / 发光叠加覆盖板（仅凭 UV 的真实盲区！）**：若 `RenderOverlay` 叠加了与 `REINFORCED_GLASS` 相同 UV 矩形的 `ITexture`（例如 `GTCopiedBlockTextureRender(BlockGlass1, side, 10)`、带 `mRGBa` 染色或 `glow=true` 的 `GTRenderedTexture(REINFORCED_GLASS, ...)` 或 `GTMultiTextureRender`），`SBRWorldContext` 两次 `Math.nextDown`/`Math.nextUp` 仅偏移 `double` ULP，在 `float` 与 Celeritas `COMPACT` 下完全量化为**同平面重复四边形且 UV 完全落在 `REINFORCED_GLASS` 内**。
+
+#### 2. 结论：能否仅凭 UV 可靠识别覆盖板？
+- **结论：不能仅凭 UV 做到 100% 可靠**（异贴图 Pass-1 覆盖板与 Angelica CTM 可被 UV 拦截，但**同 UV 叠加覆盖板**会绕过纯 UV 检查，并向体积折射网格泄漏重复共面四边形与丢失的染色/发光效果，已由 `TranslucentGeometryPipelineTest.gtMeta10WithSameSpriteOverlayEvadesUvOnlyCaptureAndRequiresDuplicateFaceOrOverlayGuard` 在 `FORGE` / `VANILLA_LIKE` / `COMPACT` 三后端实测复现）。
+- **推荐双保险拦截条件（均零侵入、开销极低）**：
+  1. **世界级精确判断（主闸门）**：查询 `RenderOverlay.get(world, x, y, z)`（可选反射/适配封装，无 GT 时直接返回 `null`）；只要存在任意非空槽位，Forge 与 Celeritas 两侧直接按宿主回退处理（同时免疫 `worldRenderPass == -1` 与未来 Pass-0 覆盖板变化）。
+  2. **几何级单面唯一性守卫（副闸门）**：在 `CeleritasTranslucentCapture` 分类循环中，对每个完整立方体 owner 维护 6-bit 轴向法线掩码（`±X, ±Y, ±Z`）；同一方块在同一主轴面出现第 2 个四边形时即置位 `incompleteGlass.set(owner)`，无需依赖 GT 类即可捕获所有同 UV 叠加覆盖板与重复面 ISBRH（已在 `TranslucentGeometryValidator.inspectOverlaySafety` 验证通过）。
+
+#### 3. `meta 6` 格栅 (`Spinmatron_Chamber_Grate`) 回退实证
+- **字节码与贴图**：`BlockGlass1.getRenderBlockPass() == 1`、`getIcon(side, 6) == SPINMATRON_GRATE`（PNG `a0=25%, amid=0%, a255=75%`，金属格栅非玻璃）；`BlockGlass1.shouldSideBeRendered` 仅在同方块同 `meta` 时剔除，因此 `meta 6` 与 `meta 10` 相邻时双方在**同一 Pass 1 批次**中均发射贴合面。
+- **验证结果**（`TranslucentGeometryPipelineTest.gtMeta6GrateRemainsHostFallbackEvenWhenAdjacentToMeta10InSamePass1Chunk`）：
+  1. `TranslucentMaterialRegistry.resolve("gregtech:gt.blockglass1", 6)` 固定返回 `MaterialClass.CUTOUT`、`TranslucentFallbackPolicy.CUTOUT`、`isEligibleForNativeCapture() == false`；
+  2. 当 `meta 6` 与 `meta 10` 同处 Pass 1 区块且直接相邻时，`CeleritasTranslucentCapture.capture` 在三种顶点格式下均将 `meta 6` 的全部 6 面路由至 `TRANSLUCENT_FALLBACK`，同时无损采集相邻 `meta 10` 的 6 面；
+  3. `TranslucentMediaBoundary.separateMedia` 将 `meta 6` 视为 `NO_MEDIUM`（不内收 `meta 10` 紧贴 `meta 6` 的面，仅对 `meta 10` 紧贴 `meta 0` 的异材质玻璃面做 `1/4096` 分离）。
+
 ---
 
 ## 4. 配置文件与资源包优先级 (`config/rtxremixgtnh-translucent.properties`)
