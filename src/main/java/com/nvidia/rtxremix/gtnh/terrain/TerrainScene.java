@@ -150,9 +150,9 @@ public final class TerrainScene {
     }
 
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, List<DepthGeometry> water,
-            List<DepthGeometry> glass, List<DepthGeometry> fallback) {
+            List<DepthGeometry> glass, List<DepthGeometry> fallback, List<TerrainSection.Build> unresolved) {
         return chunks.collectTranslucentGeometry(builds, waterUploadFailed ? fallback::add : water::add,
-                glassUploadFailed ? fallback::add : glass::add, fallback::add);
+                glassUploadFailed ? fallback::add : glass::add, fallback::add, unresolved::add);
     }
 
     public int drawPrepared(double cameraX, double cameraY, double cameraZ, int originX, int originZ,

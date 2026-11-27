@@ -261,6 +261,7 @@ final class ChestScene {
         SceneCleanup.runAll(releases);
     }
 
+    @Lwjgl3Aware // LWJGL3ify transforms this class separately from ChestScene.
     private final class ChestTexture {
         private long color;
         private long normal;

@@ -46,7 +46,8 @@ public abstract class RenderGlobalMixin {
         RemixClient.renderCapturedTranslucent(() -> {
             var builds = new ArrayList<TerrainSection.Build>(glRenderLists.size());
             for (var section : glRenderLists) {
-                if (section.needsUpdate || !(section instanceof ForgeTerrainBuild version)) return null;
+                // The display list can still use the last completed build while a replacement is queued.
+                if (!(section instanceof ForgeTerrainBuild version)) return null;
                 builds.add(new TerrainSection.Build(section.posX, section.posY, section.posZ, section,
                         version.remixGtnh$terrainBuildVersion()));
             }

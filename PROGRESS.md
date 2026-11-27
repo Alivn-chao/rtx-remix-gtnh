@@ -29,6 +29,10 @@
 - Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
 - Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
+## 2026-11-28
+
+- 修复 `/rtxremix off` 释放箱子深度缓冲时，LWJGL3ify 把内部类的 OpenGL 调用重映射至不存在的 `org.lwjglx.opengl.GL45C`。在发布 JAR 探针中验证类注解。水和染色玻璃按实际绘制的区块版本处理待上传区域，使用宿主回退遮罩保护重叠像素。离屏验证未就绪区块的深度只影响其投影，游戏内水面、折射及开关循环待复测。
+
 ## 2026-11-27
 
 - 合入 IC2 强化玻璃 Pass 0 与 BartWorks 硼硅玻璃 Pass 1。审查后保护了早期只修改颜色的宿主叠层，禁止不透明边缘修补借用相邻物理透明颜色，并让无法完整采集的 BartWorks 剔面系列回退宿主。Gradle 发布构建、146 项 JVM 测试及 RTX 5070 的 36 个离屏颜色/深度场景通过。IC2 裂纹及资源包、BartWorks 跨区块折射、GT 格栅和动态覆盖板对照待游戏内验证。 [工业玻璃交接](GEMINI_HANDOFF.md)

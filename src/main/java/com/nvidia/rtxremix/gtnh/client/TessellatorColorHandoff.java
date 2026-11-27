@@ -351,6 +351,7 @@ final class TessellatorColorHandoff implements AutoCloseable {
         ownedColor = ownedDepth = validateProgram = counts = 0;
     }
 
+    @Lwjgl3Aware
     private record ImageBinding(int texture, int level, boolean layered, int layer, int access, int format) {
         static ImageBinding read(int unit) {
             return new ImageBinding(glGetIntegeri(GL_IMAGE_BINDING_NAME, unit),

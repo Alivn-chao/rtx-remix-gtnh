@@ -92,13 +92,24 @@ public final class ChunkManager<F, S, D, M> {
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, Consumer<D> water, Consumer<D> glass,
             Consumer<D> fallback) {
         if (builds.isEmpty() || !builds.stream().allMatch(this::coversTranslucent)) return false;
+        return collectTranslucentGeometry(builds, water, glass, fallback, ignored -> {});
+    }
+
+    public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, Consumer<D> water, Consumer<D> glass,
+            Consumer<D> fallback, Consumer<TerrainSection.Build> unresolved) {
+        boolean covered = false;
         for (var build : builds) {
+            if (!coversTranslucent(build)) {
+                unresolved.accept(build);
+                continue;
+            }
+            covered = true;
             var assets = sections.resident(TerrainSection.key(build.x(), build.y(), build.z())).assets();
             if (assets.water != null) water.accept(assets.water.depth);
             if (assets.glass != null) glass.accept(assets.glass.depth);
             if (assets.translucentFallback() != null) fallback.accept(assets.translucentFallback());
         }
-        return true;
+        return covered;
     }
 
     public void accept(TerrainSection section, int buildTime, long bytes, long preparedBytes, Supplier<List<S>> copy) {

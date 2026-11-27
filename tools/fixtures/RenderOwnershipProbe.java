@@ -2,11 +2,16 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.CameraInfoParameterizedEXT;
 import com.nvidia.rtxremix.core.CompositeDepthFrame;
+import com.nvidia.rtxremix.core.SceneCamera;
+import com.nvidia.rtxremix.core.TerrainSection;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.lwjgl.glfw.GLFW.*;
 import static org.lwjgl.opengl.GL45C.*;
@@ -32,7 +37,10 @@ final class RenderOwnershipProbe {
             "ic2 clear glass opaque frame", "ic2 clear glass transparent pane", "ic2 clear glass host cutout fallback",
             "ic2 early color-only overlay", "bartworks early color-only overlay"};
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws ReflectiveOperationException {
+        var chestTexture = Class.forName("com.nvidia.rtxremix.gtnh.client.ChestScene$ChestTexture", false,
+                RenderOwnershipProbe.class.getClassLoader());
+        require(chestTexture.isAnnotationPresent(Lwjgl3Aware.class), "chest texture cleanup must use LWJGL 3");
         require(glfwInit(), "GLFW initialization");
         try {
             glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -48,12 +56,62 @@ final class RenderOwnershipProbe {
                 var failures = new ArrayList<String>();
                 verify(false, failures);
                 verify(true, failures);
+                verifyUnresolvedSectionBounds();
+                verifyChestDepthRelease(chestTexture);
                 require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
             } finally {
                 glfwDestroyWindow(window);
             }
         } finally {
             glfwTerminate();
+        }
+    }
+
+    private static void verifyChestDepthRelease(Class<?> chestTexture) throws ReflectiveOperationException {
+        var textureConstructor = chestTexture.getDeclaredConstructors()[0];
+        textureConstructor.setAccessible(true);
+        var texture = textureConstructor.newInstance(null, 0L, 0L, null);
+        var chestMesh = Class.forName("com.nvidia.rtxremix.gtnh.client.ChestScene$ChestMesh");
+        var meshConstructor = chestMesh.getDeclaredConstructors()[0];
+        meshConstructor.setAccessible(true);
+        var meshesField = chestTexture.getDeclaredField("meshes");
+        meshesField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var meshes = (Map<Object, Object>) meshesField.get(texture);
+        var release = chestTexture.getDeclaredMethod("release");
+        release.setAccessible(true);
+        for (int cycle = 0; cycle < 2; cycle++) {
+            int depth = glCreateBuffers();
+            try {
+                require(glIsBuffer(depth), "chest depth buffer allocated");
+                meshes.put(null, meshConstructor.newInstance(null, depth, 0));
+                release.invoke(texture);
+                require(meshes.isEmpty() && !glIsBuffer(depth), "chest close releases its depth buffer");
+            } finally {
+                glDeleteBuffers(depth);
+            }
+        }
+        require(glGetError() == GL_NO_ERROR, "chest cleanup OpenGL error");
+        System.out.println("PASS chest depth buffer release repeated without a stale handle");
+    }
+
+    private static void verifyUnresolvedSectionBounds() {
+        var camera = new SceneCamera();
+        camera.update(new Matrix4f(), new Matrix4f().ortho(-64, 64, -32, 32, 1, 128), 0, 0, 0);
+        var section = new TerrainSection.Build(0, 0, -32, new Object(), 1);
+        require(!GeometryDepthMask.nearSectionBounds(camera, section), "remote section is safe to mask");
+        require(GeometryDepthMask.nearSectionBounds(camera, new TerrainSection.Build(-16, -16, -16, new Object(), 1)),
+                "unresolved geometry around the camera forces host fallback");
+        try (var stack = stackPush(); var mask = new GeometryDepthMask()) {
+            int depth = mask.renderTranslucentFallback(64, 32, camera, List.of(), List.of(section), true);
+            var inside = stack.mallocFloat(1);
+            var outside = stack.mallocFloat(1);
+            glGetTextureSubImage(depth, 0, 36, 20, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, inside);
+            glGetTextureSubImage(depth, 0, 20, 20, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, outside);
+            require(Math.abs(inside.get(0) - 13f / 127f) < 0.0001f, "mask records the unresolved section's front depth");
+            require(outside.get(0) == 1f, "unrelated water pixels are available for RTX");
+            require(glGetError() == GL_NO_ERROR, "section bounds OpenGL error");
+            System.out.println("PASS unresolved section masks its projection without blocking adjacent pixels");
         }
     }
 

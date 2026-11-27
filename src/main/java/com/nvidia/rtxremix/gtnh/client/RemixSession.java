@@ -152,6 +152,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final List<TerrainScene.DepthGeometry> deferredWaterGeometry = new ArrayList<>();
     private final List<TerrainScene.DepthGeometry> deferredGlassGeometry = new ArrayList<>();
     private final List<TerrainScene.DepthGeometry> deferredFallbackGeometry = new ArrayList<>();
+    private final List<TerrainSection.Build> unresolvedTranslucency = new ArrayList<>();
+    private int checkedTranslucentSections;
+    private int unresolvedTranslucentSections;
     private List<TerrainSection.Build> deferredTranslucentBuilds = List.of();
     private boolean deferredTranslucencyAttempted;
     private long deferredWaterFrames;
@@ -362,12 +365,22 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         coveredHostTranslucency = !deferredTranslucencyFailed && (canUseWater || canUseGlass) && frame.sameFrame()
                 && capturedTranslucency && terrain.collectTranslucentGeometry(deferredTranslucentBuilds,
                         canUseWater ? deferredWaterGeometry : deferredFallbackGeometry,
-                        canUseGlass ? deferredGlassGeometry : deferredFallbackGeometry, deferredFallbackGeometry);
+                        canUseGlass ? deferredGlassGeometry : deferredFallbackGeometry, deferredFallbackGeometry,
+                        unresolvedTranslucency);
+        checkedTranslucentSections = deferredTranslucentBuilds.size();
+        unresolvedTranslucentSections = unresolvedTranslucency.size();
+        // With the camera too close, an unresolved box may be clipped before it can mask host geometry.
+        boolean nearUnresolved = unresolvedTranslucency.stream().anyMatch(section -> GeometryDepthMask.nearSectionBounds(camera, section));
+        if (nearUnresolved) {
+            coveredHostTranslucency = false;
+            deferredWaterGeometry.clear();
+            deferredGlassGeometry.clear();
+        }
         boolean deferredWater = coveredHostTranslucency && !deferredWaterGeometry.isEmpty();
         boolean deferredGlass = coveredHostTranslucency && !deferredGlassGeometry.isEmpty();
         boolean clearGlass = canUseGlass && primaryTerrainCovered && submittingLateScene
                 && composite.terrainPreviewDepth(currentCompositeTarget(minecraft.getFramebuffer())) != 0
-                && !deferredTranslucencyFailed;
+                && !deferredTranslucencyFailed && (coveredHostTranslucency || unresolvedTranslucency.isEmpty());
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
@@ -478,10 +491,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
                     : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
             int fallback = 0;
-            if (!deferredFallbackGeometry.isEmpty()) {
+            if (!deferredFallbackGeometry.isEmpty() || !unresolvedTranslucency.isEmpty()) {
                 if (fallbackTranslucencyMask == null) fallbackTranslucencyMask = new GeometryDepthMask();
                 fallback = fallbackTranslucencyMask.renderTranslucentFallback(target.width(), target.height(), camera,
-                        deferredFallbackGeometry, !celeritas);
+                        deferredFallbackGeometry, unresolvedTranslucency, !celeritas);
             }
             return new TerrainComposite.DeferredTranslucency(mask, fallback, celeritas, glass, coveredHostTranslucency,
                     camera.parameters(),
@@ -772,6 +785,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         deferredWaterGeometry.clear();
         deferredGlassGeometry.clear();
         deferredFallbackGeometry.clear();
+        unresolvedTranslucency.clear();
     }
 
     int renderTranslucent(Minecraft game, IntSupplier draw) {
@@ -1325,6 +1339,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         deferredWaterFrames = 0;
         deferredGlassFrames = 0;
         clearGlassFrames = 0;
+        checkedTranslucentSections = 0;
+        unresolvedTranslucentSections = 0;
         composite.discardTerrainPreview();
         lateRasterComposites = 0;
         tessellatorHandoffs = tessellatorReplays = 0;
@@ -1531,6 +1547,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
                         + lateRasterComposites + " late raster composites, "
                         + deferredWaterFrames + " deferred water composites"
+                        + (checkedTranslucentSections == 0 ? "" : ", " + unresolvedTranslucentSections
+                                + "/" + checkedTranslucentSections + " translucent sections pending or host-only")
                         + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "
                                 + clearGlassFrames + " clear glass composites" : "") : "")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "

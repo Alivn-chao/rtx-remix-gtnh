@@ -10,7 +10,9 @@
 $lwjgl = "$env:APPDATA/PrismLauncher/libraries/org/lwjgl"
 $modules = 'lwjgl','lwjgl-glfw','lwjgl-opengl','lwjgl-natives-windows','lwjgl-glfw-natives-windows','lwjgl-opengl-natives-windows'
 $jars = $modules | ForEach-Object { "$lwjgl/$_/3.3.1/$_-3.3.1.jar" }
-$classpath = (@('build/libs/rtxremixgtnh-0.1.0-alpha.1.jar') + $jars) -join ';'
+$joml = "$env:APPDATA/PrismLauncher/libraries/org/joml/joml/1.10.5/joml-1.10.5.jar"
+$bridge = 'F:/prism/codex-rtx-remix-gtnh/.minecraft/mods/lwjgl3ify-3.0.42.jar'
+$classpath = (@('build/libs/rtxremixgtnh-0.1.0-alpha.1.jar', $joml, $bridge) + $jars) -join ';'
 $classes = 'build/ownership-probe'
 New-Item -ItemType Directory -Path $classes -Force | Out-Null
 javac --release 17 -cp $classpath -d $classes tools/fixtures/RenderOwnershipProbe.java

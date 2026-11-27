@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.core.SceneCamera;
+import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.joml.FrustumIntersection;
@@ -14,6 +15,12 @@ import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
 final class GeometryDepthMask implements AutoCloseable {
+    private static final int BOUNDS_PADDING = 2;
+    private static final int[] BOX_TRIANGLES = {
+            0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6,
+            0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5,
+            0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3
+    };
     private static final String VERTEX = """
             #version 330 core
             layout(location = 0) in vec3 position;
@@ -49,6 +56,7 @@ final class GeometryDepthMask implements AutoCloseable {
     private final Vector3f rasterOffset = new Vector3f();
     private int depth;
     private int physicalSurfaces;
+    private int sectionBounds;
     private int width;
     private int height;
 
@@ -101,8 +109,45 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
-            List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, false);
+            List<TerrainScene.DepthGeometry> geometry, List<TerrainSection.Build> unresolved, boolean forgeExpansion) {
+        return render(frameWidth, frameHeight, false, forgeExpansion, () -> {
+            setTransform(camera.rasterProjection());
+            drawSections(camera, geometry, false);
+            if (!unresolved.isEmpty()) drawSectionBounds(camera, unresolved);
+        });
+    }
+
+    static boolean nearSectionBounds(SceneCamera camera, TerrainSection.Build section) {
+        int margin = BOUNDS_PADDING + 1;
+        return within(camera.eyeX(), section.x(), margin) && within(camera.eyeY(), section.y(), margin)
+                && within(camera.eyeZ(), section.z(), margin);
+    }
+
+    private static boolean within(double eye, int start, int margin) {
+        return eye >= start - margin && eye <= start + 16 + margin;
+    }
+
+    private void drawSectionBounds(SceneCamera camera, List<TerrainSection.Build> unresolved) {
+        if (sectionBounds == 0) {
+            try (var stack = MemoryStack.stackPush()) {
+                var vertices = stack.mallocFloat(BOX_TRIANGLES.length * 3);
+                for (int corner : BOX_TRIANGLES) {
+                    for (int axis = 0; axis < 3; axis++) {
+                        vertices.put((corner & 1 << axis) == 0 ? -BOUNDS_PADDING : 16 + BOUNDS_PADDING);
+                    }
+                }
+                int buffer = glCreateBuffers();
+                if (buffer == 0) throw new IllegalStateException("Unable to allocate translucent section bounds");
+                glNamedBufferStorage(buffer, vertices.flip(), 0);
+                sectionBounds = buffer;
+            }
+        }
+        glUniform1i(expandSection, 0);
+        for (var section : unresolved) {
+            camera.rasterOffset(section.x(), section.y(), section.z(), rasterOffset);
+            glUniform3f(sectionOffset, rasterOffset.x, rasterOffset.y, rasterOffset.z);
+            draw(sectionBounds, BOX_TRIANGLES.length);
+        }
     }
 
     int renderLeaves(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
@@ -253,5 +298,6 @@ final class GeometryDepthMask implements AutoCloseable {
         glDeleteProgram(program);
         if (depth != 0) glDeleteTextures(depth);
         if (physicalSurfaces != 0) glDeleteTextures(physicalSurfaces);
+        if (sectionBounds != 0) glDeleteBuffers(sectionBounds);
     }
 }

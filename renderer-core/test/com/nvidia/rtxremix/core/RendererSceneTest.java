@@ -168,6 +168,14 @@ class RendererSceneTest {
         assertTrue(manager.collectTranslucentGeometry(List.of(translucentBuild),
                 translucentGeometry::add, translucentGeometry::add));
         assertEquals(List.of("water depth", "glass depth"), translucentGeometry);
+        translucentGeometry.clear();
+        var unresolved = new ArrayList<TerrainSection.Build>();
+        var newer = new TerrainSection.Build(160, 64, -48, section.owner(), 2);
+        var missing = new TerrainSection.Build(176, 64, -48, new Object(), 1);
+        assertTrue(manager.collectTranslucentGeometry(List.of(newer, translucentBuild, missing),
+                translucentGeometry::add, translucentGeometry::add, translucentGeometry::add, unresolved::add));
+        assertEquals(List.of("water depth", "glass depth"), translucentGeometry);
+        assertEquals(List.of(newer, missing), unresolved);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 2));
         assertFalse(manager.coversOpaque(160, 64, -48, new Object(), 1));
         assertFalse(manager.coversOpaque(144, 64, -48, section.owner(), 1));
