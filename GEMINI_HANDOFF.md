@@ -1,5 +1,45 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 工业玻璃归属与介质边界专项：`gemini/industrial-glass-ownership`（基于 `codex/renderer-next` `c1c75d5`）
+
+- **基准 Commit**：`c1c75d5` (`origin/codex/renderer-next`，未改动主分支、未触碰 `D:/workmain`、未启动 Minecraft、未改主帧调度与整层停画回退)
+- **独立分支 / Worktree**：`gemini/industrial-glass-ownership`（`D:/workmainGemini/rtx-remix-gtnh-industrial-glass`）
+- **离线测试结果**：
+  - `gradlew.bat test :renderer-core:test`：**146/146 全部通过**（root `72` + `:renderer-core` `74`，0 failures / 0 errors / 0 skipped；含新增 `IndustrialGlassOwnershipTest` 5 组跨三格式实调测试）
+  - `tools/fixtures/RenderOwnershipProbe`（真实隐藏 OpenGL 4.5 上下文，`NVIDIA GeForce RTX 5070 / OpenGL 4.5.0 NVIDIA 621.24`）：**`depth-write-disabled host`（Forge）与 `depth-writing host`（Angelica）各 16/16 用例全部通过（32/32）**，含新增 3 项 IC2 Pass 0 边框/窗格/回退用例
+- **实机视觉状态**：全部游戏内光追画面留待 Codex 在 RTX 5070 实机验收
+
+### 1. 本轮接入改动清单
+
+1. **IC2 强化玻璃（`IC2:blockAlloyGlass` / `BlockTexGlass`，Pass 0）**：
+   - `TerrainScene.Layer` 新增 `IC2_REINFORCED_GLASS("gtnh:ic2_reinforced_glass")`，`isClearGlass() == true`（与 `CLEAR_GLASS` 同享 `ClearGlass(CLEAR_CUTOUT, CLEAR_VOLUME)` 双网格、`ChunkManager.drawClearGlass` 严格互斥提交：物理玻璃启用时隐藏 `CLEAR_CUTOUT` 仅提交一次 `CLEAR_VOLUME`（`useDiffuseLayer=true`, `transmittanceTexture=0`, `IOR=1.54`），未启用/预览不可用时隐藏 `CLEAR_VOLUME` 仅提交一次 `CLEAR_CUTOUT`）。
+   - `TerrainOptics` 缓存并解析 `IC2:blockAlloyGlass`；启用时返回 `IC2_REINFORCED_GLASS`，配置禁用（`enableIndustrialGlass=false` 或 `rule.IC2:blockAlloyGlass=host_raster`）时返回 `HOST_CUTOUT`。
+   - `CeleritasTranslucentCapture.captureOpaque` 将 `IC2:blockAlloyGlass` 由写死 `HOST_CUTOUT` 改为按 `GlassSprite.sides(...)` 校验实时图集 UV（支持资源包替换），任一面未知 UV、`clearGlass=false` 或配置禁用时整块原子回退 `HOST_CUTOUT`。
+   - `WorldRendererMixin`（Forge Pass 0）接入 `ForgeGlassCapture.classifyPass0`：校验 `GL_QUADS` / 对齐 / 纹理状态与 6 面 `getIcon` UV，捕获时置 `captureAlbedo=true` 剥离 Forge 方向阴影与顶点 AO 防止污染 `useDiffuseLayer=true` 金属边框；挖掘裂纹覆盖、未知 UV、配置禁用或不完整捕获时回退 `HOST_CUTOUT` 并置 `opaqueSupported = false`。
+2. **BartWorks 硼硅玻璃（`bartworks:BW_TieredGlass@0..10` / `BWBlocksGlass` 与 `bartworks:BW_ExtraGlass@0..5` / `BWBlocksGlass2`，Pass 1）**：
+   - 经 `gregtech-5.09.54.265.jar` 字节码二次核验：`bartworks.MainMod` 实际以 `BW_TieredGlass` / `BW_ExtraGlass` 注册，无 `colorMultiplier`，`getIcon(side, meta)` 越界回落 `texture[0]`；`BWBlocksGlass.shouldSideBeRendered` 跨全部 `0..10` 档位剔除共享面，`BWBlocksGlass2.shouldSideBeRendered` 跨 `0..5` 剔除，但 **两者互不剔除**。
+   - `TerrainScene.Layer` 新增 `BW_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass")`（`BW_TieredGlass@0..5`）、`BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass")`（`BW_TieredGlass@6..10`）、`BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass")`（`BW_ExtraGlass@0`）、`BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass")`（`BW_ExtraGlass@1..5`，`useDiffuseLayer=true`）；`TerrainAtlas` 改按 `layer.profileId()` 缓存原生材质，复用共享 profile 句柄。
+   - `TerrainMediaSnapshot` 通过 `mediumFor(block, meta, optics, waterEnabled)` 统一解析工业玻璃介质 ID：`IC2_REINFORCED_GLASS = 37`，全部 `BW_TieredGlass@0..10` 共享 `38`（与 `BWBlocksGlass` 跨档面剔除及统一 `IOR=1.47` 严格对齐，避免 `separateMedia` 在无内部面的垂直邻面上撕开缝隙），全部 `BW_ExtraGlass@0..5` 共享 `39`（与 `BW_TieredGlass`、水 `1`、冰 `2`、IC2 `37` 及原版玻璃相邻时自动在双侧内收 `1/4096`，跨区块 `X=15|16` 同样生效）。
+   - `CeleritasTranslucentCapture.capture` 与 `WorldRendererMixin`（经 `ForgeGlassCapture.classifyPass1`）均按 `getIcon(side, meta)` 动态校验 UV，支持资源包替换与单档 `host_raster` 禁用；`BW_ExtraGlass@1..5` 在 Forge Pass 1 同步剥离方向阴影/AO；未知 UV 整块回退 `TRANSLUCENT_FALLBACK`，不完整捕获回退宿主。
+3. **GregTech 显式回退对照**：
+   - `gregtech:gt.blockglass1@6`（腔室格栅）与 `meta 10`（含动态 `RenderOverlay`）在 `TerrainOptics.glassLayer` 中保持返回 `null`，介质为 `NO_MEDIUM (0)`，在 Forge / Celeritas Compact / Vanilla-like 下均稳定留在宿主回退（`TRANSLUCENT_FALLBACK`），且相邻 BartWorks 外表面保持平齐不误内收。
+4. **验证代码与探针**：
+   - 新增 `src/test/java/com/nvidia/rtxremix/gtnh/terrain/IndustrialGlassOwnershipTest.java`（直接调用 `TerrainOptics`、`CeleritasTranslucentCapture.captureOpaque`/`capture`、`ForgeGlassCapture.classifyPass0`/`classifyPass1`、`TerrainMediaSnapshot.capture`/`mediumFor` 覆盖 Forge、Celeritas Compact、Celeritas Vanilla-like）。
+   - 扩展 `tools/fixtures/RenderOwnershipProbe.java`（`13 -> 16` 用例），补充 `ic2 clear glass opaque frame`、`ic2 clear glass transparent pane`、`ic2 clear glass host cutout fallback`，在真实 RTX 5070 OpenGL 4.5 上下文验证无重复混合、无双画边框与宿主回退保留。
+
+### 2. 剩余 RTX 5070 实机验收清单（交由 Codex 执行）
+
+1. **IC2 强化玻璃（Pass 0）**：
+   - 在 Forge 与 Angelica（Compact / Vanilla-like）下放置 `IC2:blockAlloyGlass` 墙体，核对金属镂空边框在 RTX 下仅绘制一次（无原版边框与 RTX 边框双叠、无 Forge 方向阴影发暗），透过窗格看水/冰/实体无双重透射。
+   - 切换资源包替换 `blockAlloyGlass.png`（`F3+T`），以及使用破坏裂纹挖掘或配置 `rule.IC2:blockAlloyGlass=host_raster` / `enableIndustrialGlass=false` 时确认无缝回退宿主绘制。
+2. **BartWorks 硼硅玻璃（Pass 1）**：
+   - 同区块与跨区块边界（`X=15|16`）并排放置 `BW_TieredGlass@0`（HV）、`@6`（UHV）、`@10`（UXV 帧动画贴图）、`BW_ExtraGlass@0`、`BW_ExtraGlass@1..5`（透明强化硼硅），核对跨档位接缝无撕裂开口、`BW_TieredGlass` 与 `BW_ExtraGlass` 交界无 Z-fighting、动画帧与自发光贴图正常刷新。
+   - 验证 `BW_TieredGlass` / `BW_ExtraGlass` 与水、冰、`IC2:blockAlloyGlass` 直接相邻时介质边界清晰无闪烁，且水→玻璃与玻璃→水两个视线方向均无宿主叠色残留。
+3. **GregTech 回退对照**：
+   - 同区块紧邻放置 `gregtech:gt.blockglass1@6`（格栅）与 `meta 10`（含 GT 覆盖板/多方块 `RenderOverlay`）于 BartWorks 旁，核对两类对照方块保持宿主渲染且不被 RTX 覆盖或产生接缝错位。
+
+---
+
 ## AE2 Round 3：`codex/renderer-next` (`42f389b`) 交叉审查与离线验证交付
 
 - **审查对象**：`codex/renderer-next` `42f389b` (`Wire verified AE2 chunk capture into Forge and Angelica`，只读审查，未修改主分支与 Codex 主工作区)
