@@ -30,7 +30,7 @@
 
 实验分支可添加 JVM 参数 `-Drtxremix.gtnh.retainedTerrain=true`，让 RTX Remix 持久保存 Forge 和 Angelica/Celeritas 的地形实例。进世界后用 `/rtxremix status` 确认 `retained terrain`。移除参数并重启即可恢复逐帧提交。[架构记录](ARCHITECTURE.md) · [对照流程](BENCHMARKS.md)
 
-`-Drtxremix.gtnh.primaryTerrain=true` 启用 RTX 主地形输出实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 在确认不透明和镂空地形完整覆盖后，由 RTX 直接输出该阶段的颜色与深度。用 `/rtxremix status` 查看 `RTX primary terrain frames`，移除参数并重启可恢复混合路径。[架构记录](ARCHITECTURE.md#rtx-主地形输出实验)
+`-Drtxremix.gtnh.primaryScene=true` 启用 RTX 主场景实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 在确认不透明和镂空地形完整覆盖后，由 RTX 输出地形颜色与深度，并继续提交同帧实体、TESR 和水面。旧参数 `primaryTerrain` 和 `sameFrameScene` 兼容同一模式。用 `/rtxremix status` 查看 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。移除主场景参数并重启可恢复原有混合路径。 [架构记录](ARCHITECTURE.md#rtx-主场景)
 
 可独立添加 `-Drtxremix.gtnh.asyncTerrain=true`，把 Forge 和 Celeritas 顶点解码交给后台 worker。`/rtxremix status` 会显示正在转换或等待上传的 `async sections` 数量，以及等待区块重建的 `deferred captures` 数量。
 

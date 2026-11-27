@@ -159,9 +159,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
-    private static final boolean TESSELLATOR_RTX_COLOR = Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
-    private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
-    private static final boolean PRIMARY_TERRAIN = Boolean.getBoolean("rtxremix.gtnh.primaryTerrain");
+    private static final boolean PRIMARY_SCENE = RemixClient.primarySceneEnabled();
+    private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
+    private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
     private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
@@ -277,7 +277,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     int renderHostOpaqueTerrain(Minecraft game, float partialTicks, IntSupplier draw) {
-        if (PRIMARY_TERRAIN) primaryTerrainTicks = partialTicks;
+        if (PRIMARY_SCENE) primaryTerrainTicks = partialTicks;
         primaryTerrainAttempted = false;
         primaryTerrainDrawn = false;
         try {
@@ -293,7 +293,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainAttempted = true;
         if (!RemixClient.canCheckpointWorldRaster() || game.renderViewEntity.isInsideOfMaterial(Material.water)
                 || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return false;
-        var input = new OpaqueInput(game, primaryTerrainTicks, false, false);
+        var input = new OpaqueInput(game, primaryTerrainTicks, false, true);
         primaryTerrainDrawn = worldFrame.renderPrimaryTerrain(this, input, () -> covered.test(terrain::coversOpaque));
         if (primaryTerrainDrawn) primaryTerrainFrames++;
         return primaryTerrainDrawn;
@@ -357,9 +357,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public int publishPrimaryTerrain(OpaqueInput frame) {
-        // Only terrain owns this output. The following host passes draw current entities and transparency.
-        chestCaptureReady = false;
-        entityCaptureReady = false;
+        // Remove previous-frame instances from this terrain output while keeping current capture open.
         chests.clearWorld();
         if (worldEntities != null) worldEntities.clearWorld();
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
@@ -592,7 +590,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void afterEntities(Minecraft game) {
         if (SAME_FRAME_SCENE) {
             if (tessellatorColor == null && !game.gameSettings.anaglyph
-                    && !lateRasterCheckpointFailed && (chestCaptureReady || entityCaptureReady)) {
+                    && !lateRasterCheckpointFailed && (chestCaptureReady || entityCaptureReady || waterAllowed(game))) {
                 if (worldFrame.deferOpaqueCapture(() -> checkpointLateRaster(game))) return;
             }
             if (!worldFrame.hasLateOpaqueCapture()) submitCapturedScene(false);
@@ -1403,7 +1401,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     String status() {
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
-                + (PRIMARY_TERRAIN ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
+                + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")

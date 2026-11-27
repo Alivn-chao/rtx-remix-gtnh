@@ -65,7 +65,8 @@ public final class RemixClient {
     private static final int GRAPHICS_MENU_BUTTON = 0x52545801;
     private static final boolean WATER_ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableWater");
     private static final boolean CELERITAS_WATER = Boolean.getBoolean("rtxremix.gtnh.celeritasWater");
-    private static final boolean DEFERRED_WATER = Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
+    private static final boolean PRIMARY_SCENE = Boolean.getBoolean("rtxremix.gtnh.primaryScene")
+            || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
 
     private RemixClient() {}
 
@@ -250,11 +251,13 @@ public final class RemixClient {
 
     public static boolean wantsWater() { return WATER_ENABLED; }
 
-    public static boolean wantsCeleritasWater() { return WATER_ENABLED && CELERITAS_WATER; }
+    static boolean primarySceneEnabled() { return PRIMARY_SCENE; }
 
-    public static boolean wantsDeferredWaterCapture() { return WATER_ENABLED && DEFERRED_WATER; }
+    public static boolean wantsCeleritasWater() { return WATER_ENABLED && (CELERITAS_WATER || PRIMARY_SCENE); }
 
-    static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || CELERITAS_WATER); }
+    public static boolean wantsDeferredWaterCapture() { return WATER_ENABLED && PRIMARY_SCENE; }
+
+    static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || wantsCeleritasWater()); }
 
     public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
         capture(section, buildTime, surfaces, null);

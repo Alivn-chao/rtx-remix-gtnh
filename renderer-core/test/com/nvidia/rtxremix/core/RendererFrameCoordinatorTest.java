@@ -240,7 +240,7 @@ class RendererFrameCoordinatorTest {
     }
 
     @Test
-    void primaryTerrainClaimsTheHostLayerAfterOneNativeColorAndDepthSubmission() {
+    void primaryTerrainContinuesWithCurrentEntitiesAndTranslucencyInTheSameHostFrame() {
         var host = new OpaqueHost();
         var nativeFrame = new RemixFrameState(() -> host.calls.add("submit"), InteropInfo::new,
                 images -> host.calls.add("acquire"), (acquired, show) -> host.calls.add("release"));
@@ -248,10 +248,52 @@ class RendererFrameCoordinatorTest {
                 camera -> assertSame(host.camera, camera));
         frame.beginWorld();
         assertTrue(frame.renderPrimaryTerrain(host, "world", () -> host.calls.add("covered")));
-        frame.renderOpaque(host, "world");
+        assertFalse(frame.hasPendingNativeFrame());
+        assertTrue(frame.hasOpaqueCapture());
+        frame.beginOpaqueCapture(host, "world");
+        assertTrue(frame.deferOpaqueCapture(() -> host.calls.add("checkpoint")));
+        var capture = frame.beginDeferredTranslucent(host.target, () -> host.calls.add("before water"));
+        assertNotNull(capture);
+        assertTrue(frame.finishDeferredTranslucent(capture, host.target, () -> host.calls.add("after water")));
+        host.capturedParts = 3;
+        frame.submitLateCapturedOpaque();
+        frame.submitLateCapturedOpaque();
         assertNull(frame.openReader(TRANSLUCENT));
         assertEquals(List.of("camera", "prepare coverage", "covered", "primary terrain", "environment",
-                "submit", "acquire", "primary output", "release"), host.calls);
+                "submit", "acquire", "primary output", "release", "checkpoint", "before water", "after water",
+                "terrain with captured translucency", "entities 3", "environment", "submit", "acquire",
+                "preserve raster", "release"), host.calls);
+    }
+
+    @Test
+    void nativeWindowOnlyPresentsTheCompleteSceneAfterPrimaryTerrain() {
+        var host = new OpaqueHost();
+        var presented = new ArrayList<Boolean>();
+        var nativeFrame = new RemixFrameState(() -> {}, InteropInfo::new, images -> {},
+                (acquired, show) -> presented.add(show));
+        var frame = new RendererFrameCoordinator<>(true, nativeFrame, new CompositeDepthFrame<String>(), () -> false,
+                camera -> {});
+        frame.beginWorld();
+        assertTrue(frame.renderPrimaryTerrain(host, "world", () -> true));
+        assertEquals(List.of(false), presented);
+        frame.submitCapturedOpaque();
+        frame.endWorld();
+        assertTrue(frame.hasPendingNativeFrame());
+        frame.presentWindow(true, () -> true);
+        assertEquals(List.of(false, true), presented);
+    }
+
+    @Test
+    void invalidationAfterPrimaryAcquisitionStillReleasesTheImagesAndCancelsCapture() {
+        var host = new OpaqueHost();
+        var releases = new AtomicInteger();
+        var frame = coordinator(false, releases::incrementAndGet);
+        host.duringPrimaryOutput = frame::invalidate;
+        frame.beginWorld();
+        assertFalse(frame.renderPrimaryTerrain(host, "world", () -> true));
+        assertEquals(1, releases.get());
+        assertFalse(frame.hasPendingNativeFrame());
+        assertFalse(frame.hasOpaqueCapture());
     }
 
     @Test
@@ -275,17 +317,22 @@ class RendererFrameCoordinatorTest {
     }
 
     @Test
-    void primaryOutputFailurePreservesTheHostDrawAndReleasesTheAcquiredFrame() {
+    void primaryOutputFailureReleasesTheAcquiredFrameAndStillAllowsSameFrameFallback() {
         var host = new OpaqueHost();
         host.primaryOutput = false;
         var releases = new AtomicInteger();
         var frame = coordinator(false, releases::incrementAndGet);
         frame.beginWorld();
         assertFalse(frame.renderPrimaryTerrain(host, "world", () -> true));
-        frame.renderOpaque(host, "world");
         assertEquals(List.of("camera", "prepare coverage", "primary terrain", "environment", "primary output"), host.calls);
         assertEquals(1, releases.get());
         assertFalse(frame.hasPendingNativeFrame());
+        frame.beginOpaqueCapture(host, "world");
+        assertTrue(frame.hasOpaqueCapture());
+        frame.submitCapturedOpaque();
+        assertEquals(List.of("camera", "prepare coverage", "primary terrain", "environment", "primary output",
+                "camera", "terrain", "entities 0", "environment", "composite"), host.calls);
+        assertEquals(2, releases.get());
     }
 
     private static final class OpaqueHost implements RendererFrameCoordinator.PrimaryTerrainHost<String, String> {
@@ -295,6 +342,7 @@ class RendererFrameCoordinatorTest {
         int capturedParts;
         boolean translucent;
         boolean primaryOutput = true;
+        Runnable duringPrimaryOutput = () -> {};
 
         @Override public String prepareTarget(String frame) { return target; }
         @Override public CameraInfo captureCamera(String frame) {
@@ -321,6 +369,7 @@ class RendererFrameCoordinatorTest {
         }
         @Override public boolean compositePrimaryTerrain(String target, InteropInfo images) {
             calls.add("primary output");
+            duringPrimaryOutput.run();
             return primaryOutput;
         }
         @Override public boolean compositeOpaque(String target, InteropInfo images, int terrainSections,

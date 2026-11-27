@@ -48,6 +48,7 @@ public final class RendererFrameCoordinator<T> {
     private final BooleanSupplier needsRetirementFrame;
     private final Consumer<CameraInfo> setupCamera;
     private final PassScope opaqueScope = () -> finishOpaque(false, false);
+    private final PassScope primaryScope = this::finishPrimaryTerrain;
     private final PassScope reader = this::closeReader;
     private Phase phase = Phase.IDLE;
     private Consumer<Boolean> capturedOpaque;
@@ -95,7 +96,7 @@ public final class RendererFrameCoordinator<T> {
         }
     }
 
-    /** The loader skips its terrain draw only after covered geometry produced a host color and depth output. */
+    /** Seeds host color and depth for a covered terrain layer, then captures the rest of the same world frame. */
     public <F> boolean renderPrimaryTerrain(PrimaryTerrainHost<F, T> host, F frame, BooleanSupplier covered) {
         if (phase != Phase.OPEN) return false;
         phase = Phase.ASSESSING_PRIMARY;
@@ -110,18 +111,28 @@ public final class RendererFrameCoordinator<T> {
                     || phase != Phase.ASSESSING_PRIMARY || !Objects.equals(target, host.prepareTarget(frame))
                     || phase != Phase.ASSESSING_PRIMARY) return false;
             phase = Phase.OPAQUE;
-            try (var pass = opaqueScope) {
+            try (var pass = primaryScope) {
                 setupCamera.accept(camera);
                 if (phase != Phase.OPAQUE || host.publishPrimaryTerrain(frame) == 0 || phase != Phase.OPAQUE) return false;
                 host.prepareEnvironment(frame, target);
                 if (phase != Phase.OPAQUE) return false;
                 var images = submitOpaqueFrame();
-                return phase == Phase.OPAQUE && host.compositePrimaryTerrain(target, images) && phase == Phase.OPAQUE;
+                if (phase != Phase.OPAQUE || !host.compositePrimaryTerrain(target, images) || phase != Phase.OPAQUE) {
+                    return false;
+                }
             }
+            if (phase != Phase.OPEN) return false;
+            stageOpaqueCapture(host, frame, target, camera);
+            return true;
         } finally {
             // An incomplete scene may still use the normal hybrid path after the host draws.
             if (phase == Phase.ASSESSING_PRIMARY) phase = Phase.OPEN;
         }
+    }
+
+    private void finishPrimaryTerrain() {
+        releaseNativeFrame();
+        if (phase == Phase.OPAQUE) phase = Phase.OPEN;
     }
 
     /** Captures the camera at the opaque hook, then lets the host capture the current world's entities. */
@@ -135,15 +146,20 @@ public final class RendererFrameCoordinator<T> {
             if (phase != Phase.CAPTURING) return;
             CameraInfo camera = host.captureCamera(frame);
             if (phase != Phase.CAPTURING) return;
-            captureTarget = target;
-            capturedOpaque = preserveLaterRaster -> {
-                if (Objects.equals(target, host.prepareTarget(frame)) && phase == Phase.OPAQUE) {
-                    renderScene(host, frame, target, camera, false, preserveLaterRaster);
-                }
-            };
+            stageOpaqueCapture(host, frame, target, camera);
         } finally {
             if (phase == Phase.CAPTURING && capturedOpaque == null) phase = Phase.DONE;
         }
+    }
+
+    private <F> void stageOpaqueCapture(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera) {
+        captureTarget = target;
+        capturedOpaque = preserveLaterRaster -> {
+            if (Objects.equals(target, host.prepareTarget(frame)) && phase == Phase.OPAQUE) {
+                renderScene(host, frame, target, camera, false, preserveLaterRaster);
+            }
+        };
+        phase = Phase.CAPTURING;
     }
 
     public boolean hasOpaqueCapture() { return phase == Phase.CAPTURING && capturedOpaque != null; }

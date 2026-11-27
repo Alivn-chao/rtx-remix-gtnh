@@ -5,13 +5,12 @@
 | 路径 | 旧版已知范围 | 新架构需要验证 |
 | --- | --- | --- |
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |
-| RTX 主地形输出实验 | 混合合成 | `-Drtxremix.gtnh.primaryTerrain=true`。在 Forge 普通模式以及无 Iris 光影包的 Angelica OpenGL 上，检查 `RTX primary terrain frames` 随稳定且覆盖完整的场景增长。对照快速加载、资源重载和自定义绘制回退，核对实体、水面、手持物及 HUD。游戏内验证待完成。 |
+| RTX 主场景 | 混合合成 | `-Drtxremix.gtnh.primaryScene=true`。在 Forge 和 Angelica/Celeritas OpenGL 的 Compact 与 Vanilla-like 布局中，核对同一场景的 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。对照区块加载、资源重载、第二轮 TESR、水面、玻璃、其他流体和叠层。分别运行 OpenGL 和 RTX Vulkan Native Present，检查手持物、HUD、画面节奏及帧生成。游戏实测待完成。 |
 | Forge 持久箱子 | 现有 Forge 箱子的盖、锁扣和箱体 | 可单独启用 `-Drtxremix.gtnh.retainedChests=true` 检查开关盖、替换、卸载、坐标原点偏移和资源包重载 |
 | 通用模型捕获实验 | 箱子走已有专用捕获，其他实体及 TESR 用宿主画面 | `-Drtxremix.gtnh.captureEntities=true`。RTX 5070 待验证。Forge 与 Angelica 分别检查移动的原版生物、第三人称玩家、使用标准模型的 TESR 和直接绘制纹理四边形的 TESR。结合 `world entity parts submitted`、阴影、反射、卸载、资源重载和维度切换结果判定。对照移除开关后的同一画面，确认镂空边缘、半透明实体及自定义绘制回退正确。 |
-| 同帧场景输出实验 | 不透明地形先提交，实体用宿主绘制和各自的晚期合成 | `-Drtxremix.gtnh.sameFrameScene=true`，自动启用通用捕获。RTX 5070 游戏实测待完成。在 Forge、Angelica Compact 与 Vanilla-like 上核对 `same-frame scene composites` 和 `late raster composites` 增长，使用第二轮实体或 TESR 核对遮挡与反射。Celeritas 水面需同时启用 `-Drtxremix.gtnh.celeritasWater=true`。使用 `deferred water composites` 和固定机位画面对照水面、玻璃和模组流体，并检查名牌、粒子、手持物、附魔光效以及退出和窗口/资源变化时的回退。分别运行默认 OpenGL 和可选 RTX Vulkan Native Present。 |
 | Forge 批次颜色接管 | 同帧实验仍绘制原版颜色 | `-Drtxremix.gtnh.tessellatorRtxColor=true`。需要常规 RGBA8/D24 无模板帧缓冲和 OpenGL 兼容模式。RTX 5070 待验证。检查多个兼容纹理四边形以及近处批次遮挡远处批次时 `Tessellator color handoffs` 是否增长。加入中间的非候选颜色或深度绘制，再检查 `raster replays` 和画面回退。记录窗口变化、资源重载和 Vulkan 呈现结果。 |
 | Angelica 箱子实验 | 箱子由 Angelica 绘制 | `-Drtxremix.gtnh.angelicaChests=true`。分别设定 `config/angelica-modules.cfg` 中的 `enableTESRChestCache` 为 `true` 和 `false`，重启后检查普通箱、双箱、末影箱的开盖、受光、前景遮挡、资源包重载和维度切换。再用 `-Drtxremix.gtnh.retainedChests=true` 验证持久实例，并确认水晶箱及陈列物品仍由宿主正确渲染。 |
-| Angelica 通用缓存 TESR | 模板由 Angelica 绘制 | 在无 Iris 光影包的 Angelica OpenGL 上开启 `sameFrameScene`，用启用了网格缓存的告示牌或头颅等非箱子 TESR 检查 `cached TESR parts`、贴图初次载入、视角移动、换贴图资源和区块卸载。核对普通、镂空及 Alpha 混合部件在遮挡与反射中的表现，并保留特殊叠层的宿主画面。游戏实测待完成。 |
+| Angelica 通用缓存 TESR | 模板由 Angelica 绘制 | 在无 Iris 光影包的 Angelica OpenGL 上开启 `primaryScene`，用启用了网格缓存的告示牌或头颅等非箱子 TESR 检查 `cached TESR parts`、贴图初次载入、视角移动、换贴图资源和区块卸载。核对普通、镂空及 Alpha 混合部件在遮挡与反射中的表现，并保留特殊叠层的宿主画面。游戏实测待完成。 |
 | Angelica/Celeritas | Compact 与 Vanilla-like 网格。不透明与镂空地形进入 RTX，透明层由游戏渲染。 | 两种顶点布局、区块段卸载与复用、Iris 暂停与恢复 |
 | Celeritas 原版水面实验 | Angelica 的透明层由游戏渲染 | `-Drtxremix.gtnh.celeritasWater=true`，检查静水、流水、群系、区块边界、贴图重载、玻璃和模组流体遮挡，两种顶点布局分别测试 |
 | 原版和模组特殊输入 | 一般实体、手持物、玻璃、模组流体及粒子由游戏渲染 | 遮挡与合成正确，现有覆盖与 A 一致 |
