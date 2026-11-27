@@ -11,28 +11,35 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Separates ray-traced vanilla water from translucent geometry still drawn by Celeritas. */
-public final class CeleritasWaterCapture {
+/** Separates native physical surfaces from the translucent geometry still drawn by Celeritas. */
+public final class CeleritasTranslucentCapture {
     // Compact UVs are quantized to 17 bits. Account for one encoded step at a sprite boundary.
     private static final float UV_STEP = 1f / 131072;
     private static final float INWARD = 1f / 256;
     private static final TerrainScene.Layer[] PROFILES = {
-            TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP
+            TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP,
+            TerrainScene.Layer.STAINED_GLASS
     };
 
     public record Input(TerrainVertexFormat format, ByteBuffer vertices) {}
 
-    private CeleritasWaterCapture() {}
+    private CeleritasTranslucentCapture() {}
 
     public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input,
-            boolean keepFallback) {
+            boolean water, boolean glass, boolean keepFallback) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
-        return capture(input, SpriteBounds.of(Blocks.water.getIcon(1, 0)), SpriteBounds.of(Blocks.water.getIcon(2, 0)),
+        var glassSprites = new SpriteBounds[glass ? 16 : 0];
+        for (int meta = 0; meta < glassSprites.length; meta++) {
+            glassSprites[meta] = SpriteBounds.of(Blocks.stained_glass.getIcon(1, meta));
+        }
+        return capture(input, water ? SpriteBounds.of(Blocks.water.getIcon(1, 0)) : null,
+                water ? SpriteBounds.of(Blocks.water.getIcon(2, 0)) : null, glassSprites,
                 (x, y, z) -> {
                     var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
                     return block == Blocks.water || block == Blocks.flowing_water
                             ? TerrainScene.waterLayer(world.getBiomeGenForCoords(section.x() + x, section.z() + z)) : null;
-                }, keepFallback);
+                }, (x, y, z) -> world.getBlock(section.x() + x, section.y() + y, section.z() + z) == Blocks.stained_glass
+                        ? world.getBlockMetadata(section.x() + x, section.y() + y, section.z() + z) : -1, keepFallback);
     }
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt) {
@@ -41,7 +48,12 @@ public final class CeleritasWaterCapture {
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt,
             boolean keepFallback) {
-        if (still == null && flowing == null && !keepFallback) return List.of();
+        return capture(input, still, flowing, new SpriteBounds[0], waterAt, (x, y, z) -> -1, keepFallback);
+    }
+
+    static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing,
+            SpriteBounds[] glassSprites, WaterAt waterAt, GlassAt glassAt, boolean keepFallback) {
+        if (still == null && flowing == null && glassSprites.length == 0 && !keepFallback) return List.of();
         var bytes = input.vertices().slice().order(ByteOrder.LITTLE_ENDIAN);
         var format = input.format();
         int quadBytes = 4 * format.stride;
@@ -56,7 +68,8 @@ public final class CeleritasWaterCapture {
         var center = new Vector3f();
         for (int quad = 0; quad < profiles.length; quad++) {
             int offset = quad * quadBytes;
-            if (!matches(format, bytes, offset, still) && !matches(format, bytes, offset, flowing)) continue;
+            boolean waterSprite = matches(format, bytes, offset, still) || matches(format, bytes, offset, flowing);
+            if (!waterSprite && glassSprites.length == 0) continue;
             for (int vertex = 0; vertex < 4; vertex++) {
                 format.readPosition(bytes, offset + vertex * format.stride, corners[vertex]);
             }
@@ -67,7 +80,14 @@ public final class CeleritasWaterCapture {
             center.set(corners[0]).add(corners[1]).add(corners[2]).add(corners[3]).mul(0.25f)
                     .fma(-INWARD, normal.normalize());
             if (!insideSection(center.x) || !insideSection(center.y) || !insideSection(center.z)) continue;
-            var layer = waterAt.profile((int) center.x, (int) center.y, (int) center.z);
+            int x = (int) center.x, y = (int) center.y, z = (int) center.z;
+            var layer = waterSprite ? waterAt.profile(x, y, z) : null;
+            if (layer == null && glassSprites.length != 0) {
+                int meta = glassAt.metadata(x, y, z);
+                if (meta >= 0 && meta < glassSprites.length && matches(format, bytes, offset, glassSprites[meta])) {
+                    layer = TerrainScene.Layer.STAINED_GLASS;
+                }
+            }
             for (int profile = 0; profile < PROFILES.length; profile++) {
                 if (PROFILES[profile] != layer) continue;
                 profiles[quad] = (byte) (profile + 1);
@@ -112,6 +132,9 @@ public final class CeleritasWaterCapture {
 
     @FunctionalInterface
     interface WaterAt { TerrainScene.Layer profile(int x, int y, int z); }
+
+    @FunctionalInterface
+    interface GlassAt { int metadata(int x, int y, int z); }
 
     record SpriteBounds(float minU, float minV, float maxU, float maxV) {
         static SpriteBounds of(IIcon icon) {

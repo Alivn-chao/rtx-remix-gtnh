@@ -7,11 +7,11 @@ import java.nio.ByteOrder;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class CeleritasWaterCaptureTest {
-    private static final CeleritasWaterCapture.SpriteBounds STILL =
-            new CeleritasWaterCapture.SpriteBounds(0.25f, 0.25f, 0.5f, 0.5f);
-    private static final CeleritasWaterCapture.SpriteBounds FLOWING =
-            new CeleritasWaterCapture.SpriteBounds(0.5f, 0.5f, 0.75f, 0.75f);
+class CeleritasTranslucentCaptureTest {
+    private static final CeleritasTranslucentCapture.SpriteBounds STILL =
+            new CeleritasTranslucentCapture.SpriteBounds(0.25f, 0.25f, 0.5f, 0.5f);
+    private static final CeleritasTranslucentCapture.SpriteBounds FLOWING =
+            new CeleritasTranslucentCapture.SpriteBounds(0.5f, 0.5f, 0.75f, 0.75f);
 
     @Test
     void requiresEveryUvAndTheBlockBelowTheTopFaceToMatch() {
@@ -27,7 +27,7 @@ class CeleritasWaterCaptureTest {
         vertices.putFloat(vertices.position() - format.stride + 16, 0.80f);
         vertices.flip().position(format.stride);
 
-        var surfaces = CeleritasWaterCapture.capture(new CeleritasWaterCapture.Input(format, vertices), STILL, FLOWING,
+        var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices), STILL, FLOWING,
                 (x, y, z) -> {
                     assertEquals(0, y);
                     assertEquals(4, z);
@@ -47,7 +47,7 @@ class CeleritasWaterCaptureTest {
         var vertices = ByteBuffer.allocate(4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
         quad(vertices, format, 7, 0.5f - 1f / 131072, 0.5f);
         vertices.flip();
-        var surfaces = CeleritasWaterCapture.capture(new CeleritasWaterCapture.Input(format, vertices), STILL, FLOWING,
+        var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices), STILL, FLOWING,
                 (x, y, z) -> x == 7 && y == 0 && z == 4 ? TerrainScene.Layer.WATER_COLD : null);
 
         assertEquals(1, surfaces.size());
@@ -64,7 +64,7 @@ class CeleritasWaterCaptureTest {
         quad(vertices, format, 3, 0.25f, 0.25f);
         quad(vertices, format, 4, 0.08f, 0.08f);
         vertices.flip();
-        var surfaces = CeleritasWaterCapture.capture(new CeleritasWaterCapture.Input(format, vertices), STILL, FLOWING,
+        var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices), STILL, FLOWING,
                 (x, y, z) -> x == 2 ? TerrainScene.Layer.WATER : null, true);
 
         assertEquals(2, surfaces.size());
@@ -73,6 +73,32 @@ class CeleritasWaterCaptureTest {
         assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, surfaces.get(1).layer());
         assertEquals(vertices.duplicate().position(quadBytes), surfaces.get(1).vertices());
         assertEquals(0, vertices.position());
+    }
+
+    @Test
+    void bothLayoutsKeepEveryStainedGlassColorAndRejectAnUnmatchedSprite() {
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(18 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            var glassSprites = new CeleritasTranslucentCapture.SpriteBounds[16];
+            for (int dye = 0; dye < glassSprites.length; dye++) {
+                float u = (dye % 4) * 0.25f, v = (dye / 4) * 0.25f;
+                glassSprites[dye] = new CeleritasTranslucentCapture.SpriteBounds(u, v, u + 0.125f, v + 0.125f);
+                quad(vertices, format, dye, u, v);
+            }
+            quad(vertices, format, 15, 0f, 0f);
+            quad(vertices, format, 16, 0.75f, 0.75f);
+            vertices.flip();
+
+            var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                    null, null, glassSprites, (x, y, z) -> null, (x, y, z) -> x, true);
+
+            assertEquals(2, surfaces.size());
+            assertEquals(TerrainScene.Layer.STAINED_GLASS, surfaces.get(0).layer());
+            assertEquals(vertices.duplicate().limit(16 * quadBytes), surfaces.get(0).vertices());
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, surfaces.get(1).layer());
+            assertEquals(vertices.duplicate().position(16 * quadBytes), surfaces.get(1).vertices());
+        }
     }
 
     private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {

@@ -4,7 +4,7 @@ import com.gtnewhorizons.angelica.glsm.backend.BackendManager;
 import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
-import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
@@ -67,6 +67,7 @@ public final class RemixClient {
     private static final boolean CELERITAS_WATER = Boolean.getBoolean("rtxremix.gtnh.celeritasWater");
     private static final boolean PRIMARY_SCENE = Boolean.getBoolean("rtxremix.gtnh.primaryScene")
             || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
+    private static final boolean PHYSICAL_GLASS = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.physicalGlass");
 
     private RemixClient() {}
 
@@ -255,7 +256,9 @@ public final class RemixClient {
 
     public static boolean wantsCeleritasWater() { return WATER_ENABLED && (CELERITAS_WATER || PRIMARY_SCENE); }
 
-    public static boolean wantsDeferredWaterCapture() { return WATER_ENABLED && PRIMARY_SCENE; }
+    public static boolean wantsPhysicalGlass() { return PHYSICAL_GLASS; }
+
+    public static boolean wantsDeferredTranslucency() { return PRIMARY_SCENE && (WATER_ENABLED || PHYSICAL_GLASS); }
 
     static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || wantsCeleritasWater()); }
 
@@ -264,14 +267,15 @@ public final class RemixClient {
     }
 
     public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces,
-            CeleritasWaterCapture.Input translucent) {
+            CeleritasTranslucentCapture.Input translucent) {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
-            if (translucent != null && session.acceptsWaterCapture()) {
+            boolean deferred = wantsDeferredTranslucency();
+            if (translucent != null && (deferred ? session.acceptsDeferredTranslucency() : session.acceptsWaterCapture())) {
                 try {
-                    boolean deferred = wantsDeferredWaterCapture();
-                    var classified = CeleritasWaterCapture.capture(mc.theWorld, section, translucent, deferred);
+                    var classified = CeleritasTranslucentCapture.capture(mc.theWorld, section, translucent,
+                            WATER_ENABLED, PHYSICAL_GLASS, deferred);
                     surfaces.addAll(classified);
                     if (deferred && classified.stream().mapToLong(surface -> surface.vertices().remaining()).sum()
                             == translucent.vertices().remaining()) {
@@ -279,7 +283,8 @@ public final class RemixClient {
                                 section.discarded(), section.opaqueComplete(), true);
                     }
                 } catch (RuntimeException | LinkageError error) {
-                    session.failWater(error);
+                    if (deferred) session.failDeferredTranslucency(error);
+                    else session.failWater(error);
                 }
             }
             session.terrain.accept(section, buildTime, surfaces);
@@ -309,8 +314,8 @@ public final class RemixClient {
     }
 
     public static void renderCapturedTranslucent(Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
-        if (wantsDeferredWaterCapture() && wantsTerrainCapture() && worldRenderDepth == 1) {
-            session.captureDeferredWater(Minecraft.getMinecraft(), builds, draw);
+        if (wantsDeferredTranslucency() && wantsTerrainCapture() && worldRenderDepth == 1) {
+            session.captureDeferredTranslucency(Minecraft.getMinecraft(), builds, draw);
         } else {
             draw.run();
         }

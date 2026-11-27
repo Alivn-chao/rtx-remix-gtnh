@@ -28,7 +28,9 @@ final class GeometryDepthMask implements AutoCloseable {
             """;
     private static final String FRAGMENT = """
             #version 330 core
-            void main() {}
+            uniform float glassSurface;
+            out vec2 surface;
+            void main() { surface = vec2(gl_FragCoord.z, glassSurface); }
             """;
     private static final int[] STATES = {GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST};
     private final boolean[] enabled = new boolean[STATES.length];
@@ -36,11 +38,13 @@ final class GeometryDepthMask implements AutoCloseable {
     private final int matrix = glGetUniformLocation(program, "modelToClip");
     private final int sectionOffset = glGetUniformLocation(program, "sectionOffset");
     private final int expandSection = glGetUniformLocation(program, "expandSection");
+    private final int glassSurface = glGetUniformLocation(program, "glassSurface");
     private final int vao = glCreateVertexArrays();
     private final int framebuffer = glCreateFramebuffers();
     private final FrustumIntersection frustum = new FrustumIntersection();
     private final Vector3f rasterOffset = new Vector3f();
     private int depth;
+    private int physicalSurfaces;
     private int width;
     private int height;
 
@@ -61,6 +65,17 @@ final class GeometryDepthMask implements AutoCloseable {
         return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, true);
     }
 
+    int renderPhysicalTranslucency(int frameWidth, int frameHeight, SceneCamera camera,
+            List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass, boolean forgeExpansion) {
+        return render(frameWidth, frameHeight, true, forgeExpansion, true, () -> {
+            setTransform(camera.rasterProjection());
+            glUniform1f(glassSurface, 0f);
+            drawSections(camera, water, false);
+            glUniform1f(glassSurface, 1f);
+            drawSections(camera, glass, false);
+        });
+    }
+
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
         return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, false);
@@ -76,16 +91,20 @@ final class GeometryDepthMask implements AutoCloseable {
             var projection = camera.rasterProjection();
             setTransform(projection);
             if (cullSections) frustum.set(projection);
-            for (var mesh : geometry) {
-                camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
-                float x = rasterOffset.x;
-                float y = rasterOffset.y;
-                float z = rasterOffset.z;
-                if (cullSections && !frustum.testAab(x - 2, y - 2, z - 2, x + 18, y + 18, z + 18)) continue;
-                glUniform3f(sectionOffset, x, y, z);
-                draw(mesh.buffer(), mesh.vertices());
-            }
+            drawSections(camera, geometry, cullSections);
         });
+    }
+
+    private void drawSections(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry, boolean cullSections) {
+        for (var mesh : geometry) {
+            camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
+            float x = rasterOffset.x;
+            float y = rasterOffset.y;
+            float z = rasterOffset.z;
+            if (cullSections && !frustum.testAab(x - 2, y - 2, z - 2, x + 18, y + 18, z + 18)) continue;
+            glUniform3f(sectionOffset, x, y, z);
+            draw(mesh.buffer(), mesh.vertices());
+        }
     }
 
     int render(int frameWidth, int frameHeight, boolean chunkGeometry, Runnable drawGeometry) {
@@ -94,8 +113,19 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
             Runnable drawGeometry) {
+        return render(frameWidth, frameHeight, chunkGeometry, forgeExpansion, false, drawGeometry);
+    }
+
+    private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
+            boolean classify, Runnable drawGeometry) {
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);
+            if (physicalSurfaces != 0) {
+                glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, 0, 0);
+                glDeleteTextures(physicalSurfaces);
+                physicalSurfaces = 0;
+            }
+            glNamedFramebufferDrawBuffer(framebuffer, GL_NONE);
             depth = TerrainComposite.makeDepthTexture(frameWidth, frameHeight);
             glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, depth, 0);
             if (glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -103,6 +133,15 @@ final class GeometryDepthMask implements AutoCloseable {
             }
             width = frameWidth;
             height = frameHeight;
+        }
+        if (classify && physicalSurfaces == 0) {
+            physicalSurfaces = glCreateTextures(GL_TEXTURE_2D);
+            glTextureStorage2D(physicalSurfaces, 1, GL_RG32F, width, height);
+            glTextureParameteri(physicalSurfaces, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTextureParameteri(physicalSurfaces, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTextureParameteri(physicalSurfaces, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTextureParameteri(physicalSurfaces, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, physicalSurfaces, 0);
         }
 
         int oldDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
@@ -117,7 +156,14 @@ final class GeometryDepthMask implements AutoCloseable {
         try (var stack = MemoryStack.stackPush()) {
             var viewport = stack.mallocInt(4);
             glGetIntegerv(GL_VIEWPORT, viewport);
+            var colorMask = classify ? stack.malloc(4) : null;
+            boolean blend = classify && glIsEnabledi(GL_BLEND, 0);
+            if (classify) glGetBooleani_v(GL_COLOR_WRITEMASK, 0, colorMask);
             try {
+                glNamedFramebufferDrawBuffer(framebuffer, classify ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+                if (classify && glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                    throw new IllegalStateException("Physical transparency mask framebuffer is incomplete");
+                }
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
                 glViewport(0, 0, width, height);
                 glEnable(GL_DEPTH_TEST);
@@ -129,6 +175,11 @@ final class GeometryDepthMask implements AutoCloseable {
                 glFrontFace(GL_CCW);
                 glDepthMask(true);
                 glDepthFunc(GL_LESS);
+                if (classify) {
+                    glDisablei(GL_BLEND, 0);
+                    glColorMaski(0, true, true, true, true);
+                    glClearNamedFramebufferfv(framebuffer, GL_COLOR, 0, stack.floats(1f, 0f, 0f, 0f));
+                }
                 glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
                 glUseProgram(program);
                 glUniform1i(expandSection, forgeExpansion ? 1 : 0);
@@ -143,6 +194,11 @@ final class GeometryDepthMask implements AutoCloseable {
                 glDepthMask(oldDepthMask);
                 glFrontFace(oldFrontFace);
                 glCullFace(oldCull);
+                if (classify) {
+                    if (blend) glEnablei(GL_BLEND, 0);
+                    glColorMaski(0, colorMask.get(0) != 0, colorMask.get(1) != 0,
+                            colorMask.get(2) != 0, colorMask.get(3) != 0);
+                }
                 for (int i = 0; i < STATES.length; i++) {
                     if (enabled[i]) glEnable(STATES[i]);
                     else glDisable(STATES[i]);
@@ -151,7 +207,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
             }
         }
-        return depth;
+        return classify ? physicalSurfaces : depth;
     }
 
     void setTransform(Matrix4fc modelToClip) {
@@ -171,5 +227,6 @@ final class GeometryDepthMask implements AutoCloseable {
         glDeleteFramebuffers(framebuffer);
         glDeleteProgram(program);
         if (depth != 0) glDeleteTextures(depth);
+        if (physicalSurfaces != 0) glDeleteTextures(physicalSurfaces);
     }
 }

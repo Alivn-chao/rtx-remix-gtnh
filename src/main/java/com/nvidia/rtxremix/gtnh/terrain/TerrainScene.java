@@ -48,6 +48,7 @@ public final class TerrainScene {
     private long nextHash = 1024;
     private TerrainAtlas atlas;
     private boolean waterUploadFailed;
+    private boolean glassUploadFailed;
     private long rejectedSections;
 
     public TerrainScene(RemixAPI api, MeshUploader meshUploader, RendererScene rendererScene) {
@@ -122,19 +123,21 @@ public final class TerrainScene {
     }
 
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, List<DepthGeometry> water,
-            List<DepthGeometry> fallback) {
-        return !waterUploadFailed && chunks.collectTranslucentGeometry(builds, water::add, fallback::add);
+            List<DepthGeometry> glass, List<DepthGeometry> fallback) {
+        return !waterUploadFailed && !glassUploadFailed
+                && chunks.collectTranslucentGeometry(builds, water::add, glass::add, fallback::add);
     }
 
     public int drawPrepared(double cameraX, double cameraY, double cameraZ, int originX, int originZ,
-            boolean drawWater, boolean solidDistantLeaves) {
+            boolean drawWater, boolean drawGlass, boolean solidDistantLeaves) {
         visibleWater.clear();
         visibleMachines.clear();
         distantLeaves.clear();
         if (atlas != null) atlas.animations.beginFrame();
         boolean gatherLights = lights.beginFrame(cameraX, cameraY, cameraZ, originX, originZ);
         int drawn = chunks.draw(new ChunkManager.DrawState(cameraX, cameraY, cameraZ, originX, originZ,
-                drawWater && !waterUploadFailed, solidDistantLeaves, terrainBlend.nativePtr, distantLeafBlend.nativePtr),
+                drawWater && !waterUploadFailed, drawGlass && !glassUploadFailed, solidDistantLeaves,
+                terrainBlend.nativePtr, distantLeafBlend.nativePtr),
                 (data, usesAtlas, machines, solidLeaves, water) -> {
                     if (usesAtlas) atlas.animations.use(data.atlasCells());
                     if (machines != null) visibleMachines.add(machines);
@@ -204,10 +207,20 @@ public final class TerrainScene {
                 LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix water mesh upload failed. Keeping rasterized water.", error);
             }
         }
+        TerrainSectionMeshes.Layer<DepthGeometry> glass = null;
+        if (!glassUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer() == Layer.STAINED_GLASS)) {
+            try {
+                glass = uploadLayer(section, surfaces, DrawGroup.GLASS, game, atlasCells, meshLights);
+            } catch (RuntimeException | LinkageError error) {
+                glassUploadFailed = true;
+                LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix glass mesh upload failed. Keeping rasterized transparency.", error);
+            }
+        }
         try {
-            return new TerrainSectionMeshes<>(opaque, leaves, water, uploadTranslucentFallback(section, surfaces),
+            return new TerrainSectionMeshes<>(opaque, leaves, water, glass, uploadTranslucentFallback(section, surfaces),
                     new SectionData(meshLights, atlasCells));
         } catch (RuntimeException | LinkageError error) {
+            if (glass != null) discardLayerAfterFailure(error, glass);
             if (water != null) discardLayerAfterFailure(error, water);
             if (leaves != null) discardLayerAfterFailure(error, leaves);
             if (opaque != null) discardLayerAfterFailure(error, opaque);
@@ -315,6 +328,7 @@ public final class TerrainScene {
             applyWaterTexcoords(vertices, count, section);
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }
+        if (layer == Layer.STAINED_GLASS) StainedGlassFaces.separateMedia(vertices, count, section, game.theWorld);
         if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
             TerrainFaceLayers.separate(vertices, count);
         }
@@ -429,19 +443,20 @@ public final class TerrainScene {
 
     public enum Layer {
         SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER, WATER_COLD, WATER_SWAMP,
-        TRANSLUCENT_FALLBACK;
+        TRANSLUCENT_FALLBACK, STAINED_GLASS;
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
-        public boolean isTranslucent() { return isWater() || this == TRANSLUCENT_FALLBACK; }
+        public boolean isTranslucent() { return isWater() || this == STAINED_GLASS || this == TRANSLUCENT_FALLBACK; }
 
         private DrawGroup group() {
             if (this == LEAVES) return DrawGroup.LEAVES;
             if (this == TRANSLUCENT_FALLBACK) return DrawGroup.FALLBACK;
+            if (this == STAINED_GLASS) return DrawGroup.GLASS;
             return isWater() ? DrawGroup.WATER : DrawGroup.OPAQUE;
         }
     }
 
-    private enum DrawGroup { OPAQUE, LEAVES, WATER, FALLBACK }
+    private enum DrawGroup { OPAQUE, LEAVES, WATER, GLASS, FALLBACK }
 
     public record DepthGeometry(int buffer, int vertices, int x, int y, int z) {}
 

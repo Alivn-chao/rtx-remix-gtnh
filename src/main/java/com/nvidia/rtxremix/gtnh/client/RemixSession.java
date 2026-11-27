@@ -150,10 +150,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private GeometryDepthMask specialMask;
     private GeometryDepthMask fallbackTranslucencyMask;
     private final List<TerrainScene.DepthGeometry> deferredWaterGeometry = new ArrayList<>();
+    private final List<TerrainScene.DepthGeometry> deferredGlassGeometry = new ArrayList<>();
     private final List<TerrainScene.DepthGeometry> deferredFallbackGeometry = new ArrayList<>();
     private List<TerrainSection.Build> deferredTranslucentBuilds = List.of();
-    private boolean deferredWaterAttempted;
+    private boolean deferredTranslucencyAttempted;
     private long deferredWaterFrames;
+    private long deferredGlassFrames;
+    private boolean deferredTranslucencyFailed;
     private GeometryDepthMask machineMask;
     private GeometryDepthMask leafMask;
     private boolean leafMaskFailed;
@@ -264,8 +267,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void beginWorldFrame() {
         worldFrame.beginWorld();
         waterComposited = false;
-        deferredWaterAttempted = false;
-        clearDeferredWater();
+        deferredTranslucencyAttempted = false;
+        clearDeferredTranslucency();
         chestCaptureReady = false;
         chestParts = 0;
         if (!entityCaptureReady && worldEntities != null) worldEntities.discardCapture();
@@ -338,17 +341,27 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var minecraft = frame.minecraft();
         if (!terrain.prepare(minecraft, camera.eyeX(), camera.eyeY(), camera.eyeZ())) return 0;
         boolean canUseWater = waterAllowed(minecraft);
-        boolean deferredWater = canUseWater && frame.sameFrame() && capturedTranslucency
-                && terrain.collectTranslucentGeometry(deferredTranslucentBuilds, deferredWaterGeometry, deferredFallbackGeometry)
-                && !deferredWaterGeometry.isEmpty();
+        boolean canUseGlass = glassAllowed(minecraft);
+        boolean covered = !deferredTranslucencyFailed && (canUseWater || canUseGlass) && frame.sameFrame()
+                && capturedTranslucency && terrain.collectTranslucentGeometry(deferredTranslucentBuilds,
+                        canUseWater ? deferredWaterGeometry : deferredFallbackGeometry,
+                        canUseGlass ? deferredGlassGeometry : deferredFallbackGeometry, deferredFallbackGeometry);
+        boolean deferredWater = covered && !deferredWaterGeometry.isEmpty();
+        boolean deferredGlass = covered && !deferredGlassGeometry.isEmpty();
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
+                deferredGlass,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
     }
 
     private boolean waterAllowed(Minecraft game) {
         return enabled(Option.REFRACTIVE_WATER) && !waterFailed && RemixClient.supportsWater()
                 && !game.renderViewEntity.isInsideOfMaterial(Material.water)
+                && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
+    }
+
+    private boolean glassAllowed(Minecraft game) {
+        return RemixClient.wantsPhysicalGlass() && !game.renderViewEntity.isInsideOfMaterial(Material.water)
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
     }
 
@@ -364,7 +377,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         chests.clearWorld();
         if (worldEntities != null) worldEntities.clearWorld();
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
-                false, enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
+                false, false, enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
     }
 
     @Override
@@ -432,11 +445,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         var params = camera.parameters();
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
-        var deferredWater = preserveLaterRaster ? prepareDeferredWaterComposite(target) : null;
+        var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target) : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff, preserveLaterRaster,
-                deferredWater)) return false;
-        if (deferredWater != null) deferredWaterFrames++;
+                deferred)) return false;
+        if (deferred != null) {
+            if (!deferredWaterGeometry.isEmpty()) deferredWaterFrames++;
+            if (deferred.glass()) deferredGlassFrames++;
+        }
         if (handoff != null) tessellatorHandoffs += handoff.commit();
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
@@ -444,22 +460,25 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return true;
     }
 
-    private TerrainComposite.DeferredWater prepareDeferredWaterComposite(CompositeDepthFrame.Target target) {
-        if (deferredWaterGeometry.isEmpty()) return null;
+    private TerrainComposite.DeferredTranslucency prepareDeferredTranslucentComposite(CompositeDepthFrame.Target target) {
+        boolean glass = !deferredGlassGeometry.isEmpty();
+        if (!glass && deferredWaterGeometry.isEmpty()) return null;
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
             if (specialMask == null) specialMask = new GeometryDepthMask();
-            int mask = specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+            int mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
+                    deferredWaterGeometry, deferredGlassGeometry, !celeritas)
+                    : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
             int fallback = 0;
             if (!deferredFallbackGeometry.isEmpty()) {
                 if (fallbackTranslucencyMask == null) fallbackTranslucencyMask = new GeometryDepthMask();
                 fallback = fallbackTranslucencyMask.renderTranslucentFallback(target.width(), target.height(), camera,
                         deferredFallbackGeometry, !celeritas);
             }
-            return new TerrainComposite.DeferredWater(mask, fallback, celeritas, camera.parameters(),
+            return new TerrainComposite.DeferredTranslucency(mask, fallback, celeritas, glass, camera.parameters(),
                     waterDaylight(Minecraft.getMinecraft()), number(Option.WATER_SCATTERING) / 100f);
         } catch (RuntimeException | LinkageError error) {
-            failWater(error);
+            failDeferredTranslucency(error);
             return null;
         }
     }
@@ -692,51 +711,53 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         } finally {
             composite.discardLateRasterCheckpoint();
-            clearDeferredWater();
+            clearDeferredTranslucency();
             chestCaptureReady = false;
             entityCaptureReady = false;
         }
     }
 
-    void captureDeferredWater(Minecraft game, Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
-        if (!worldFrame.hasLateOpaqueCapture() || !waterAllowed(game)) {
+    void captureDeferredTranslucency(Minecraft game, Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
+        if (!worldFrame.hasLateOpaqueCapture() || deferredTranslucencyFailed
+                || (!waterAllowed(game) && !glassAllowed(game))) {
             draw.run();
             return;
         }
-        if (deferredWaterAttempted) {
+        if (deferredTranslucencyAttempted) {
             // The capture represents exactly one complete host terrain draw.
-            clearDeferredWater();
+            clearDeferredTranslucency();
             draw.run();
             return;
         }
-        deferredWaterAttempted = true;
+        deferredTranslucencyAttempted = true;
         CompositeDepthFrame.Capture<CompositeDepthFrame.Target> capture = null;
         List<TerrainSection.Build> drawn = null;
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
-            if (composite.canCaptureDeferredWater(target)) {
+            if (composite.canCaptureLateRaster(target)) {
                 drawn = builds.get();
                 if (drawn != null && !drawn.isEmpty()) {
-                    capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredWater(target, false));
+                    capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false));
                 }
             }
         } catch (RuntimeException | LinkageError error) {
-            failWater(error);
+            failDeferredTranslucency(error);
         }
         draw.run();
-        if (capture == null || waterFailed) return;
+        if (capture == null || deferredTranslucencyFailed) return;
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
-            if (composite.canCaptureDeferredWater(target) && worldFrame.finishDeferredTranslucent(capture, target,
-                    () -> composite.captureDeferredWater(target, true))) deferredTranslucentBuilds = drawn;
+            if (composite.canCaptureLateRaster(target) && worldFrame.finishDeferredTranslucent(capture, target,
+                    () -> composite.captureDeferredTranslucency(target, true))) deferredTranslucentBuilds = drawn;
         } catch (RuntimeException | LinkageError error) {
-            failWater(error);
+            failDeferredTranslucency(error);
         }
     }
 
-    private void clearDeferredWater() {
+    private void clearDeferredTranslucency() {
         deferredTranslucentBuilds = List.of();
         deferredWaterGeometry.clear();
+        deferredGlassGeometry.clear();
         deferredFallbackGeometry.clear();
     }
 
@@ -843,9 +864,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     boolean acceptsWaterCapture() { return !waterFailed; }
 
+    boolean acceptsDeferredTranslucency() { return !deferredTranslucencyFailed; }
+
     void failWater(Throwable error) {
         waterFailed = true;
         RemixClient.LOG.warn("RTX Remix translucency unavailable. Keeping rasterized water.", error);
+    }
+
+    void failDeferredTranslucency(Throwable error) {
+        deferredTranslucencyFailed = true;
+        RemixClient.LOG.warn("RTX Remix cannot composite the physical translucent terrain this session.", error);
     }
 
     private void acquireInterop(InteropInfo frame) {
@@ -877,7 +905,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             chestCaptureReady = false;
             if (SAME_FRAME_SCENE) {
                 composite.discardLateRasterCheckpoint();
-                clearDeferredWater();
+                clearDeferredTranslucency();
                 entityCaptureReady = false;
                 chests.discardCapture();
                 worldEntities.discardCapture();
@@ -1274,6 +1302,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainFrames = 0;
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
+        deferredGlassFrames = 0;
         lateRasterComposites = 0;
         tessellatorHandoffs = tessellatorReplays = 0;
         waterComposited = false;
@@ -1478,7 +1507,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + (CAPTURE_FIRST_PERSON ? ", " + worldEntities.viewModelParts() + " first-person parts" : ""))
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
                         + lateRasterComposites + " late raster composites, "
-                        + deferredWaterFrames + " deferred water composites" : "")
+                        + deferredWaterFrames + " deferred water composites"
+                        + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass composites" : "") : "")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight

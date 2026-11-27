@@ -12,6 +12,7 @@ import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
+import com.nvidia.rtxremix.core.TranslucentSurface;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import org.apache.logging.log4j.LogManager;
@@ -27,6 +28,8 @@ import static org.lwjgl.opengl.GL45C.*;
 @Lwjgl3Aware
 final class TerrainAtlas implements AutoCloseable {
     static final int CUTOUT_ALPHA_THRESHOLD = 26;
+    private static final TranslucentSurface STAINED_GLASS = new TranslucentSurface(1.50f, 0.97f, 0.97f, 0.97f,
+            0.35f, 0f, false);
     private final RemixTextureStore textures;
     private final RemixMaterialStore materials;
     private final LongSupplier nextHash;
@@ -37,6 +40,7 @@ final class TerrainAtlas implements AutoCloseable {
     private Material solid;
     private Material cutout;
     private Material foliage;
+    private Material stainedGlass;
     private long foliageThickness;
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture) {
@@ -108,9 +112,19 @@ final class TerrainAtlas implements AutoCloseable {
             case SOLID -> solid;
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
             case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
+            case STAINED_GLASS -> stainedGlassMaterial();
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
             case TRANSLUCENT_FALLBACK -> throw new IllegalArgumentException("Host-only translucency has no RTX material");
         };
+    }
+
+    private Material stainedGlassMaterial() {
+        if (stainedGlass == null) {
+            stainedGlass = materials.create(MaterialInfo.builder().hash(nextHash.getAsLong())
+                    .albedoTexture(texture).normalTexture(pbr.normal()).filterMode(0)
+                    .translucentExt(STAINED_GLASS.nativeExtension(texture)).build());
+        }
+        return stainedGlass;
     }
 
     private Material foliageMaterial() {
@@ -162,7 +176,8 @@ final class TerrainAtlas implements AutoCloseable {
         SceneCleanup.runAll(
                 () -> { if (solid != null) { solid.close(); solid = null; } },
                 () -> { if (cutout != null) { cutout.close(); cutout = null; } },
-                () -> { if (foliage != null) { foliage.close(); foliage = null; } });
+                () -> { if (foliage != null) { foliage.close(); foliage = null; } },
+                () -> { if (stainedGlass != null) { stainedGlass.close(); stainedGlass = null; } });
         SceneCleanup.runAll(this::releaseThickness, pbr::close,
                 () -> { if (texture != 0) { textures.destroy(texture); texture = 0; } });
     }

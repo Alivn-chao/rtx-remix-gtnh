@@ -7,6 +7,7 @@ public final class TerrainSectionMeshes<D, M> {
     final Layer<D> opaque;
     final Layer<D> leaves;
     final Layer<D> water;
+    final Layer<D> glass;
     private D translucentFallback;
     final M metadata;
     boolean solidLeaves;
@@ -16,9 +17,15 @@ public final class TerrainSectionMeshes<D, M> {
     }
 
     public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, D translucentFallback, M metadata) {
+        this(opaque, leaves, water, null, translucentFallback, metadata);
+    }
+
+    public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, Layer<D> glass,
+            D translucentFallback, M metadata) {
         this.opaque = opaque;
         this.leaves = leaves;
         this.water = water;
+        this.glass = glass;
         this.translucentFallback = translucentFallback;
         this.metadata = metadata;
     }
@@ -29,6 +36,7 @@ public final class TerrainSectionMeshes<D, M> {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.retire(releaseDepth); },
                 () -> { if (water != null) water.retire(releaseDepth); },
+                () -> { if (glass != null) glass.retire(releaseDepth); },
                 () -> { if (leaves != null) leaves.retire(releaseDepth); },
                 () -> releaseTranslucentFallback(releaseDepth));
     }
@@ -37,6 +45,7 @@ public final class TerrainSectionMeshes<D, M> {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.discard(releaseDepth); },
                 () -> { if (water != null) water.discard(releaseDepth); },
+                () -> { if (glass != null) glass.discard(releaseDepth); },
                 () -> { if (leaves != null) leaves.discard(releaseDepth); },
                 () -> releaseTranslucentFallback(releaseDepth));
     }
@@ -45,6 +54,7 @@ public final class TerrainSectionMeshes<D, M> {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.releaseHostDepth(releaseDepth); },
                 () -> { if (water != null) water.releaseHostDepth(releaseDepth); },
+                () -> { if (glass != null) glass.releaseHostDepth(releaseDepth); },
                 () -> { if (leaves != null) leaves.releaseHostDepth(releaseDepth); },
                 () -> releaseTranslucentFallback(releaseDepth));
     }

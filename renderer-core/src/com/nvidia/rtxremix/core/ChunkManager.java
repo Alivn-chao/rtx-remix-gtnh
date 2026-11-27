@@ -26,7 +26,12 @@ public final class ChunkManager<F, S, D, M> {
 
     public record CaptureStatus(int pending, long bytes, boolean asynchronous, int preparing, int deferred) {}
     public record DrawState(double x, double y, double z, int originX, int originZ, boolean water,
-                            boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {}
+                            boolean glass, boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
+        public DrawState(double x, double y, double z, int originX, int originZ, boolean water,
+                boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
+            this(x, y, z, originX, originZ, water, false, solidDistantLeaves, terrainBlend, solidLeafBlend);
+        }
+    }
 
     private final RemixMeshStore meshes;
     private final Host<F, S, D, M> host;
@@ -69,14 +74,21 @@ public final class ChunkManager<F, S, D, M> {
         var assets = resident.assets();
         return section.owner() == build.owner() && !section.isDisposed() && section.translucentComplete()
                 && (assets.water == null || (available(assets.water) && assets.water.depth != null))
-                && (assets.water != null || assets.translucentFallback() != null);
+                && (assets.glass == null || (available(assets.glass) && assets.glass.depth != null))
+                && (assets.water != null || assets.glass != null || assets.translucentFallback() != null);
     }
 
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, Consumer<D> water, Consumer<D> fallback) {
+        return collectTranslucentGeometry(builds, water, fallback, fallback);
+    }
+
+    public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, Consumer<D> water, Consumer<D> glass,
+            Consumer<D> fallback) {
         if (builds.isEmpty() || !builds.stream().allMatch(this::coversTranslucent)) return false;
         for (var build : builds) {
             var assets = sections.resident(TerrainSection.key(build.x(), build.y(), build.z())).assets();
             if (assets.water != null) water.accept(assets.water.depth);
+            if (assets.glass != null) glass.accept(assets.glass.depth);
             if (assets.translucentFallback() != null) fallback.accept(assets.translucentFallback());
         }
         return true;
@@ -111,6 +123,7 @@ public final class ChunkManager<F, S, D, M> {
             boolean opaque = available(assets.opaque);
             boolean leaves = available(assets.leaves);
             boolean water = state.water() && available(assets.water);
+            boolean glass = state.glass() && available(assets.glass);
             placement.setTranslation(section.x() - state.originX(), section.y(), section.z() - state.originZ());
             if (opaque) {
                 show(assets.opaque, 0, state.terrainBlend(), state);
@@ -128,12 +141,18 @@ public final class ChunkManager<F, S, D, M> {
             } else if (available(assets.water)) {
                 assets.water.mesh.hide();
             }
-            if (opaque || leaves || water) {
+            if (glass) {
+                show(assets.glass, 0, 0, state);
+                drawn++;
+            } else if (available(assets.glass)) {
+                assets.glass.mesh.hide();
+            }
+            if (opaque || leaves || water || glass) {
                 double dx = section.x() + 8 - state.x();
                 double dz = section.z() + 8 - state.z();
                 farthestSquared = Math.max(farthestSquared, dx * dx + dz * dz);
             }
-            onSubmitted.accept(assets.metadata, opaque || leaves, opaque ? assets.opaque.depth : null,
+            onSubmitted.accept(assets.metadata, opaque || leaves || glass, opaque ? assets.opaque.depth : null,
                     leaves && assets.solidLeaves ? assets.leaves.depth : null, water ? assets.water.depth : null);
         }
         submittedDistance = (int) Math.sqrt(farthestSquared);

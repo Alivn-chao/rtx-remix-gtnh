@@ -3,7 +3,7 @@ package com.nvidia.rtxremix.gtnh.mixin;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainCoverage;
-import com.nvidia.rtxremix.gtnh.terrain.CeleritasWaterCapture;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 import org.embeddedt.embeddium.impl.gl.device.CommandList;
@@ -33,27 +33,28 @@ public abstract class RenderRegionManagerMixin {
         for (var result : results) {
             if (result.output() instanceof ChunkBuildOutput build && !build.render.isDisposed()) {
                 var buffers = new ArrayList<TerrainScene.RawSurface>(2);
-                CeleritasWaterCapture.Input translucent = null;
+                CeleritasTranslucentCapture.Input translucent = null;
                 boolean opaqueComplete = true;
                 for (var entry : build.meshes.entrySet()) {
                     var pass = entry.getKey();
-                    boolean water = RemixClient.wantsCeleritasWater() && pass.name().equals("translucent")
+                    boolean transparent = (RemixClient.wantsCeleritasWater() || RemixClient.wantsPhysicalGlass())
+                            && pass.name().equals("translucent")
                             && pass.primitiveType() == QuadPrimitiveType.TRIANGULATED;
-                    if (!water && !CeleritasTerrainCoverage.captures(pass)) continue;
+                    if (!transparent && !CeleritasTerrainCoverage.captures(pass)) continue;
                     var vertices = entry.getValue().vertexBuffer();
                     if (vertices == null) {
-                        if (!water) opaqueComplete = false;
+                        if (!transparent) opaqueComplete = false;
                         continue;
                     }
                     TerrainVertexFormat format;
                     if (pass.vertexType() == ChunkMeshFormats.COMPACT) format = TerrainVertexFormat.COMPACT;
                     else if (pass.vertexType() == ChunkMeshFormats.VANILLA_LIKE) format = TerrainVertexFormat.VANILLA_LIKE;
                     else {
-                        if (!water) opaqueComplete = false;
+                        if (!transparent) opaqueComplete = false;
                         continue;
                     }
-                    if (water) {
-                        translucent = new CeleritasWaterCapture.Input(format, vertices.getDirectBuffer());
+                    if (transparent) {
+                        translucent = new CeleritasTranslucentCapture.Input(format, vertices.getDirectBuffer());
                         continue;
                     }
                     var layer = pass.supportsFragmentDiscard() ? TerrainScene.Layer.CUTOUT : TerrainScene.Layer.SOLID;
