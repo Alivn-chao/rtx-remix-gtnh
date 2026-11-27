@@ -6,6 +6,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.CaptureDisposition;
+import com.nvidia.rtxremix.gtnh.terrain.ForgeGlassCapture;
 import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainBuild;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
@@ -85,10 +86,13 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             if (ae2 != CaptureDisposition.NOT_AE2) return remixGtnh$captureAe2(renderer, block, x, y, z, draw, ae2);
         }
         boolean waterPass = remixGtnh$pass == 1;
+        int meta = renderer.blockAccess.getBlockMetadata(x, y, z);
+        var optics = RemixClient.terrainOptics();
         var glass = RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()
-                ? RemixClient.terrainOptics().glassLayer(block, renderer.blockAccess.getBlockMetadata(x, y, z)) : null;
+                ? optics.glassLayer(block, meta) : null;
         TerrainScene.Layer layer;
         boolean captureAlbedo = false;
+        boolean validateIndustrialGlass = false;
         if (waterPass) {
             remixGtnh$trackedTranslucentBlocks = true;
             if (RemixClient.wantsDeferredTranslucency() && !remixGtnh$standardDraw(block.getRenderType())) {
@@ -96,8 +100,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             }
             if (glass != null && glass.isGlass()) {
                 layer = glass;
+                validateIndustrialGlass = glass.isIndustrialGlass();
+                captureAlbedo = validateIndustrialGlass && optics.usesDiffuseLayer(glass);
             } else if (RemixClient.wantsWater() && (block == Blocks.water || block == Blocks.flowing_water)
-                    && RemixClient.terrainOptics().waterEnabled(block, renderer.blockAccess.getBlockMetadata(x, y, z))) {
+                    && optics.waterEnabled(block, meta)) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
             } else {
                 return draw.call(renderer, block, x, y, z);
@@ -109,19 +115,46 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             if (!remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;
             if (glass != null && (glass.isClearGlass() || glass == TerrainScene.Layer.HOST_CUTOUT)) {
                 layer = glass;
+                validateIndustrialGlass = glass.isIndustrialGlass();
                 if (layer == TerrainScene.Layer.HOST_CUTOUT) remixGtnh$opaqueSupported = false;
             } else {
                 layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
                 if (layer == TerrainScene.Layer.HOST_CUTOUT) remixGtnh$opaqueSupported = false;
             }
-            captureAlbedo = !renderer.hasOverrideBlockTexture()
-                    && remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo);
+            captureAlbedo = !renderer.hasOverrideBlockTexture() && (layer.isClearGlass()
+                    || remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo));
             if (layer == TerrainScene.Layer.CUTOUT && !captureAlbedo) return draw.call(renderer, block, x, y, z);
         }
         var tessellator = (TessellatorAccessor) Tessellator.instance;
         int start = tessellator.remixGtnh$usedInts();
         boolean drew = draw.call(renderer, block, x, y, z);
         int end = tessellator.remixGtnh$usedInts();
+        if (validateIndustrialGlass) {
+            var decision = waterPass
+                    ? ForgeGlassCapture.classifyPass1(optics, RemixClient.wantsPhysicalGlass(),
+                            renderer.hasOverrideBlockTexture(), block, meta, tessellator.remixGtnh$vertices(),
+                            start, end, tessellator.remixGtnh$primitive(), tessellator.remixGtnh$hasTexture())
+                    : ForgeGlassCapture.classifyPass0(optics, RemixClient.wantsPhysicalGlass(),
+                            renderer.hasOverrideBlockTexture(), block, meta, tessellator.remixGtnh$vertices(),
+                            start, end, tessellator.remixGtnh$primitive(), tessellator.remixGtnh$hasTexture());
+            if (decision.status() == ForgeGlassCapture.Status.EMPTY) return drew;
+            if (decision.status() == ForgeGlassCapture.Status.INCOMPLETE_CAPTURE) {
+                if (waterPass) remixGtnh$translucentSupported = false;
+                else remixGtnh$opaqueSupported = false;
+                return drew;
+            }
+            if (decision.status() == ForgeGlassCapture.Status.HOST_FALLBACK) {
+                if (!waterPass) {
+                    remixGtnh$opaqueSupported = false;
+                    if (end > start && start % 32 == 0 && end % 32 == 0) {
+                        remixGtnh$recordRange(start, end, TerrainScene.Layer.HOST_CUTOUT, -1);
+                    }
+                }
+                return drew;
+            }
+            layer = decision.layer();
+            captureAlbedo = decision.restoreAlbedo();
+        }
         if (end > start && start % 32 == 0 && end % 32 == 0) {
             int tint = captureAlbedo ? block.colorMultiplier(renderer.blockAccess, x, y, z) & 0xffffff : -1;
             remixGtnh$recordRange(start, end, layer, tint);
@@ -285,7 +318,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         var fallback = vertices[fallbackLayer];
         for (int[] range : remixGtnh$specialRanges) {
             if (fallback != null) fallback.put(raw, cursor, range[0] - cursor);
-            vertices[range[2]].put(raw, range[0], range[1] - range[0]);
+            var target = vertices[range[2]];
+            int start = target.position();
+            target.put(raw, range[0], range[1] - range[0]);
+            if (range[3] >= 0) remixGtnh$restoreAlbedo(target, start, range[3], false);
             cursor = range[1];
         }
         if (fallback != null) fallback.put(raw, cursor, size - cursor);

@@ -10,26 +10,66 @@ import net.minecraft.init.Blocks;
 
 /** Optical rules shared by capture and the atlas for the lifetime of a terrain build. */
 public final class TerrainOptics {
+    static final String IC2_REINFORCED_GLASS = "IC2:blockAlloyGlass";
+    static final String BW_TIERED_GLASS = "bartworks:BW_TieredGlass";
+    static final String BW_EXTRA_GLASS = "bartworks:BW_ExtraGlass";
+
     private final TranslucentMaterialRegistry registry;
+    private final Block ic2GlassBlock;
+    private final Block bwTieredBlock;
+    private final Block bwExtraBlock;
     private final boolean glass;
     private final boolean pane;
+    private final boolean ic2ReinforcedGlass;
     private final boolean ice;
     private final boolean[] water = new boolean[16];
     private final boolean[] flowingWater = new boolean[16];
     private final boolean[] stainedGlass = new boolean[16];
     private final boolean[] stainedPanes = new boolean[16];
+    private final Layer[] bwTieredGlass = new Layer[16];
+    private final Layer[] bwExtraGlass = new Layer[16];
 
     TerrainOptics(TranslucentMaterialRegistry registry) {
+        this(registry, findBlock(IC2_REINFORCED_GLASS), findBlock(BW_TIERED_GLASS), findBlock(BW_EXTRA_GLASS));
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock) {
         this.registry = registry;
+        this.ic2GlassBlock = ic2GlassBlock;
+        this.bwTieredBlock = bwTieredBlock;
+        this.bwExtraBlock = bwExtraBlock;
         glass = supports("minecraft:glass", 0, Layer.CLEAR_GLASS, GeometryKind.FULL_CUBE, 0);
         pane = supports("minecraft:glass_pane", 0, Layer.CLEAR_GLASS_PANE, GeometryKind.CONNECTED_PANE, 0);
+        ic2ReinforcedGlass = supports(IC2_REINFORCED_GLASS, 0, Layer.IC2_REINFORCED_GLASS, GeometryKind.FULL_CUBE, 0);
         ice = supports("minecraft:ice", 0, Layer.ICE, GeometryKind.FULL_CUBE, 1);
         for (int meta = 0; meta < stainedGlass.length; meta++) {
             stainedGlass[meta] = supports("minecraft:stained_glass", meta, Layer.STAINED_GLASS, GeometryKind.FULL_CUBE, 1);
             stainedPanes[meta] = supports("minecraft:stained_glass_pane", meta, Layer.STAINED_GLASS_PANE, GeometryKind.CONNECTED_PANE, 1);
             water[meta] = supports("minecraft:water", meta, Layer.WATER, GeometryKind.FLUID_SURFACE, 1);
             flowingWater[meta] = supports("minecraft:flowing_water", meta, Layer.WATER, GeometryKind.FLUID_SURFACE, 1);
+            if (supports(BW_TIERED_GLASS, meta, Layer.BW_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                bwTieredGlass[meta] = Layer.BW_BOROSILICATE_GLASS;
+            } else if (supports(BW_TIERED_GLASS, meta, Layer.BW_HIGH_TIER_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                bwTieredGlass[meta] = Layer.BW_HIGH_TIER_BOROSILICATE_GLASS;
+            }
+            if (supports(BW_EXTRA_GLASS, meta, Layer.BW_EXTRA_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                bwExtraGlass[meta] = Layer.BW_EXTRA_BOROSILICATE_GLASS;
+            } else if (supports(BW_EXTRA_GLASS, meta, Layer.BW_TRANSPARENT_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                bwExtraGlass[meta] = Layer.BW_TRANSPARENT_BOROSILICATE_GLASS;
+            }
         }
+    }
+
+    private static Block findBlock(String name) {
+        return Block.blockRegistry == null ? null : Block.getBlockFromName(name);
+    }
+
+    Block ic2GlassBlock() { return ic2GlassBlock; }
+    Block bwTieredBlock() { return bwTieredBlock; }
+    Block bwExtraBlock() { return bwExtraBlock; }
+
+    public boolean usesDiffuseLayer(Layer layer) {
+        return layer != null && layer.profileId() != null && volumeProfile(layer).surface().diffuseLayer();
     }
 
     boolean supports(String block, int meta, Layer layer, GeometryKind geometry, int pass) {
@@ -54,15 +94,22 @@ public final class TerrainOptics {
     }
 
     public boolean waterEnabled(Block block, int meta) {
-        return block == Blocks.water ? water[meta] : block == Blocks.flowing_water && flowingWater[meta];
+        if (block == null) return false;
+        int m = meta & 15;
+        return block == Blocks.water ? water[m] : block == Blocks.flowing_water && flowingWater[m];
     }
 
     public Layer glassLayer(Block block, int meta) {
+        if (block == null) return null;
+        int m = meta & 15;
         if (block == Blocks.glass) return glass ? Layer.CLEAR_GLASS : Layer.HOST_CUTOUT;
         if (block == Blocks.glass_pane) return pane ? Layer.CLEAR_GLASS_PANE : Layer.HOST_CUTOUT;
+        if (block == ic2GlassBlock) return ic2ReinforcedGlass ? Layer.IC2_REINFORCED_GLASS : Layer.HOST_CUTOUT;
         if (block == Blocks.ice) return ice ? Layer.ICE : null;
-        if (block == Blocks.stained_glass) return stainedGlass[meta] ? Layer.STAINED_GLASS : null;
-        if (block == Blocks.stained_glass_pane) return stainedPanes[meta] ? Layer.STAINED_GLASS_PANE : null;
+        if (block == Blocks.stained_glass) return stainedGlass[m] ? Layer.STAINED_GLASS : null;
+        if (block == Blocks.stained_glass_pane) return stainedPanes[m] ? Layer.STAINED_GLASS_PANE : null;
+        if (block == bwTieredBlock) return bwTieredGlass[m];
+        if (block == bwExtraBlock) return bwExtraGlass[m];
         return null;
     }
 }

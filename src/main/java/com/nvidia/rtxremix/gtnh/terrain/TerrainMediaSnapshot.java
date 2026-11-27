@@ -3,6 +3,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TranslucentMediaBoundary;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
+import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
@@ -34,17 +35,18 @@ final class TerrainMediaSnapshot {
             if (chunk == null || y < 0 || y >= 256) return TranslucentMediaBoundary.NO_MEDIUM;
             int localX = x & 15, localZ = z & 15;
             var block = chunk.getBlock(localX, y, localZ);
-            if (block == Blocks.water || block == Blocks.flowing_water) {
-                return waterEnabled && optics.waterEnabled(block, chunk.getBlockMetadata(localX, y, localZ))
-                        ? mediumId(Layer.WATER, 0) : TranslucentMediaBoundary.NO_MEDIUM;
-            }
-            if (block == Blocks.ice || block == Blocks.glass || block == Blocks.glass_pane
-                    || block == Blocks.stained_glass || block == Blocks.stained_glass_pane) {
-                int meta = chunk.getBlockMetadata(localX, y, localZ);
-                return mediumId(optics.glassLayer(block, meta), meta);
-            }
-            return TranslucentMediaBoundary.NO_MEDIUM;
+            return mediumFor(block, chunk.getBlockMetadata(localX, y, localZ), optics, waterEnabled);
         });
+    }
+
+    static int mediumFor(Block block, int meta, TerrainOptics optics, boolean waterEnabled) {
+        if (block == null) return TranslucentMediaBoundary.NO_MEDIUM;
+        if (block == Blocks.water || block == Blocks.flowing_water) {
+            return waterEnabled && optics.waterEnabled(block, meta)
+                    ? mediumId(Layer.WATER, 0) : TranslucentMediaBoundary.NO_MEDIUM;
+        }
+        var glass = optics.glassLayer(block, meta);
+        return glass == null ? TranslucentMediaBoundary.NO_MEDIUM : mediumId(glass, meta);
     }
 
     static TerrainMediaSnapshot capture(TerrainSection section, TranslucentMediaBoundary.MediumAt mediumAt) {
@@ -67,8 +69,14 @@ final class TerrainMediaSnapshot {
             case ICE -> 2;
             case CLEAR_GLASS -> 3;
             case CLEAR_GLASS_PANE -> 4;
-            case STAINED_GLASS -> 5 + meta;
-            case STAINED_GLASS_PANE -> 21 + meta;
+            case STAINED_GLASS -> 5 + (meta & 15);
+            case STAINED_GLASS_PANE -> 21 + (meta & 15);
+            case IC2_REINFORCED_GLASS -> 37;
+            // BWBlocksGlass culls internal faces across all tiers (0..10) and shares borosilicate IOR 1.47,
+            // so all BW_TieredGlass tiers share one watertight medium while separating from BW_ExtraGlass and other media.
+            case BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS -> 38;
+            // BWBlocksGlass2 culls across metas 0..5 (shared IOR 1.47) but does not cull against BWBlocksGlass.
+            case BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS -> 39;
             default -> TranslucentMediaBoundary.NO_MEDIUM;
         };
     }

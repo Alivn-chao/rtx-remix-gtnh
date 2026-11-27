@@ -19,7 +19,8 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
-import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.LongSupplier;
 
 import static org.lwjgl.opengl.GL45C.*;
@@ -39,7 +40,7 @@ final class TerrainAtlas implements AutoCloseable {
     private Material solid;
     private Material cutout;
     private Material foliage;
-    private final EnumMap<TerrainScene.Layer, Material> glassMaterials = new EnumMap<>(TerrainScene.Layer.class);
+    private final Map<String, Material> glassMaterials = new HashMap<>();
     private long foliageThickness;
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
@@ -115,8 +116,10 @@ final class TerrainAtlas implements AutoCloseable {
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
             case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
-            case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE ->
-                    glassMaterials.computeIfAbsent(layer, this::createGlassMaterial);
+            case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
+                    IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
+                    BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS ->
+                    glassMaterials.computeIfAbsent(layer.profileId(), ignored -> createGlassMaterial(layer));
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
             case TRANSLUCENT_FALLBACK, HOST_CUTOUT -> throw new IllegalArgumentException("Host-only terrain has no RTX material");
         };

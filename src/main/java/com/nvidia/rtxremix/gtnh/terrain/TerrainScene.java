@@ -505,7 +505,12 @@ public final class TerrainScene {
     public enum Layer {
         SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER("vanilla:water"), WATER_COLD, WATER_SWAMP,
         TRANSLUCENT_FALLBACK, HOST_CUTOUT, STAINED_GLASS("vanilla:stained_glass"), STAINED_GLASS_PANE("vanilla:stained_glass_pane"),
-        CLEAR_GLASS("vanilla:clear_glass"), CLEAR_GLASS_PANE("vanilla:clear_glass_pane"), ICE("vanilla:ice");
+        CLEAR_GLASS("vanilla:clear_glass"), CLEAR_GLASS_PANE("vanilla:clear_glass_pane"), ICE("vanilla:ice"),
+        IC2_REINFORCED_GLASS("gtnh:ic2_reinforced_glass"),
+        BW_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
+        BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
+        BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
+        BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass");
 
         private final String profileId;
 
@@ -516,8 +521,19 @@ public final class TerrainScene {
         String profileId() { return profileId; }
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
-        public boolean isGlass() { return this == STAINED_GLASS || this == STAINED_GLASS_PANE || this == ICE; }
-        public boolean isClearGlass() { return this == CLEAR_GLASS || this == CLEAR_GLASS_PANE; }
+        public boolean isGlass() {
+            return this == STAINED_GLASS || this == STAINED_GLASS_PANE || this == ICE
+                    || this == BW_BOROSILICATE_GLASS || this == BW_HIGH_TIER_BOROSILICATE_GLASS
+                    || this == BW_EXTRA_BOROSILICATE_GLASS || this == BW_TRANSPARENT_BOROSILICATE_GLASS;
+        }
+        public boolean isClearGlass() {
+            return this == CLEAR_GLASS || this == CLEAR_GLASS_PANE || this == IC2_REINFORCED_GLASS;
+        }
+        public boolean isIndustrialGlass() {
+            return this == IC2_REINFORCED_GLASS || this == BW_BOROSILICATE_GLASS
+                    || this == BW_HIGH_TIER_BOROSILICATE_GLASS || this == BW_EXTRA_BOROSILICATE_GLASS
+                    || this == BW_TRANSPARENT_BOROSILICATE_GLASS;
+        }
         public boolean isTranslucent() { return isWater() || isGlass() || this == TRANSLUCENT_FALLBACK; }
 
         private DrawGroup group() {
