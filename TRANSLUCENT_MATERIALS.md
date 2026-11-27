@@ -106,20 +106,20 @@ typedef struct remixapi_MaterialInfoTranslucentEXT {
 | Minecraft | `minecraft:stained_glass_pane` | `0..15` | 1 | 41 (Pane) | `vanilla:stained_glass_pane` (IOR 1.50, 图集透射, 去重盖面) |
 | Minecraft | `minecraft:ice` | `*` | 1 | 0 (Cube) | `vanilla:ice` (IOR 1.31, 图集透射, distance 0.85) |
 | Minecraft | `minecraft:water`, `flowing_water` | `*` | 1 | 4 (Fluid) | `vanilla:water` / `_cold` / `_swamp` (IOR 1.33, 程序化波纹法线) |
-| GregTech (`gregtech-5.09.54.265.jar`) | `gregtech:gt.blockglass1` | `0` (`GlassPHResistant`) | 1 | 0 (Cube) | `gtnh:gt_chemical_glass` (IOR 1.52, `useDiffuseLayer=true`) |
-| GregTech | `gregtech:gt.blockglass1` | `1` (`GlassUVResistant`) | 1 | 0 (Cube) | `gtnh:gt_uv_glass` (IOR 1.54, 抗紫外琥珀透射) |
-| GregTech | `gregtech:gt.blockglass1` | `2..3` (Infinity / Quark) | 1 | 0 (Cube) | `gtnh:gt_exotic_glass` (IOR 1.65, 图集透射+自发光) |
-| GregTech | `gregtech:gt.blockglass1` | `4` (`Hawking_Glass`) | 1 | 0 (Cube) | `gtnh:gt_hawking_glass` (IOR 1.70, 图集透射+自发光) |
-| GregTech | `gregtech:gt.blockglass1` | `5, 7..9` (Nanite/Exo/Nanochip/EM) | 1 | 0 (Cube) | `gtnh:gt_shielding_glass` (IOR 1.58, 图集透射+自发光) |
-| GregTech | `gregtech:gt.blockglass1` | **`6` (`Spinmatron_Chamber_Grate`)** | 1 | 0 (Cube) | **显式排除 (`MaterialClass.CUTOUT`)** — 实为腔室格栅，非玻璃！ |
-| GregTech | `gregtech:gt.blockglass1` | **`10` (`ReinforcedGlass`)** | 1 | 0 (Cube) | `gtnh:gt_reinforced_glass` (IOR 1.52, `useDiffuseLayer=true`, `ore:glassReinforced`) |
-| GregTech | `gregtech:gt.blocktintedglass` | `0..15` (16色 EV 工业染色玻璃) | 1 | 0 (Cube) | `gtnh:gt_tinted_industrial_glass` (IOR 1.52, 图集透射, distance 0.40) |
-| BartWorks (内嵌于 GT JAR) | `bartworks:BW_TieredGlass` | `0..5` (HV..UV 硼硅玻璃) | 1 | 0 (Cube) | `gtnh:bw_borosilicate_glass` (IOR 1.47, 真实硼硅玻璃折射率) |
-| BartWorks | `bartworks:BW_TieredGlass` | `6..10` (UHV..UXV 强化硼硅) | 1 | 0 (Cube) | `gtnh:bw_high_tier_borosilicate_glass` (IOR 1.56, 图集透射+自发光) |
-| BartWorks | `bartworks:BW_ExtraGlass` | `0` (`ThoriumYttriumGlass`) | 1 | 0 (Cube) | `gtnh:bw_borosilicate_glass` |
-| BartWorks | `bartworks:BW_ExtraGlass` | `1..5` (Transparent 强化硼硅) | 1 | 0 (Cube) | `gtnh:bw_transparent_borosilicate_glass` (IOR 1.54, `useDiffuseLayer=true`) |
-| GTNH-Lanthanides (GT JAR) | `gtnhlanth:casing.shielded_accelerator_glass` | `0` | 1 | 0 (Cube) | `gtnh:gt_shielding_glass` (IOR 1.58) |
-| IC2 (`industrialcraft-2-2.2.828`) | `IC2:blockAlloyGlass` | `0` | **0** | 0 (Cube) | `gtnh:ic2_reinforced_glass` (IOR 1.54, `useDiffuseLayer=true`, Pass 0) |
+| GregTech (`gregtech-5.09.54.265.jar`) | `gregtech:gt.blockglass1` | `0` (`GlassPHResistant`) | 1 | **`GTRendererCasing.mRenderID` (ISBRH)** | `gtnh:gt_chemical_glass` (IOR 1.52, 图集透射 `sampleAtlasTransmittance=true`) |
+| GregTech | `gregtech:gt.blockglass1` | `1` (`GlassUVResistant`) | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_uv_glass` (IOR 1.54, 抗紫外琥珀图集透射) |
+| GregTech | `gregtech:gt.blockglass1` | `2..3` (Infinity / Quark) | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_exotic_glass` (IOR 1.65, 动态贴图, 图集透射+自发光) |
+| GregTech | `gregtech:gt.blockglass1` | `4` (`Hawking_Glass`) | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_hawking_glass` (IOR 1.70, 图集透射+自发光) |
+| GregTech | `gregtech:gt.blockglass1` | `5, 7..9` (Nanite/Exo/Nanochip/BEC) | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_shielding_glass` (IOR 1.58, 图集透射+自发光；`meta 8` 有纯黑透射通道注意点，见 §3.1) |
+| GregTech | `gregtech:gt.blockglass1` | **`6` (`Spinmatron_Chamber_Grate`)** | 1 | `GTRendererCasing.mRenderID` (ISBRH) | **显式排除 (`MaterialClass.CUTOUT`, 宿主回退)** — 实为腔室格栅，非玻璃！ |
+| GregTech | `gregtech:gt.blockglass1` | **`10` (`ReinforcedGlass`)** | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_reinforced_glass` (IOR 1.52, `useDiffuseLayer=true`, `transmittanceTex=0`, `ore:glassReinforced`) |
+| GregTech | `gregtech:gt.blocktintedglass` | `0..15` (16色 EV 工业染色玻璃) | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_tinted_industrial_glass` (IOR 1.52, 图集透射, distance 0.40；`meta 15` 黑色注意点见 §3.1) |
+| BartWorks (内嵌于 GT JAR) | `bartworks:BW_TieredGlass` | `0..5` (HV..UV 硼硅玻璃) | 1 | `0` (标准 Cube) | `gtnh:bw_borosilicate_glass` (IOR 1.47, 统一硼硅玻璃折射率) |
+| BartWorks | `bartworks:BW_TieredGlass` | `6..10` (UHV..UXV 强化硼硅) | 1 | `0` (标准 Cube) | `gtnh:bw_high_tier_borosilicate_glass` (IOR **1.47**, 统一 IOR 防跨档剔除开口, 图集透射+自发光) |
+| BartWorks | `bartworks:BW_ExtraGlass` | `0` (`ThoriumYttriumGlass`) | 1 | `0` (标准 Cube) | `gtnh:bw_borosilicate_glass` (IOR 1.47, 图集透射) |
+| BartWorks | `bartworks:BW_ExtraGlass` | `1..5` (`*Transparent` 透明强化硼硅) | 1 | `0` (标准 Cube) | `gtnh:bw_transparent_borosilicate_glass` (IOR **1.47**, `useDiffuseLayer=true`, `transmittanceTex=0`) |
+| GTNH-Lanthanides (GT JAR) | `gtnhlanth:casing.shielded_accelerator_glass` | `0` | 1 | `GTRendererCasing.mRenderID` (ISBRH) | `gtnh:gt_shielding_glass` (IOR 1.58) |
+| IC2 (`industrialcraft-2-2.2.828`) | `IC2:blockAlloyGlass` | `0` | **0** | **`0` (标准 Cube)** | `gtnh:ic2_reinforced_glass` (IOR 1.54, `useDiffuseLayer=true`, `transmittanceTex=0`, **工业 Pass 0**) |
 | AE2 (`appliedenergistics2-rv3-beta-1095`) | `appliedenergistics2:tile.BlockQuartzGlass` / `BlockQuartzLamp` | `*` | 0 | 自定义 ISBRH (`RenderQuartzGlass`) | `CUSTOM_CTM_HOST_FALLBACK`（已预备 `gtnh:ae2_quartz_glass` IOR 1.544） |
 | TecTech (GT JAR) | `tectech:tile.quantumGlass` / `spatiallyTranscendentGravitationalLens` | `*` | 1 | 自定义 (`RenderDoubleSidedGlass`) | `CUSTOM_CTM_HOST_FALLBACK`（双面自定义渲染器，先安全保留宿主） |
 | EnderIO (`EnderIO-2.10.51`) | `EnderIO:blockFusedQuartz` | `*` | 1 | 自定义 `renderId` | `CUSTOM_CTM_HOST_FALLBACK` |
@@ -130,6 +130,62 @@ typedef struct remixapi_MaterialInfoTranslucentEXT {
 | 模组流体 | 石油、蒸汽、XP 液、熔融金属等 | `*` | 1 | 流体渲染器 | 默认 `HOST_RASTER`；支持用户在配置中用 `fluid.<name>=<profile>` 显式映射 |
 
 > **注**：`tools/New-TransparencyTestRoom.py` 第 23 行将 `gregtech:gt.blockglass1` 默认 `meta=0` 标记为 `"reinforced"`。经字节码核实，`meta=0` 实际是 `GlassPHResistant`（耐酸碱玻璃），真正的 `ReinforcedGlass` 是 `meta=10`（IC2 强化玻璃为 `IC2:blockAlloyGlass`）。新建的 `tools/New-TranslucentValidationSuite.py` 已同时包含 `meta=0, 1, 2, 6(格栅对照), 10` 及 `IC2:blockAlloyGlass`。
+
+### 3.1 首批工业玻璃代码与贴图实测核验（GT 强化玻璃 meta 10 / BartWorks 硼硅玻璃 / IC2 强化玻璃）
+
+全部结论均经 `javap -c -p` 反汇编 GTNH 2.9.0 实际类字节码与 Pillow 解析 JAR 内原始 PNG RGBA 通道核实：
+
+| 维度 | IC2 强化玻璃 (`IC2:blockAlloyGlass`) | BartWorks 硼硅玻璃 (`BW_TieredGlass` `0..10` / `BW_ExtraGlass` `0..5`) | GregTech 强化玻璃 (`gregtech:gt.blockglass1` `meta 10`, 兼核 `0..9`) |
+| --- | --- | --- | --- |
+| **实现类** | `ic2.core.block.BlockTexGlass` (`extends BlockMetaData extends BlockBase`) | `bartworks.common.blocks.BWBlocksGlass` (`0..10`) / `BWBlocksGlass2` (`0..5`) | `gregtech.common.blocks.BlockGlass1` (`extends BlockCasingsAbstract`) |
+| **渲染层 (`getRenderBlockPass`)** | **`0`（Pass 0 / `CUTOUT_MIPPED`）** | **`1`（Pass 1 / `TRANSLUCENT`）** | **`1`（Pass 1 / `TRANSLUCENT`）** |
+| **`getRenderType()`** | **`0`**（标准立方体，无 ISBRH） | **`0`**（标准立方体，无 ISBRH） | **`GTRendererCasing.mRenderID`（自定义 ISBRH！）** |
+| **`isOpaqueCube` / `renderAsNormalBlock`** | `false` / `false` | `false` / `false` | `false` / `false` |
+| **6 面贴图机制** | `BlockMetaData.getIcon(IBlockAccess,x,y,z,side)` 委托 `getIcon(side, meta)`；6 面统一单贴图 `ic2:blockAlloyGlass`（无 CTM/覆盖层） | `BWBlocks.getIcon(side, meta)` 返回 `texture[meta]`；6 面统一单贴图（无 CTM/覆盖层；`BW_TieredGlass@7,9,10` 为帧动画贴图） | `GTRendererCasing.renderWorldBlock` 对 6 面先调 `TextureFactory.of(block, meta, side)`（即 `BlockGlass1.getIcon(side, meta)`），再叠加 `RenderOverlay.get(world,x,y,z)`（GT 覆盖板）。无覆盖板时 6 面统一单贴图；`meta 2, 3` 为帧动画贴图 |
+| **PNG RGBA 实测分布** | `blockAlloyGlass.png` (16×16): **`a0=59%` (`rgba=255,255,255,0`), `amid=0%`, `a255=41%` (`104,107,98,255`)** — 纯二值透明窗+金属框 | `BW_TieredGlass@0..10` 与 `BW_ExtraGlass@0`: **`a0=0%`, `amid=77%` (`avgA=128`, `rgb≈238,250,237`), `a255=23%`**；`BW_ExtraGlass@1..5` (`*Transparent.png`): **`a0=77%`, `amid=0%`, `a255=23%`**（其中 `UniversiumTransparent` 的 `a0` 像素 RGB 为 `(0,0,0)`！） | **`meta 10` (`REINFORCED_GLASS.png`)**: **`a0=50%` (`0,0,0,0`), `amid=0%`, `a255=50%` (`84,87,79,255`)** — 纯二值透明窗+框架；`meta 0` (`GLASS_PH_RESISTANT.png`): **`a0=0%`, `amid=75%` (`156,166,168,150`), `a255=25%`**；`meta 1..5,7,9`: 均 `a0=0%, amid>0%`；**`meta 6` (`SPINMATRON_GRATE.png`)**: `a0=25%, a255=75%` 格栅（排除） |
+| **同材 / 异材相邻面剔除 (`shouldSideBeRendered`)** | `neighbor != this`：**仅剔除同方块 (`IC2:blockAlloyGlass`)**；与原版玻璃、水、冰、GT/BW 玻璃相接均发射贴合面 -> 需跨介质分离 | **`BWBlocksGlass`: `!(neighbor instanceof BWBlocksGlass)` — 跨全部 `meta 0..10` 统一剔除内部面！** `BWBlocksGlass2`: `!(neighbor instanceof BWBlocksGlass2)` — 跨 `0..5` 剔除，但 **与 `BW_TieredGlass` 之间不剔除**（需跨介质分离！） | `neighbor != this \|\| neighborMeta != thisMeta`：**仅同方块且同 meta 剔除**；`meta 10` 与 `meta 0..9`、水、冰、原版玻璃相接均发射贴合面 -> 需跨介质分离 |
+| **默认光学参数（稳定 Profile ID）** | `gtnh:ic2_reinforced_glass`: `IOR=1.54`, `transmittance=(0.93,0.95,0.93)`, `distance=0.45`, **`useDiffuseLayer=true`, `sampleAtlasTransmittance=false`** | `gtnh:bw_borosilicate_glass` (`0..5`, `Extra@0`): `IOR=1.47`, `transmittance=(0.95,0.98,0.99)`, `distance=0.45`, `sampleAtlasTransmittance=true`; `gtnh:bw_high_tier_borosilicate_glass` (`6..10`): **`IOR=1.47`**（统一防跨档剔除接缝 IOR 跳变）, `distance=0.50`, `sampleAtlasTransmittance=true`, `sampleAtlasEmission=true`; `gtnh:bw_transparent_borosilicate_glass` (`Extra@1..5`): **`IOR=1.47`**, `distance=0.50`, **`useDiffuseLayer=true`, `sampleAtlasTransmittance=false`** | `gtnh:gt_reinforced_glass` (`meta 10`): `IOR=1.52`, `transmittance=(0.94,0.96,0.95)`, `distance=0.45`, **`useDiffuseLayer=true`, `sampleAtlasTransmittance=false`**; `gtnh:gt_chemical_glass` (`meta 0`): `IOR=1.52`, `sampleAtlasTransmittance=true`, `useDiffuseLayer=false`; `meta 6`: 显式排除 (`CUTOUT`) |
+| **体积 / 薄壁语义** | **闭合体积 (`MATERIAL_CLASS=PHYSICAL_TRANSLUCENT`, `thinWallThickness=0`)**；宿主回退策略 `CUTOUT` | **闭合体积 (`PHYSICAL_TRANSLUCENT`, `thinWallThickness=0`)**；宿主回退策略 `HOST_RASTER` | **闭合体积 (`PHYSICAL_TRANSLUCENT`, `thinWallThickness=0`)**；宿主回退策略 `HOST_RASTER` |
+
+> **关键像素/渲染器注意点**：
+> 1. **为何 `gt.blockglass1@10`、`IC2:blockAlloyGlass`、`BW_ExtraGlass@1..5` 必须使用 `useDiffuseLayer=true, sampleAtlasTransmittance=false`**：这三类 PNG 窗格像素的 `alpha == 0` 且 RGB 为 `(0,0,0)` 或 `(255,255,255)`，若走图集透射采样会把清玻璃染黑或破坏折射；使用 NVIDIA `L_GLASS` 漫反射覆盖层方案可将不透明边框作为漫反射叠加、透明窗格作为物理介质折射。
+> 2. **为何 `BW_TieredGlass@0..10` 全部统一为 `IOR=1.47`**：`BWBlocksGlass.shouldSideBeRendered` 使用 `neighbor instanceof BWBlocksGlass` 而不比较 `meta`，HV (`0`) 与 UXV (`10`) 相邻时会剔除共享面。如果不同档位设置不同 IOR，路径追踪器从 `1.47` 进入后无法经由缺失内部面切换到 `1.56`，出射时产生介质不闭合伪影。`ee1007e` 已将全部 BartWorks 硼硅玻璃 profile 统一为真实硼硅玻璃 `IOR=1.47`。
+> 3. **`gt.blockglass1@8` (`NANOCHIP_GLASS.png`) 与 `gt.blocktintedglass@15`（黑色）**：半透明区 RGB 为纯黑 `(0,0,0,150)`；按图集透射采样时 Beer-Lambert 透射率为 `0`（完全黑化不透光），首批推荐只先开放 **`meta 10`（强化玻璃）**（及可验证的 `meta 0..5, 7, 9`），`meta 8` 后续视实机表现决定是否改为定值暗灰透射色或保留宿主。
+
+---
+
+### 3.2 工业 Pass 0 覆盖条件（`IC2:blockAlloyGlass` 专项 — 独立于 `5a39ff9` 审查）
+
+本节专门列出首批工业 Pass 0 玻璃（`IC2:blockAlloyGlass`）接入主渲染器所需的全部前置条件，便于与 `GEMINI_REVIEW.md` 中 `5a39ff9` 清玻璃/水遮挡审查逐项对照：
+
+1. **Angelica / Celeritas 渲染层路由实证**（反汇编 `angelica-2.2.43.jar`：`BlockRenderLayer.fromVanillaPass` 与 `AngelicaChunkBuilderMeshingTask`）：
+   - `BlockRenderLayer.fromVanillaPass(0)` 返回 `CUTOUT_MIPPED`（`supportsFragmentDiscard() == true`，本项目归入 `TerrainScene.Layer.CUTOUT`）。
+   - `AngelicaChunkBuilderMeshingTask` 仅在 `block.isOpaqueCube() == true` 或 `Material.lava` 时强制降级到 `SOLID_MATERIAL`。
+   - `IC2:blockAlloyGlass.isOpaqueCube() == false` 且 `getRenderBlockPass() == 0`、`getRenderType() == 0`，因此在 Celeritas Compact 与 Vanilla-like 下**稳定落入 `CUTOUT_MIPPED`（与 `Blocks.glass` 相同批次）**，可直接复用 `CeleritasTranslucentCapture.captureClearGlass(...)` 捕获路径，无需拦截 `SOLID` 层。
+2. **Forge (`WorldRendererMixin`) 捕获与反照率去阴影条件**：
+   - `IC2:blockAlloyGlass` 在 Forge `pass == 0`、`!renderer.hasOverrideBlockTexture()`、`getRenderType() == 0`（满足 `remixGtnh$standardDraw(0) == true`）下绘制标准 6 面四边形。
+   - **关键陷阱（必须处理）**：当前 `5a39ff9` 的 `WorldRendererMixin.remixGtnh$usesStandardAlbedo`（L135-L139）写了 `name.startsWith("minecraft:")`。因此对 `IC2:blockAlloyGlass`，`captureAlbedo` 为 `false`，Forge 的方向阴影和顶点 AO 会被烘焙到顶点色中，进而污染 `useDiffuseLayer=true` 的金属边框漫反射颜色！接入 Pass 0 工业玻璃时，须对匹配到的 Pass 0 物理清玻璃统一去除 Forge 方向阴影/AO（将顶点色归一为 `-1` 或按 `colorMultiplier` 还原）。
+3. **双网格与多材质表面隔离 (`TerrainSectionMeshes.ClearGlass` / `TerrainAtlas`)**：
+   - 与 `minecraft:glass` 相同，Pass 0 工业玻璃进入 `DrawGroup.CLEAR_CUTOUT`（`primaryTerrain` 预览与深度对齐，复用 `Layer.CUTOUT` 材质，**不做** `1/4096` 内收）+ `DrawGroup.CLEAR_VOLUME`（终帧物理透明体积）。
+   - `TerrainAtlas` 不能把 `DrawGroup.CLEAR_VOLUME` 硬编码为单一 `vanilla:clear_glass`（IOR `1.50`），需按 `BlockMatch.profile().id()` 绑定 `gtnh:ic2_reinforced_glass`（IOR `1.54`）；`MeshUploader` 已原生支持单 `DrawGroup` 内多 `WrittenSurface` 不同 `Material`，因此**无需改动 `TerrainSectionMeshes.ClearGlass` 结构**。
+4. **合成门控与跨介质边界**：
+   - 在 `GeometryDepthMask.renderPhysicalTranslucency` 中可直接共用 `glassSurface = 2.0`（走现有清玻璃 `previewDepth` 对齐路径），**但前提是先修复 `GEMINI_REVIEW.md` 中的 `[5a39ff9-CG-01]`**（前景不透明物/实体遮挡清玻璃时不 `discard`）。
+   - 因 `BlockTexGlass.shouldSideBeRendered` 仅剔除同方块，必须在 `DrawGroup.CLEAR_VOLUME`（仅体积层，不含 `CLEAR_CUTOUT`）执行 `TranslucentMediaBoundary.separateMedia`，防止 `IC2:blockAlloyGlass` 与 `minecraft:glass` / 水 / 冰 / 染色玻璃共面闪烁。
+   - 须尊重 `TranslucentMaterialRegistry.resolve(block, meta)` 的 `BlockMatch.isEligibleForNativeCapture()`，保证用户配置 `rule.IC2:blockAlloyGlass=host_raster` 或 `enableIndustrialGlass=false` 时回退到普通 `Layer.CUTOUT` 宿主/不透明路径。
+
+### 3.3 首批 Pass 1 工业玻璃接入差异（BartWorks vs GregTech `GTRendererCasing`）与显式回退清单
+
+- **BartWorks (`bartworks:BW_TieredGlass@0..10` & `bartworks:BW_ExtraGlass@0..5`) — 接入阻力最低**：
+  - `getRenderType() == 0`、`getRenderBlockPass() == 1`、无 ISBRH、无 CTM、无覆盖层。Forge 与 Celeritas 均可直接经 `TranslucentMaterialRegistry.resolve(block, meta)` + `GlassSprite.sides(...)` 捕获并归入现有 `DrawGroup.GLASS`（按 `profile.id()` 绑定对应材质）。
+  - 注意 `BW_TieredGlass` 与 `BW_ExtraGlass` 相互相邻时不剔除共享面，需跨介质分离；同表内 `BW_TieredGlass@0..10` 因统一 `IOR=1.47` 可直接安全复用原版跨档面剔除。
+- **GregTech (`gregtech:gt.blockglass1@10` 等，排除 `meta 6`) — 需处理 `GTRendererCasing` ISBRH**：
+  - 经反汇编 `GTRendererCasing.renderWorldBlock` 验证：**世界渲染路径不调用任何原始 `GL11` 命令**（`GL11` 仅存在于物品栏 `renderInventoryBlock`），只通过 `Tessellator` 发射标准 6 面四边形；且若方块贴有 GT 覆盖板（Cover），会额外叠加 `RenderOverlay.get(world,x,y,z)` 四边形。
+  - **Celeritas 侧**：天然按 `GlassSprite.sides(block, meta)` 捕获，一旦某块玻璃贴了 GT Cover，覆盖板 UV 不在 `BlockGlass1.getIcon(side, meta)` 范围内，会被 `incompleteGlass` **自动安全整块踢回 `TRANSLUCENT_FALLBACK`**！
+  - **Forge `WorldRendererMixin` 侧**：当前 `remixGtnh$standardDraw(block.getRenderType())`（L85, L130-L132）会拒绝 `GTRendererCasing.mRenderID`，将整个区块置位 `remixGtnh$translucentSupported = false`！接入 GT 玻璃时，需在 Forge 侧对 `BlockGlass1`（非 `meta 6`）做精确白名单：仅在 `RenderOverlay.get(renderer.blockAccess, x, y, z) == null` 时允许捕获且不拉低 `remixGtnh$translucentSupported`；有覆盖板时退回 `TRANSLUCENT_FALLBACK`。
+- **继续显式标记为宿主回退（本批不接管）**：
+  - `gregtech:gt.blockglass1@6` (`Spinmatron_Chamber_Grate`，`MaterialClass.CUTOUT`，非玻璃格栅）
+  - 自定义 CTM / 非标准 ISBRH：`appliedenergistics2:tile.BlockQuartzGlass` / `BlockQuartzLamp`、`tectech:tile.quantumGlass` / `spatiallyTranscendentGravitationalLens`、`EnderIO:blockFusedQuartz`、`Railcraft:glass`、`chisel:glass` / `glass2` / `glass_pane` / `ice`
+  - TESR / 动态内部液面与展示物：`ae2fc:certus_quartz_tank`、`OpenBlocks:tank`、`BuildCraft|Factory:tankBlock`、`TConstruct:LavaTank`、`IronChest:BlockIronChest@5`（水晶箱）
 
 ---
 
