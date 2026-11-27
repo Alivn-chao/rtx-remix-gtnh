@@ -1,0 +1,115 @@
+# Gemini → Codex 透明材质专项交接文档 (`GEMINI_HANDOFF.md`)
+
+## 1. 基准与分支信息
+
+- **基准 Commit**：`3ecc39590e8fed3ccb0d26d5b463d4c918b209a7` (`codex/renderer-next`)
+- **独立开发分支**：`gemini/translucent-materials`
+- **独立 Worktree 路径**：`G:\work\rtx-remix-gtnh-translucent`
+- **主工作区保护**：全程未修改、未重置、未污染 `G:\work\rtx-remix-gtnh`（未触碰 Codex 正在修改的 `ChunkManager.java`、`TerrainSectionMeshes.java` 等核心类）。
+
+---
+
+## 2. 已实现功能清单
+
+1. **`:renderer-core` 物理透明材质核心模型（零冲突新增）**
+   - 5 类明确光学分类 (`MaterialClass`: `OPAQUE`、`CUTOUT`、`ALPHA_BLEND`、`PHYSICAL_TRANSLUCENT`、`THIN_TRANSLUCENT`) 与 3 类回退策略 (`TranslucentFallbackPolicy`: `HOST_RASTER`、`ALPHA_BLEND`、`CUTOUT`)。
+   - 固定版本 C API `0.16.1` 能力清单 (`TranslucentRuntimeCapabilities`)，如实标示 `roughTransmission = false`，不虚构原生接口。
+   - 复用 Codex `TranslucentSurface` 的高级描述对象 (`TranslucentMaterialProfile`)：封装图集透射 vs 漫反射边框覆盖 (`useDiffuseLayer` / NVIDIA `L_GLASS` 模式)、法线/自发光开关、薄壁变体生成、Beer-Lambert 吸收公式、精确菲涅尔反射与全内反射临界角计算、sRGB↔Linear 转换。
+   - 泛化跨介质界面分离 (`TranslucentMediaBoundary`)：支持任意物理透明介质（清玻璃、染色玻璃、冰、水、工业玻璃）在跨区块及相邻面处的 `1/4096` 内收分离。
+2. **GTNH 透明材质分类规则、原版 6 大族 + GTNH 2.9.0 工业玻璃目录与用户配置**
+   - `TranslucentMaterialRegistry`：统一规则映射原版普通玻璃、普通玻璃板、16 色染色玻璃、16 色染色玻璃板、冰、水（含寒冷/沼泽群系与 `WaterMaterial` 参数完全一致），以及经本机 GTNH 2.9.0 Mod JAR 字节码核实的 GregTech / BartWorks / GTNH-Lanthanides / IC2 / AE2 / TecTech / EnderIO / Railcraft / Chisel / AE2FC / OpenBlocks / BuildCraft / TConstruct / IronChests 规则（明确排除 `gregtech:gt.blockglass1@6` 腔室格栅，将 CTM/ISBRH/TESR 储罐与水晶箱安全归入 `HOST_RASTER` 回退）。
+   - `TranslucentMaterialConfig`：解析 `config/rtxremixgtnh-translucent.properties`（独立 `key=value` 解析，无需转义 `:`），支持资源包优先 (`respectResourcePack=true`)、可选薄壁玻璃板模式 (`thinWallGlassPanes`)、工业玻璃总开关 (`enableIndustrialGlass`)、sRGB `#RRGGBB` 自动转线性与异常条目安全回退。
+   - `TranslucentGeometryValidator`：覆盖 Forge、Celeritas Compact、Celeritas Vanilla-like 的透明几何质量检验工具。
+3. **自动化测试与扩展测试大厅模板**
+   - 新增 5 个 JUnit 5 测试类（覆盖物理光学公式、ABI 封送、跨介质边界、全部 6 类原版材质 + GTNH 2.9.0 工业玻璃规则、配置文件覆写与容错、全部 16 种玻璃板连接拓扑 × 3 种顶点格式面积守恒）。
+   - 新增 `tools/New-TranslucentValidationSuite.py` 与 NBT 自校验通过的 `tools/fixtures/rtx-translucent-validation-suite.schematic`。
+4. **上游研究、架构对接设计与交叉审查报告**
+   - `TRANSLUCENT_MATERIALS.md`：NVIDIA 上游与 C API `0.16.1` 能力核实、GTNH 2.9.0 工业玻璃字节码清单、配置规范与管线接入设计。
+   - `GEMINI_REVIEW.md`：针对 `codex/renderer-next` (`3ecc395`) 的 10 项具体代码审查意见（含文件、行号、触发条件、风险与修复方案）。
+
+---
+
+## 3. 新增 / 修改文件列表
+
+**全部为纯新增文件，零修改已有核心类（与 `codex/renderer-next` 冲突面为 0）：**
+
+- `renderer-core/src/com/nvidia/rtxremix/core/MaterialClass.java`
+- `renderer-core/src/com/nvidia/rtxremix/core/TranslucentFallbackPolicy.java`
+- `renderer-core/src/com/nvidia/rtxremix/core/TranslucentRuntimeCapabilities.java`
+- `renderer-core/src/com/nvidia/rtxremix/core/TranslucentMaterialProfile.java`
+- `renderer-core/src/com/nvidia/rtxremix/core/TranslucentMediaBoundary.java`
+- `renderer-core/test/com/nvidia/rtxremix/core/TranslucentMaterialProfileTest.java`
+- `renderer-core/test/com/nvidia/rtxremix/core/TranslucentMediaBoundaryTest.java`
+- `renderer-core/test/com/nvidia/rtxremix/core/TranslucentRuntimeCapabilitiesTest.java`
+- `src/main/java/com/nvidia/rtxremix/gtnh/terrain/TranslucentMaterialRegistry.java`
+- `src/main/java/com/nvidia/rtxremix/gtnh/terrain/TranslucentMaterialConfig.java`
+- `src/main/java/com/nvidia/rtxremix/gtnh/terrain/TranslucentGeometryValidator.java`
+- `src/test/java/com/nvidia/rtxremix/gtnh/terrain/TranslucentMaterialRegistryTest.java`
+- `src/test/java/com/nvidia/rtxremix/gtnh/terrain/TranslucentGeometryPipelineTest.java`
+- `tools/New-TranslucentValidationSuite.py`
+- `tools/fixtures/rtx-translucent-validation-suite.schematic`
+- `TRANSLUCENT_MATERIALS.md`
+- `GEMINI_REVIEW.md`
+- `GEMINI_PROGRESS.md`
+- `GEMINI_HANDOFF.md`
+
+---
+
+## 4. 测试结果
+
+在独立 Worktree (`G:\work\rtx-remix-gtnh-translucent`) 使用本地 JDK 25 + GTNH 2.9.0 编译依赖执行完整测试：
+
+```powershell
+.\gradlew.bat test :renderer-core:test `
+  -PgtnhGameDir="C:\Users\1\AppData\Roaming\PrismLauncher\instances\290\.minecraft" `
+  -PprismLibraries="C:\Users\1\AppData\Roaming\PrismLauncher\libraries" --no-daemon
+```
+
+- **`:renderer-core:test`**：**73 项全部通过**（含新增 10 项物理透明核心单测）
+- **`:test`（GTNH 模组）**：**43 项全部通过**（含新增 6 项注册表/配置/三后端几何单测）
+- **总计**：**116 项 JVM 自动化测试 100% 通过，0 失败，0 跳过**
+- **Schematica 模板校验**：`py tools/New-TranslucentValidationSuite.py --force tools/fixtures/rtx-translucent-validation-suite.schematic` 生成并内置反序列化验证通过 (`64x10x42`, 1109 bytes gzip)。
+
+---
+
+## 5. 可独立 Cherry-Pick 的 Git Commits 与推荐合并顺序
+
+按以下顺序可直接 `git cherry-pick` 到 `codex/renderer-next`，**预计 0 冲突**：
+
+| 顺序 | Commit SHA | 内容 | 冲突风险 |
+| --- | --- | --- | --- |
+| 1 | `61616be` | `Add renderer-core physical translucent material profiles and media boundaries` | **无**（纯新增 `:renderer-core` 类与测试） |
+| 2 | `7f954e3` | `Add GTNH translucent material registry, user config, and geometry tests` | **无**（纯新增 `gtnh.terrain` 类与测试） |
+| 3 | `831b55f` | `Add expanded GTNH 2.9.0 translucent optical validation schematic generator` | **无**（纯新增脚本与 fixture，未改 `New-TransparencyTestRoom.py`） |
+| 4 | 文档提交（见 `git log -n 1`） | `Add translucent material technical docs, code review, progress, and handoff` | **无**（纯新增 `TRANSLUCENT_MATERIALS.md` / `GEMINI_*.md`） |
+
+---
+
+## 6. 与 Codex 代码的潜在冲突点及建议对接接口
+
+### 6.1 潜在冲突位置（已主动规避）
+当前 Codex 工作区正在修改 `ChunkManager.java` 与 `TerrainSectionMeshes.java`。本分支未触碰这两个文件，也未触碰 `TerrainScene.java`、`TerrainAtlas.java`、`TerrainComposite.java`、`RemixSession.java`、`WorldRendererMixin.java`、`CeleritasTranslucentCapture.java`。
+
+### 6.2 推荐由 Codex 在主渲染管线侧接入的最小接口
+
+1. **修复 `GEMINI_REVIEW.md` 中高优先级问题 `[R-01]` ~ `[R-05]`**（建议优先于扩展新玻璃块）：
+   - `[R-01]` `RemixSession.java:616` 补充 `|| glassAllowed(game)`。
+   - `[R-02]` `TerrainScene.java:127` 解耦 `waterUploadFailed` 与 `glassUploadFailed`。
+   - `[R-03]` `TerrainComposite.java:268-276` 为玻璃补齐 `applyAerialPerspective(...)` 并放宽折射深度验证，避免斜角真实折射像素被误 `discard`。
+   - `[R-04]` 将 `StainedGlassFaces.separateMedia` 切换至 `TranslucentMediaBoundary.separateMedia`，覆盖清玻璃/染色玻璃/冰/水/工业玻璃跨介质边界。
+   - `[R-05]` `CeleritasTranslucentCapture.java:47-50` 核对 `side = 0..5` 去重贴图。
+2. **用 `TranslucentMaterialRegistry` + `TranslucentMaterialConfig` 驱动 `TerrainAtlas`、`WorldRendererMixin`、`CeleritasTranslucentCapture`**：
+   - 会话启动时加载 `TranslucentMaterialConfig.load(game.mcDataDir.toPath())`。
+   - `TerrainAtlas` 按 `profile.id()` 懒创建并缓存 `Material`（调用 `profile.toMaterialInfo(nextHash.getAsLong(), texture, pbr.normal(), pbr.emission(), 100f)`），自动支持普通清玻璃的 `useDiffuseLayer=true, transmittanceTexture=0`（NVIDIA `L_GLASS` 方案）以及冰、GTNH 工业玻璃的自发光与法线。
+   - Pass 0 (`WorldRendererMixin` / `RenderRegionManagerMixin`) 将 `match.isEligibleForNativeCapture() && match.expectedRenderPass() == 0` 的方块（`minecraft:glass`、`minecraft:glass_pane`、`IC2:blockAlloyGlass`）分流到物理透明层而非不透明/镂空层。
+   - Pass 1 (`WorldRendererMixin` / `CeleritasTranslucentCapture`) 将 `match.isEligibleForNativeCapture() && match.expectedRenderPass() == 1` 的方块（染色玻璃/板、冰、`gregtech:gt.blockglass1` 非 meta 6、`gt.blocktintedglass`、`bartworks:BW_TieredGlass` / `BW_ExtraGlass`、`gtnhlanth:casing.shielded_accelerator_glass`）统一接入物理透明网格；其余 `CUSTOM_CTM_HOST_FALLBACK` / `TANK_OR_TESR_HOST_FALLBACK` 保持原版宿主绘制。
+   - `WaterMaterial` 可直接从 `registry.waterProfile(layer).surface()` 读取统一光学参数，实现水与玻璃的单一配置来源。
+
+---
+
+## 7. 尚未解决与待 RTX 5070 实机验收项
+
+1. **RTX 5070 实机视觉验证**（按协作约束，未占用 Codex 的游戏测试实例）：
+   - 使用 `tools/fixtures/rtx-translucent-validation-suite.schematic` 在 Forge、Angelica Celeritas Compact 与 Vanilla-like 三种后端实测：清玻璃边框漫反射叠加 (`useDiffuseLayer=true`)、16 色染色玻璃与玻璃板、冰 (IOR 1.31)、多层同/异色吸收、日光穿过染色玻璃在白石英地面上的彩色阴影、萤石穿透染色玻璃、水与玻璃介质边界、GTNH 工业玻璃及 `gt.blockglass1@6` 格栅对照、资源重载 (`F3+T`)。
+2. **Rough Transmission（粗糙透射）**：固定 C API `0.16.1` 不支持；如需磨砂玻璃/毛玻璃效果，须按 `TRANSLUCENT_MATERIALS.md` §1.3 同步升级 `d3d9.dll` + `remixbridge.dll` + `rtxremix-java`。
+3. **ISBRH / CTM 工业玻璃捕获**：AE2 石英玻璃、TecTech 量子玻璃、EnderIO 熔融石英、Railcraft 强化玻璃、Chisel CTM 玻璃使用自定义 `renderId` 或 CTM 渲染器，当前已安全标记为 `CUSTOM_CTM_HOST_FALLBACK` 并预置光学 profile，待后续主管线支持自定义 ISBRH 顶点捕获后直接开启。
