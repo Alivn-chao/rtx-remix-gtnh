@@ -1,5 +1,42 @@
 # Gemini → Codex 透明材质专项交接文档 (`GEMINI_HANDOFF.md`)
 
+## Round 2 增量交付摘要（独立拆分，便于逐项审查）
+
+- **当前开发分支与历史**：`gemini/translucent-materials`（独立 Worktree `G:\work\rtx-remix-gtnh-translucent`，保留原提交历史未 rebase）
+- **审查读取基准**：`5a39ff9478aa19140c8d8f12b618fc2170570ded` (`codex/renderer-next`，只读审查，未触碰 Codex 工作区及 `WorldRendererMixin` / `CeleritasTranslucentCapture` / `TerrainScene` / `TerrainAtlas` / `RemixSession` / `TerrainComposite` / `renderer-core` 提交入口，未运行游戏)
+- **测试结果**：`gradlew.bat test :renderer-core:test` **117/117 全部通过（root 44 + renderer-core 73）**
+
+### Round 2 新增提交（Round 1 的 `61616be`、`7f954e3`、`831b55f`、`2ebf1b9` 已整合至 `5a39ff9`）
+
+| 顺序 | Commit SHA | 内容 | 冲突风险 |
+| --- | --- | --- | --- |
+| 5 | `ee1007e` | `Align GT and BartWorks glass profiles with verified bytecode and PNG alpha`（纯材质规则与单测校准：`gt.blockglass1@0` 校准为图集透射、`BW_TieredGlass` / `BW_ExtraGlass` 统一 `IOR=1.47`、新增首批工业玻璃契约与单方块 `host_raster` 单测） | **无**（仅修改 `TranslucentMaterialRegistry.java` 与 `TranslucentMaterialRegistryTest.java`） |
+| 6 | `44833e6` | `Add 5a39ff9 clear glass and water/glass occlusion review`（**独立交付 Part A**：`5a39ff9` 清玻璃与水/玻璃遮挡的 5 项可复现风险 + Round 1 闭环核对） | **无**（仅更新 `GEMINI_REVIEW.md`） |
+| 7 | 文档提交（见 `git log -n 1`） | `Add verified GTNH industrial glass qualification, Pass 0 contract, and Round 2 handoff`（**独立交付 Part B**：首批工业玻璃字节码/PNG 证据、工业 Pass 0 覆盖条件、Pass 1 差异与交接） | 仅 `GEMINI_HANDOFF.md` 需与 `5a39ff9` 合并注释行 |
+
+### Part A：`5a39ff9` 清玻璃与水/玻璃遮挡可复现风险（详见 `GEMINI_REVIEW.md`）
+
+1. **`[5a39ff9-CG-01]`（严重，建议优先修复）**：`TerrainComposite.java:178-181, 285-293` — `GeometryDepthMask.renderPhysicalTranslucency` 不含不透明地形与实体深度；当任意前景不透明墙体或实体/机器挡在后方清玻璃前时，`waterMask.g == 2.0` 触发 `visibleClearGlass == false` 并直接 **`discard;` 截断整个片元着色器**，导致前景实体丢失终帧 RTX 光照、前景墙体在后方清玻璃剪影处丢失终帧实体阴影与反射。修复须将“前景遮挡（跳过清玻璃分支并向下落入 L311+ 常规合成）”与“清玻璃最前但安全校验失败（保留 `discard`）”拆开，并给 L294 `deferredWater` 加 `physical.g < 1.5` 保护。
+2. **`[5a39ff9-CG-02]`（高，按协商待实机确认 `remixDepth`）**：`TerrainComposite.java:194-197` — 实体位于清玻璃后方（`background != previewDepth`）或水位于清玻璃后方时，若 `remixDepth` 输出前表面 `depth` 或折射水面深度，会触发清玻璃回退至宿主 cutout。
+3. **`[5a39ff9-CG-03]`（中）**：`TerrainComposite.java:286 vs 295` — 统一 `waterMask` 为一次 `texelFetch`，避免 `texture(waterMask, uv)` 采样差异并杜绝落下后误入染色玻璃分支。
+4. **`[5a39ff9-CG-04]`（中）**：`TerrainAtlas.java:133-136` — 用户配置 `thinWallGlassPanes=true` 会使 `materialClass() == THIN_TRANSLUCENT`，直接抛 `IllegalArgumentException` 导致整类玻璃永久熔断；另捕获层后续按 `BlockMatch.isEligibleForNativeCapture()` 即可自动尊重单方块 `host_raster` 禁用。
+5. **`[5a39ff9-CG-05]`（中）**：`TerrainScene.java:358-361` — `CLEAR_GLASS` / `CLEAR_GLASS_PANE` 尚未接入跨介质分离（清玻璃↔水/冰/染色玻璃共面）；接冰建立区块采集期邻接介质快照后，请对 `DrawGroup.CLEAR_VOLUME`（**不要**对 `DrawGroup.CLEAR_CUTOUT`）一并调用 `TranslucentMediaBoundary.separateMedia`。
+
+### Part B：首批工业玻璃核验结论与工业 Pass 0 覆盖条件（详见 `TRANSLUCENT_MATERIALS.md` §3.1~§3.3）
+
+1. **工业 Pass 0 覆盖条件（`IC2:blockAlloyGlass`）**：
+   - 字节码确认 `getRenderBlockPass() == 0`、`getRenderType() == 0`、`isOpaqueCube() == false`；反汇编 `angelica-2.2.43.jar` 确认其在 Celeritas 中落入 `CUTOUT_MIPPED`（与 `Blocks.glass` 同批），可直接复用 `CeleritasTranslucentCapture.captureClearGlass`。
+   - **Forge 必改项**：`WorldRendererMixin.remixGtnh$usesStandardAlbedo`（L138）目前限定 `name.startsWith("minecraft:")`，接入 `IC2:blockAlloyGlass` 时须同样去除 Forge 方向阴影/AO（顶点色归一为 `-1`），否则会污染 `useDiffuseLayer=true` 金属框。
+   - **材质多路与边界**：`DrawGroup.CLEAR_VOLUME` 按 `BlockMatch.profile().id()` 绑定 `gtnh:ic2_reinforced_glass`（IOR `1.54`，`useDiffuseLayer=true, sampleAtlasTransmittance=false`），复用现有 `TerrainSectionMeshes.ClearGlass` 结构；`CLEAR_VOLUME` 须做跨介质分离（`BlockTexGlass` 仅剔除同方块）。
+2. **首批 Pass 1 工业玻璃**：
+   - **BartWorks (`BW_TieredGlass@0..10`, `BW_ExtraGlass@0..5`)**：无 ISBRH（`renderType=0`），Forge/Celeritas 直通；因 `BWBlocksGlass` 跨 `0..10` 全部档位剔除共享面，`ee1007e` 已将全部 BartWorks 硼硅玻璃统一为 `IOR=1.47`；`BW_ExtraGlass@1..5` 保持 `useDiffuseLayer=true, sampleAtlasTransmittance=false`；注意 `BW_TieredGlass` 与 `BW_ExtraGlass` 相邻时不剔除面，需跨介质分离。
+   - **GregTech (`gregtech:gt.blockglass1@10` 强化玻璃，兼核 `0..9`)**：实测返回自定义 ISBRH `GTRendererCasing.mRenderID`（非 `0`），其 `renderWorldBlock` 无原始 `GL11` 调用；Celeritas 侧通过 `GlassSprite.sides` 可自动过滤带 `RenderOverlay` 覆盖板的方块，Forge 侧须对无覆盖板且非 `meta 6` 的 `BlockGlass1` 放行白名单；`meta 10` 为纯二值贴图 (`useDiffuseLayer=true`)，`meta 0` 已在 `ee1007e` 校准为图集透射 (`sampleAtlasTransmittance=true`)。
+3. **显式保持宿主回退**：`gregtech:gt.blockglass1@6`（格栅，`CUTOUT`）、AE2/TecTech/EnderIO/Railcraft/Chisel（CTM/自定义 ISBRH）、所有储罐与 `IronChest:BlockIronChest@5` 水晶箱（TESR）。
+
+---
+
+## Round 1 基准与全量归档记录
+
 ## 1. 基准与分支信息
 
 - **基准 Commit**：`3ecc39590e8fed3ccb0d26d5b463d4c918b209a7` (`codex/renderer-next`)
