@@ -14,7 +14,7 @@ import static org.lwjgl.system.MemoryStack.stackPush;
 
 /** Runs the release JAR's real compositor in a hidden OpenGL 4.5 context. */
 final class RenderOwnershipProbe {
-    private static final int WIDTH = 13;
+    private static final int WIDTH = 16;
     private static final float OPAQUE = 0.90f;
     private static final float WATER = 0.70f;
     private static final float GLASS = 0.60f;
@@ -28,7 +28,8 @@ final class RenderOwnershipProbe {
     private static final String[] CASES = {"unmatched opaque shore", "water over glass at shore", "water over glass",
             "stained glass over water", "clear glass over water", "foreground fallback", "background fallback",
             "uncovered host transparency", "shadowed machine", "late overlay over clear glass", "foreground RTX hit",
-            "color-only entity before late checkpoint", "unchanged covered opaque terrain"};
+            "color-only entity before late checkpoint", "unchanged covered opaque terrain",
+            "ic2 clear glass opaque frame", "ic2 clear glass transparent pane", "ic2 clear glass host cutout fallback"};
 
     public static void main(String[] args) {
         require(glfwInit(), "GLFW initialization");
@@ -70,11 +71,12 @@ final class RenderOwnershipProbe {
         glViewport(0, 0, WIDTH, 1);
         try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
             float[] before = {0.40f, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE,
-                    OPAQUE, OPAQUE};
+                    OPAQUE, OPAQUE, CLEAR, OPAQUE, CLEAR};
             depths(hostDepth, before);
             int[] opaqueColor = new int[WIDTH];
             Arrays.fill(opaqueColor, HOST_BACKGROUND);
             opaqueColor[0] = SHORE;
+            opaqueColor[15] = HOST_OVERLAY;
             colors(hostColor, opaqueColor);
             var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
             require(target != null, "host framebuffer");
@@ -86,24 +88,27 @@ final class RenderOwnershipProbe {
             composite.captureDeferredTranslucency(target, false);
 
             float[] after = writesDepth
-                    ? new float[] {0.40f, WATER, WATER, GLASS, WATER, 0.55f, WATER, 0.75f, OPAQUE, WATER, GLASS, OPAQUE, OPAQUE}
+                    ? new float[] {0.40f, WATER, WATER, GLASS, WATER, 0.55f, WATER, 0.75f, OPAQUE, WATER, GLASS, OPAQUE,
+                            OPAQUE, CLEAR, OPAQUE, CLEAR}
                     : before;
             depths(hostDepth, after);
             int[] mixedHost = {SHORE, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND,
-                    HOST_BLEND, HOST_BACKGROUND, HOST_BLEND, HOST_BLEND, HOST_OVERLAY, HOST_BACKGROUND};
+                    HOST_BLEND, HOST_BACKGROUND, HOST_BLEND, HOST_BLEND, HOST_OVERLAY, HOST_BACKGROUND,
+                    HOST_BACKGROUND, HOST_BACKGROUND, HOST_OVERLAY};
             colors(hostColor, mixedHost);
             composite.captureDeferredTranslucency(target, true);
             mixedHost[9] = HOST_OVERLAY;
             colors(hostColor, mixedHost);
 
-            colors(rtxColor, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX_SHADOW, RTX, RTX, RTX, RTX);
-            depths(rtxDepth, 1, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, OPAQUE, 0.84f, 0.30f, OPAQUE, OPAQUE);
-            depths(fallback, 1, 1, 1, 1, 1, 0.55f, 0.80f, 1, 1, 1, 1, 1, 1);
-            depths(machines, 1, 1, 1, 1, 1, 1, 1, 1, OPAQUE, 1, 1, 1, 1);
+            colors(rtxColor, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX_SHADOW, RTX, RTX, RTX, RTX, RTX, RTX, RTX);
+            depths(rtxDepth, 1, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, OPAQUE, 0.84f, 0.30f, OPAQUE, OPAQUE,
+                    CLEAR, OPAQUE, OPAQUE);
+            depths(fallback, 1, 1, 1, 1, 1, 0.55f, 0.80f, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+            depths(machines, 1, 1, 1, 1, 1, 1, 1, 1, OPAQUE, 1, 1, 1, 1, 1, 1, 1);
             glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, stack.floats(
                     1, 0, 1, 1, WATER, 0, 1, 1, WATER, 0, 1, 1, GLASS, 1, 1, 1, CLEAR, 2, OPAQUE, 1,
                     WATER, 0, 1, 1, WATER, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, CLEAR, 2, OPAQUE, 1, GLASS, 1, 1, 1,
-                    1, 0, 1, 1, 1, 0, 1, 1));
+                    1, 0, 1, 1, 1, 0, 1, 1, CLEAR, 2, CLEAR, 1, CLEAR, 2, OPAQUE, 1, 1, 0, 1, 1));
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
@@ -113,7 +118,7 @@ final class RenderOwnershipProbe {
             glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             glReadPixels(0, 0, WIDTH, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
             int[] expected = {SHORE, RTX, RTX, RTX, RTX, HOST_BLEND, HOST_BLEND, HOST_BLEND,
-                    RTX_SHADOW, HOST_OVERLAY, HOST_BLEND, HOST_OVERLAY, RTX};
+                    RTX_SHADOW, HOST_OVERLAY, HOST_BLEND, HOST_OVERLAY, RTX, RTX, RTX, HOST_OVERLAY};
             String mode = writesDepth ? "depth-writing host" : "depth-write-disabled host";
             for (int x = 0; x < WIDTH; x++) {
                 int offset = x * 4;

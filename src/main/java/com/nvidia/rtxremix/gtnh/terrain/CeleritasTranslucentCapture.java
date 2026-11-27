@@ -25,7 +25,11 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP,
             TerrainScene.Layer.STAINED_GLASS, TerrainScene.Layer.STAINED_GLASS_PANE,
             TerrainScene.Layer.CLEAR_GLASS, TerrainScene.Layer.CLEAR_GLASS_PANE,
-            TerrainScene.Layer.ICE, TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.MACHINE, TerrainScene.Layer.GRASS_BLOCK
+            TerrainScene.Layer.ICE,
+            TerrainScene.Layer.IC2_REINFORCED_GLASS,
+            TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
+            TerrainScene.Layer.BW_EXTRA_BOROSILICATE_GLASS, TerrainScene.Layer.BW_TRANSPARENT_BOROSILICATE_GLASS,
+            TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.MACHINE, TerrainScene.Layer.GRASS_BLOCK
     };
     private static final int HOST_CUTOUT = Arrays.asList(PROFILES).indexOf(TerrainScene.Layer.HOST_CUTOUT);
 
@@ -36,20 +40,35 @@ public final class CeleritasTranslucentCapture {
     public static List<TerrainScene.RawSurface> captureOpaque(World world, TerrainSection section,
             TerrainScene.RawSurface opaque, TerrainOptics optics, boolean clearGlass) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of(opaque);
-        var cube = clearGlass ? GlassSprite.sides(optics.glassLayer(Blocks.glass, 0), Blocks.glass, 0, null) : null;
-        var pane = clearGlass ? GlassSprite.sides(optics.glassLayer(Blocks.glass_pane, 0), Blocks.glass_pane, 0,
-                ((BlockPane) Blocks.glass_pane).func_150097_e()) : null;
         var machines = Block.getBlockFromName("gregtech:gt.blockmachines");
-        var alloyGlass = Block.getBlockFromName("IC2:blockAlloyGlass");
+        return captureOpaque(opaque, optics, clearGlass,
+                (x, y, z) -> world.getBlock(section.x() + x, section.y() + y, section.z() + z), machines);
+    }
+
+    static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
+            boolean clearGlass, BlockAt blockAt, Block machines) {
+        var cube = clearGlass && Blocks.glass != null
+                ? GlassSprite.sides(optics.glassLayer(Blocks.glass, 0), Blocks.glass, 0, null) : null;
+        var pane = clearGlass && Blocks.glass_pane != null
+                ? GlassSprite.sides(optics.glassLayer(Blocks.glass_pane, 0), Blocks.glass_pane, 0,
+                        ((BlockPane) Blocks.glass_pane).func_150097_e()) : null;
+        var alloyGlass = optics.ic2GlassBlock();
+        var alloy = alloyGlass == null ? null : clearGlass
+                ? GlassSprite.sides(optics.glassLayer(alloyGlass, 0), alloyGlass, 0, null)
+                : new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
         var surfaces = classify(new Input(opaque.format(), opaque.vertices()), null, null,
                 (x, y, z) -> null, (x, y, z) -> {
-                    var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
-                    return block == Blocks.glass ? cube : block == Blocks.glass_pane ? pane : null;
+                    var block = blockAt.at(x, y, z);
+                    if (block == null) return null;
+                    if (block == Blocks.glass) return cube;
+                    if (block == Blocks.glass_pane) return pane;
+                    if (alloy != null && block == alloyGlass) return alloy;
+                    return null;
                 }, opaque.layer(), (x, y, z) -> {
-                    var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
-                    if (block == alloyGlass) return TerrainScene.Layer.HOST_CUTOUT;
-                    if (block == machines) return TerrainScene.Layer.MACHINE;
-                    return block == Blocks.grass ? TerrainScene.Layer.GRASS_BLOCK : null;
+                    var block = blockAt.at(x, y, z);
+                    if (block == null) return null;
+                    if (machines != null && block == machines) return TerrainScene.Layer.MACHINE;
+                    return Blocks.grass != null && block == Blocks.grass ? TerrainScene.Layer.GRASS_BLOCK : null;
                 });
         return surfaces.isEmpty() ? List.of(opaque) : surfaces;
     }
@@ -57,34 +76,64 @@ public final class CeleritasTranslucentCapture {
     public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input,
             boolean water, boolean glass, boolean keepFallback, TerrainOptics optics) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
-        var glassAt = glass ? glassSprites(world, section, optics) : null;
-        return capture(input, water ? SpriteBounds.of(Blocks.water.getIcon(1, 0)) : null,
+        return capture(input, water, glass, keepFallback, optics,
+                water ? SpriteBounds.of(Blocks.water.getIcon(1, 0)) : null,
                 water ? SpriteBounds.of(Blocks.water.getIcon(2, 0)) : null,
+                (x, y, z) -> world.getBlock(section.x() + x, section.y() + y, section.z() + z),
+                (x, y, z) -> world.getBlockMetadata(section.x() + x, section.y() + y, section.z() + z),
                 (x, y, z) -> {
-                    var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
+                    int worldX = section.x() + x, worldY = section.y() + y, worldZ = section.z() + z;
+                    var block = world.getBlock(worldX, worldY, worldZ);
                     return (block == Blocks.water || block == Blocks.flowing_water)
-                            && optics.waterEnabled(block, world.getBlockMetadata(section.x() + x, section.y() + y, section.z() + z))
-                            ? TerrainScene.waterLayer(world.getBiomeGenForCoords(section.x() + x, section.z() + z)) : null;
-                }, glassAt, keepFallback);
+                            && optics.waterEnabled(block, world.getBlockMetadata(worldX, worldY, worldZ))
+                            ? TerrainScene.waterLayer(world.getBiomeGenForCoords(worldX, worldZ)) : null;
+                });
     }
 
-    private static GlassAt glassSprites(World world, TerrainSection section, TerrainOptics optics) {
-        var cubes = new GlassSprite[16];
-        var panes = new GlassSprite[16];
+    static List<TerrainScene.RawSurface> capture(Input input, boolean water, boolean glass, boolean keepFallback,
+            TerrainOptics optics, SpriteBounds still, SpriteBounds flowing, BlockAt blockAt, MetaAt metaAt,
+            WaterAt waterAt) {
+        var glassAt = glass ? glassSprites(blockAt, metaAt, optics) : null;
+        return capture(input, water ? still : null, water ? flowing : null, waterAt, glassAt, keepFallback);
+    }
+
+    private static GlassAt glassSprites(BlockAt blockAt, MetaAt metaAt, TerrainOptics optics) {
+        var cubes = Blocks.stained_glass == null ? null : new GlassSprite[16];
         var pane = Blocks.stained_glass_pane;
-        var ice = GlassSprite.sides(optics.glassLayer(Blocks.ice, 0), Blocks.ice, 0, null);
-        for (int meta = 0; meta < cubes.length; meta++) {
-            cubes[meta] = GlassSprite.sides(optics.glassLayer(Blocks.stained_glass, meta), Blocks.stained_glass, meta, null);
-            panes[meta] = GlassSprite.sides(optics.glassLayer(pane, meta), pane, meta, pane.func_150104_b(meta));
+        var panes = pane == null ? null : new GlassSprite[16];
+        var ice = Blocks.ice == null ? null : GlassSprite.sides(optics.glassLayer(Blocks.ice, 0), Blocks.ice, 0, null);
+        if (cubes != null || panes != null) {
+            for (int meta = 0; meta < 16; meta++) {
+                if (cubes != null) {
+                    cubes[meta] = GlassSprite.sides(optics.glassLayer(Blocks.stained_glass, meta), Blocks.stained_glass, meta, null);
+                }
+                if (panes != null) {
+                    panes[meta] = GlassSprite.sides(optics.glassLayer(pane, meta), pane, meta, pane.func_150104_b(meta));
+                }
+            }
         }
+        var bwTieredBlock = optics.bwTieredBlock();
+        var bwTiered = bwTieredBlock == null ? null : blockSprites(optics, bwTieredBlock);
+        var bwExtraBlock = optics.bwExtraBlock();
+        var bwExtra = bwExtraBlock == null ? null : blockSprites(optics, bwExtraBlock);
         return (x, y, z) -> {
-            int worldX = section.x() + x, worldY = section.y() + y, worldZ = section.z() + z;
-            var block = world.getBlock(worldX, worldY, worldZ);
-            if (block == Blocks.stained_glass) return cubes[world.getBlockMetadata(worldX, worldY, worldZ)];
-            if (block == pane) return panes[world.getBlockMetadata(worldX, worldY, worldZ)];
-            if (block == Blocks.ice) return ice;
+            var block = blockAt.at(x, y, z);
+            if (block == null) return null;
+            if (cubes != null && block == Blocks.stained_glass) return cubes[metaAt.at(x, y, z) & 15];
+            if (panes != null && block == pane) return panes[metaAt.at(x, y, z) & 15];
+            if (ice != null && block == Blocks.ice) return ice;
+            if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
+            if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
             return null;
         };
+    }
+
+    private static GlassSprite[] blockSprites(TerrainOptics optics, Block block) {
+        var sprites = new GlassSprite[16];
+        for (int meta = 0; meta < sprites.length; meta++) {
+            sprites[meta] = GlassSprite.sides(optics.glassLayer(block, meta), block, meta, null);
+        }
+        return sprites;
     }
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt) {
@@ -210,6 +259,12 @@ public final class CeleritasTranslucentCapture {
         }
         return true;
     }
+
+    @FunctionalInterface
+    interface BlockAt { Block at(int x, int y, int z); }
+
+    @FunctionalInterface
+    interface MetaAt { int at(int x, int y, int z); }
 
     @FunctionalInterface
     interface WaterAt { TerrainScene.Layer profile(int x, int y, int z); }
