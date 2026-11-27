@@ -1,6 +1,8 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.core.TerrainSection;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockPane;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.IIcon;
 import net.minecraft.world.World;
@@ -10,6 +12,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /** Separates native physical surfaces from the translucent geometry still drawn by Celeritas. */
@@ -20,7 +23,8 @@ public final class CeleritasTranslucentCapture {
     private static final TerrainScene.Layer[] PROFILES = {
             TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP,
             TerrainScene.Layer.STAINED_GLASS, TerrainScene.Layer.STAINED_GLASS_PANE,
-            TerrainScene.Layer.CLEAR_GLASS, TerrainScene.Layer.CLEAR_GLASS_PANE
+            TerrainScene.Layer.CLEAR_GLASS, TerrainScene.Layer.CLEAR_GLASS_PANE,
+            TerrainScene.Layer.ICE, TerrainScene.Layer.HOST_CUTOUT
     };
 
     public record Input(TerrainVertexFormat format, ByteBuffer vertices) {}
@@ -28,11 +32,11 @@ public final class CeleritasTranslucentCapture {
     private CeleritasTranslucentCapture() {}
 
     public static List<TerrainScene.RawSurface> captureClearGlass(World world, TerrainSection section,
-            TerrainScene.RawSurface opaque) {
+            TerrainScene.RawSurface opaque, TerrainOptics optics) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of(opaque);
-        var cube = GlassSprite.sides(TerrainScene.Layer.CLEAR_GLASS, Blocks.glass, 0, null);
-        var pane = GlassSprite.sides(TerrainScene.Layer.CLEAR_GLASS_PANE, Blocks.glass_pane, 0,
-                ((net.minecraft.block.BlockPane) Blocks.glass_pane).func_150097_e());
+        var cube = GlassSprite.sides(optics.glassLayer(Blocks.glass, 0), Blocks.glass, 0, null);
+        var pane = GlassSprite.sides(optics.glassLayer(Blocks.glass_pane, 0), Blocks.glass_pane, 0,
+                ((BlockPane) Blocks.glass_pane).func_150097_e());
         var surfaces = classify(new Input(opaque.format(), opaque.vertices()), null, null,
                 (x, y, z) -> null, (x, y, z) -> {
                     var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
@@ -42,31 +46,34 @@ public final class CeleritasTranslucentCapture {
     }
 
     public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input,
-            boolean water, boolean glass, boolean keepFallback) {
+            boolean water, boolean glass, boolean keepFallback, TerrainOptics optics) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
-        var glassAt = glass ? glassSprites(world, section) : null;
+        var glassAt = glass ? glassSprites(world, section, optics) : null;
         return capture(input, water ? SpriteBounds.of(Blocks.water.getIcon(1, 0)) : null,
                 water ? SpriteBounds.of(Blocks.water.getIcon(2, 0)) : null,
                 (x, y, z) -> {
                     var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
-                    return block == Blocks.water || block == Blocks.flowing_water
+                    return (block == Blocks.water || block == Blocks.flowing_water)
+                            && optics.waterEnabled(block, world.getBlockMetadata(section.x() + x, section.y() + y, section.z() + z))
                             ? TerrainScene.waterLayer(world.getBiomeGenForCoords(section.x() + x, section.z() + z)) : null;
                 }, glassAt, keepFallback);
     }
 
-    private static GlassAt glassSprites(World world, TerrainSection section) {
+    private static GlassAt glassSprites(World world, TerrainSection section, TerrainOptics optics) {
         var cubes = new GlassSprite[16];
         var panes = new GlassSprite[16];
         var pane = Blocks.stained_glass_pane;
+        var ice = GlassSprite.sides(optics.glassLayer(Blocks.ice, 0), Blocks.ice, 0, null);
         for (int meta = 0; meta < cubes.length; meta++) {
-            cubes[meta] = GlassSprite.sides(TerrainScene.Layer.STAINED_GLASS, Blocks.stained_glass, meta, null);
-            panes[meta] = GlassSprite.sides(TerrainScene.Layer.STAINED_GLASS_PANE, pane, meta, pane.func_150104_b(meta));
+            cubes[meta] = GlassSprite.sides(optics.glassLayer(Blocks.stained_glass, meta), Blocks.stained_glass, meta, null);
+            panes[meta] = GlassSprite.sides(optics.glassLayer(pane, meta), pane, meta, pane.func_150104_b(meta));
         }
         return (x, y, z) -> {
             int worldX = section.x() + x, worldY = section.y() + y, worldZ = section.z() + z;
             var block = world.getBlock(worldX, worldY, worldZ);
             if (block == Blocks.stained_glass) return cubes[world.getBlockMetadata(worldX, worldY, worldZ)];
             if (block == pane) return panes[world.getBlockMetadata(worldX, worldY, worldZ)];
+            if (block == Blocks.ice) return ice;
             return null;
         };
     }
@@ -196,8 +203,10 @@ public final class CeleritasTranslucentCapture {
             this(layer, edge == null ? List.of(face) : List.of(face, edge));
         }
 
-        static GlassSprite sides(TerrainScene.Layer layer, net.minecraft.block.Block block, int meta, IIcon edge) {
-            var bounds = new java.util.LinkedHashSet<SpriteBounds>();
+        static GlassSprite sides(TerrainScene.Layer layer, Block block, int meta, IIcon edge) {
+            if (layer == null) return null;
+            if (layer == TerrainScene.Layer.HOST_CUTOUT) return new GlassSprite(layer, List.of());
+            var bounds = new LinkedHashSet<SpriteBounds>();
             for (int side = 0; side < 6; side++) {
                 var sprite = SpriteBounds.of(block.getIcon(side, meta));
                 if (sprite != null) bounds.add(sprite);
@@ -208,6 +217,7 @@ public final class CeleritasTranslucentCapture {
         }
 
         boolean matches(TerrainVertexFormat format, ByteBuffer bytes, int offset) {
+            if (layer == TerrainScene.Layer.HOST_CUTOUT) return true;
             for (var sprite : bounds) {
                 if (CeleritasTranslucentCapture.matches(format, bytes, offset, sprite)) return true;
             }

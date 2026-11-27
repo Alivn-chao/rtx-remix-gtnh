@@ -26,11 +26,12 @@
 
 ### 下一轮并行开发
 
-- Codex 在 `codex/renderer-next` 负责原版冰的 Forge 和 Celeritas 采集、同帧提交、按方块配置的宿主回退，以及跨介质接缝的集成。通过 `TranslucentMaterialRegistry.BlockMatch` 复用 `vanilla:ice` 材质和现有透明几何组。相邻介质以采集时的区块数据为准，保留合成中的前景保护。
-- Gemini 审查 `5a39ff9` 的清玻璃与水面互相遮挡，在 `gemini/translucent-materials` 核验 GregTech `gt.blockglass1@10`、BartWorks 硼硅玻璃和 IC2 强化玻璃的渲染层、贴图及相邻面。审查与工业玻璃规则分别交付，记录在独立分支的 `GEMINI_HANDOFF.md`。Codex 收到证据后统一接入实际几何和回归。
+- Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
+- Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
 ## 2026-11-27
 
+- 接入 Forge 和 Celeritas 的原版冰，与水及玻璃同帧提交。使用区块采集期邻接介质快照分离共面体积边界。玻璃、冰和水按支持的方块规则回退，薄壁配置下已捕获的玻璃板保持体积模式。整合 Gemini `8829768` 的同 UV 覆盖板以及 `meta 6` 格栅回归。Gradle 构建、128 项 JVM 测试及 9 组离屏 OpenGL 合成回归通过。游戏内折射、跨区块更新和资源重载待 RTX 5070 验证。
 - 整合 Gemini Round 2 的三笔提交，保留材质校准、遮挡审查和工业玻璃接入证据。修复清玻璃在前景不透明物体之后时截断终帧合成的问题，同一像素只读取一次透明分类。旧版本与修复版本的离屏对照覆盖墙体与已采集实体、后续宿主叠层、清玻璃和水同帧，以及染色玻璃与水的路径。Gradle 构建、119 项 JVM 测试及 9 组离屏 OpenGL 校验通过。玻璃后的实体和水仍保留深度保护，待 RTX 5070 确认深度语义。薄壁设置隔离、按方块回退及跨介质接缝随采集接入推进。 [Round 2 交接](GEMINI_HANDOFF.md#round-2-增量交付摘要独立拆分便于逐项审查)
 - 整合 Gemini 的原生透射描述、16 色及工业玻璃规则、配置测试和扩展验证场景。普通无色玻璃方块与玻璃板在 Forge 和 Celeritas 主场景中使用镂空预览，最终与染色玻璃和水统一提交原生透射。透明层或深度快照不可靠时保留兼容画面。Gradle 构建、118 项 JVM 测试和 AMD 核显上的 7 组离屏 OpenGL 合成校验通过。实际折射、彩色阴影、资源包及游戏内覆盖待 RTX 5070 验证。工业目录、冰、按方块映射和薄壁选项仍待采集接入。 [协作与交接](GEMINI_HANDOFF.md#8-后续并行开发约定)
 - 接入 Forge 和 Celeritas 的 16 色染色玻璃板。保留原版连接体积和实际厚度，移除参与 RTX 提交的重叠顶面和底面。Gradle 构建与 101 项 JVM 测试通过。原版 `RenderBlocks` 的 16 种水平连接组合已离线核对，修剪后均保留原投影覆盖。RTX 5070 游戏内光学效果待验证。

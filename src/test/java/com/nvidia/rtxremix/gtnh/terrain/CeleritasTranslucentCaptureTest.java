@@ -152,6 +152,47 @@ class CeleritasTranslucentCaptureTest {
         }
     }
 
+    @Test
+    void iceAndWaterKeepSeparateMaterialsAndLeaveUnknownOrDisabledIceInTheHostLayer() {
+        var ice = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.ICE, FLOWING, null);
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(4 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 2, 0.5f, 0.5f);
+            quad(vertices, format, 3, 0.25f, 0.25f);
+            quad(vertices, format, 4, 0.5f, 0.5f);
+            quad(vertices, format, 5, 0.75f, 0.75f);
+            vertices.flip();
+
+            var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                    STILL, null, (x, y, z) -> x == 3 ? TerrainScene.Layer.WATER : null,
+                    (x, y, z) -> x == 2 || x == 5 ? ice : null, true);
+            assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.ICE, TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(vertices.duplicate().position(quadBytes).limit(2 * quadBytes), surfaces.get(0).vertices());
+            assertEquals(vertices.duplicate().limit(quadBytes), surfaces.get(1).vertices());
+            assertEquals(vertices.duplicate().position(2 * quadBytes), surfaces.get(2).vertices());
+        }
+    }
+
+    @Test
+    void clearGlassOptOutKeepsEvenAnUnexpectedSpriteOutOfTheNativeCutoutMesh() {
+        var host = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(2 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 3, 0.75f, 0.75f);
+            quad(vertices, format, 4, 0.25f, 0.25f);
+            vertices.flip();
+            var surfaces = CeleritasTranslucentCapture.classify(new CeleritasTranslucentCapture.Input(format, vertices),
+                    null, null, (x, y, z) -> null, (x, y, z) -> x == 3 ? host : null, TerrainScene.Layer.CUTOUT);
+            assertEquals(List.of(TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.CUTOUT),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(vertices.duplicate().limit(quadBytes), surfaces.get(0).vertices());
+            assertEquals(vertices.duplicate().position(quadBytes), surfaces.get(1).vertices());
+        }
+    }
+
     private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {
         horizontal(output, format, x, x + 1, 1, 4, 5, u, v);
     }

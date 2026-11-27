@@ -78,6 +78,8 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             Operation<Boolean> draw) {
         if (remixGtnh$surfaces == null) return draw.call(renderer, block, x, y, z);
         boolean waterPass = remixGtnh$pass == 1;
+        var glass = RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()
+                ? RemixClient.terrainOptics().glassLayer(block, renderer.blockAccess.getBlockMetadata(x, y, z)) : null;
         TerrainScene.Layer layer;
         boolean captureAlbedo = false;
         if (waterPass) {
@@ -85,10 +87,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             if (RemixClient.wantsDeferredTranslucency() && !remixGtnh$standardDraw(block.getRenderType())) {
                 remixGtnh$translucentSupported = false;
             }
-            if ((block == Blocks.stained_glass || block == Blocks.stained_glass_pane)
-                    && RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()) {
-                layer = block == Blocks.stained_glass ? TerrainScene.Layer.STAINED_GLASS : TerrainScene.Layer.STAINED_GLASS_PANE;
-            } else if (RemixClient.wantsWater() && (block == Blocks.water || block == Blocks.flowing_water)) {
+            if (glass != null && glass.isGlass()) {
+                layer = glass;
+            } else if (RemixClient.wantsWater() && (block == Blocks.water || block == Blocks.flowing_water)
+                    && RemixClient.terrainOptics().waterEnabled(block, renderer.blockAccess.getBlockMetadata(x, y, z))) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
             } else {
                 return draw.call(renderer, block, x, y, z);
@@ -98,10 +100,9 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             int type = block.getRenderType();
             // Other render IDs dispatch to an ISimpleBlockRenderingHandler that can record its own GL commands.
             if (!remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;
-            if (RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture() && block == Blocks.glass) {
-                layer = TerrainScene.Layer.CLEAR_GLASS;
-            } else if (RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture() && block == Blocks.glass_pane) {
-                layer = TerrainScene.Layer.CLEAR_GLASS_PANE;
+            if (glass != null && (glass.isClearGlass() || glass == TerrainScene.Layer.HOST_CUTOUT)) {
+                layer = glass;
+                if (layer == TerrainScene.Layer.HOST_CUTOUT) remixGtnh$opaqueSupported = false;
             } else {
                 layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
             }

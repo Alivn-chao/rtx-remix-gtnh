@@ -233,7 +233,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             var frameDepth = new CompositeDepthFrame<CompositeDepthFrame.Target>();
             composite = new TerrainComposite(frameDepth);
             if (nativePresent) RemixClient.LOG.info("RTX Remix native window presentation enabled.");
-            return new RemixSession(api, interop, composite, frameDepth, nativePresent, resizeWindow);
+            return new RemixSession(api, interop, composite, frameDepth, nativePresent, resizeWindow, gameDirectory);
         } catch (RuntimeException | LinkageError error) {
             try {
                 if (composite != null) composite.close();
@@ -249,7 +249,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private RemixSession(RemixAPI api, GlInterop interop, TerrainComposite composite,
             CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth, boolean nativePresent,
-            OffscreenResizeWindow resizeWindow) {
+            OffscreenResizeWindow resizeWindow, Path gameDirectory) {
         this.api = api;
         this.interop = interop;
         this.composite = composite;
@@ -262,7 +262,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
-        terrain = new TerrainScene(api, meshes, scene);
+        terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass());
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo) : null;
         tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
@@ -1544,7 +1544,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
                         + lateRasterComposites + " late raster composites, "
                         + deferredWaterFrames + " deferred water composites"
-                        + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass composites, "
+                        + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "
                                 + clearGlassFrames + " clear glass composites" : "") : "")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")

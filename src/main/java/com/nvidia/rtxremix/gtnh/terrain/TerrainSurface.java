@@ -6,9 +6,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /** Vertex bytes owned by the terrain capture pipeline. Published arrays are read-only. */
-record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data, boolean prepared) {
+record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data, boolean prepared,
+                      TerrainMediaSnapshot media) {
     TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data) {
-        this(format, layer, data, false);
+        this(format, layer, data, false, null);
     }
 
     int vertexCount() {
@@ -24,6 +25,6 @@ record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte
         if (layer == TerrainScene.Layer.TRANSLUCENT_FALLBACK) return this;
         byte[] vertices = new byte[vertexCount() * HardcodedVertex.STRIDE];
         writeRemixVertices(ByteBuffer.wrap(vertices).order(ByteOrder.nativeOrder()));
-        return new TerrainSurface(format, layer, vertices, true);
+        return new TerrainSurface(format, layer, vertices, true, media);
     }
 }

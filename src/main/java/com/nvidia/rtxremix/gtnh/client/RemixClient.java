@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainOptics;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Loader;
@@ -261,6 +262,8 @@ public final class RemixClient {
 
     public static boolean wantsDeferredTranslucency() { return PRIMARY_SCENE && (WATER_ENABLED || PHYSICAL_GLASS); }
 
+    public static TerrainOptics terrainOptics() { return session.terrain.optics(); }
+
     static boolean supportsWater() { return WATER_ENABLED && (!angelicaLoaded() || wantsCeleritasWater()); }
 
     public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces) {
@@ -277,7 +280,8 @@ public final class RemixClient {
                     var classified = new ArrayList<TerrainScene.RawSurface>(surfaces.size());
                     for (var surface : surfaces) {
                         if (surface.layer() == TerrainScene.Layer.CUTOUT) {
-                            classified.addAll(CeleritasTranslucentCapture.captureClearGlass(mc.theWorld, section, surface));
+                            classified.addAll(CeleritasTranslucentCapture.captureClearGlass(mc.theWorld, section, surface,
+                                    session.terrain.optics()));
                         } else {
                             classified.add(surface);
                         }
@@ -291,7 +295,7 @@ public final class RemixClient {
             if (translucent != null && (deferred ? session.acceptsDeferredTranslucency() : session.acceptsWaterCapture())) {
                 try {
                     var classified = CeleritasTranslucentCapture.capture(mc.theWorld, section, translucent,
-                            WATER_ENABLED, PHYSICAL_GLASS, deferred);
+                            WATER_ENABLED, PHYSICAL_GLASS, deferred, session.terrain.optics());
                     surfaces.addAll(classified);
                     if (deferred && classified.stream().mapToLong(surface -> surface.vertices().remaining()).sum()
                             == translucent.vertices().remaining()) {
@@ -303,7 +307,7 @@ public final class RemixClient {
                     else session.failWater(error);
                 }
             }
-            session.terrain.accept(section, buildTime, surfaces);
+            session.terrain.accept(section, buildTime, surfaces, mc.theWorld, WATER_ENABLED);
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }

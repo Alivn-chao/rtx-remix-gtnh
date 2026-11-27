@@ -12,7 +12,6 @@ import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
-import com.nvidia.rtxremix.core.MaterialClass;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import org.apache.logging.log4j.LogManager;
@@ -29,7 +28,7 @@ import static org.lwjgl.opengl.GL45C.*;
 @Lwjgl3Aware
 final class TerrainAtlas implements AutoCloseable {
     static final int CUTOUT_ALPHA_THRESHOLD = 26;
-    private final TranslucentMaterialRegistry opticalMaterials;
+    private final TerrainOptics optics;
     private final RemixTextureStore textures;
     private final RemixMaterialStore materials;
     private final LongSupplier nextHash;
@@ -44,17 +43,18 @@ final class TerrainAtlas implements AutoCloseable {
     private long foliageThickness;
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
-            TranslucentMaterialRegistry opticalMaterials) {
+            TerrainOptics optics) {
         textures = scene.textures();
         materials = scene.materials();
         this.nextHash = nextHash;
         this.sourceTexture = sourceTexture;
-        this.opticalMaterials = opticalMaterials;
+        this.optics = optics;
         pbr = new AtlasMaterials(textures);
         animations = new AtlasAnimations(api);
     }
 
-    static TerrainAtlas acquire(Minecraft game, RemixAPI api, RendererScene scene, LongSupplier nextHash) {
+    static TerrainAtlas acquire(Minecraft game, RemixAPI api, RendererScene scene, LongSupplier nextHash,
+            TerrainOptics optics) {
         int atlas = game.getTextureMapBlocks().getGlTextureId();
         if (!glIsTexture(atlas)) return null;
         int width = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_WIDTH);
@@ -65,7 +65,7 @@ final class TerrainAtlas implements AutoCloseable {
             throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
         }
 
-        var resource = new TerrainAtlas(api, scene, nextHash, atlas, TranslucentMaterialConfig.load(game.mcDataDir.toPath()));
+        var resource = new TerrainAtlas(api, scene, nextHash, atlas, optics);
         var pixels = MemoryUtil.memAlloc((int) size);
         try {
             readPixels(atlas, pixels);
@@ -115,25 +115,15 @@ final class TerrainAtlas implements AutoCloseable {
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
             case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
-            case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE ->
+            case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE ->
                     glassMaterials.computeIfAbsent(layer, this::createGlassMaterial);
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
-            case TRANSLUCENT_FALLBACK -> throw new IllegalArgumentException("Host-only translucency has no RTX material");
+            case TRANSLUCENT_FALLBACK, HOST_CUTOUT -> throw new IllegalArgumentException("Host-only terrain has no RTX material");
         };
     }
 
     private Material createGlassMaterial(TerrainScene.Layer layer) {
-        String id = switch (layer) {
-            case CLEAR_GLASS -> "vanilla:clear_glass";
-            case CLEAR_GLASS_PANE -> "vanilla:clear_glass_pane";
-            case STAINED_GLASS -> "vanilla:stained_glass";
-            case STAINED_GLASS_PANE -> "vanilla:stained_glass_pane";
-            default -> throw new IllegalArgumentException("Not a glass layer: " + layer);
-        };
-        var profile = opticalMaterials.profile(id);
-        if (profile.materialClass() != MaterialClass.PHYSICAL_TRANSLUCENT) {
-            throw new IllegalArgumentException("Captured glass requires a volumetric profile: " + id);
-        }
+        var profile = optics.volumeProfile(layer);
         return materials.create(profile.toMaterialInfo(nextHash.getAsLong(), texture, pbr.normal(), pbr.emission(), 100f));
     }
 

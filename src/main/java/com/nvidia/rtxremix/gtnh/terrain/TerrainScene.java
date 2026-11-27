@@ -12,6 +12,7 @@ import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionMeshes;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraftforge.common.BiomeDictionary;
 import org.apache.logging.log4j.LogManager;
@@ -21,6 +22,7 @@ import org.lwjgl.system.MemoryUtil;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -38,6 +40,8 @@ public final class TerrainScene {
     private final MeshUploader meshUploader;
     private final BlockLights lights;
     private final WaterMaterial waterMaterial;
+    private final Path gameDirectory;
+    private final boolean physicalGlassEnabled;
     private final ChunkManager<Minecraft, TerrainSurface, DepthGeometry, SectionData> chunks;
     private final InstanceInfoBlendEXT terrainBlend =
             InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(TerrainAtlas.CUTOUT_ALPHA_THRESHOLD);
@@ -48,15 +52,19 @@ public final class TerrainScene {
     private final List<DepthGeometry> distantLeaves = new ArrayList<>();
     private long nextHash = 1024;
     private TerrainAtlas atlas;
+    private TerrainOptics optics;
     private boolean waterUploadFailed;
     private boolean glassUploadFailed;
     private boolean clearGlassUploadFailed;
     private long rejectedSections;
 
-    public TerrainScene(RemixAPI api, MeshUploader meshUploader, RendererScene rendererScene) {
+    public TerrainScene(RemixAPI api, MeshUploader meshUploader, RendererScene rendererScene, Path gameDirectory,
+            boolean physicalGlassEnabled) {
         this.api = api;
         this.meshUploader = meshUploader;
         this.rendererScene = rendererScene;
+        this.gameDirectory = gameDirectory;
+        this.physicalGlassEnabled = physicalGlassEnabled;
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(rendererScene.terrainLights());
         waterMaterial = new WaterMaterial(rendererScene);
@@ -70,16 +78,27 @@ public final class TerrainScene {
                 TerrainSurface::prepare);
     }
 
-    public void accept(TerrainSection section, int buildTime, List<RawSurface> sources) {
+    public TerrainOptics optics() {
+        if (optics == null) optics = new TerrainOptics(TranslucentMaterialConfig.load(gameDirectory));
+        return optics;
+    }
+
+    public void accept(TerrainSection section, int buildTime, List<RawSurface> sources, World world, boolean waterEnabled) {
         if (!chunks.accepts(section, buildTime)) return;
 
         long bytes = 0;
         long preparedBytes = 0;
         boolean opaqueComplete = section.opaqueComplete();
         boolean translucentComplete = section.translucentComplete();
+        boolean captureMedia = false;
         for (RawSurface source : sources) {
+            if (source.layer() == Layer.HOST_CUTOUT) {
+                opaqueComplete = false;
+                continue;
+            }
             int length = source.vertices().remaining();
             if (validSurface(source, length)) {
+                captureMedia |= source.layer().isWater() || source.layer().isGlass() || source.layer().isClearGlass();
                 bytes += length;
                 preparedBytes += source.layer() == Layer.TRANSLUCENT_FALLBACK ? length
                         : (long) (length / source.format().stride) * HardcodedVertex.STRIDE;
@@ -93,17 +112,23 @@ public final class TerrainScene {
             section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(), section.discarded(),
                     opaqueComplete, translucentComplete);
         }
-        chunks.accept(section, buildTime, bytes, preparedBytes, () -> copySurfaces(sources));
+        final var capturedSection = section;
+        boolean snapshotMedia = physicalGlassEnabled && captureMedia;
+        long mediaBytes = snapshotMedia ? TerrainMediaSnapshot.BYTE_COUNT : 0;
+        chunks.accept(section, buildTime, bytes + mediaBytes, preparedBytes + mediaBytes, () -> {
+            var media = snapshotMedia ? TerrainMediaSnapshot.capture(world, capturedSection, optics(), waterEnabled) : null;
+            return copySurfaces(sources, media);
+        });
     }
 
-    private static List<TerrainSurface> copySurfaces(List<RawSurface> sources) {
+    private static List<TerrainSurface> copySurfaces(List<RawSurface> sources, TerrainMediaSnapshot media) {
         var surfaces = new ArrayList<TerrainSurface>(2);
         for (RawSurface source : sources) {
             int length = source.vertices().remaining();
-            if (!validSurface(source, length)) continue;
+            if (source.layer() == Layer.HOST_CUTOUT || !validSurface(source, length)) continue;
             byte[] data = new byte[length];
             source.vertices().duplicate().get(data);
-            surfaces.add(new TerrainSurface(source.format(), source.layer(), data));
+            surfaces.add(new TerrainSurface(source.format(), source.layer(), data, false, media));
         }
         return surfaces;
     }
@@ -162,7 +187,7 @@ public final class TerrainScene {
     private final class CapturedTerrain implements ChunkManager.Host<Minecraft, TerrainSurface, DepthGeometry, SectionData> {
         @Override
         public boolean prepareMaterials(Minecraft game) {
-            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene, () -> nextHash++);
+            if (atlas == null) atlas = TerrainAtlas.acquire(game, api, rendererScene, () -> nextHash++, optics());
             return atlas != null;
         }
 
@@ -352,12 +377,15 @@ public final class TerrainScene {
         source.writeRemixVertices(vertices);
         var layer = source.layer();
         if (layer.isWater()) {
+            if (source.media() != null) source.media().separate(vertices, count);
             applyWaterTexcoords(vertices, count, section);
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }
-        if (layer == Layer.STAINED_GLASS) StainedGlassFaces.separateMedia(vertices, count, section, game.theWorld);
         if (layer == Layer.STAINED_GLASS_PANE || (layer == Layer.CLEAR_GLASS_PANE && group == DrawGroup.CLEAR_VOLUME)) {
             count = StainedGlassPaneFaces.removeOverlappingCaps(vertices);
+        }
+        if ((group == DrawGroup.GLASS || group == DrawGroup.CLEAR_VOLUME) && source.media() != null) {
+            source.media().separate(vertices, count);
         }
         if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
             TerrainFaceLayers.separate(vertices, count);
@@ -456,6 +484,7 @@ public final class TerrainScene {
     }
 
     public void releaseAtlas() {
+        optics = null;
         if (atlas != null) {
             atlas.close();
             atlas = null;
@@ -473,11 +502,20 @@ public final class TerrainScene {
     }
 
     public enum Layer {
-        SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER, WATER_COLD, WATER_SWAMP,
-        TRANSLUCENT_FALLBACK, STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE;
+        SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER("vanilla:water"), WATER_COLD, WATER_SWAMP,
+        TRANSLUCENT_FALLBACK, HOST_CUTOUT, STAINED_GLASS("vanilla:stained_glass"), STAINED_GLASS_PANE("vanilla:stained_glass_pane"),
+        CLEAR_GLASS("vanilla:clear_glass"), CLEAR_GLASS_PANE("vanilla:clear_glass_pane"), ICE("vanilla:ice");
+
+        private final String profileId;
+
+        Layer() { this(null); }
+
+        Layer(String profileId) { this.profileId = profileId; }
+
+        String profileId() { return profileId; }
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
-        public boolean isGlass() { return this == STAINED_GLASS || this == STAINED_GLASS_PANE; }
+        public boolean isGlass() { return this == STAINED_GLASS || this == STAINED_GLASS_PANE || this == ICE; }
         public boolean isClearGlass() { return this == CLEAR_GLASS || this == CLEAR_GLASS_PANE; }
         public boolean isTranslucent() { return isWater() || isGlass() || this == TRANSLUCENT_FALLBACK; }
 
