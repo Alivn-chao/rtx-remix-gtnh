@@ -252,9 +252,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
-        worldEntities = CAPTURE_WORLD_ENTITIES ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE) : null;
-        tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
         terrain = new TerrainScene(api, meshes, scene);
+        worldEntities = CAPTURE_WORLD_ENTITIES
+                ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo) : null;
+        tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
         cloudShadows = new CloudShadows(scene);
     }
 

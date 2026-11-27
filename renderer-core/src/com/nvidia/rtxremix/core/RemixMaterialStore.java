@@ -25,7 +25,7 @@ public final class RemixMaterialStore {
         this(api::createMaterial, api::destroyMaterial, new RemixTextureStore(api));
     }
 
-    private RemixMaterialStore(ToLongFunction<MaterialInfo> createMaterial, LongConsumer destroyMaterial,
+    RemixMaterialStore(ToLongFunction<MaterialInfo> createMaterial, LongConsumer destroyMaterial,
             RemixTextureStore textures) {
         this.createMaterial = createMaterial;
         this.destroyMaterial = destroyMaterial;

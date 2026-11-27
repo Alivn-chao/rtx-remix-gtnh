@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntToLongFunction;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_FUNC;
@@ -56,6 +57,7 @@ final class WorldEntityCapture {
     private static final AtomicLong NEXT_HASH = new AtomicLong(1L << 54);
     private final RendererScene scene;
     private final boolean captureBlended;
+    private final IntToLongFunction blockAtlasAlbedo;
     private final RemixEntitySubmitter<Surface> submitter;
     private final Map<ModelRenderer, ModelGeometry> models = new WeakHashMap<>();
     private final Map<Integer, Texture> textures = new HashMap<>();
@@ -71,9 +73,10 @@ final class WorldEntityCapture {
         cachedTesrParts++;
     };
 
-    WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended) {
+    WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended, IntToLongFunction blockAtlasAlbedo) {
         this.scene = scene;
         this.captureBlended = captureBlended;
+        this.blockAtlasAlbedo = blockAtlasAlbedo;
         submitter = scene.attachEntities(uploader);
     }
 
@@ -89,10 +92,8 @@ final class WorldEntityCapture {
         var vertices = geometry.geometry();
         if (vertices == null) return;
         boolean blended = surface.state().blended();
-        if (blended) {
-            int color = currentColor(RemixClient.angelicaLoaded());
-            if (color != -1) vertices = vertices.withUniformColor(color);
-        }
+        int color = currentColor(RemixClient.angelicaLoaded());
+        if (color != -1) vertices = vertices.withUniformColor(color);
         submitter.capture(owner, surface, vertices, source.currentModelToScene(camera), camera.originX(),
                 camera.originZ(), blended ? countBlendedPart : null);
     }
@@ -111,7 +112,7 @@ final class WorldEntityCapture {
         if (surface == null) return BatchCapture.NONE;
         boolean blended = surface.state().blended();
         boolean hasColor = batch.remixGtnh$hasColor();
-        int currentColor = blended && !hasColor ? currentColor(RemixClient.angelicaLoaded()) : -1;
+        int currentColor = hasColor ? -1 : currentColor(RemixClient.angelicaLoaded());
         var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
         if (vertices == null || !submitter.capture(owner, surface, new CapturedEntityGeometry(vertices, topology),
@@ -248,10 +249,16 @@ final class WorldEntityCapture {
         var existing = materials.get(resolved);
         if (existing != null) return existing;
         if (materials.size() >= MAX_MATERIALS) return null;
-        var texture = textures.computeIfAbsent(textureId, this::uploadTexture);
-        if (texture == null) return null;
+        long albedo = blockAtlasAlbedo.applyAsLong(textureId);
+        if (albedo == 0) {
+            // The block atlas is uploaded and updated by terrain even when an entity is its first user this frame.
+            if (Minecraft.getMinecraft().getTextureMapBlocks().getGlTextureId() == textureId) return null;
+            var texture = textures.computeIfAbsent(textureId, this::uploadTexture);
+            if (texture == null) return null;
+            albedo = texture.handle();
+        }
         var blend = blends.computeIfAbsent(surface.state(), WorldEntityCapture::allocateBlend);
-        var material = scene.entityMaterials().create(surface.state().material(NEXT_HASH.getAndIncrement(), texture.handle()));
+        var material = scene.entityMaterials().create(surface.state().material(NEXT_HASH.getAndIncrement(), albedo));
         var binding = new SurfaceBinding(material, blend.nativePtr);
         materials.put(resolved, binding);
         return binding;

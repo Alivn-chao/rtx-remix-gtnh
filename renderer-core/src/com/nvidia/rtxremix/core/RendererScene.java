@@ -90,7 +90,8 @@ public final class RendererScene {
     public void clearWorld(HostResources host, boolean releaseAtlas) {
         if (closed) return;
         host.finishPendingFrame();
-        SceneCleanup.runAll(() -> clearEntityPlacements(host), () -> clearWorldTerrain(host, releaseAtlas),
+        Runnable clearEntities = releaseAtlas ? () -> releaseEntities(host) : () -> clearEntityPlacements(host);
+        SceneCleanup.runAll(clearEntities, () -> clearWorldTerrain(host, releaseAtlas),
                 host::clearCloudShadows, () -> clearSkyLights(host), host::resetWorldState);
     }
 

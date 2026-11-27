@@ -48,6 +48,26 @@ class RendererSceneTest {
     }
 
     @Test
+    void suspensionReleasesEntityMaterialsBeforeClosingTheirSharedBlockAtlas() {
+        var fixture = new Fixture(false);
+        fixture.blockAtlas = fixture.scene.textures().createFromFile("block atlas");
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, memory -> {})) {
+            var submitter = fixture.scene.<String>attachEntities(new MeshUploader(indices, ByteBuffer::allocateDirect,
+                    memory -> {}));
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            submitter.capture(new Object(), "block atlas", geometry, new Matrix4f(), 0, 0);
+            assertEquals(1, submitter.publish(ignored -> true, key -> new RemixEntitySubmitter.SurfaceBinding(
+                    fixture.scene.entityMaterials().create(MaterialInfo.builder().albedoTexture(fixture.blockAtlas).build()),
+                    0), 0, 0));
+            assertThrows(IllegalStateException.class, () -> fixture.scene.textures().destroy(fixture.blockAtlas));
+
+            fixture.scene.clearWorld(fixture, true);
+            assertEquals(List.of("create", "add", "finish frame", "remove", "destroy mesh", "destroy material",
+                    "release entity textures", "destroy texture"), fixture.calls);
+        }
+    }
+
+    @Test
     void chunksDropInFlightUploadAfterSceneReloadAndKeepTheNewCapture() {
         var fixture = new Fixture(false);
         var events = new ArrayList<String>();
@@ -237,9 +257,11 @@ class RendererSceneTest {
         final RendererScene scene;
         final RemixMaterialStore.Material material;
         boolean failDestroy;
+        long blockAtlas;
 
         Fixture(boolean retained) {
-            var materials = new RemixMaterialStore(info -> 1, handle -> calls.add("destroy material"));
+            var textures = new RemixTextureStore(info -> 20, path -> 20, handle -> calls.add("destroy texture"));
+            var materials = new RemixMaterialStore(info -> 1, handle -> calls.add("destroy material"), textures);
             var terrainLights = new RemixLightStore(null, 1, info -> 1, handle -> {}, handle -> {});
             var skyLights = new RemixLightStore(null, 2, info -> 2, handle -> {}, handle -> {});
             scene = new RendererScene(materials, this, retained, terrainLights, skyLights, patch -> {});
@@ -279,7 +301,11 @@ class RendererSceneTest {
         @Override public void clearSpecialEntityPlacements() {}
         @Override public void releaseEntityTextures() { calls.add("release entity textures"); }
         @Override public void resetTerrainState() {}
-        @Override public void releaseBlockAtlas() {}
+        @Override public void releaseBlockAtlas() {
+            if (blockAtlas == 0) return;
+            scene.textures().destroy(blockAtlas);
+            blockAtlas = 0;
+        }
         @Override public void releaseWaterMaterials() {}
         @Override public void closeTerrainHostResources() {}
         @Override public void clearCloudShadows() {}

@@ -117,6 +117,10 @@ public final class TerrainScene {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }
 
+    public long blockAtlasAlbedo(int hostTexture) {
+        return atlas == null ? 0 : atlas.albedoFor(hostTexture);
+    }
+
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, List<DepthGeometry> water,
             List<DepthGeometry> fallback) {
         return !waterUploadFailed && chunks.collectTranslucentGeometry(builds, water::add, fallback::add);

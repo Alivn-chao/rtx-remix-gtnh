@@ -30,6 +30,7 @@ final class TerrainAtlas implements AutoCloseable {
     private final RemixTextureStore textures;
     private final RemixMaterialStore materials;
     private final LongSupplier nextHash;
+    private final int sourceTexture;
     final AtlasMaterials pbr;
     final AtlasAnimations animations;
     private long texture;
@@ -38,10 +39,11 @@ final class TerrainAtlas implements AutoCloseable {
     private Material foliage;
     private long foliageThickness;
 
-    private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash) {
+    private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture) {
         textures = scene.textures();
         materials = scene.materials();
         this.nextHash = nextHash;
+        this.sourceTexture = sourceTexture;
         pbr = new AtlasMaterials(textures);
         animations = new AtlasAnimations(api);
     }
@@ -57,7 +59,7 @@ final class TerrainAtlas implements AutoCloseable {
             throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
         }
 
-        var resource = new TerrainAtlas(api, scene, nextHash);
+        var resource = new TerrainAtlas(api, scene, nextHash, atlas);
         var pixels = MemoryUtil.memAlloc((int) size);
         try {
             readPixels(atlas, pixels);
@@ -80,6 +82,8 @@ final class TerrainAtlas implements AutoCloseable {
             MemoryUtil.memFree(pixels);
         }
     }
+
+    long albedoFor(int hostTexture) { return hostTexture == sourceTexture ? texture : 0; }
 
     private static void readPixels(int atlas, ByteBuffer pixels) {
         try (var stack = MemoryStack.stackPush()) {
