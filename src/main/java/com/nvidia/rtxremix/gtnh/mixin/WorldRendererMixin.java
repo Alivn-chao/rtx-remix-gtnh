@@ -136,16 +136,16 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         boolean drew = draw.call(renderer, block, x, y, z);
         int end = tessellator.remixGtnh$usedInts();
         var after = Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z);
-        boolean stable = before == after && !textureOverride;
+        boolean stable = before == after && !textureOverride && !renderer.hasOverrideBlockTexture();
         if (remixGtnh$pass == 1) {
             remixGtnh$trackedTranslucentBlocks = true;
-            if (RemixClient.wantsDeferredTranslucency() && !(stable && before.isPass1NoOp() && !drew && end == start)) {
+            if (RemixClient.wantsDeferredTranslucency() && !(stable && before.coversEmptyForgePass(true, drew, start, end))) {
                 remixGtnh$translucentSupported = false;
             }
             return drew;
         }
         remixGtnh$sawOpaqueBlock = true;
-        if (stable && !drew && end == start && (before.isNativeCapturable() || before == CaptureDisposition.EMPTY_BUS)) return false;
+        if (stable && before.coversEmptyForgePass(false, drew, start, end)) return drew;
         boolean accepted = stable && tessellator.remixGtnh$primitive() == 7 && tessellator.remixGtnh$hasTexture()
                 && Ae2ModelCapture.coversForgeBlock(tessellator.remixGtnh$vertices(), start, end,
                 x & 15, y & 15, z & 15, before);

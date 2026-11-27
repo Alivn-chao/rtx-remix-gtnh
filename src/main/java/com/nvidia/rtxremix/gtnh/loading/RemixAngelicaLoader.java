@@ -2,7 +2,6 @@ package com.nvidia.rtxremix.gtnh.loading;
 
 import com.gtnewhorizon.gtnhmixins.ILateMixinLoader;
 import com.gtnewhorizon.gtnhmixins.LateMixin;
-import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
 import cpw.mods.fml.relauncher.FMLLaunchHandler;
 
 import java.util.ArrayList;
@@ -19,7 +18,7 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         if (!FMLLaunchHandler.side().isClient() || !loadedMods.contains("angelica")) return List.of();
         var mixins = new ArrayList<>(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
                 "CeleritasSectionVersionMixin", "AngelicaChestMeshMixin", "AngelicaModelPartMixin", "AngelicaTesrBatchMixin"));
-        if (Ae2ModelCapture.enabled()) {
+        if (Boolean.getBoolean("rtxremix.gtnh.captureAe2") && loadedMods.contains("appliedenergistics2")) {
             mixins.addAll(List.of("CeleritasAe2BuildMixin", "CeleritasAe2MeshingMixin", "CeleritasAe2ThreadingMixin"));
         }
         return mixins;

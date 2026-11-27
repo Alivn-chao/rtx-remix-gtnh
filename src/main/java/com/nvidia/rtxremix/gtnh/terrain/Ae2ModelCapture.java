@@ -72,6 +72,12 @@ public final class Ae2ModelCapture {
         public boolean isPass1NoOp() {
             return this == NATIVE_CABLE_BUS_PASS0 || this == EMPTY_BUS;
         }
+
+        public boolean coversEmptyForgePass(boolean translucent, boolean drew, int start, int end) {
+            if (start != end) return false;
+            // AE2 counts attempted draws before culling opaque faces.
+            return translucent ? isPass1NoOp() && !drew : isNativeCapturable() || this == EMPTY_BUS;
+        }
     }
 
     /**
@@ -119,6 +125,10 @@ public final class Ae2ModelCapture {
 
         public boolean isEmpty() {
             return dispositions.isEmpty();
+        }
+
+        public boolean coversOpaque(int meshBuildTime) {
+            return buildTime == meshBuildTime && !dispositions.containsValue(CaptureDisposition.HOST_FALLBACK);
         }
 
         public CaptureDisposition at(int localX, int localY, int localZ) {
@@ -178,6 +188,11 @@ public final class Ae2ModelCapture {
         String id = Block.blockRegistry.getNameForObject(block);
         return BLOCK_CABLE_BUS_ID.equalsIgnoreCase(id)
                 ? classifyBus(snapshotFromTile(blocks.getTileEntity(x, y, z))) : classify(id, null);
+    }
+
+    public static CaptureDisposition inspectCeleritasCableBus(TileEntity meshedTile, TileEntity currentTile) {
+        if (meshedTile != currentTile) return CaptureDisposition.HOST_FALLBACK;
+        return classifyBus(snapshotFromTile(meshedTile));
     }
 
     /** Validates the quads emitted by a single Forge block before declaring the section complete. */
@@ -252,7 +267,7 @@ public final class Ae2ModelCapture {
      * {@link CaptureDisposition#HOST_FALLBACK}.
      */
     public static BusSnapshot snapshotFromTile(TileEntity tile) {
-        if (tile == null) return null;
+        if (tile == null || tile.isInvalid()) return null;
         try {
             var bridge = ReflectionBridge.forTile(tile.getClass());
             if (bridge == null) return null;

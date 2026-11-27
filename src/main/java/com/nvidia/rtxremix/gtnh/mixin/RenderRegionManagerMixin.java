@@ -37,7 +37,7 @@ public abstract class RenderRegionManagerMixin {
                 var buffers = new ArrayList<TerrainScene.RawSurface>(2);
                 CeleritasTranslucentCapture.Input translucent = null;
                 var ae2Snapshot = captureAe2 && build instanceof CeleritasAe2Build ae2 ? ae2.remixGtnh$ae2Snapshot() : null;
-                boolean opaqueComplete = true;
+                boolean opaqueComplete = !captureAe2 || (ae2Snapshot != null && ae2Snapshot.coversOpaque(build.buildTime));
                 for (var entry : build.meshes.entrySet()) {
                     var pass = entry.getKey();
                     boolean transparent = (RemixClient.wantsCeleritasWater() || RemixClient.wantsPhysicalGlass())

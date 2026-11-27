@@ -532,6 +532,8 @@ class Ae2ModelCaptureTest {
                     Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0,
                     Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0);
             var t0Snapshot = t0Builder.build(1);
+            assertTrue(t0Snapshot.coversOpaque(1));
+            assertFalse(t0Snapshot.coversOpaque(2));
 
             assertFalse(isAngelicaDeferredMeshObsolete(false, disposed.get(), lastBuiltFrame, 1));
             var t0Split = Ae2ModelCapture.splitPass0SurfaceVersioned(t0Surface, 1, t0Snapshot, null);
@@ -558,6 +560,7 @@ class Ae2ModelCaptureTest {
                     Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
                     Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK);
             var t1Snapshot = t1Builder.build(2);
+            assertFalse(t1Snapshot.coversOpaque(2), "A host-only bus blocks primary coverage even with no emitted quads");
 
             // Cancelled sibling build (CancellationToken.isCancelled() == true) is dropped by DeferredSectionMesh.isObsolete()
             assertTrue(isAngelicaDeferredMeshObsolete(true, disposed.get(), lastBuiltFrame, 2),
@@ -619,15 +622,20 @@ class Ae2ModelCaptureTest {
             assertEquals(3, retired.get(), "Unloaded section must retire T2 MACHINE asset");
         }
 
-        // Cross-review [42f389b-AN-01]: TileCableBus -> TileCableBusTESR swap invalidates the old TileEntity
-        // held in Angelica's ClonedChunkSection/WorldSlice while swapping its CableBusContainer to an empty one.
+        // An old WorldSlice can retain a bus after AE2 has swapped its container and replaced the tile.
         var emptySwapped = new FakeCableBusContainer(false, true);
         var invalidatedOldTile = new FakeTileCableBus(emptySwapped);
+        var replacement = new FakeTileCableBusTESR(new FakeCableBusContainer(true, true));
+        assertEquals(Ae2ModelCapture.CaptureDisposition.EMPTY_BUS,
+                Ae2ModelCapture.inspectCeleritasCableBus(invalidatedOldTile, invalidatedOldTile));
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                Ae2ModelCapture.inspectCeleritasCableBus(invalidatedOldTile, replacement));
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                Ae2ModelCapture.inspectCeleritasCableBus(invalidatedOldTile, null));
         invalidatedOldTile.invalidate();
-        assertTrue(invalidatedOldTile.isInvalid());
-        var staleSwapSnapshot = Ae2ModelCapture.snapshotFromTile(invalidatedOldTile);
-        assertNotNull(staleSwapSnapshot, "Documents [42f389b-AN-01]: snapshotFromTile currently ignores tile.isInvalid()");
-        assertEquals(Ae2ModelCapture.CaptureDisposition.EMPTY_BUS, Ae2ModelCapture.classifyBus(staleSwapSnapshot));
+        assertNull(Ae2ModelCapture.snapshotFromTile(invalidatedOldTile));
+        assertEquals(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK,
+                Ae2ModelCapture.inspectCeleritasCableBus(invalidatedOldTile, invalidatedOldTile));
     }
 
     @Test
@@ -671,13 +679,11 @@ class Ae2ModelCaptureTest {
         assertFalse(unexpectedVerticesPass1.translucentSupported);
         assertFalse(unexpectedVerticesPass1.capturedTranslucent);
 
-        // Case D: Cross-review [42f389b-FG-01] — in Pass 0, AE2 BusRenderHelper.renderThis() increments
-        // itemsRendered before face culling, so a fully-occluded BlockCableBus returns drew=true with end==start.
-        // Under WorldRendererMixin.java:148 (`!drew && end == start`), drew=true bypasses the empty-draw early return.
-        boolean pass0EarlyReturnWithNotDrew = true && !true && (0 == 0)
-                && Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0.isNativeCapturable();
-        assertFalse(pass0EarlyReturnWithNotDrew,
-                "Documents [42f389b-FG-01]: Pass 0 `!drew` guard rejects occluded cable bus (drew=true, end==start)");
+        // AE2 can count the draw before face culling and report true even when the opaque bus writes no vertices.
+        var supportedCable = Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0;
+        assertTrue(supportedCable.coversEmptyForgePass(false, true, 64, 64));
+        assertFalse(supportedCable.coversEmptyForgePass(true, true, 64, 64));
+        assertFalse(Ae2ModelCapture.CaptureDisposition.HOST_FALLBACK.coversEmptyForgePass(false, true, 64, 64));
     }
 
     /** Exact boolean predicate of Angelica 2.2.43 {@code DeferredSectionMesh.isObsolete()}. */
@@ -736,10 +742,8 @@ class Ae2ModelCaptureTest {
             addForgeTopQuad(tess, sectionX + 5, sectionY + 2.6875, sectionZ + 5, 0x80d0ff);
         }
         int cableEnd = rawBufferIndexField.getInt(tess);
-        boolean stable = true;
         trackedTranslucentBlocks = true;
-        // Exact condition from WorldRendererMixin.remixGtnh$captureAe2 (42f389b L142)
-        if (!(stable && cableDisposition.isPass1NoOp() && !cableDrew && cableEnd == cableStart)) {
+        if (!cableDisposition.coversEmptyForgePass(true, cableDrew, cableStart, cableEnd)) {
             translucentSupported = false;
         }
 

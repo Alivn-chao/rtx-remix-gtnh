@@ -7,6 +7,7 @@ import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.CaptureDisposition;
 import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.SectionSnapshot;
 import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderBlocks;
 import net.minecraft.client.renderer.Tessellator;
 import org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildOutput;
@@ -35,14 +36,19 @@ public abstract class CeleritasAe2MeshingMixin {
             draw.call(block, x, y, z, pass, tessellator, renderer);
             return;
         }
-        boolean mainThread = TessellatorManager.isOnMainThread();
-        var before = mainThread ? Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z)
-                : CaptureDisposition.HOST_FALLBACK;
-        if (renderer.hasOverrideBlockTexture()) before = CaptureDisposition.HOST_FALLBACK;
+        var before = remixGtnh$inspectCableBus(renderer, x, y, z);
         draw.call(block, x, y, z, pass, tessellator, renderer);
-        var after = mainThread ? Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z)
-                : CaptureDisposition.HOST_FALLBACK;
+        var after = remixGtnh$inspectCableBus(renderer, x, y, z);
         remixGtnh$ae2.recordBlock(x & 15, y & 15, z & 15, before, after);
+    }
+
+    @Unique
+    private static CaptureDisposition remixGtnh$inspectCableBus(RenderBlocks renderer, int x, int y, int z) {
+        if (!TessellatorManager.isOnMainThread() || renderer.hasOverrideBlockTexture()) return CaptureDisposition.HOST_FALLBACK;
+        var world = Minecraft.getMinecraft().theWorld;
+        if (world == null) return CaptureDisposition.HOST_FALLBACK;
+        // WorldSlice can retain a tile that AE2 replaced when changing the bus to or from a TESR.
+        return Ae2ModelCapture.inspectCeleritasCableBus(renderer.blockAccess.getTileEntity(x, y, z), world.getTileEntity(x, y, z));
     }
 
     @Inject(method = "finalizeSection", at = @At("RETURN"), require = 0)
