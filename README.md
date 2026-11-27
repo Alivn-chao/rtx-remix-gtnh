@@ -34,6 +34,8 @@
 
 在主场景模式中加上 `-Drtxremix.gtnh.captureFirstPerson=true`，可将标准第一人称手臂及手持物中可采集的模型和 Tessellator 几何同帧提交给 RTX。`/rtxremix status` 中的 `first-person parts` 统计已提交部件。游戏画面继续保留原版手持物与第一人称叠层，RTX 5070 游戏验证待完成。
 
+Angelica/Celeritas OpenGL 的标准缓存掉落物与手持装备也可提交到主场景。`/rtxremix status` 的 `instanced template parts` 统计已提交的缓存部件。现有物品颜色和附魔叠层保留。 [实机验收清单](COMPATIBILITY.md)
+
 可独立添加 `-Drtxremix.gtnh.asyncTerrain=true`，把 Forge 和 Celeritas 顶点解码交给后台 worker。`/rtxremix status` 会显示正在转换或等待上传的 `async sections` 数量，以及等待区块重建的 `deferred captures` 数量。
 
 Angelica 2.2.43 可用 `-Drtxremix.gtnh.angelicaChests=true` 试用普通箱、双箱和末影箱的光追合成，待 RTX 5070 实机验证。可叠加 `-Drtxremix.gtnh.retainedChests=true` 测试持久实体部件。

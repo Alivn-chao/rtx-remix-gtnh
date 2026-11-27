@@ -4,6 +4,7 @@ import com.gtnewhorizons.angelica.glsm.GLStateManager;
 import com.gtnewhorizons.angelica.glsm.GLSMEnable;
 import com.gtnewhorizons.angelica.glsm.GLSMQueries;
 import com.gtnewhorizons.angelica.glsm.GLSMTextures;
+import com.gtnewhorizon.gtnhlib.client.renderer.TessellatorManager;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
@@ -24,6 +25,8 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelBox;
 import net.minecraft.client.model.ModelRenderer;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.entity.Entity;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ResourceLocation;
@@ -55,6 +58,7 @@ final class WorldEntityCapture {
     private static final int MAX_TEXTURES = 128;
     private static final int MAX_MATERIALS = 256;
     private static final int MAX_TEXTURE_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_ITEM_ATLAS_BYTES = 64 * 1024 * 1024;
     private static final AtomicLong NEXT_HASH = new AtomicLong(1L << 54);
     private final RendererScene scene;
     private final boolean captureBlended;
@@ -65,21 +69,15 @@ final class WorldEntityCapture {
     private final Map<Surface, SurfaceBinding> materials = new HashMap<>();
     private final Map<EntitySurface, InstanceInfoBlendEXT> blends = new HashMap<>();
     private int textureBytes;
+    private int itemAtlasSource;
+    private long itemAtlas;
     private int blendedParts;
     private int cachedTesrParts;
+    private int instancedTemplateParts;
     private final Object viewModelOwner = new Object();
     private int viewModelParts;
-    private final Runnable countBlendedPart = () -> blendedParts++;
-    private final Runnable countViewModelPart = () -> viewModelParts++;
-    private final Runnable countBlendedViewModelPart = () -> {
-        viewModelParts++;
-        blendedParts++;
-    };
     private final Runnable countCachedTesrPart = () -> cachedTesrParts++;
-    private final Runnable countBlendedCachedTesrPart = () -> {
-        blendedParts++;
-        cachedTesrParts++;
-    };
+    private final Runnable countInstancedTemplatePart = () -> instancedTemplateParts++;
 
     WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended, IntToLongFunction blockAtlasAlbedo) {
         this.scene = scene;
@@ -99,10 +97,9 @@ final class WorldEntityCapture {
         }
         var vertices = geometry.geometry();
         if (vertices == null) return;
-        boolean blended = surface.state().blended();
         int color = currentColor(RemixClient.angelicaLoaded());
         if (color != -1) vertices = vertices.withUniformColor(color);
-        capturePart(owner, surface, vertices, source, camera, blended ? countBlendedPart : null);
+        capturePart(owner, surface, vertices, source, camera, null);
     }
 
     BatchCapture captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
@@ -111,41 +108,45 @@ final class WorldEntityCapture {
                 || batch.remixGtnh$usedInts() == 0) return BatchCapture.NONE;
         var topology = topology(batch.remixGtnh$primitive());
         if (topology == null) return BatchCapture.NONE;
-        // Display list compilation also evaluates Tessellator vertices, but only replay draws the model.
-        boolean recording = RemixClient.angelicaLoaded() ? GLStateManager.isRecordingDisplayList()
-                : glGetInteger(GL_LIST_INDEX) != 0;
+        // Building a display list or GTNHLib template can call draw without emitting a host draw.
+        boolean angelica = RemixClient.angelicaLoaded();
+        boolean recording = angelica ? GLStateManager.isRecordingDisplayList()
+                || TessellatorManager.shouldInterceptDraw((Tessellator) batch) : glGetInteger(GL_LIST_INDEX) != 0;
         if (recording) return BatchCapture.NONE;
         var surface = currentSurface();
         if (surface == null) return BatchCapture.NONE;
         boolean blended = surface.state().blended();
         boolean hasColor = batch.remixGtnh$hasColor();
-        int currentColor = hasColor ? -1 : currentColor(RemixClient.angelicaLoaded());
+        int currentColor = hasColor ? -1 : currentColor(angelica);
         var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
         if (vertices == null || !capturePart(owner, surface, new CapturedEntityGeometry(vertices, topology), source, camera,
-                blended ? countBlendedPart : onPublished)) return BatchCapture.NONE;
+                blended ? null : onPublished)) return BatchCapture.NONE;
         return blended ? BatchCapture.BLENDED : BatchCapture.DEPTH_WRITING;
     }
 
     private boolean capturePart(Object owner, Surface surface, CapturedEntityGeometry geometry, WorldCamera source,
             SceneCamera camera, Runnable onPublished) {
-        if (owner == viewModelOwner) {
-            return submitter.capture(owner, surface, geometry, source.currentViewModelToScene(camera), camera.originX(),
-                    camera.originZ(), InstanceCategoryBit.VIEW_MODEL,
-                    surface.state().blended() ? countBlendedViewModelPart : countViewModelPart);
-        }
-        return submitter.capture(owner, surface, geometry, source.currentModelToScene(camera), camera.originX(),
-                camera.originZ(), onPublished);
+        boolean viewModel = owner == viewModelOwner;
+        boolean blended = surface.state().blended();
+        var pose = viewModel ? source.currentViewModelToScene(camera) : source.currentModelToScene(camera);
+        Runnable receipt = viewModel || blended ? () -> {
+            if (viewModel) viewModelParts++;
+            if (blended) blendedParts++;
+            if (onPublished != null) onPublished.run();
+        } : onPublished;
+        return submitter.capture(owner, surface, geometry, pose, camera.originX(), camera.originZ(),
+                viewModel ? InstanceCategoryBit.VIEW_MODEL : 0, receipt);
     }
 
-    boolean acceptsCachedTesr(boolean blended) {
+    boolean acceptsTemplate(boolean blended) {
         return (!blended || captureBlended) && submitter.hasCaptureRoom();
     }
 
-    void captureCachedTesr(TileEntity owner, ResourceLocation texture, EntitySurface state,
-            CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera) {
-        submitter.capture(owner, new Surface(0, texture, state), geometry, source.currentModelToScene(camera),
-                camera.originX(), camera.originZ(), state.blended() ? countBlendedCachedTesrPart : countCachedTesrPart);
+    void captureTemplate(Object owner, ResourceLocation texture, EntitySurface state,
+            CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera, boolean tesr) {
+        capturePart(owner, new Surface(0, texture, state), geometry, source, camera,
+                tesr ? countCachedTesrPart : countInstancedTemplatePart);
     }
 
     static Topology topology(int drawMode) {
@@ -234,15 +235,14 @@ final class WorldEntityCapture {
     }
 
     int publish(World world, SceneCamera camera) {
-        blendedParts = 0;
-        cachedTesrParts = 0;
-        viewModelParts = 0;
+        resetPartCounts();
         return submitter.publish(owner -> owner == viewModelOwner || isPresent(owner, world), this::bindSurface,
                 camera.originX(), camera.originZ());
     }
 
     int blendedParts() { return blendedParts; }
     int cachedTesrParts() { return cachedTesrParts; }
+    int instancedTemplateParts() { return instancedTemplateParts; }
     int viewModelParts() { return viewModelParts; }
     Object viewModelOwner() { return viewModelOwner; }
 
@@ -273,10 +273,16 @@ final class WorldEntityCapture {
         long albedo = blockAtlasAlbedo.applyAsLong(textureId);
         if (albedo == 0) {
             // The block atlas is uploaded and updated by terrain even when an entity is its first user this frame.
-            if (Minecraft.getMinecraft().getTextureMapBlocks().getGlTextureId() == textureId) return null;
-            var texture = textures.computeIfAbsent(textureId, this::uploadTexture);
-            if (texture == null) return null;
-            albedo = texture.handle();
+            var game = Minecraft.getMinecraft();
+            if (game.getTextureMapBlocks().getGlTextureId() == textureId) return null;
+            var hostItemAtlas = game.getTextureManager().getTexture(TextureMap.locationItemsTexture);
+            if (hostItemAtlas != null && hostItemAtlas.getGlTextureId() == textureId) {
+                albedo = itemAtlasAlbedo(textureId);
+            } else {
+                var texture = textures.computeIfAbsent(textureId, this::uploadTexture);
+                if (texture != null) albedo = texture.handle();
+            }
+            if (albedo == 0) return null;
         }
         var blend = blends.computeIfAbsent(surface.state(), WorldEntityCapture::allocateBlend);
         var material = scene.entityMaterials().create(surface.state().material(NEXT_HASH.getAndIncrement(), albedo));
@@ -297,6 +303,34 @@ final class WorldEntityCapture {
         if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || textures.size() >= MAX_TEXTURES) return null;
         int bytes = width * height * 4;
         if (bytes > MAX_TEXTURE_BYTES - textureBytes) return null;
+        long handle = uploadTexture(glTexture, width, height, bytes);
+        textureBytes += bytes;
+        return new Texture(handle, bytes);
+    }
+
+    private long itemAtlasAlbedo(int glTexture) {
+        if (itemAtlasSource != 0) return itemAtlasSource == glTexture ? itemAtlas : 0;
+        itemAtlasSource = glTexture;
+        int width = glGetTextureLevelParameteri(glTexture, 0, GL_TEXTURE_WIDTH);
+        int height = glGetTextureLevelParameteri(glTexture, 0, GL_TEXTURE_HEIGHT);
+        int bytes = itemAtlasBytes(width, height);
+        if (bytes == 0) return 0;
+        try {
+            itemAtlas = uploadTexture(glTexture, width, height, bytes);
+        } catch (RuntimeException | LinkageError error) {
+            RemixClient.LOG.warn("RTX Remix cannot import the item atlas ({}×{}).", width, height, error);
+        }
+        return itemAtlas;
+    }
+
+    static int itemAtlasBytes(int width, int height) {
+        if (width <= 0 || height <= 0 || width > MAX_ITEM_ATLAS_BYTES / 4 / height) return 0;
+        return width * height * 4;
+    }
+
+    boolean usesItemAtlas() { return itemAtlasSource != 0; }
+
+    private long uploadTexture(int glTexture, int width, int height, int bytes) {
         int packBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         int alignment = glGetInteger(GL_PACK_ALIGNMENT);
         int rowLength = glGetInteger(GL_PACK_ROW_LENGTH);
@@ -310,10 +344,8 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-            long handle = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
+            return scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
                     .size(width, height).pixelData(pixels).build());
-            textureBytes += bytes;
-            return new Texture(handle, bytes);
         } finally {
             glPixelStorei(GL_PACK_ALIGNMENT, alignment);
             glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
@@ -326,9 +358,15 @@ final class WorldEntityCapture {
 
     void discardCapture() { submitter.discardCapture(); }
     void clearWorld() {
+        resetPartCounts();
+        submitter.clearWorld();
+    }
+
+    private void resetPartCounts() {
         blendedParts = 0;
         cachedTesrParts = 0;
-        submitter.clearWorld();
+        instancedTemplateParts = 0;
+        viewModelParts = 0;
     }
 
     void releaseTextures() {
@@ -340,6 +378,10 @@ final class WorldEntityCapture {
             textures.remove(entry.getKey());
         }).toArray(Runnable[]::new);
         SceneCleanup.runAll(() -> SceneCleanup.runAll(releases), () -> {
+            if (itemAtlas != 0) scene.textures().destroy(itemAtlas);
+            itemAtlas = 0;
+            itemAtlasSource = 0;
+        }, () -> {
             blends.values().forEach(InstanceInfoBlendEXT::freeNative);
             blends.clear();
         });

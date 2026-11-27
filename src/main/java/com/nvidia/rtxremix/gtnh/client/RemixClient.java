@@ -390,8 +390,13 @@ public final class RemixClient {
     public static void captureCachedTesr(Object template, ResourceLocation texture, Object material,
             boolean usesTextureMatrix) {
         if (currentWorldEntity() instanceof TileEntity tile) {
-            session.captureCachedTesr(tile, template, texture, material, usesTextureMatrix);
+            session.captureAngelicaTemplate(tile, template, texture, material, usesTextureMatrix, true);
         }
+    }
+
+    public static void captureInstancedTemplate(Object template, ResourceLocation texture, Object material) {
+        var owner = currentWorldEntity();
+        if (owner != null) session.captureAngelicaTemplate(owner, template, texture, material, true, false);
     }
 
     public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {
@@ -574,13 +579,17 @@ public final class RemixClient {
 
     @SubscribeEvent
     public void atlasRestitched(TextureStitchEvent.Post event) {
-        if (session != null && event.map == Minecraft.getMinecraft().getTextureMapBlocks()) {
-            try {
+        if (session == null) return;
+        try {
+            var game = Minecraft.getMinecraft();
+            if (event.map == game.getTextureMapBlocks()) {
                 if (wantsTerrain()) terrainReload.atlasChanged();
                 session.atlasRestitched();
-            } catch (RuntimeException | LinkageError error) {
-                fail(error);
+            } else if (event.map == game.getTextureManager().getTexture(TextureMap.locationItemsTexture)) {
+                session.itemAtlasRestitched();
             }
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
         }
     }
 

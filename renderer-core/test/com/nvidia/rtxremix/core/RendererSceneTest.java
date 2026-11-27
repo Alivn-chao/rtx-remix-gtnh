@@ -68,6 +68,30 @@ class RendererSceneTest {
     }
 
     @Test
+    void itemAtlasRestitchReleasesItsEntityReferencesAndKeepsTerrainMesh() {
+        var fixture = new Fixture(false);
+        var terrainMesh = fixture.createMesh();
+        fixture.itemAtlas = fixture.scene.textures().createFromFile("item atlas");
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, memory -> {})) {
+            var submitter = fixture.scene.<String>attachEntities(new MeshUploader(indices, ByteBuffer::allocateDirect,
+                    memory -> {}));
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            submitter.capture(new Object(), "item atlas", geometry, new Matrix4f(), 0, 0);
+            assertEquals(1, submitter.publish(ignored -> true, key -> new RemixEntitySubmitter.SurfaceBinding(
+                    fixture.scene.entityMaterials().create(MaterialInfo.builder().albedoTexture(fixture.itemAtlas).build()),
+                    0), 0, 0));
+
+            fixture.scene.reloadEntityResources(fixture);
+
+            assertEquals(List.of("create", "create", "add", "finish frame", "remove", "destroy mesh", "destroy material",
+                    "release entity textures", "destroy texture"), fixture.calls);
+            assertTrue(terrainMesh.available());
+            assertEquals(0, fixture.itemAtlas);
+            fixture.scene.close(fixture);
+        }
+    }
+
+    @Test
     void chunksDropInFlightUploadAfterSceneReloadAndKeepTheNewCapture() {
         var fixture = new Fixture(false);
         var events = new ArrayList<String>();
@@ -258,6 +282,7 @@ class RendererSceneTest {
         final RemixMaterialStore.Material material;
         boolean failDestroy;
         long blockAtlas;
+        long itemAtlas;
 
         Fixture(boolean retained) {
             var textures = new RemixTextureStore(info -> 20, path -> 20, handle -> calls.add("destroy texture"));
@@ -299,7 +324,12 @@ class RendererSceneTest {
 
         @Override public void finishPendingFrame() { calls.add("finish frame"); }
         @Override public void clearSpecialEntityPlacements() {}
-        @Override public void releaseEntityTextures() { calls.add("release entity textures"); }
+        @Override public void releaseEntityTextures() {
+            calls.add("release entity textures");
+            if (itemAtlas == 0) return;
+            scene.textures().destroy(itemAtlas);
+            itemAtlas = 0;
+        }
         @Override public void resetTerrainState() {}
         @Override public void releaseBlockAtlas() {
             if (blockAtlas == 0) return;

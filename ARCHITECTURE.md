@@ -56,6 +56,8 @@ Angelica OpenGL 的缓存 TESR 在提交 `TemplateBuffer` 时提供世界中的�
 
 `captureEntities` 在现有不透明提交时序里使用上一帧捕获的模型姿态。透明混合、直接 OpenGL 绘制、三角形批次、绕过这些入口的缓存 TESR、第一人称、动态贴图及叠层仍待接入。固定的 Java/JNI 网格结构可提交位置、法线、UV、颜色和 UV 边界，材质提供切线纹理入口，稳定实例传递连续变换。骨骼、顶点运动数据及透明混合需要后续按 Runtime 能力验证。
 
+Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块网格时，适配层可直接读取原始模板、贴图名、实体身份和当前矩阵。缓存 TESR 与此入口共用模板解码、材质支持和实例提交。GTNHLib 正在构建模板的 Tessellator 调用由最终入队时的捕获覆盖。着色器、附魔光效等特殊层保留宿主绘制。Forge 普通批次与 Angelica 缓存模板引用同一个原生物品图集，按需复制当前图集并保持 UV，容纳 GTNH 2.9.0 的 4096×4096 图集。物品图集重新拼接时释放实体网格、材质与旧图集，地形继续使用自己的图集。物品贴图动画仍待同步。 [NVIDIA RemixCapturingConsumer](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/RemixCapturingConsumer.java)
+
 ### RTX 主场景
 
 `-Drtxremix.gtnh.primaryScene=true` 统一启用地形接管、同帧实体采集及水面合成。`primaryTerrain` 和 `sameFrameScene` 继续作为该模式的兼容入口。Forge 使用即将执行的 display list，核对每个区块段的构建版本，并要求它来自标准 Tessellator 捕获。Angelica/Celeritas OpenGL 核对可见渲染列表里实际有网格的 solid 与 cutout-mipped 阶段。核心要求当前宿主版本、完整捕获和所有必要原生网格都就绪。缺少或过期的区块、Forge 高级遮挡查询模式、Iris 光影包、SDL_GPU 或不兼容帧缓冲保留宿主地形路径。这个边界对应 NVIDIA 按地形层取消宿主绘制的入口。 [NVIDIA WorldRendererMixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java)

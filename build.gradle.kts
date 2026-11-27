@@ -17,10 +17,11 @@ dependencies {
     implementation(project(":renderer-core"))
     if (gameDirectory != null) {
         compileOnly(files(fileTree("$gameDirectory/mods") {
-            include("angelica-2.2.43.jar", "lwjgl3ify-3.0.42.jar", "+unimixins-all-1.7.10-0.3.1.jar")
+            include("angelica-2.2.43.jar", "lwjgl3ify-3.0.42.jar", "gtnhlib-0.11.54.jar", "+unimixins-all-1.7.10-0.3.1.jar")
         }))
     } else {
         compileOnly("com.github.GTNewHorizons:Angelica:2.2.43:dev") { isTransitive = false }
+        compileOnly("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { isTransitive = false }
         compileOnly("com.github.GTNewHorizons:lwjgl3ify:3.0.42:dev") { isTransitive = false }
     }
     for (module in listOf("lwjgl", "lwjgl-opengl", "lwjgl-sdl")) {

@@ -103,6 +103,13 @@ public final class RendererScene {
                 host::resetWorldCoverage);
     }
 
+    /** Invalidates entity assets when a texture used only by entities is restitched. */
+    public void reloadEntityResources(HostResources host) {
+        if (closed) return;
+        host.finishPendingFrame();
+        releaseEntities(host);
+    }
+
     /** Closes the canonical scene before relinquishing the host's presentation resources. */
     public void close(HostResources host) {
         if (closed) return;

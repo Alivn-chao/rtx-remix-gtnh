@@ -137,8 +137,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int chestParts;
     private boolean entityCaptureReady;
     private boolean entityCaptureFailed;
-    private boolean cachedTesrCaptureFailed;
-    private AngelicaTesrCapture cachedTesrs;
+    private boolean templateCaptureFailed;
+    private AngelicaTemplateCapture angelicaTemplates;
     private int entityParts;
     private long sameFrameComposites;
     private long lateRasterComposites;
@@ -476,16 +476,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    void captureCachedTesr(TileEntity owner, Object template, ResourceLocation texture, Object material,
-            boolean usesTextureMatrix) {
-        if (cachedTesrCaptureFailed) return;
+    void captureAngelicaTemplate(Object owner, Object template, ResourceLocation texture, Object material,
+            boolean usesTextureMatrix, boolean tesr) {
+        if (templateCaptureFailed) return;
         try {
             if (!RemixClient.canCheckpointWorldRaster()) return;
-            if (cachedTesrs == null) cachedTesrs = new AngelicaTesrCapture(worldEntities, cameraCapture, camera);
-            cachedTesrs.capture(owner, template, texture, material, usesTextureMatrix);
+            if (angelicaTemplates == null) angelicaTemplates = new AngelicaTemplateCapture(worldEntities, cameraCapture, camera);
+            angelicaTemplates.capture(owner, template, texture, material, usesTextureMatrix, tesr);
         } catch (RuntimeException | LinkageError error) {
-            cachedTesrCaptureFailed = true;
-            RemixClient.LOG.warn("RTX Remix cached TESR capture unavailable. Using the game's TESR renderer.", error);
+            templateCaptureFailed = true;
+            RemixClient.LOG.warn("RTX Remix cannot import Angelica's cached geometry.", error);
         }
     }
 
@@ -1236,7 +1236,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void releaseEntityTextures() {
-        cachedTesrs = null;
+        angelicaTemplates = null;
         SceneCleanup.runAll(chests::releaseTextures, () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
     @Override public void resetTerrainState() { terrain.resetHostState(); }
@@ -1286,6 +1286,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void atlasRestitched() {
         scene.reloadResources(this);
+    }
+
+    void itemAtlasRestitched() {
+        if (worldEntities == null || !worldEntities.usesItemAtlas()) return;
+        scene.reloadEntityResources(this);
+        chestCaptureReady = entityCaptureReady = false;
+        chestParts = entityParts = 0;
     }
 
     void setGraphicsPreset(int preset) {
@@ -1464,7 +1471,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
                         : ", " + entityParts + " world entity parts submitted"
                                 + (RemixClient.angelicaLoaded() && entityParts > 0 ? ", "
-                                        + worldEntities.cachedTesrParts() + " cached TESR parts" : "")
+                                        + worldEntities.cachedTesrParts() + " cached TESR parts, "
+                                        + worldEntities.instancedTemplateParts() + " instanced template parts" : "")
                                 + (SAME_FRAME_SCENE && entityParts > 0 ? ", " + worldEntities.blendedParts()
                                         + " blended entity parts" : "")
                                 + (CAPTURE_FIRST_PERSON ? ", " + worldEntities.viewModelParts() + " first-person parts" : ""))

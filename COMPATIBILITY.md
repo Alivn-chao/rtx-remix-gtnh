@@ -13,6 +13,7 @@
 | Angelica 箱子实验 | 箱子由 Angelica 绘制 | `-Drtxremix.gtnh.angelicaChests=true`。分别设定 `config/angelica-modules.cfg` 中的 `enableTESRChestCache` 为 `true` 和 `false`，重启后检查普通箱、双箱、末影箱的开盖、受光、前景遮挡、资源包重载和维度切换。再用 `-Drtxremix.gtnh.retainedChests=true` 验证持久实例，并确认水晶箱及陈列物品仍由宿主正确渲染。 |
 | Angelica 通用缓存 TESR | 模板由 Angelica 绘制 | 在无 Iris 光影包的 Angelica OpenGL 上开启 `primaryScene`，用启用了网格缓存的告示牌或头颅等非箱子 TESR 检查 `cached TESR parts`、贴图初次载入、视角移动、换贴图资源和区块卸载。核对普通、镂空及 Alpha 混合部件在遮挡与反射中的表现，并保留特殊叠层的宿主画面。游戏实测待完成。 |
 | 使用方块图集的实体 | 掉落物和其他实体各自读取已绑定的贴图 | 在大方块图集场景下检查掉落方块、使用方块贴图的玩家装备及模组 TESR。对照固定染色、Alpha 边缘、RTX 反射、资源重载、关开 RTX 和世界切换。现有宿主颜色保留，游戏实测待完成。 |
+| 掉落物与手持装备 | 掉落物和装备由游戏渲染 | 开启 `primaryScene`，比较 Forge 和 Angelica OpenGL 中的普通图标物品、堆叠掉落方块、染色装备、第三人称手持物与附魔叠层。在 Angelica 观察 `/rtxremix status` 的 `instanced template parts`，确认冷缓存和复用时都能提交。用 GTNH 的 4096×4096 物品图集检查 UV、拾取后部件退役和 `F3+T`。附魔光效和原版颜色保留，物品图集动画同步与 RTX 5070 游戏实测待完成。 |
 | Angelica/Celeritas | Compact 与 Vanilla-like 网格。不透明与镂空地形进入 RTX，透明层由游戏渲染。 | 两种顶点布局、区块段卸载与复用、Iris 暂停与恢复 |
 | Celeritas 原版水面实验 | Angelica 的透明层由游戏渲染 | `-Drtxremix.gtnh.celeritasWater=true`，检查静水、流水、群系、区块边界、贴图重载、玻璃和模组流体遮挡，两种顶点布局分别测试 |
 | 原版和模组特殊输入 | 一般实体、手持物、玻璃、模组流体及粒子由游戏渲染 | 遮挡与合成正确，现有覆盖与 A 一致 |
