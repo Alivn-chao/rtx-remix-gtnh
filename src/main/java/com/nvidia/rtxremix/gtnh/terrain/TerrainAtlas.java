@@ -112,7 +112,8 @@ final class TerrainAtlas implements AutoCloseable {
             case SOLID -> solid;
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
             case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
-            case STAINED_GLASS -> stainedGlassMaterial();
+            // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
+            case STAINED_GLASS, STAINED_GLASS_PANE -> stainedGlassMaterial();
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
             case TRANSLUCENT_FALLBACK -> throw new IllegalArgumentException("Host-only translucency has no RTX material");
         };

@@ -85,8 +85,9 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             if (RemixClient.wantsDeferredTranslucency() && !remixGtnh$standardDraw(block.getRenderType())) {
                 remixGtnh$translucentSupported = false;
             }
-            if (RemixClient.wantsPhysicalGlass() && block == Blocks.stained_glass && !renderer.hasOverrideBlockTexture()) {
-                layer = TerrainScene.Layer.STAINED_GLASS;
+            if ((block == Blocks.stained_glass || block == Blocks.stained_glass_pane)
+                    && RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()) {
+                layer = block == Blocks.stained_glass ? TerrainScene.Layer.STAINED_GLASS : TerrainScene.Layer.STAINED_GLASS_PANE;
             } else if (RemixClient.wantsWater() && (block == Blocks.water || block == Blocks.flowing_water)) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
             } else {

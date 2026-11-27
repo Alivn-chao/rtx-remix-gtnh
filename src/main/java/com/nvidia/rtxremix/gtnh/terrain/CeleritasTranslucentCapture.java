@@ -9,6 +9,7 @@ import org.joml.Vector3f;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 
 /** Separates native physical surfaces from the translucent geometry still drawn by Celeritas. */
@@ -18,7 +19,7 @@ public final class CeleritasTranslucentCapture {
     private static final float INWARD = 1f / 256;
     private static final TerrainScene.Layer[] PROFILES = {
             TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP,
-            TerrainScene.Layer.STAINED_GLASS
+            TerrainScene.Layer.STAINED_GLASS, TerrainScene.Layer.STAINED_GLASS_PANE
     };
 
     public record Input(TerrainVertexFormat format, ByteBuffer vertices) {}
@@ -28,18 +29,33 @@ public final class CeleritasTranslucentCapture {
     public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input,
             boolean water, boolean glass, boolean keepFallback) {
         if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of();
-        var glassSprites = new SpriteBounds[glass ? 16 : 0];
-        for (int meta = 0; meta < glassSprites.length; meta++) {
-            glassSprites[meta] = SpriteBounds.of(Blocks.stained_glass.getIcon(1, meta));
-        }
+        var glassAt = glass ? glassSprites(world, section) : null;
         return capture(input, water ? SpriteBounds.of(Blocks.water.getIcon(1, 0)) : null,
-                water ? SpriteBounds.of(Blocks.water.getIcon(2, 0)) : null, glassSprites,
+                water ? SpriteBounds.of(Blocks.water.getIcon(2, 0)) : null,
                 (x, y, z) -> {
                     var block = world.getBlock(section.x() + x, section.y() + y, section.z() + z);
                     return block == Blocks.water || block == Blocks.flowing_water
                             ? TerrainScene.waterLayer(world.getBiomeGenForCoords(section.x() + x, section.z() + z)) : null;
-                }, (x, y, z) -> world.getBlock(section.x() + x, section.y() + y, section.z() + z) == Blocks.stained_glass
-                        ? world.getBlockMetadata(section.x() + x, section.y() + y, section.z() + z) : -1, keepFallback);
+                }, glassAt, keepFallback);
+    }
+
+    private static GlassAt glassSprites(World world, TerrainSection section) {
+        var cubes = new GlassSprite[16];
+        var panes = new GlassSprite[16];
+        var pane = Blocks.stained_glass_pane;
+        for (int meta = 0; meta < cubes.length; meta++) {
+            cubes[meta] = new GlassSprite(TerrainScene.Layer.STAINED_GLASS,
+                    SpriteBounds.of(Blocks.stained_glass.getIcon(1, meta)), null);
+            panes[meta] = new GlassSprite(TerrainScene.Layer.STAINED_GLASS_PANE,
+                    SpriteBounds.of(pane.getIcon(0, meta)), SpriteBounds.of(pane.func_150104_b(meta)));
+        }
+        return (x, y, z) -> {
+            int worldX = section.x() + x, worldY = section.y() + y, worldZ = section.z() + z;
+            var block = world.getBlock(worldX, worldY, worldZ);
+            if (block == Blocks.stained_glass) return cubes[world.getBlockMetadata(worldX, worldY, worldZ)];
+            if (block == pane) return panes[world.getBlockMetadata(worldX, worldY, worldZ)];
+            return null;
+        };
     }
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt) {
@@ -48,12 +64,12 @@ public final class CeleritasTranslucentCapture {
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing, WaterAt waterAt,
             boolean keepFallback) {
-        return capture(input, still, flowing, new SpriteBounds[0], waterAt, (x, y, z) -> -1, keepFallback);
+        return capture(input, still, flowing, waterAt, null, keepFallback);
     }
 
     static List<TerrainScene.RawSurface> capture(Input input, SpriteBounds still, SpriteBounds flowing,
-            SpriteBounds[] glassSprites, WaterAt waterAt, GlassAt glassAt, boolean keepFallback) {
-        if (still == null && flowing == null && glassSprites.length == 0 && !keepFallback) return List.of();
+            WaterAt waterAt, GlassAt glassAt, boolean keepFallback) {
+        if (still == null && flowing == null && glassAt == null && !keepFallback) return List.of();
         var bytes = input.vertices().slice().order(ByteOrder.LITTLE_ENDIAN);
         var format = input.format();
         int quadBytes = 4 * format.stride;
@@ -62,6 +78,8 @@ public final class CeleritasTranslucentCapture {
 
         byte[] profiles = new byte[bytes.remaining() / quadBytes];
         int[] counts = new int[PROFILES.length];
+        int[] glassOwners = glassAt == null ? null : new int[profiles.length];
+        var incompleteGlass = new BitSet();
         var corners = new Vector3f[] {new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
         var normal = new Vector3f();
         var diagonal = new Vector3f();
@@ -69,7 +87,7 @@ public final class CeleritasTranslucentCapture {
         for (int quad = 0; quad < profiles.length; quad++) {
             int offset = quad * quadBytes;
             boolean waterSprite = matches(format, bytes, offset, still) || matches(format, bytes, offset, flowing);
-            if (!waterSprite && glassSprites.length == 0) continue;
+            if (!waterSprite && glassAt == null) continue;
             for (int vertex = 0; vertex < 4; vertex++) {
                 format.readPosition(bytes, offset + vertex * format.stride, corners[vertex]);
             }
@@ -82,10 +100,16 @@ public final class CeleritasTranslucentCapture {
             if (!insideSection(center.x) || !insideSection(center.y) || !insideSection(center.z)) continue;
             int x = (int) center.x, y = (int) center.y, z = (int) center.z;
             var layer = waterSprite ? waterAt.profile(x, y, z) : null;
-            if (layer == null && glassSprites.length != 0) {
-                int meta = glassAt.metadata(x, y, z);
-                if (meta >= 0 && meta < glassSprites.length && matches(format, bytes, offset, glassSprites[meta])) {
-                    layer = TerrainScene.Layer.STAINED_GLASS;
+            if (layer == null && glassAt != null) {
+                var sprites = glassAt.at(x, y, z);
+                if (sprites != null) {
+                    int owner = 1 + (x | y << 4 | z << 8);
+                    if (matches(format, bytes, offset, sprites.face()) || matches(format, bytes, offset, sprites.edge())) {
+                        layer = sprites.layer();
+                        glassOwners[quad] = owner;
+                    } else {
+                        incompleteGlass.set(owner);
+                    }
                 }
             }
             for (int profile = 0; profile < PROFILES.length; profile++) {
@@ -93,6 +117,15 @@ public final class CeleritasTranslucentCapture {
                 profiles[quad] = (byte) (profile + 1);
                 counts[profile]++;
                 break;
+            }
+        }
+
+        // A missing face can leave the ray inside an open medium. Keep all faces of that block in the host layer.
+        if (!incompleteGlass.isEmpty()) {
+            for (int quad = 0; quad < profiles.length; quad++) {
+                if (!incompleteGlass.get(glassOwners[quad])) continue;
+                counts[profiles[quad] - 1]--;
+                profiles[quad] = 0;
             }
         }
 
@@ -134,7 +167,9 @@ public final class CeleritasTranslucentCapture {
     interface WaterAt { TerrainScene.Layer profile(int x, int y, int z); }
 
     @FunctionalInterface
-    interface GlassAt { int metadata(int x, int y, int z); }
+    interface GlassAt { GlassSprite at(int x, int y, int z); }
+
+    record GlassSprite(TerrainScene.Layer layer, SpriteBounds face, SpriteBounds edge) {}
 
     record SpriteBounds(float minU, float minV, float maxU, float maxV) {
         static SpriteBounds of(IIcon icon) {

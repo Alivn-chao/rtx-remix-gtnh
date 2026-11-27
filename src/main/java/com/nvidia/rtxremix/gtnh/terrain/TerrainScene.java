@@ -208,7 +208,7 @@ public final class TerrainScene {
             }
         }
         TerrainSectionMeshes.Layer<DepthGeometry> glass = null;
-        if (!glassUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer() == Layer.STAINED_GLASS)) {
+        if (!glassUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer().isGlass())) {
             try {
                 glass = uploadLayer(section, surfaces, DrawGroup.GLASS, game, atlasCells, meshLights);
             } catch (RuntimeException | LinkageError error) {
@@ -329,6 +329,7 @@ public final class TerrainScene {
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }
         if (layer == Layer.STAINED_GLASS) StainedGlassFaces.separateMedia(vertices, count, section, game.theWorld);
+        if (layer == Layer.STAINED_GLASS_PANE) count = StainedGlassPaneFaces.removeOverlappingCaps(vertices);
         if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
             TerrainFaceLayers.separate(vertices, count);
         }
@@ -443,15 +444,16 @@ public final class TerrainScene {
 
     public enum Layer {
         SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER, WATER_COLD, WATER_SWAMP,
-        TRANSLUCENT_FALLBACK, STAINED_GLASS;
+        TRANSLUCENT_FALLBACK, STAINED_GLASS, STAINED_GLASS_PANE;
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
-        public boolean isTranslucent() { return isWater() || this == STAINED_GLASS || this == TRANSLUCENT_FALLBACK; }
+        public boolean isGlass() { return this == STAINED_GLASS || this == STAINED_GLASS_PANE; }
+        public boolean isTranslucent() { return isWater() || isGlass() || this == TRANSLUCENT_FALLBACK; }
 
         private DrawGroup group() {
             if (this == LEAVES) return DrawGroup.LEAVES;
             if (this == TRANSLUCENT_FALLBACK) return DrawGroup.FALLBACK;
-            if (this == STAINED_GLASS) return DrawGroup.GLASS;
+            if (isGlass()) return DrawGroup.GLASS;
             return isWater() ? DrawGroup.WATER : DrawGroup.OPAQUE;
         }
     }

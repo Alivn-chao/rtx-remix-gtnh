@@ -80,18 +80,19 @@ class CeleritasTranslucentCaptureTest {
         for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
             int quadBytes = 4 * format.stride;
             var vertices = ByteBuffer.allocate(18 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
-            var glassSprites = new CeleritasTranslucentCapture.SpriteBounds[16];
+            var glassSprites = new CeleritasTranslucentCapture.GlassSprite[16];
             for (int dye = 0; dye < glassSprites.length; dye++) {
                 float u = (dye % 4) * 0.25f, v = (dye / 4) * 0.25f;
-                glassSprites[dye] = new CeleritasTranslucentCapture.SpriteBounds(u, v, u + 0.125f, v + 0.125f);
+                glassSprites[dye] = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.STAINED_GLASS,
+                        new CeleritasTranslucentCapture.SpriteBounds(u, v, u + 0.125f, v + 0.125f), null);
                 quad(vertices, format, dye, u, v);
             }
-            quad(vertices, format, 15, 0f, 0f);
+            horizontal(vertices, format, 15, 16, 1, 8, 9, 0f, 0f);
             quad(vertices, format, 16, 0.75f, 0.75f);
             vertices.flip();
 
             var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
-                    null, null, glassSprites, (x, y, z) -> null, (x, y, z) -> x, true);
+                    null, null, (x, y, z) -> null, (x, y, z) -> glassSprites[x], true);
 
             assertEquals(2, surfaces.size());
             assertEquals(TerrainScene.Layer.STAINED_GLASS, surfaces.get(0).layer());
@@ -101,19 +102,59 @@ class CeleritasTranslucentCaptureTest {
         }
     }
 
-    private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {
-        vertex(output, format, x, 4, u, v);
-        vertex(output, format, x, 5, u, v + 0.125f);
-        vertex(output, format, x + 1, 5, u + 0.125f, v + 0.125f);
-        vertex(output, format, x + 1, 4, u + 0.125f, v);
+    @Test
+    void keepsPaneSidesAndNarrowEdgeUvsAndFallsBackForTheWholeUnsupportedPane() {
+        var side = new CeleritasTranslucentCapture.SpriteBounds(0f, 0f, 0.125f, 0.125f);
+        var cap = new CeleritasTranslucentCapture.SpriteBounds(0.25f, 0f, 0.375f, 0.125f);
+        var pane = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.STAINED_GLASS_PANE, side, cap);
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(4 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            verticalPaneFace(vertices, format, 6, 0f);
+            horizontal(vertices, format, 6, 7, 0.999f, 4.4375f, 4.5625f, 0.25f, 0f);
+            verticalPaneFace(vertices, format, 7, 0f);
+            // The second pane also has a connected-texture edge outside the known sprite.
+            horizontal(vertices, format, 7, 8, 0.999f, 4.4375f, 4.5625f, 0.5f, 0f);
+            vertices.flip();
+
+            var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                    null, null, (x, y, z) -> null, (x, y, z) -> (x == 6 || x == 7) && y == 0 && z == 4 ? pane : null,
+                    true);
+
+            assertEquals(2, surfaces.size());
+            assertEquals(TerrainScene.Layer.STAINED_GLASS_PANE, surfaces.get(0).layer());
+            assertEquals(vertices.duplicate().limit(2 * quadBytes), surfaces.get(0).vertices());
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, surfaces.get(1).layer());
+            assertEquals(vertices.duplicate().position(2 * quadBytes), surfaces.get(1).vertices());
+        }
     }
 
-    private static void vertex(ByteBuffer output, TerrainVertexFormat format, float x, float z, float u, float v) {
+    private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {
+        horizontal(output, format, x, x + 1, 1, 4, 5, u, v);
+    }
+
+    private static void horizontal(ByteBuffer output, TerrainVertexFormat format, float x0, float x1, float y,
+            float z0, float z1, float u, float v) {
+        vertex(output, format, x0, y, z0, u, v);
+        vertex(output, format, x0, y, z1, u, v + 0.125f);
+        vertex(output, format, x1, y, z1, u + 0.125f, v + 0.125f);
+        vertex(output, format, x1, y, z0, u + 0.125f, v);
+    }
+
+    private static void verticalPaneFace(ByteBuffer output, TerrainVertexFormat format, float x, float u) {
+        float z = 4.4375f;
+        vertex(output, format, x, 0.001f, z, u, 0.125f);
+        vertex(output, format, x, 0.999f, z, u, 0f);
+        vertex(output, format, x + 1, 0.999f, z, u + 0.125f, 0f);
+        vertex(output, format, x + 1, 0.001f, z, u + 0.125f, 0.125f);
+    }
+
+    private static void vertex(ByteBuffer output, TerrainVertexFormat format, float x, float y, float z, float u, float v) {
         if (format == TerrainVertexFormat.VANILLA_LIKE) {
-            output.putFloat(x).putFloat(1).putFloat(z).putInt(-1).putFloat(u).putFloat(v).putLong(0);
+            output.putFloat(x).putFloat(y).putFloat(z).putInt(-1).putFloat(u).putFloat(v).putLong(0);
             return;
         }
-        int px = (int) ((x + 8) * 65536), py = 9 * 65536, pz = (int) ((z + 8) * 65536);
+        int px = (int) ((x + 8) * 65536), py = (int) ((y + 8) * 65536), pz = (int) ((z + 8) * 65536);
         output.putShort((short) (px >>> 5)).putShort((short) (py >>> 5)).putShort((short) (pz >>> 5));
         output.putShort((short) ((px & 31) | (py & 31) << 5 | (pz & 31) << 10));
         output.putInt(-1);

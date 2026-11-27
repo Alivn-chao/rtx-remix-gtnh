@@ -7,6 +7,7 @@
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |
 | RTX 主场景 | 混合合成 | `-Drtxremix.gtnh.primaryScene=true`。在 Forge 和 Angelica/Celeritas OpenGL 的 Compact 与 Vanilla-like 布局中，核对同一场景的 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。对照区块加载、资源重载、第二轮 TESR、水面、玻璃、其他流体和叠层。分别运行 OpenGL 和 RTX Vulkan Native Present，检查手持物、HUD、画面节奏及帧生成。游戏实测待完成。 |
 | 染色玻璃完整方块 | 原版透明层 | 在 `primaryScene` 加上 `-Drtxremix.gtnh.physicalGlass=true`，查看 `/rtxremix status` 中的 `stained glass composites`。用 16 色、多层及区块边界接缝，检查波纹水面前后玻璃、实体遮挡、金属倒影、白地板上的彩色光、资源包及原版透明回退。逐组复测 Forge、Celeritas Compact 和 Vanilla-like。计数表示已执行带玻璃的合成，折射和阴影必须在 RTX 5070 上观察确认。 |
+| 16 色染色玻璃板 | 原版连接模型 | 同一实验开关。在 Forge、Celeritas Compact 和 Vanilla-like 中分别观察单片、两向直线、转角、三向、四向及上下叠放。检查俯视顶盖、平视两侧的透射和边缘贴图，以及不同颜色相连、连接纹理回退、与水交叠及相邻方块更新。RTX 5070 游戏验证待完成。 |
 | 第一人称同帧提交 | 手臂、手持物和叠层由游戏渲染 | 在主场景上添加 `-Drtxremix.gtnh.captureFirstPerson=true`。对照空手、方块、工具、弓和 Forge 自定义手持物，核对 `first-person parts`、挥手、换物、切换第三人称、倒影、水面遮挡和水下叠层。检查调用 Forge 自定义手绘制事件的回退。原版手臂和手持物颜色保留，RTX 5070 游戏实测待完成。 |
 | Forge 持久箱子 | 现有 Forge 箱子的盖、锁扣和箱体 | 可单独启用 `-Drtxremix.gtnh.retainedChests=true` 检查开关盖、替换、卸载、坐标原点偏移和资源包重载 |
 | 通用模型捕获实验 | 箱子走已有专用捕获，其他实体及 TESR 用宿主画面 | `-Drtxremix.gtnh.captureEntities=true`。RTX 5070 待验证。Forge 与 Angelica 分别检查移动的原版生物、第三人称玩家、使用标准模型的 TESR 和直接绘制纹理四边形的 TESR。结合 `world entity parts submitted`、阴影、反射、卸载、资源重载和维度切换结果判定。对照移除开关后的同一画面，确认镂空边缘、半透明实体及自定义绘制回退正确。 |
