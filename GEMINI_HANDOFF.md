@@ -1,5 +1,19 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## AE2 Runtime QA：游戏内回归验收手册交付（基于 `fa74919`）
+
+- **基准 Commit**：`codex/renderer-next` `fa74919`（`Preserve AE2 coverage across culled draws and stale tiles`）
+- **独立分支 / Worktree**：`gemini/ae2-runtime-qa`（`D:\workmainGemini\rtx-remix-gtnh-ae2-qa`，仅新增/更新文档，**零修改生产渲染代码与测试代码**，未触碰 `D:\workmain`，未启动 Minecraft）
+- **交付文档**：[tools/fixtures/AE2_RUNTIME_QA.md](tools/fixtures/AE2_RUNTIME_QA.md)
+- **已核对的本机 JAR 与配置证据（`F:\prism\290\.minecraft`）**：
+  1. `appliedenergistics2-rv3-beta-1095-GTNH.jar`：核实 `ItemFeatureHandler` / `FeatureNameExtractor` / `PartType` / `AEColor` / `en_US.lang` / `zh_CN.lang` 的真实物品 ID 与 meta（`ItemMultiPart:56` Fluix 智能线缆、`440` 面板 ME 接口、`400`/`420` 动态 TESR 存储/交换监控器、`16` 玻璃线缆、`tile.BlockInterface`、`tile.BlockCreativeEnergyController`、`item.ItemFacade`、`item.ToolCertusQuartzWrench`）；核实 `AbstractPartMonitor.requireDynamicRender() == true`；核实 `FacadePart.renderStatic` 在 `block.canRenderInPass(1)`（如染色玻璃伪装板）或手持透明模式网络工具时实际写入 Pass-1 顶点；核实 `AEBaseBlock.func_149645_b()` 统一返回 `WorldRender.INSTANCE.getRenderId()`，因此测试场将供电段 `S_PWR` 置于 `CAM-1` 视锥后方以避免 Forge 误杀主地形判定。
+  2. `config/AppliedEnergistics2/AppliedEnergistics2.cfg`：核实 `B:AlphaPass=true`（L297）、`B:Channels=true`（L202）、`B:Facades=true`、`B:Creative=true`、`B:StorageMonitor=true`、`B:highlightWhenSomethingStuckInInterface=true`（L90）。
+  3. `angelica-2.2.43.jar` 与 `config/angelica-options.json`：核实 `performance.use_compact_vertex_format` 控制 `ChunkMeshFormats.COMPACT` / `VANILLA_LIKE` 切换，以及 `always_defer_chunk_updates` / `enable_deferred_batching` / `translucency_sorting` 当前默认值。
+  4. `fa74919` 源码（`RemixClient` / `RemixCommand` / `RemixSession` / `TerrainScene` / `WorldRendererMixin` / `RenderRegionManagerMixin` / `RenderGlobalMixin` / `CeleritasTerrainCoverage` / `RemixAngelicaLoader`）：核实 A/B 启动参数、重启要求及 `/rtxremix status` 全部精确输出字段与局限性。
+- **剩余未验证项**：未生成存档或伪造实机结果；Mixin 实机加载、3 后端 × A/B 共 6 轮实机截图与 `/rtxremix status` 采样、频道条/状态灯 Z-fighting 消除、伪装板与 `StorageMonitor` 生命周期回退及 Forge `[42f389b-FG-02]` 水/冰混排无重绘叠影均待 Codex 在 RTX 5070 实机执行验收。
+
+---
+
 ## AE2 Round 3：`codex/renderer-next` (`42f389b`) 交叉审查与离线验证交付
 
 - **审查对象**：`codex/renderer-next` `42f389b` (`Wire verified AE2 chunk capture into Forge and Angelica`，只读审查，未修改主分支与 Codex 主工作区)
