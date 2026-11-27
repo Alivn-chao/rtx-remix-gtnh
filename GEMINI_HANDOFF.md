@@ -1,6 +1,54 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
-## Round 3：GTNH 2.9.0 AE2 模型采集专项（ME 智能线缆 + ME 接口，含 Round 2 加固）
+## AE2 Round 3：`codex/renderer-next` (`42f389b`) 交叉审查与离线验证交付
+
+- **审查对象**：`codex/renderer-next` `42f389b` (`Wire verified AE2 chunk capture into Forge and Angelica`，只读审查，未修改主分支与 Codex 主工作区)
+- **独立分支 / Worktree**：`gemini/ae2-capture-audit` (`G:\work\rtx-remix-gtnh-ae2-capture`，仅新增离线测试与审查文档，未触碰主渲染与 Mixin 文件，便于零冲突 cherry-pick)
+- **测试结果**：`gradlew.bat test :renderer-core:test` **137/137 全部通过（root 63 + renderer-core 74）**
+- **实机视觉状态**：全部游戏内光追画面仍标为**待 RTX 5070 实机验证**（未启动游戏）
+
+### 1. 本轮交叉审查发现清单（详证见 `AE2_MODEL_CAPTURE.md` §6）
+
+1. **`[42f389b-AN-01]`（高）— Angelica `WorldSlice` 延迟主线程绘制遇到 `TileCableBus -> TileCableBusTESR` 升级或拆块时的失效 TE 漏判**
+   - **文件**：`src/main/java/com/nvidia/rtxremix/gtnh/mixin/CeleritasAe2MeshingMixin.java` (L39-47)、`src/main/java/com/nvidia/rtxremix/gtnh/terrain/Ae2ModelCapture.java` (L177-181, L237-271)
+   - **触发条件**：`createRebuildTask` 浅拷贝 `TileCableBus` 引用进入 `ClonedChunkSection`；在 `DeferredMeshScheduler` 执行 `captureDeferred` 前，玩家向该总线添加动态 TESR 部件（AE2 `TileCableBus.copyFrom` 将旧 TE 的 `CableBusContainer` 交换为空容器并 `invalidate()`）或拆除线缆。`captureDeferred` 通过 `mesh.slice` 仍读到已失效旧 TE，而 `snapshotFromTile` 未查 `tile.isInvalid()`，导致 `before == after == EMPTY_BUS` 未触发 `HOST_FALLBACK`。
+   - **复现步骤**：运行 `Ae2ModelCaptureTest.angelicaDeferredFacadeLifecycleCancellationAndChunkUnload`（文末复现 `invalidatedOldTile.isInvalid() == true` 却返回 `EMPTY_BUS`）。
+   - **建议 Codex 主分支修复**：`Ae2ModelCapture.snapshotFromTile` 增加 `if (tile == null || tile.isInvalid()) return null;`；`CeleritasAe2MeshingMixin` 在主线程额外比对 `Minecraft.getMinecraft().theWorld.getTileEntity(x, y, z) == sliceTile`，不一致即降级 `HOST_FALLBACK`。
+
+2. **`[42f389b-AN-02]`（高）— `RemixAngelicaLoader.getMixins` 在晚期 Mixin 发现期调用 `Ae2ModelCapture.enabled()`**
+   - **文件**：`src/main/java/com/nvidia/rtxremix/gtnh/loading/RemixAngelicaLoader.java` (L5, L20)、`src/main/java/com/nvidia/rtxremix/gtnh/terrain/Ae2ModelCapture.java` (L32, L171)
+   - **触发条件**：`UniMixins` `LateMixinOrchestrationMixin.beforeConstructing` 在 `LoaderState.CONSTRUCTING` 且**早于 `selectConfigs`/`prepareConfigs`** 调用 `getMixins(Set<String> loadedMods)`。L20 调用 `Ae2ModelCapture.enabled()` 既绕开了入参 `loadedMods`（调 `Loader.isModLoaded`），又在晚期 Mixin 注册前提前触发 `Ae2ModelCapture` 类加载（引用 `Block`/`TileEntity`/`IBlockAccess`/`TerrainScene`）。
+   - **复现步骤**：启用 `-Drtxremix.gtnh.captureAe2=true` 启动 GTNH + Angelica + AE2，观察 `LateMixinOrchestrationMixin.beforeConstructing` 字节码调用序（`getMixins` 在 offset 313，`invokeSelectConfigs`/`invokePrepareConfigs` 在 offset 541/548）。
+   - **建议 Codex 主分支修复**：`RemixAngelicaLoader.getMixins` 改为 `Boolean.getBoolean("rtxremix.gtnh.captureAe2") && loadedMods.contains("appliedenergistics2")`，移除 `Ae2ModelCapture` import。
+
+3. **`[42f389b-FG-01]`（高）— Forge Pass 0 全遮挡 `BlockCableBus` 因 AE2 `BusRenderHelper.renderThis()` 先递增 `itemsRendered` 导致误判 `opaqueSupported = false`**
+   - **文件**：`src/main/java/com/nvidia/rtxremix/gtnh/mixin/WorldRendererMixin.java` (L148-152)
+   - **触发条件**：Forge（非 Angelica）下，一个 `BlockCableBus`（纯 `PartCableSmart` / `PartInterface`）被 6 个不透明方块完全遮挡，Pass 0 写入 0 顶点（`end == start`）。字节码证实 `BusRenderHelper.renderThis()` 在面剔除**之前**即执行 `itemsRendered++`，故 `RendererCableBus.renderInWorld` 返回 `drew == true`。L148 `if (stable && !drew && end == start && ...)` 因 `!drew` 为假而跌入 `coversForgeBlock(..., start, start, ...)` 返回 `false`，将整个区块的 `opaqueSupported` 置为 `false`。
+   - **复现步骤**：运行 `Ae2ModelCaptureTest.forgeRealPass1AlphaPassEmptyDrawPreservesWaterAndIceWhileUnknownVerticesFallback`（Case D 复现条件），或在 Forge 下用 6 个石块包住一根智能线缆。
+   - **建议 Codex 主分支修复**：Pass 0 L148 移除 `!drew`（改为 `if (stable && end == start && (before.isNativeCapturable() || before == CaptureDisposition.EMPTY_BUS)) return drew;`）；Pass 1 L142 保持 `!drew && end == start` 不变。
+
+4. **`[42f389b-AN-03]`（中）— `CeleritasAe2MeshingMixin` 未对 `after` 对称检查 `renderer.hasOverrideBlockTexture()`**
+   - **文件**：`src/main/java/com/nvidia/rtxremix/gtnh/mixin/CeleritasAe2MeshingMixin.java` (L43-46)
+   - **建议 Codex 主分支修复**：在 `textureOverride` 时同步将 `after` 置 `HOST_FALLBACK`，与 `WorldRendererMixin` L135/139 对齐。
+
+5. **已验证通过的关键链路与观察项（`[42f389b-FG-02]`）**：
+   - **Angelica 2.2.43 延迟绘制 / 取消 / 卸载**：`DeferredSectionMesh.isObsolete()`（`isCancelled || isDisposed || lastBuiltFrame > buildTime`）、`RenderSectionManager.filterChunkBuildResults`、`RenderRegionManagerMixin`、`TerrainSectionStore` 以及 Worker1 -> Main -> Worker2 队列 happens-before 链经字节码核验完整闭环。
+   - **Forge 真实 `WorldRenderer` + `Tessellator` Pass 1 (`AlphaPass=true`)**：`WorldRenderer.preRenderBlocks` 的 `setTranslation(-posX, -posY, -posZ)` 保证局部坐标 `[0, 16)` 正确；纯智能线缆在 Pass 1 实测 `itemsRendered == 0`（`drew == false && end == start`），与水/冰同区块时完整保留透明覆盖，写入未知 Pass-1 顶点时可靠回退宿主（关注项：同区块水/冰 + 未知 Pass-1 线缆混排时留待 RTX 5070 复核无重绘叠影）。
+
+### 2. 本轮新增可重复离线用例（零冲突追加于 `Ae2ModelCaptureTest.java`）
+
+- 复现命令：
+  ```powershell
+  .\gradlew.bat test --tests "com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCaptureTest" `
+    -PgtnhGameDir="C:\Users\1\AppData\Roaming\PrismLauncher\instances\290\.minecraft" `
+    -PprismLibraries="C:\Users\1\AppData\Roaming\PrismLauncher\libraries" --no-daemon
+  ```
+- `angelicaDeferredFacadeLifecycleCancellationAndChunkUnload`：跨 `COMPACT` 与 `VANILLA_LIKE` 完整覆盖“干净智能线缆 (`T0`) -> 加伪装板 (`T1`) + 取消构建丢弃 -> 拆伪装板 -> 旧 `T1` 延迟上传保守落入 `HOST_CUTOUT` 不泄露进 `MACHINE` -> 新 `T2` 上传恢复 `MACHINE` 接管 -> 迟到旧 `T1` 拒收 -> 区块卸载 (`isDisposed()`) 干净退役”，并附 `[42f389b-AN-01]` 失效 TE 复现断言。
+- `forgeRealPass1AlphaPassEmptyDrawPreservesWaterAndIceWhileUnknownVerticesFallback`：直接驱动真实 Minecraft/Forge `Tessellator`（`startDrawingQuads` + 非零区块 `setTranslation(-32, -64, 48)` + `addVertexWithUV`），在同区块“智能线缆 + 水 + 冰”下验证：① `AlphaPass=true` 空 Pass 1 完整保留 `WATER`/`ICE` 覆盖与局部坐标；② 不支持部件写入未知 Pass-1 顶点触发 `translucentSupported = false` 宿主回退；③ 即便 disposition 标为 `isPass1NoOp()` 但实际写出顶点仍触发宿主回退；④ 附 `[42f389b-FG-01]` Pass 0 全遮挡线缆 `!drew` 复现断言。
+
+---
+
+## AE2 Rounds 1–2：GTNH 2.9.0 AE2 模型采集专项（历史归档，已合入 `42f389b`）
 
 - **基准 Commit**：`fdb0716` (`codex/renderer-next`)
 - **独立分支 / Worktree**：`gemini/ae2-capture-audit` (`G:\work\rtx-remix-gtnh-ae2-capture`，未修改 Codex 主工作区与主渲染核心类，保留原版绘制)
