@@ -29,8 +29,12 @@ final class GeometryDepthMask implements AutoCloseable {
     private static final String FRAGMENT = """
             #version 330 core
             uniform float glassSurface;
-            out vec2 surface;
-            void main() { surface = vec2(gl_FragCoord.z, glassSurface); }
+            uniform sampler2D terrainPreview;
+            out vec4 surface;
+            void main() {
+                float previewDepth = glassSurface > 1.5 ? texelFetch(terrainPreview, ivec2(gl_FragCoord.xy), 0).r : 1.0;
+                surface = vec4(gl_FragCoord.z, glassSurface, previewDepth, 0.0);
+            }
             """;
     private static final int[] STATES = {GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST};
     private final boolean[] enabled = new boolean[STATES.length];
@@ -66,14 +70,33 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int renderPhysicalTranslucency(int frameWidth, int frameHeight, SceneCamera camera,
-            List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass, boolean forgeExpansion) {
+            List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
+            List<TerrainScene.DepthGeometry> clearGlass, int previewDepth, boolean forgeExpansion) {
         return render(frameWidth, frameHeight, true, forgeExpansion, true, () -> {
             setTransform(camera.rasterProjection());
             glUniform1f(glassSurface, 0f);
             drawSections(camera, water, false);
             glUniform1f(glassSurface, 1f);
             drawSections(camera, glass, false);
+            if (previewDepth != 0 && !clearGlass.isEmpty()) drawClearGlass(camera, clearGlass, previewDepth);
         });
+    }
+
+    private void drawClearGlass(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry, int previewDepth) {
+        int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
+        glActiveTexture(GL_TEXTURE0);
+        int previousTexture = glGetInteger(GL_TEXTURE_BINDING_2D);
+        int previousSampler = glGetIntegeri(GL_SAMPLER_BINDING, 0);
+        try {
+            glBindSampler(0, 0);
+            glBindTexture(GL_TEXTURE_2D, previewDepth);
+            glUniform1f(glassSurface, 2f);
+            drawSections(camera, geometry, false);
+        } finally {
+            glBindTexture(GL_TEXTURE_2D, previousTexture);
+            glBindSampler(0, previousSampler);
+            glActiveTexture(activeTexture);
+        }
     }
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
@@ -136,7 +159,7 @@ final class GeometryDepthMask implements AutoCloseable {
         }
         if (classify && physicalSurfaces == 0) {
             physicalSurfaces = glCreateTextures(GL_TEXTURE_2D);
-            glTextureStorage2D(physicalSurfaces, 1, GL_RG32F, width, height);
+            glTextureStorage2D(physicalSurfaces, 1, GL_RGBA32F, width, height);
             glTextureParameteri(physicalSurfaces, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTextureParameteri(physicalSurfaces, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTextureParameteri(physicalSurfaces, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -182,6 +205,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 }
                 glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
                 glUseProgram(program);
+                glUniform1f(glassSurface, 0f);
                 glUniform1i(expandSection, forgeExpansion ? 1 : 0);
                 glUniform3f(sectionOffset, 0, 0, 0);
                 glBindVertexArray(vao);

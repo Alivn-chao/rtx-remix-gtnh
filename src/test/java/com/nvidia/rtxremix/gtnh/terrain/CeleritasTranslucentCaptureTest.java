@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -125,6 +126,28 @@ class CeleritasTranslucentCaptureTest {
             assertEquals(TerrainScene.Layer.STAINED_GLASS_PANE, surfaces.get(0).layer());
             assertEquals(vertices.duplicate().limit(2 * quadBytes), surfaces.get(0).vertices());
             assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, surfaces.get(1).layer());
+            assertEquals(vertices.duplicate().position(2 * quadBytes), surfaces.get(1).vertices());
+        }
+    }
+
+    @Test
+    void separatesClearGlassFromTheCutoutPassWhileRetainingEveryUnmatchedQuad() {
+        var glass = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.CLEAR_GLASS,
+                List.of(STILL, FLOWING));
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(3 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 3, 0.25f, 0.25f);
+            quad(vertices, format, 3, 0.50f, 0.50f);
+            quad(vertices, format, 4, 0.25f, 0.25f);
+            vertices.flip();
+            var surfaces = CeleritasTranslucentCapture.classify(new CeleritasTranslucentCapture.Input(format, vertices),
+                    null, null, (x, y, z) -> null, (x, y, z) -> x == 3 ? glass : null, TerrainScene.Layer.CUTOUT);
+
+            assertEquals(2, surfaces.size());
+            assertEquals(TerrainScene.Layer.CLEAR_GLASS, surfaces.get(0).layer());
+            assertEquals(vertices.duplicate().limit(2 * quadBytes), surfaces.get(0).vertices());
+            assertEquals(TerrainScene.Layer.CUTOUT, surfaces.get(1).layer());
             assertEquals(vertices.duplicate().position(2 * quadBytes), surfaces.get(1).vertices());
         }
     }

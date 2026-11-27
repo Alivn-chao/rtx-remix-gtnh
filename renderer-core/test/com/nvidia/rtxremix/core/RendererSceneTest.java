@@ -243,6 +243,44 @@ class RendererSceneTest {
     }
 
     @Test
+    void clearGlassUsesItsCutoutForTerrainPreviewAndItsVolumeForTheFinalScene() {
+        var fixture = new Fixture(true);
+        var section = new TerrainSection(16, 0, 0, new Object(), () -> false, true, false);
+        var releasedDepth = new ArrayList<String>();
+        var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
+                var clear = new TerrainSectionMeshes.ClearGlass<>(new TerrainSectionMeshes.Layer<String>(fixture.createMesh(), null),
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "clear"));
+                return new TerrainSectionMeshes<>(null, null, null, null, clear, null, null);
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
+            @Override public void releaseDepth(String depth) { releasedDepth.add(depth); }
+            @Override public void sectionChanged(String before, String after) {}
+        }, false, value -> value);
+        manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
+        assertTrue(manager.update("world", 0, 0, 0));
+        assertTrue(manager.coversOpaque(16, 0, 0, section.owner(), 1));
+        assertFalse(manager.coversOpaque(16, 0, 0, section.owner(), 2));
+        var preview = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, false, false, 23, 0);
+        var full = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, true, false, 23, 0);
+        var depths = new ArrayList<String>();
+        ChunkManager.SubmittedSection<String, String> submitted = (data, usesAtlas, opaque, leaf, water) -> assertTrue(usesAtlas);
+        assertEquals(1, manager.draw(preview, submitted, depths::add));
+        assertTrue(depths.isEmpty());
+        assertEquals(1, manager.draw(full, submitted, depths::add));
+        assertEquals(List.of("clear"), depths);
+        assertEquals(1, manager.draw(preview, submitted, depths::add));
+        assertEquals(List.of(new Placement(16, 0, 0, 0, 23), new Placement(16, 0, 0, 0, 0),
+                new Placement(16, 0, 0, 0, 23)), fixture.placements);
+        assertEquals(List.of("create", "create", "add", "remove", "add", "remove", "add"), fixture.calls);
+        fixture.scene.clearTerrain();
+        assertEquals(List.of("clear"), releasedDepth);
+    }
+
+    @Test
     void retainedMeshKeepsMaterialThroughPresentationAndUpdatesOnlyWhenNeeded() {
         var fixture = new Fixture(true);
         var mesh = fixture.createMesh();

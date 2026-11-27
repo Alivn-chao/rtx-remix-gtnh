@@ -8,6 +8,7 @@ public final class TerrainSectionMeshes<D, M> {
     final Layer<D> leaves;
     final Layer<D> water;
     final Layer<D> glass;
+    final ClearGlass<D> clearGlass;
     private D translucentFallback;
     final M metadata;
     boolean solidLeaves;
@@ -22,10 +23,16 @@ public final class TerrainSectionMeshes<D, M> {
 
     public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, Layer<D> glass,
             D translucentFallback, M metadata) {
+        this(opaque, leaves, water, glass, null, translucentFallback, metadata);
+    }
+
+    public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, Layer<D> glass,
+            ClearGlass<D> clearGlass, D translucentFallback, M metadata) {
         this.opaque = opaque;
         this.leaves = leaves;
         this.water = water;
         this.glass = glass;
+        this.clearGlass = clearGlass;
         this.translucentFallback = translucentFallback;
         this.metadata = metadata;
     }
@@ -37,6 +44,7 @@ public final class TerrainSectionMeshes<D, M> {
                 () -> { if (opaque != null) opaque.retire(releaseDepth); },
                 () -> { if (water != null) water.retire(releaseDepth); },
                 () -> { if (glass != null) glass.retire(releaseDepth); },
+                () -> { if (clearGlass != null) clearGlass.forEach(layer -> layer.retire(releaseDepth)); },
                 () -> { if (leaves != null) leaves.retire(releaseDepth); },
                 () -> releaseTranslucentFallback(releaseDepth));
     }
@@ -46,6 +54,7 @@ public final class TerrainSectionMeshes<D, M> {
                 () -> { if (opaque != null) opaque.discard(releaseDepth); },
                 () -> { if (water != null) water.discard(releaseDepth); },
                 () -> { if (glass != null) glass.discard(releaseDepth); },
+                () -> { if (clearGlass != null) clearGlass.forEach(layer -> layer.discard(releaseDepth)); },
                 () -> { if (leaves != null) leaves.discard(releaseDepth); },
                 () -> releaseTranslucentFallback(releaseDepth));
     }
@@ -55,6 +64,7 @@ public final class TerrainSectionMeshes<D, M> {
                 () -> { if (opaque != null) opaque.releaseHostDepth(releaseDepth); },
                 () -> { if (water != null) water.releaseHostDepth(releaseDepth); },
                 () -> { if (glass != null) glass.releaseHostDepth(releaseDepth); },
+                () -> { if (clearGlass != null) clearGlass.forEach(layer -> layer.releaseHostDepth(releaseDepth)); },
                 () -> { if (leaves != null) leaves.releaseHostDepth(releaseDepth); },
                 () -> releaseTranslucentFallback(releaseDepth));
     }
@@ -63,6 +73,13 @@ public final class TerrainSectionMeshes<D, M> {
         if (translucentFallback == null) return;
         releaseDepth.accept(translucentFallback);
         translucentFallback = null;
+    }
+
+    public record ClearGlass<D>(Layer<D> cutout, Layer<D> translucent) {
+        private void forEach(Consumer<Layer<D>> operation) {
+            SceneCleanup.runAll(() -> operation.accept(cutout),
+                    () -> { if (translucent != null) operation.accept(translucent); });
+        }
     }
 
     public static final class Layer<D> {

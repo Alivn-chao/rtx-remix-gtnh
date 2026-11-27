@@ -98,7 +98,13 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             int type = block.getRenderType();
             // Other render IDs dispatch to an ISimpleBlockRenderingHandler that can record its own GL commands.
             if (!remixGtnh$standardDraw(type)) remixGtnh$opaqueSupported = false;
-            layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
+            if (RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture() && block == Blocks.glass) {
+                layer = TerrainScene.Layer.CLEAR_GLASS;
+            } else if (RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture() && block == Blocks.glass_pane) {
+                layer = TerrainScene.Layer.CLEAR_GLASS_PANE;
+            } else {
+                layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
+            }
             captureAlbedo = !renderer.hasOverrideBlockTexture()
                     && remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo);
             if (layer == TerrainScene.Layer.CUTOUT && !captureAlbedo) return draw.call(renderer, block, x, y, z);

@@ -26,7 +26,13 @@ public final class ChunkManager<F, S, D, M> {
 
     public record CaptureStatus(int pending, long bytes, boolean asynchronous, int preparing, int deferred) {}
     public record DrawState(double x, double y, double z, int originX, int originZ, boolean water,
-                            boolean glass, boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
+                            boolean glass, boolean clearGlass, boolean solidDistantLeaves,
+                            long terrainBlend, long solidLeafBlend) {
+        public DrawState(double x, double y, double z, int originX, int originZ, boolean water, boolean glass,
+                boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
+            this(x, y, z, originX, originZ, water, glass, false, solidDistantLeaves, terrainBlend, solidLeafBlend);
+        }
+
         public DrawState(double x, double y, double z, int originX, int originZ, boolean water,
                 boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
             this(x, y, z, originX, originZ, water, false, solidDistantLeaves, terrainBlend, solidLeafBlend);
@@ -62,9 +68,10 @@ public final class ChunkManager<F, S, D, M> {
         var section = resident.section();
         var assets = resident.assets();
         return section.owner() == owner && section.opaqueComplete() && !section.isDisposed()
-                && (assets.opaque != null || assets.leaves != null)
+                && (assets.opaque != null || assets.leaves != null || assets.clearGlass != null)
                 && (assets.opaque == null || available(assets.opaque))
-                && (assets.leaves == null || available(assets.leaves));
+                && (assets.leaves == null || available(assets.leaves))
+                && (assets.clearGlass == null || available(assets.clearGlass.cutout()));
     }
 
     public boolean coversTranslucent(TerrainSection.Build build) {
@@ -115,6 +122,10 @@ public final class ChunkManager<F, S, D, M> {
     }
 
     public int draw(DrawState state, SubmittedSection<D, M> onSubmitted) {
+        return draw(state, onSubmitted, ignored -> {});
+    }
+
+    public int draw(DrawState state, SubmittedSection<D, M> onSubmitted, Consumer<D> onClearGlass) {
         int drawn = 0;
         double farthestSquared = 0;
         for (var resident : sections.residents()) {
@@ -147,16 +158,34 @@ public final class ChunkManager<F, S, D, M> {
             } else if (available(assets.glass)) {
                 assets.glass.mesh.hide();
             }
-            if (opaque || leaves || water || glass) {
+            boolean clearGlass = drawClearGlass(state, assets.clearGlass, onClearGlass);
+            if (clearGlass) drawn++;
+            if (opaque || leaves || water || glass || clearGlass) {
                 double dx = section.x() + 8 - state.x();
                 double dz = section.z() + 8 - state.z();
                 farthestSquared = Math.max(farthestSquared, dx * dx + dz * dz);
             }
-            onSubmitted.accept(assets.metadata, opaque || leaves || glass, opaque ? assets.opaque.depth : null,
+            onSubmitted.accept(assets.metadata, opaque || leaves || glass || clearGlass, opaque ? assets.opaque.depth : null,
                     leaves && assets.solidLeaves ? assets.leaves.depth : null, water ? assets.water.depth : null);
         }
         submittedDistance = (int) Math.sqrt(farthestSquared);
         return drawn;
+    }
+
+    private boolean drawClearGlass(DrawState state, TerrainSectionMeshes.ClearGlass<D> glass, Consumer<D> onSubmitted) {
+        if (glass == null) return false;
+        var translucent = glass.translucent();
+        var cutout = glass.cutout();
+        if (state.clearGlass() && available(translucent) && translucent.depth != null) {
+            if (available(cutout)) cutout.mesh.hide();
+            show(translucent, 0, 0, state);
+            onSubmitted.accept(translucent.depth);
+            return true;
+        }
+        if (available(translucent)) translucent.mesh.hide();
+        if (!available(cutout)) return false;
+        show(cutout, 0, state.terrainBlend(), state);
+        return true;
     }
 
     private static boolean available(TerrainSectionMeshes.Layer<?> layer) {

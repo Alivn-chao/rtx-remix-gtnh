@@ -42,6 +42,8 @@
 
 在同一构建及视角下各录一遍 `primaryScene` 和 `primaryScene + physicalGlass`，分别使用 Forge、Celeritas Compact 和 Vanilla-like。先在 RTX 5070 上记录渲染覆盖、阴影与折射，再采集性能。生成器见 [New-TransparencyTestRoom.py](tools/New-TransparencyTestRoom.py)。
 
+使用 Gemini 的 [扩展透明材质验证场景](tools/fixtures/rtx-translucent-validation-suite.schematic) 对照工业玻璃、镂空样品及介质边界。原版和工业区域的预期覆盖见 [交接记录](GEMINI_HANDOFF.md#7-尚未解决与待-rtx-5070-实机验收项)。
+
 Forge 颜色接管实验单独采集 `Tessellator color handoffs` 和 `raster replays` 的增量，并检查接管和回退画面。分别记录单批、不相交的多批以及多个批次相互遮挡的场景。快照、GPU 像素记录、同步覆盖检查和实体重绘均计入实验开销，RTX 5070 数据待采集。
 
 ## 2026-11-24 实机初测

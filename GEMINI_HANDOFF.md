@@ -113,3 +113,14 @@
    - 使用 `tools/fixtures/rtx-translucent-validation-suite.schematic` 在 Forge、Angelica Celeritas Compact 与 Vanilla-like 三种后端实测：清玻璃边框漫反射叠加 (`useDiffuseLayer=true`)、16 色染色玻璃与玻璃板、冰 (IOR 1.31)、多层同/异色吸收、日光穿过染色玻璃在白石英地面上的彩色阴影、萤石穿透染色玻璃、水与玻璃介质边界、GTNH 工业玻璃及 `gt.blockglass1@6` 格栅对照、资源重载 (`F3+T`)。
 2. **Rough Transmission（粗糙透射）**：固定 C API `0.16.1` 不支持；如需磨砂玻璃/毛玻璃效果，须按 `TRANSLUCENT_MATERIALS.md` §1.3 同步升级 `d3d9.dll` + `remixbridge.dll` + `rtxremix-java`。
 3. **ISBRH / CTM 工业玻璃捕获**：AE2 石英玻璃、TecTech 量子玻璃、EnderIO 熔融石英、Railcraft 强化玻璃、Chisel CTM 玻璃使用自定义 `renderId` 或 CTM 渲染器，当前已安全标记为 `CUSTOM_CTM_HOST_FALLBACK` 并预置光学 profile，待后续主管线支持自定义 ISBRH 顶点捕获后直接开启。
+
+## 8. 后续并行开发约定
+
+| 工作区与维护方 | 负责实现 | 交付接口 |
+| --- | --- | --- |
+| Gemini `gemini/translucent-materials` | NVIDIA 源码和版本配对研究、光学参数、16 色与工业玻璃规则、配置解析、独立验证场景与代码审查 | `TranslucentSurface`、`TranslucentMaterialProfile`、`TranslucentMaterialRegistry`、`TranslucentMaterialConfig`，通过独立提交和本文件交接 |
+| Codex `codex/renderer-next` | Forge/Celeritas 几何来源和覆盖判定、Renderer Core 网格生命周期、同帧主场景调度、原版兼容回退、最终发布与回归 | `TerrainScene.RawSurface`、`ChunkManager`、`RendererFrameCoordinator`、`RemixSession`、`TerrainComposite` |
+
+材质规则提供几何类别、原版渲染层、体积或薄壁语义以及原生材质描述。主渲染器根据实际捕获到的顶点、UV、区块版本和覆盖情况决定能否提交。`toMaterialInfo(...)` 绑定当前场景拥有的原生图集、法线和自发光纹理，实际句柄、缓存与释放由主分支负责。新增规则先交付方块注册名、元数据、确认过的渲染入口、所需贴图和回退条件，再由主分支接到实际绘制入口。
+
+已按原作者提交整合 `61616be`、`7f954e3`、`831b55f` 和 `2ebf1b9`。主分支当前接入无色和染色玻璃的四个固定原版 `profile.*`，几何保持有厚度的原版体积。按方块、元数据和纹理重映射、薄壁选项以及工业目录仍需接到对应的几何入口后验证。Gemini 的独立工作区和分支继续由 Gemini 维护。后续提交从该分支审查并挑入主分支，主分支统一记录构建和 RTX 5070 验收。

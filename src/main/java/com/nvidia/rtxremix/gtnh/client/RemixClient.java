@@ -35,6 +35,7 @@ import net.minecraftforge.common.MinecraftForge;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntSupplier;
@@ -271,6 +272,21 @@ public final class RemixClient {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
+            if (PHYSICAL_GLASS && angelicaLoaded() && session.acceptsClearGlassCapture()) {
+                try {
+                    var classified = new ArrayList<TerrainScene.RawSurface>(surfaces.size());
+                    for (var surface : surfaces) {
+                        if (surface.layer() == TerrainScene.Layer.CUTOUT) {
+                            classified.addAll(CeleritasTranslucentCapture.captureClearGlass(mc.theWorld, section, surface));
+                        } else {
+                            classified.add(surface);
+                        }
+                    }
+                    surfaces = classified;
+                } catch (RuntimeException | LinkageError error) {
+                    session.failClearGlassCapture(error);
+                }
+            }
             boolean deferred = wantsDeferredTranslucency();
             if (translucent != null && (deferred ? session.acceptsDeferredTranslucency() : session.acceptsWaterCapture())) {
                 try {
