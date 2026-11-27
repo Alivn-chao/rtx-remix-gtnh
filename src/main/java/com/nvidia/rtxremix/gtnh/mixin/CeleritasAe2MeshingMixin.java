@@ -1,0 +1,54 @@
+package com.nvidia.rtxremix.gtnh.mixin;
+
+import com.gtnewhorizon.gtnhlib.client.renderer.TessellatorManager;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
+import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.CaptureDisposition;
+import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.SectionSnapshot;
+import net.minecraft.block.Block;
+import net.minecraft.client.renderer.RenderBlocks;
+import net.minecraft.client.renderer.Tessellator;
+import org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildOutput;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Pseudo
+@Mixin(targets = "com.gtnewhorizons.angelica.rendering.celeritas.AngelicaChunkBuilderMeshingTask", remap = false)
+public abstract class CeleritasAe2MeshingMixin {
+    @Shadow @Final protected int buildTime;
+
+    @Unique private final Ae2ModelCapture.SectionSnapshotBuilder remixGtnh$ae2 = SectionSnapshot.builder();
+    @Unique private boolean remixGtnh$observedBlockDraw;
+
+    @WrapMethod(method = "drawBlock", require = 0)
+    private void remixGtnh$recordCableBus(Block block, int x, int y, int z, int pass, Tessellator tessellator,
+            RenderBlocks renderer, Operation<Void> draw) {
+        remixGtnh$observedBlockDraw = true;
+        if (pass != 0 || !Ae2ModelCapture.isCableBus(block)) {
+            draw.call(block, x, y, z, pass, tessellator, renderer);
+            return;
+        }
+        boolean mainThread = TessellatorManager.isOnMainThread();
+        var before = mainThread ? Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z)
+                : CaptureDisposition.HOST_FALLBACK;
+        if (renderer.hasOverrideBlockTexture()) before = CaptureDisposition.HOST_FALLBACK;
+        draw.call(block, x, y, z, pass, tessellator, renderer);
+        var after = mainThread ? Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z)
+                : CaptureDisposition.HOST_FALLBACK;
+        remixGtnh$ae2.recordBlock(x & 15, y & 15, z & 15, before, after);
+    }
+
+    @Inject(method = "finalizeSection", at = @At("RETURN"), require = 0)
+    private void remixGtnh$attachAe2Snapshot(CallbackInfoReturnable<ChunkBuildOutput> cir) {
+        if (remixGtnh$observedBlockDraw && cir.getReturnValue() instanceof CeleritasAe2Build build) {
+            build.remixGtnh$setAe2Snapshot(remixGtnh$ae2.build(buildTime));
+        }
+    }
+}

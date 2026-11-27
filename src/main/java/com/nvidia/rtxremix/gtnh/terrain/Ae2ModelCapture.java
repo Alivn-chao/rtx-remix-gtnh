@@ -1,8 +1,10 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import cpw.mods.fml.common.Loader;
 import net.minecraft.block.Block;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.IBlockAccess;
 import org.joml.Vector3f;
 
 import java.lang.reflect.Method;
@@ -27,6 +29,7 @@ import java.util.Set;
  * facades, dynamic TESR buses, and unknown or partially overlapping coplanar overlays).
  */
 public final class Ae2ModelCapture {
+    private static final boolean ENABLED = Boolean.getBoolean("rtxremix.gtnh.captureAe2");
     public static final String BLOCK_CABLE_BUS_ID = "appliedenergistics2:tile.BlockCableBus";
     public static final String BLOCK_INTERFACE_ID = "appliedenergistics2:tile.BlockInterface";
     public static final String PART_CABLE_SMART_CLASS = "appeng.parts.networking.PartCableSmart";
@@ -165,6 +168,42 @@ public final class Ae2ModelCapture {
 
     private Ae2ModelCapture() {}
 
+    public static boolean enabled() { return ENABLED && Loader.isModLoaded("appliedenergistics2"); }
+
+    public static boolean isCableBus(Block block) {
+        return BLOCK_CABLE_BUS_ID.equalsIgnoreCase(Block.blockRegistry.getNameForObject(block));
+    }
+
+    public static CaptureDisposition inspectBlock(Block block, IBlockAccess blocks, int x, int y, int z) {
+        String id = Block.blockRegistry.getNameForObject(block);
+        return BLOCK_CABLE_BUS_ID.equalsIgnoreCase(id)
+                ? classifyBus(snapshotFromTile(blocks.getTileEntity(x, y, z))) : classify(id, null);
+    }
+
+    /** Validates the quads emitted by a single Forge block before declaring the section complete. */
+    public static boolean coversForgeBlock(int[] raw, int start, int end, int x, int y, int z,
+            CaptureDisposition disposition) {
+        if (!disposition.isNativeCapturable() || raw == null || start < 0 || end <= start || end > raw.length
+                || start % 32 != 0 || end % 32 != 0 || (end - start) > TerrainScene.MAX_MESH_BYTES / Integer.BYTES) {
+            return false;
+        }
+        var bytes = ByteBuffer.allocate((end - start) * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        bytes.asIntBuffer().put(raw, start, end - start);
+        var source = new TerrainScene.RawSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.CUTOUT, bytes);
+        var classified = splitPass0Surface(source, (qx, qy, qz) -> qx == x && qy == y && qz == z
+                ? disposition : CaptureDisposition.NOT_AE2);
+        return classified.size() == 1 && classified.get(0).layer() == TerrainScene.Layer.MACHINE;
+    }
+
+    public static List<TerrainScene.RawSurface> captureCeleritasCutout(TerrainScene.RawSurface source,
+            int buildTime, SectionSnapshot snapshot) {
+        // A missing snapshot cannot even tell whether a bus still occupies the cell in the live world.
+        if (snapshot == null || snapshot.buildTime() != buildTime) {
+            return List.of(new TerrainScene.RawSurface(source.format(), TerrainScene.Layer.HOST_CUTOUT, source.vertices()));
+        }
+        return snapshot.isEmpty() ? List.of(source) : splitPass0SurfaceVersioned(source, buildTime, snapshot, null);
+    }
+
     /** Qualifies a block registry ID and optional bus snapshot against first-batch AE2 rules. */
     public static CaptureDisposition classify(String registryId, BusSnapshot bus) {
         if (registryId == null) return CaptureDisposition.NOT_AE2;
@@ -228,7 +267,7 @@ public final class Ae2ModelCapture {
                 if (part != null) parts.add(part.getClass().getName());
             }
             return new BusSnapshot(parts, hasFacade, requiresDynamic);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return null;
         }
     }
@@ -499,7 +538,7 @@ public final class Ae2ModelCapture {
                 Method getPart = containerClass.getMethod("getPart", dirClass);
                 Object[] dirs = (Object[]) dirClass.getMethod("values").invoke(null);
                 return new ReflectionBridge(getCableBus, isDynamic, getFacade, facadeEmpty, getPart, dirs);
-            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
                 return null;
             }
         }

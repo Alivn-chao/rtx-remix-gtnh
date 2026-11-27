@@ -56,6 +56,8 @@ Angelica OpenGL 的缓存 TESR 在提交 `TemplateBuffer` 时提供世界中的�
 
 `captureEntities` 在现有不透明提交时序里使用上一帧捕获的模型姿态。透明混合、直接 OpenGL 绘制、三角形批次、绕过这些入口的缓存 TESR、第一人称、动态贴图及叠层仍待接入。固定的 Java/JNI 网格结构可提交位置、法线、UV、颜色和 UV 边界，材质提供切线纹理入口，稳定实例传递连续变换。骨骼、顶点运动数据及透明混合需要后续按 Runtime 能力验证。
 
+首批 AE2 智能线缆与 ME 接口通过区块几何进入场景。Forge 使用单次方块绘制的 Tessellator 范围核对叠层，并检查 Pass 1 空绘制。Angelica 实验使用主线程延迟绘制，在生成总线顶点的同时记录部件状态，将快照随该份构建结果交给上传入口。版本不匹配时保留宿主镂空层。 [AE2 审计和实现](AE2_MODEL_CAPTURE.md#5-renderer-next-接入)
+
 Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块网格时，适配层可直接读取原始模板、贴图名、实体身份和当前矩阵。缓存 TESR 与此入口共用模板解码、材质支持和实例提交。GTNHLib 正在构建模板的 Tessellator 调用由最终入队时的捕获覆盖。着色器、附魔光效等特殊层保留宿主绘制。Forge 普通批次与 Angelica 缓存模板引用同一个原生物品图集，按需复制当前图集并保持 UV，容纳 GTNH 2.9.0 的 4096×4096 图集。物品图集重新拼接时释放实体网格、材质与旧图集，地形继续使用自己的图集。物品贴图动画仍待同步。 [NVIDIA RemixCapturingConsumer](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/RemixCapturingConsumer.java)
 
 ### RTX 主场景

@@ -4,6 +4,8 @@ import com.nvidia.rtxremix.core.TerrainSection;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
+import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture.CaptureDisposition;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 import net.minecraft.block.Block;
@@ -77,6 +79,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
     private boolean remixGtnh$trackSpecialLayer(RenderBlocks renderer, Block block, int x, int y, int z,
             Operation<Boolean> draw) {
         if (remixGtnh$surfaces == null) return draw.call(renderer, block, x, y, z);
+        if (Ae2ModelCapture.enabled()) {
+            var ae2 = Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z);
+            if (ae2 != CaptureDisposition.NOT_AE2) return remixGtnh$captureAe2(renderer, block, x, y, z, draw, ae2);
+        }
         boolean waterPass = remixGtnh$pass == 1;
         var glass = RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()
                 ? RemixClient.terrainOptics().glassLayer(block, renderer.blockAccess.getBlockMetadata(x, y, z)) : null;
@@ -116,15 +122,51 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         int end = tessellator.remixGtnh$usedInts();
         if (end > start && start % 32 == 0 && end % 32 == 0) {
             int tint = captureAlbedo ? block.colorMultiplier(renderer.blockAccess, x, y, z) & 0xffffff : -1;
-            int count = remixGtnh$specialRanges.size();
-            int[] previous = count == 0 ? null : remixGtnh$specialRanges.get(count - 1);
-            if (previous != null && previous[1] == start && previous[2] == layer.ordinal() && previous[3] == tint) {
-                previous[1] = end;
-            } else {
-                remixGtnh$specialRanges.add(new int[]{start, end, layer.ordinal(), tint});
-            }
+            remixGtnh$recordRange(start, end, layer, tint);
         }
         return drew;
+    }
+
+    @Unique
+    private boolean remixGtnh$captureAe2(RenderBlocks renderer, Block block, int x, int y, int z,
+            Operation<Boolean> draw, CaptureDisposition before) {
+        var tessellator = (TessellatorAccessor) Tessellator.instance;
+        int start = tessellator.remixGtnh$usedInts();
+        boolean textureOverride = renderer.hasOverrideBlockTexture();
+        boolean drew = draw.call(renderer, block, x, y, z);
+        int end = tessellator.remixGtnh$usedInts();
+        var after = Ae2ModelCapture.inspectBlock(block, renderer.blockAccess, x, y, z);
+        boolean stable = before == after && !textureOverride;
+        if (remixGtnh$pass == 1) {
+            remixGtnh$trackedTranslucentBlocks = true;
+            if (RemixClient.wantsDeferredTranslucency() && !(stable && before.isPass1NoOp() && !drew && end == start)) {
+                remixGtnh$translucentSupported = false;
+            }
+            return drew;
+        }
+        remixGtnh$sawOpaqueBlock = true;
+        if (stable && !drew && end == start && (before.isNativeCapturable() || before == CaptureDisposition.EMPTY_BUS)) return false;
+        boolean accepted = stable && tessellator.remixGtnh$primitive() == 7 && tessellator.remixGtnh$hasTexture()
+                && Ae2ModelCapture.coversForgeBlock(tessellator.remixGtnh$vertices(), start, end,
+                x & 15, y & 15, z & 15, before);
+        if (!accepted) remixGtnh$opaqueSupported = false;
+        if (end > start && start % 32 == 0 && end % 32 == 0) {
+            var layer = accepted ? (before == CaptureDisposition.NATIVE_OPAQUE_INTERFACE
+                    ? TerrainScene.Layer.SOLID : TerrainScene.Layer.MACHINE) : TerrainScene.Layer.HOST_CUTOUT;
+            remixGtnh$recordRange(start, end, layer, -1);
+        }
+        return drew;
+    }
+
+    @Unique
+    private void remixGtnh$recordRange(int start, int end, TerrainScene.Layer layer, int tint) {
+        int count = remixGtnh$specialRanges.size();
+        int[] previous = count == 0 ? null : remixGtnh$specialRanges.get(count - 1);
+        if (previous != null && previous[1] == start && previous[2] == layer.ordinal() && previous[3] == tint) {
+            previous[1] = end;
+        } else {
+            remixGtnh$specialRanges.add(new int[]{start, end, layer.ordinal(), tint});
+        }
     }
 
     @Unique

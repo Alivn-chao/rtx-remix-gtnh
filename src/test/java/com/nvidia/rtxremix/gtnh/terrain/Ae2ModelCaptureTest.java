@@ -414,6 +414,41 @@ class Ae2ModelCaptureTest {
     }
 
     @Test
+    void forgeCoverageValidatesOnlyTheVerticesWrittenByThatBlock() {
+        var format = TerrainVertexFormat.FORGE;
+        int quadInts = 4 * format.stride / Integer.BYTES;
+        var data = ByteBuffer.allocate(10 * quadInts * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        putYQuad(data, format, 1f, 2f, 3f, 5f, 6f, true, -1);
+        putSmartCableRaw(data, format, 3, 2, 5, false, false, false, 0);
+        putYQuad(data, format, 3f + 6f / 16f, 3f + 10f / 16f, 2f + BASE_MAX,
+                5f + 6f / 16f, 5f + 10f / 16f, true, -1);
+        var raw = new int[data.position() / Integer.BYTES];
+        data.flip().asIntBuffer().get(raw);
+        var candidate = Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0;
+        assertTrue(Ae2ModelCapture.coversForgeBlock(raw, quadInts, 7 * quadInts, 3, 2, 5, candidate));
+        assertFalse(Ae2ModelCapture.coversForgeBlock(raw, quadInts, 8 * quadInts, 3, 2, 5, candidate));
+        assertFalse(Ae2ModelCapture.coversForgeBlock(raw, 0, 7 * quadInts, 3, 2, 5, candidate));
+    }
+
+    @Test
+    void celeritasCutoutRequiresMatchingMetadataEvenAfterTheBusDisappears() {
+        for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
+            var raw = emitSmartCable(format, 3, 2, 5, false, false, false, 0);
+            var surface = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, raw);
+            var builder = Ae2ModelCapture.SectionSnapshot.builder();
+            var cable = Ae2ModelCapture.CaptureDisposition.NATIVE_CABLE_BUS_PASS0;
+            builder.recordBlock(3, 2, 5, cable, cable);
+            var snapshot = builder.build(11);
+
+            assertEquals(TerrainScene.Layer.MACHINE, Ae2ModelCapture.captureCeleritasCutout(surface, 11, snapshot).get(0).layer());
+            assertEquals(TerrainScene.Layer.HOST_CUTOUT, Ae2ModelCapture.captureCeleritasCutout(surface, 10, snapshot).get(0).layer());
+            assertEquals(TerrainScene.Layer.HOST_CUTOUT, Ae2ModelCapture.captureCeleritasCutout(surface, 11, null).get(0).layer());
+            assertSame(surface, Ae2ModelCapture.captureCeleritasCutout(surface, 11,
+                    Ae2ModelCapture.SectionSnapshot.builder().build(11)).get(0));
+        }
+    }
+
+    @Test
     void reflectionBridgeInspectsRealAe2MethodContractForSmartCableFacadeAndDynamicTesr() throws Exception {
         var loader = new SyntheticAe2ClassLoader(getClass().getClassLoader());
         Object smartCablePart = loader.newInstance(Ae2ModelCapture.PART_CABLE_SMART_CLASS);

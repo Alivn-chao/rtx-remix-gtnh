@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.mixin;
 
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainCoverage;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
@@ -30,10 +31,12 @@ public abstract class RenderRegionManagerMixin {
             Runnable graphUpdateTrigger, CallbackInfo ci) {
         RemixClient.markTerrainHook();
         if (!RemixClient.wantsTerrainCapture()) return;
+        boolean captureAe2 = Ae2ModelCapture.enabled();
         for (var result : results) {
             if (result.output() instanceof ChunkBuildOutput build && !build.render.isDisposed()) {
                 var buffers = new ArrayList<TerrainScene.RawSurface>(2);
                 CeleritasTranslucentCapture.Input translucent = null;
+                var ae2Snapshot = captureAe2 && build instanceof CeleritasAe2Build ae2 ? ae2.remixGtnh$ae2Snapshot() : null;
                 boolean opaqueComplete = true;
                 for (var entry : build.meshes.entrySet()) {
                     var pass = entry.getKey();
@@ -58,7 +61,12 @@ public abstract class RenderRegionManagerMixin {
                         continue;
                     }
                     var layer = pass.supportsFragmentDiscard() ? TerrainScene.Layer.CUTOUT : TerrainScene.Layer.SOLID;
-                    buffers.add(new TerrainScene.RawSurface(format, layer, vertices.getDirectBuffer()));
+                    var surface = new TerrainScene.RawSurface(format, layer, vertices.getDirectBuffer());
+                    if (captureAe2 && layer == TerrainScene.Layer.CUTOUT) {
+                        buffers.addAll(Ae2ModelCapture.captureCeleritasCutout(surface, build.buildTime, ae2Snapshot));
+                    } else {
+                        buffers.add(surface);
+                    }
                 }
                 var section = build.render;
                 RemixClient.capture(new TerrainSection(section.getOriginX(), section.getOriginY(),

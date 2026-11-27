@@ -83,3 +83,9 @@
      - 仅当 `snapshot != null && snapshot.buildTime() == build.buildTime` 时，采用该构建版本绑定的 `snapshot::at`（`T0` 含伪装板旧网格稳定落入 `HOST_CUTOUT`，待 `T1` 重建无伪装板网格到达后自动升回 `MACHINE`）；
      - 若快照缺失或 `snapshot.buildTime() != build.buildTime`，**绝不信任实时世界将任何 `BlockCableBus` 提升为 `NATIVE_CABLE_BUS_PASS0`**，一律保守回退 `HOST_CUTOUT`（仅无部件/无伪装板的完整方块 `BlockInterface` 可继续进 `MACHINE`）。
 - **反射桥多线程加固**：`Ae2ModelCapture.ReflectionBridge` 由单类缓存升级为无锁线程安全的 `ClassValue<ReflectionBridge>`，同时兼容并发 Angelica 工作线程与 `TileCableBus` / `TileCableBusTESR` 多子类并存。
+
+## 5. renderer-next 接入
+
+- 实验开关为 `-Drtxremix.gtnh.captureAe2=true`。Forge 按每次方块绘制的 Tessellator 顶点范围验证覆盖，保留堵料染色。总线通过验证后进入 `MACHINE`，完整方块接口进入 `SOLID`。Pass 1 只有状态稳定、绘制返回未绘制且未写入顶点才解除区块透明覆盖否决。
+- Angelica 2.2.43 的工作线程构建使用现有延迟绘制机制把 `BlockCableBus` 交回主线程，避免在工作线程读取共享的方块实体状态。`drawBlock` 采集的状态附到同一个 `ChunkBuildOutput`，上传只使用与网格 `buildTime` 一致的快照。完整方块 ME 接口沿用 `SOLID` 地形入口。
+- 上传缺少可靠快照时，该构建的镂空缓冲保留宿主绘制。对仍在工作线程绘制的总线，仅记录宿主回退。任何未认可的叠层使对应总线退出原生采集。保留原版动态绘制，验证重建和原生叠层表现需要 RTX 5070。

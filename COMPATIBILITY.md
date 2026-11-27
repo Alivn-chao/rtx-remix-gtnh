@@ -16,6 +16,7 @@
 | Forge 批次颜色接管 | 同帧实验仍绘制原版颜色 | `-Drtxremix.gtnh.tessellatorRtxColor=true`。需要常规 RGBA8/D24 无模板帧缓冲和 OpenGL 兼容模式。RTX 5070 待验证。检查多个兼容纹理四边形以及近处批次遮挡远处批次时 `Tessellator color handoffs` 是否增长。加入中间的非候选颜色或深度绘制，再检查 `raster replays` 和画面回退。记录窗口变化、资源重载和 Vulkan 呈现结果。 |
 | Angelica 箱子实验 | 箱子由 Angelica 绘制 | `-Drtxremix.gtnh.angelicaChests=true`。分别设定 `config/angelica-modules.cfg` 中的 `enableTESRChestCache` 为 `true` 和 `false`，重启后检查普通箱、双箱、末影箱的开盖、受光、前景遮挡、资源包重载和维度切换。再用 `-Drtxremix.gtnh.retainedChests=true` 验证持久实例，并确认水晶箱及陈列物品仍由宿主正确渲染。 |
 | Angelica 通用缓存 TESR | 模板由 Angelica 绘制 | 在无 Iris 光影包的 Angelica OpenGL 上开启 `primaryScene`，用启用了网格缓存的告示牌或头颅等非箱子 TESR 检查 `cached TESR parts`、贴图初次载入、视角移动、换贴图资源和区块卸载。核对普通、镂空及 Alpha 混合部件在遮挡与反射中的表现，并保留特殊叠层的宿主画面。游戏实测待完成。 |
+| AE2 智能线缆和 ME 接口 | 常规宿主地形与 TESR | 开启 `primaryScene` 和 `captureAe2`。在 Forge 及 Angelica 两种顶点格式测试孤立线缆、连接频道灯、面板接口、堵料染色、伪装板和动态部件。测试增删伪装板与跨区块连接时的旧网格退役，并观察同一区块的冰和水是否继续合成。RTX 5070 游戏验证待完成。 |
 | 使用方块图集的实体 | 掉落物和其他实体各自读取已绑定的贴图 | 在大方块图集场景下检查掉落方块、使用方块贴图的玩家装备及模组 TESR。对照固定染色、Alpha 边缘、RTX 反射、资源重载、关开 RTX 和世界切换。现有宿主颜色保留，游戏实测待完成。 |
 | 掉落物与手持装备 | 掉落物和装备由游戏渲染 | 开启 `primaryScene`，比较 Forge 和 Angelica OpenGL 中的普通图标物品、堆叠掉落方块、染色装备、第三人称手持物与附魔叠层。在 Angelica 观察 `/rtxremix status` 的 `instanced template parts`，确认冷缓存和复用时都能提交。用 GTNH 的 4096×4096 物品图集检查 UV、拾取后部件退役和 `F3+T`。附魔光效和原版颜色保留，物品图集动画同步与 RTX 5070 游戏实测待完成。 |
 | Angelica/Celeritas | Compact 与 Vanilla-like 网格。不透明与镂空地形进入 RTX，透明层由游戏渲染。 | 两种顶点布局、区块段卸载与复用、Iris 暂停与恢复 |
