@@ -2,6 +2,25 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+### 渲染所有权离屏回归
+
+用 Java 17 或以上版本，在仓库根目录对 `build` 生成的发布 JAR 执行。脚本使用 Prism 缓存的 LWJGL 3.3.1，在隐藏的 OpenGL 4.5 窗口运行实际合成着色器。用例输入使用预置的颜色和深度纹理，游戏内原生追踪、DLSS 和 Vulkan 呈现另行验收。
+
+```powershell
+$lwjgl = "$env:APPDATA/PrismLauncher/libraries/org/lwjgl"
+$modules = 'lwjgl','lwjgl-glfw','lwjgl-opengl','lwjgl-natives-windows','lwjgl-glfw-natives-windows','lwjgl-opengl-natives-windows'
+$jars = $modules | ForEach-Object { "$lwjgl/$_/3.3.1/$_-3.3.1.jar" }
+$classpath = (@('build/libs/rtxremixgtnh-0.1.0-alpha.1.jar') + $jars) -join ';'
+$classes = 'build/ownership-probe'
+New-Item -ItemType Directory -Path $classes -Force | Out-Null
+javac --release 17 -cp $classpath -d $classes tools/fixtures/RenderOwnershipProbe.java
+if ($LASTEXITCODE -eq 0) {
+    java -cp "$classes;$classpath" com.nvidia.rtxremix.gtnh.client.RenderOwnershipProbe
+}
+```
+
+### 游戏内测试矩阵
+
 | 路径 | 旧版已知范围 | 新架构需要验证 |
 | --- | --- | --- |
 | Forge | 不透明和镂空区块、树叶、RTX 水面、GT/AE2 机器与部分箱子 | 区块重建、跨区原点偏移、叶片远近切换、水面进入和退出、机器深度 |

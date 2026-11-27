@@ -8,7 +8,9 @@ import net.minecraft.world.IBlockAccess;
 import org.joml.Vector3f;
 
 import java.nio.ByteBuffer;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 
 /** Preserves ordered overlays on Forge block faces and extracts machine panel lights. */
@@ -65,6 +67,26 @@ final class TerrainFaceLayers {
                     || vertices.getInt(a + 32) != vertices.getInt(b + 32)) return false;
         }
         return true;
+    }
+
+    static int removeIdenticalQuads(ByteBuffer vertices, int count) {
+        int quads = count / 4;
+        var seen = new HashSet<ByteBuffer>();
+        var retained = new BitSet(quads);
+        // Inspect the original data before compacting it. Different textures or vertex colors are ordered overlays.
+        for (int quad = 0; quad < quads; quad++) {
+            if (seen.add(vertices.slice(quad * QUAD_BYTES, QUAD_BYTES))) retained.set(quad);
+        }
+        if (retained.cardinality() == quads) return count;
+        var source = vertices.duplicate();
+        int write = 0;
+        for (int quad = retained.nextSetBit(0); quad >= 0; quad = retained.nextSetBit(quad + 1)) {
+            int first = quad * QUAD_BYTES;
+            if (first != write) vertices.put(write, source, first, QUAD_BYTES);
+            write += QUAD_BYTES;
+        }
+        vertices.limit(write);
+        return write / STRIDE;
     }
 
     static void separate(ByteBuffer vertices, int count) {

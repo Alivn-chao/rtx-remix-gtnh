@@ -118,7 +118,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long primaryTerrainFrames;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
-    private boolean primaryTerrainDrawn;
+    private boolean primaryTerrainCovered;
     private int outputWidth;
     private int outputHeight;
     private int traceWidth;
@@ -265,13 +265,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass());
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo) : null;
-        tessellatorColor = TESSELLATOR_RTX_COLOR && !RemixClient.angelicaLoaded() ? new TessellatorColorHandoff() : null;
+        tessellatorColor = TESSELLATOR_RTX_COLOR && !PRIMARY_SCENE && !RemixClient.angelicaLoaded()
+                ? new TessellatorColorHandoff() : null;
         cloudShadows = new CloudShadows(scene);
     }
 
     void beginWorldFrame() {
         worldFrame.beginWorld();
         composite.discardTerrainPreview();
+        primaryTerrainCovered = false;
         waterComposited = false;
         deferredTranslucencyAttempted = false;
         clearDeferredTranslucency();
@@ -291,24 +293,33 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     int renderHostOpaqueTerrain(Minecraft game, float partialTicks, IntSupplier draw) {
         if (PRIMARY_SCENE) primaryTerrainTicks = partialTicks;
         primaryTerrainAttempted = false;
-        primaryTerrainDrawn = false;
+        primaryTerrainCovered = false;
         try {
-            return RemixClient.angelicaLoaded() ? draw.getAsInt() : renderHorizonFog(game, partialTicks, draw);
+            int rendered = RemixClient.angelicaLoaded() ? draw.getAsInt() : renderHorizonFog(game, partialTicks, draw);
+            if (primaryTerrainCovered && !clearGlassPreviewFailed) checkpointPrimaryTerrain(game);
+            return rendered;
         } finally {
             primaryTerrainTicks = Float.NaN;
         }
     }
 
-    boolean claimPrimaryTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered) {
-        if (!Float.isFinite(primaryTerrainTicks)) return false;
-        if (primaryTerrainAttempted) return primaryTerrainDrawn;
+    void assessPrimaryTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered) {
+        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return;
         primaryTerrainAttempted = true;
         if (!RemixClient.canCheckpointWorldRaster() || game.renderViewEntity.isInsideOfMaterial(Material.water)
-                || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return false;
+                || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return;
         var input = new OpaqueInput(game, primaryTerrainTicks, false, true);
-        primaryTerrainDrawn = worldFrame.renderPrimaryTerrain(this, input, () -> covered.test(terrain::coversOpaque));
-        if (primaryTerrainDrawn) primaryTerrainFrames++;
-        return primaryTerrainDrawn;
+        primaryTerrainCovered = worldFrame.beginPrimaryTerrainCapture(this, input, () -> covered.test(terrain::coversOpaque));
+    }
+
+    private void checkpointPrimaryTerrain(Minecraft game) {
+        try {
+            var target = currentCompositeTarget(game.getFramebuffer());
+            if (target != null && worldFrame.hasOpaqueCapture(target)) composite.captureTerrainPreview(target);
+        } catch (RuntimeException | LinkageError error) {
+            clearGlassPreviewFailed = true;
+            RemixClient.LOG.warn("RTX Remix cannot checkpoint the host terrain depth. Keeping the host clear-glass layer.", error);
+        }
     }
 
     record OpaqueInput(Minecraft minecraft, float partialTicks, boolean translucentHookSeen, boolean sameFrame) {}
@@ -354,7 +365,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         canUseGlass ? deferredGlassGeometry : deferredFallbackGeometry, deferredFallbackGeometry);
         boolean deferredWater = coveredHostTranslucency && !deferredWaterGeometry.isEmpty();
         boolean deferredGlass = coveredHostTranslucency && !deferredGlassGeometry.isEmpty();
-        boolean clearGlass = canUseGlass && primaryTerrainDrawn && submittingLateScene
+        boolean clearGlass = canUseGlass && primaryTerrainCovered && submittingLateScene
                 && composite.terrainPreviewDepth(currentCompositeTarget(minecraft.getFramebuffer())) != 0
                 && !deferredTranslucencyFailed;
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
@@ -378,32 +389,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public boolean prepareTerrainCoverage(OpaqueInput frame, CompositeDepthFrame.Target target) {
         return composite.supportsPrimaryTerrain(target)
                 && terrain.prepare(frame.minecraft(), camera.eyeX(), camera.eyeY(), camera.eyeZ());
-    }
-
-    @Override
-    public int publishPrimaryTerrain(OpaqueInput frame) {
-        // Remove previous-frame instances from this terrain output while keeping current capture open.
-        chests.clearWorld();
-        if (worldEntities != null) worldEntities.clearWorld();
-        return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
-                false, false, false, enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
-    }
-
-    @Override
-    public boolean compositePrimaryTerrain(CompositeDepthFrame.Target target, InteropInfo images) {
-        if (images.depthWidth <= 0 || images.depthHeight <= 0 || images.width <= 0 || images.height <= 0) return false;
-        var params = camera.parameters();
-        if (!composite.drawPrimaryTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
-                params.farPlane)) return false;
-        if (glassAllowed(Minecraft.getMinecraft()) && !deferredTranslucencyFailed && !clearGlassPreviewFailed) {
-            try {
-                composite.captureTerrainPreviewDepth(target);
-            } catch (RuntimeException | LinkageError error) {
-                clearGlassPreviewFailed = true;
-                RemixClient.LOG.warn("RTX Remix cannot checkpoint clear glass depth. Keeping the cutout preview.", error);
-            }
-        }
-        return true;
     }
 
     @Override
@@ -474,6 +459,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (!terrain.visibleClearGlass().isEmpty()) clearGlassFrames++;
         }
         if (handoff != null) tessellatorHandoffs += handoff.commit();
+        if (primaryTerrainCovered && composite.terrainPreviewDepth(target) != 0) primaryTerrainFrames++;
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }

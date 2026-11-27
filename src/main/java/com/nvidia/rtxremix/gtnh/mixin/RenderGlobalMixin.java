@@ -29,14 +29,16 @@ public abstract class RenderGlobalMixin {
     private void remixGtnh$submitOpaqueLayer(RenderGlobal renderer, int pass, double partialTicks,
             Operation<Void> original) {
         if (pass == 0 && !RemixClient.angelicaLoaded() && !Minecraft.getMinecraft().gameSettings.advancedOpengl
-                && !glRenderLists.isEmpty() && RemixClient.claimPrimaryTerrain(covered -> {
+                && !glRenderLists.isEmpty()) {
+            RemixClient.assessPrimaryTerrain(covered -> {
                     for (WorldRenderer section : glRenderLists) {
                         if (section.needsUpdate || !(section instanceof ForgeTerrainBuild version)
                                 || !covered.covers(section.posX, section.posY, section.posZ, section,
                                         version.remixGtnh$terrainBuildVersion())) return false;
                     }
                     return true;
-                })) return;
+            });
+        }
         if (pass != 1) {
             original.call(renderer, pass, partialTicks);
             return;

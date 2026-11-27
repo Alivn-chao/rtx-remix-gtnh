@@ -41,6 +41,24 @@ class TerrainFaceLayersTest {
     }
 
     @Test
+    void dropsExactCopiesBeforeOrderingDifferentPanelLayers() {
+        int stride = HardcodedVertex.STRIDE;
+        var vertices = ByteBuffer.allocate(16 * stride).order(ByteOrder.LITTLE_ENDIAN);
+        for (int first = 0; first < 16; first += 4) quad(vertices, first, 0, 3, 1);
+        vertices.putFloat(8 * stride + 24, 0.5f);
+        vertices.putInt(12 * stride + 32, 0xff2050ff);
+
+        int count = TerrainFaceLayers.removeIdenticalQuads(vertices, 16);
+        TerrainFaceLayers.separate(vertices, count);
+
+        assertEquals(12, count);
+        assertEquals(12 * stride, vertices.limit());
+        assertEquals(0.5f, vertices.getFloat(4 * stride + 24));
+        assertEquals(0xff2050ff, vertices.getInt(8 * stride + 32));
+        assertTrue(vertices.getFloat(8 * stride + 8) > vertices.getFloat(4 * stride + 8));
+    }
+
+    @Test
     void compactsMirroredGrassFacesButKeepsDifferentTextures() {
         int stride = HardcodedVertex.STRIDE;
         var vertices = ByteBuffer.allocate(16 * stride).order(ByteOrder.LITTLE_ENDIAN);

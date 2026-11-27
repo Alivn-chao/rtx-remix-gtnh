@@ -112,6 +112,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
                 if (layer == TerrainScene.Layer.HOST_CUTOUT) remixGtnh$opaqueSupported = false;
             } else {
                 layer = remixGtnh$blockLayers.computeIfAbsent(block, WorldRendererMixin::remixGtnh$layer);
+                if (layer == TerrainScene.Layer.HOST_CUTOUT) remixGtnh$opaqueSupported = false;
             }
             captureAlbedo = !renderer.hasOverrideBlockTexture()
                     && remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo);
@@ -193,6 +194,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             return TerrainScene.Layer.FOLIAGE;
         }
         String id = Block.blockRegistry.getNameForObject(block);
+        if ("IC2:blockAlloyGlass".equalsIgnoreCase(id)) return TerrainScene.Layer.HOST_CUTOUT;
         if ("gregtech:gt.blockmachines".equalsIgnoreCase(id)
                 || (id != null && id.startsWith("appliedenergistics2:tile.") && block.hasTileEntity(0))) {
             return TerrainScene.Layer.MACHINE;

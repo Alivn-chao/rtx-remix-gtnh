@@ -275,13 +275,13 @@ public final class RemixClient {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
-            if (PHYSICAL_GLASS && angelicaLoaded() && session.acceptsClearGlassCapture()) {
+            if (angelicaLoaded()) {
                 try {
                     var classified = new ArrayList<TerrainScene.RawSurface>(surfaces.size());
                     for (var surface : surfaces) {
-                        if (surface.layer() == TerrainScene.Layer.CUTOUT) {
-                            classified.addAll(CeleritasTranslucentCapture.captureClearGlass(mc.theWorld, section, surface,
-                                    session.terrain.optics()));
+                        if (surface.layer() == TerrainScene.Layer.CUTOUT || surface.layer() == TerrainScene.Layer.SOLID) {
+                            classified.addAll(CeleritasTranslucentCapture.captureOpaque(mc.theWorld, section, surface,
+                                    session.terrain.optics(), PHYSICAL_GLASS && session.acceptsClearGlassCapture()));
                         } else {
                             classified.add(surface);
                         }
@@ -289,6 +289,8 @@ public final class RemixClient {
                     surfaces = classified;
                 } catch (RuntimeException | LinkageError error) {
                     session.failClearGlassCapture(error);
+                    section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(),
+                            section.discarded(), false, section.translucentComplete());
                 }
             }
             boolean deferred = wantsDeferredTranslucency();
@@ -350,13 +352,12 @@ public final class RemixClient {
         return draw.getAsInt();
     }
 
-    public static boolean claimPrimaryTerrain(Predicate<TerrainSection.OpaqueCoverage> covered) {
-        if (!wantsTerrainCapture() || worldRenderDepth != 1) return false;
+    public static void assessPrimaryTerrain(Predicate<TerrainSection.OpaqueCoverage> covered) {
+        if (!wantsTerrainCapture() || worldRenderDepth != 1) return;
         try {
-            return session.claimPrimaryTerrain(Minecraft.getMinecraft(), covered);
+            session.assessPrimaryTerrain(Minecraft.getMinecraft(), covered);
         } catch (RuntimeException | LinkageError error) {
             fail(error);
-            return false;
         }
     }
 

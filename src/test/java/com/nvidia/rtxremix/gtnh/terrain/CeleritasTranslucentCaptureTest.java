@@ -193,6 +193,39 @@ class CeleritasTranslucentCaptureTest {
         }
     }
 
+    @Test
+    void routesOpaqueOverlaysAndKeepsAnUnsupportedGlassBlockEntirelyInTheHost() {
+        var glass = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.CLEAR_GLASS, STILL, null);
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(7 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 2, 0.25f, 0.25f); // machine casing
+            quad(vertices, format, 2, 0.50f, 0.25f); // machine panel
+            quad(vertices, format, 3, 0.25f, 0.25f); // grass
+            quad(vertices, format, 4, 0.25f, 0.25f); // alloy glass
+            quad(vertices, format, 5, 0.25f, 0.25f); // clear glass seen through a resource pack
+            quad(vertices, format, 5, 0.75f, 0.75f); // unknown texture on the same glass block
+            quad(vertices, format, 6, 0.25f, 0.25f); // ordinary solid
+            vertices.flip();
+
+            var surfaces = CeleritasTranslucentCapture.classify(new CeleritasTranslucentCapture.Input(format, vertices),
+                    null, null, (x, y, z) -> null, (x, y, z) -> x == 5 ? glass : null, TerrainScene.Layer.SOLID,
+                    (x, y, z) -> switch (x) {
+                        case 2 -> TerrainScene.Layer.MACHINE;
+                        case 3 -> TerrainScene.Layer.GRASS_BLOCK;
+                        case 4 -> TerrainScene.Layer.HOST_CUTOUT;
+                        default -> null;
+                    });
+
+            assertEquals(List.of(TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.MACHINE,
+                    TerrainScene.Layer.GRASS_BLOCK, TerrainScene.Layer.SOLID),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(vertices.duplicate().position(3 * quadBytes).limit(6 * quadBytes), surfaces.get(0).vertices());
+            assertEquals(vertices.duplicate().limit(2 * quadBytes), surfaces.get(1).vertices());
+            assertEquals(7 * quadBytes, surfaces.stream().mapToInt(surface -> surface.vertices().remaining()).sum());
+        }
+    }
+
     private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {
         horizontal(output, format, x, x + 1, 1, 4, 5, u, v);
     }

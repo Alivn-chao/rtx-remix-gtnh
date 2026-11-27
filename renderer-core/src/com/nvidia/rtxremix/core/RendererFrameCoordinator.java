@@ -36,8 +36,6 @@ public final class RendererFrameCoordinator<T> {
 
     public interface PrimaryTerrainHost<F, T> extends OpaqueHost<F, T> {
         boolean prepareTerrainCoverage(F frame, T target);
-        int publishPrimaryTerrain(F frame);
-        boolean compositePrimaryTerrain(T target, InteropInfo images);
     }
 
     private enum Phase { IDLE, OPEN, ASSESSING_PRIMARY, CAPTURING, CAPTURING_LATE, OPAQUE, COMPOSITED, DONE }
@@ -48,7 +46,6 @@ public final class RendererFrameCoordinator<T> {
     private final BooleanSupplier needsRetirementFrame;
     private final Consumer<CameraInfo> setupCamera;
     private final PassScope opaqueScope = () -> finishOpaque(false, false);
-    private final PassScope primaryScope = this::finishPrimaryTerrain;
     private final PassScope reader = this::closeReader;
     private Phase phase = Phase.IDLE;
     private Consumer<Boolean> capturedOpaque;
@@ -96,8 +93,8 @@ public final class RendererFrameCoordinator<T> {
         }
     }
 
-    /** Seeds host color and depth for a covered terrain layer, then captures the rest of the same world frame. */
-    public <F> boolean renderPrimaryTerrain(PrimaryTerrainHost<F, T> host, F frame, BooleanSupplier covered) {
+    /** Starts capture at the covered host terrain draw without advancing the native frame. */
+    public <F> boolean beginPrimaryTerrainCapture(PrimaryTerrainHost<F, T> host, F frame, BooleanSupplier covered) {
         if (phase != Phase.OPEN) return false;
         phase = Phase.ASSESSING_PRIMARY;
         try {
@@ -110,29 +107,12 @@ public final class RendererFrameCoordinator<T> {
                     || phase != Phase.ASSESSING_PRIMARY || !covered.getAsBoolean()
                     || phase != Phase.ASSESSING_PRIMARY || !Objects.equals(target, host.prepareTarget(frame))
                     || phase != Phase.ASSESSING_PRIMARY) return false;
-            phase = Phase.OPAQUE;
-            try (var pass = primaryScope) {
-                setupCamera.accept(camera);
-                if (phase != Phase.OPAQUE || host.publishPrimaryTerrain(frame) == 0 || phase != Phase.OPAQUE) return false;
-                host.prepareEnvironment(frame, target);
-                if (phase != Phase.OPAQUE) return false;
-                var images = submitOpaqueFrame();
-                if (phase != Phase.OPAQUE || !host.compositePrimaryTerrain(target, images) || phase != Phase.OPAQUE) {
-                    return false;
-                }
-            }
-            if (phase != Phase.OPEN) return false;
             stageOpaqueCapture(host, frame, target, camera);
             return true;
         } finally {
             // An incomplete scene may still use the normal hybrid path after the host draws.
             if (phase == Phase.ASSESSING_PRIMARY) phase = Phase.OPEN;
         }
-    }
-
-    private void finishPrimaryTerrain() {
-        releaseNativeFrame();
-        if (phase == Phase.OPAQUE) phase = Phase.OPEN;
     }
 
     /** Captures the camera at the opaque hook, then lets the host capture the current world's entities. */
@@ -163,6 +143,8 @@ public final class RendererFrameCoordinator<T> {
     }
 
     public boolean hasOpaqueCapture() { return phase == Phase.CAPTURING && capturedOpaque != null; }
+
+    public boolean hasOpaqueCapture(T target) { return hasOpaqueCapture() && Objects.equals(captureTarget, target); }
 
     /** Keeps capture open if the host can preserve the raster passes that run before late submission. */
     public boolean deferOpaqueCapture(BooleanSupplier checkpoint) {

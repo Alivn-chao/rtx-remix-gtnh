@@ -388,6 +388,7 @@ public final class TerrainScene {
             source.media().separate(vertices, count);
         }
         if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
+            count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
             TerrainFaceLayers.separate(vertices, count);
         }
         if (layer == Layer.TALL_GRASS) {

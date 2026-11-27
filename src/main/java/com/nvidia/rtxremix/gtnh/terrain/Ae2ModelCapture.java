@@ -460,7 +460,7 @@ public final class Ae2ModelCapture {
         var remix = ByteBuffer.allocate(count * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
         surface.format().transcode(view, remix);
         if (surface.layer() == TerrainScene.Layer.MACHINE) {
-            TerrainFaceLayers.separate(remix, count);
+            TerrainFaceLayers.separate(remix, TerrainFaceLayers.removeIdenticalQuads(remix, count));
         }
         return remix;
     }

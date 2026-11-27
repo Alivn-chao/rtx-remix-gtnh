@@ -64,7 +64,7 @@ Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块�
 
 `-Drtxremix.gtnh.primaryScene=true` 统一启用地形接管、同帧实体采集及水面合成。`primaryTerrain` 和 `sameFrameScene` 继续作为该模式的兼容入口。Forge 使用即将执行的 display list，核对每个区块段的构建版本，并要求它来自标准 Tessellator 捕获。Angelica/Celeritas OpenGL 核对可见渲染列表里实际有网格的 solid 与 cutout-mipped 阶段。核心要求当前宿主版本、完整捕获和所有必要原生网格都就绪。缺少或过期的区块、Forge 高级遮挡查询模式、Iris 光影包、SDL_GPU 或不兼容帧缓冲保留宿主地形路径。这个边界对应 NVIDIA 按地形层取消宿主绘制的入口。 [NVIDIA WorldRendererMixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java)
 
-覆盖检查通过后，核心先提交地形并将 RTX 颜色和深度写入宿主主帧缓冲，供后续仍由宿主绘制的实体及透明层使用。光线未命中时保留宿主背景。只有输出成功才跳过对应的原版地形层。初次提交释放共享图像且不请求向游戏窗口显示，其相机和目标交给同一个帧协调器继续处理。初次输出失败时，宿主绘制地形，协调器仍可在随后提交同帧混合画面。`/rtxremix status` 的 `RTX primary terrain frames` 记录成功接管的宿主帧。
+覆盖检查通过后，核心在宿主地形入口记录相机和目标。宿主仍绘制一次地形，向早期叠层提供原始颜色和全分辨率深度，也为 RTX 未命中或输出失败提供完整回退。地形阶段结束时记录该目标的颜色和深度。晚期合成以此保护首轮实体的颜色叠层，并将匹配的地形像素直接写为 RTX 颜色。`/rtxremix status` 的 `RTX primary terrain frames` 记录保有地形快照并完成 RTX 合成的帧。关闭宿主整层颜色前，需要验证失败时的回退以及依赖底图的叠层。
 
 ### 完整场景提交与宿主回退
 
@@ -76,7 +76,7 @@ Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块�
 
 同帧 RTX 水面使用正常的宿主透明绘制，并在真正提交地形透明层的入口保存一次前后颜色和深度。核心只接受同一世界帧、同一目标且区块网格版本完整的快照。Forge 用原版水体几何在不写宿主深度时确认位置，Celeritas 还比对透明绘制后实际写入的深度。Celeritas 的索引重排沿用同一几何版本。玻璃、其他流体及未识别的透明面作为遮挡掩码，避免覆盖仍参与合成的宿主像素。覆盖不足时该帧继续显示宿主水面。主场景在 Celeritas OpenGL 请求水面采集，可以用 `disableWater` 关闭。
 
-可用水面与两轮实体在同一次 RTX 提交中渲染，并在一次延后合成中写入颜色。`deferred water composites` 统计提交了水面合成的帧。此阶段成功接管地形的宿主帧有两次 RTX 提交，分别提供宿主叠层需要的地形底图和包含当帧实体与水面的场景。后续需要以统一深度和完整的材质覆盖减少初次提交，并在实机验证原生呈现、时域画质及帧生成。未启用主场景时继续使用原有混合路径。
+每个宿主世界帧至多提交一次 RTX 场景，以当前地形、两轮实体和已覆盖的物理透明材质组成完整帧。水与玻璃的折射深度可以来自其后方的有效命中。已确认的像素使用 RTX 颜色，水岸及机器阴影不再回混宿主色。未知宿主透明物与物理透明重叠时保留宿主合成，因为 RTX 画面缺少未知材质的光学贡献。`deferred water composites` 统计执行了水面合成的帧。原生呈现、时域去噪及帧生成待游戏内核对。未启用主场景时继续使用原有混合路径。
 
 ### 物理透明材质
 

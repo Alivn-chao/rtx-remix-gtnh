@@ -19,7 +19,7 @@
 - [ ] **原生物理透明。** 先完成普通及染色玻璃、玻璃板与水的同帧渲染，再扩展冰、工业玻璃和流体。验证多层透射、玻璃边框、跨区块连接和宿主回退后，逐步减少已覆盖的原版透明颜色绘制。RTX 5070 游戏实测待完成。
 - [x] **完成公共核心初步迁移。** 独立构建、场景和帧调度、区块驻留、共享网格、材质、纹理和相机已接入。后续核心改动服务于场景捕获与主渲染实验。
 - [ ] **扩展通用场景捕获。** 已接入 Forge 与 Angelica 的通用 `ModelRenderer` 部件、实体/TESR 的纹理四边形及三角形，以及同帧实验的标准 Alpha 混合。Forge 和 Angelica OpenGL 同帧路径已接入第二轮的可采集部件。Angelica OpenGL 已接入标准材质的缓存 TESR 网格。继续覆盖玩家装备、掉落物、TESR 自定义绘制、机器和第一人称。RTX 5070 游戏实测待完成，需核对材质、模型变换、深度、帧阶段及对象生命周期。
-- [ ] **统一 RTX 主场景。** `-Drtxremix.gtnh.primaryScene=true` 在 Forge 和 Angelica/Celeritas OpenGL 统一接管覆盖完整的不透明与镂空地形，并继续汇合同帧实体、TESR、透明层和水面。下一步按整类实体扩大接管，优先完善手持物、掉落物、装备、GregTech/AE2 模型和透明材质的通用采集。混合绘制保留作兼容回退，按 OpenGL 和 Vulkan 分别检查 GUI、HUD 与特殊效果。
+- [ ] **统一 RTX 主场景。** `-Drtxremix.gtnh.primaryScene=true` 在 Forge 和 Angelica/Celeritas OpenGL 汇合同帧地形、实体、TESR 和物理透明，通过一次 RTX 提交为匹配的地形像素输出最终颜色。宿主先提供早期叠层的底图和深度。继续验证整层接管与晚期失败回退，再扩大手持物、掉落物、装备、GregTech/AE2 模型和透明材质的覆盖。按 OpenGL 和 Vulkan 分别检查 GUI、HUD 与特殊效果。
 - [ ] **恢复并扩展 GTNH 覆盖。** 核对两个后端的 PBR、动态贴图、天空和昼夜光照、云与云影、雾、植被、曝光设置和水面。补齐 GregTech 机器、多方块结构、AE2 设备和线缆、管道、透明玻璃、模组流体、动态发光、特殊维度和自定义 OpenGL。优先复用几何捕获、材质解析与提交规则。等新路径可覆盖对应对象并通过遮挡对照，再考虑减少原版颜色绘制。
 - [ ] **对齐场景数据和画质。** 检查法线和切线、UV、材质、自发光、相机和模型变换、深度、透明度及动态对象的时域数据。用近似原版场景对照 NVIDIA 高版本，记录版本和场景差异，核对间接光照、阴影、反射和折射、水下、植被及 Ray Reconstruction 的时域稳定性。随后完善 GTNH 工业 PBR 材质。
 - [ ] **按 profiling 优化并准备发布。** 主要功能迁移后先记录 C，再根据 CPU/GPU 和帧时间剖析优化 D。关注区块准备与上传、动态实例及光源、资源复用和显存、GL/Vulkan 同步与复制、移动或传送卡顿。按相同画质和覆盖复测 A/B/C/D，完成 Forge、Angelica/Celeritas、OpenGL 和 Vulkan 回归，记录实测证据、安装方式和回退方式。每个可独立验证的改动单独提交并推送。
@@ -30,6 +30,8 @@
 - Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
 ## 2026-11-27
+
+- 落实 Gemini 的 Angelica 所有权审查。`primaryScene` 移除早期 RTX 提交，以宿主地形深度和颜色保护兼容叠层，晚期只提交一次完整场景。去除水岸和机器暗部的宿主颜色回混，接受水后方的有效折射深度，并保留含未知透明物的宿主画面。Celeritas 路由 GT 机器和草方块叠层，机器或草方块同批次移除完全重复的面，IC2 强化玻璃保持宿主绘制。RTX 5070 离屏验证覆盖 26 个颜色及深度检查。实机时域稳定性、整层宿主颜色跳过及工业玻璃原生折射仍待验证。 [Gemini 审查](https://github.com/Alivn-chao/rtx-remix-gtnh/blob/fe4944aa031c77941cc820947c2d13dd22e7376b/ANGELICA_RENDER_OWNERSHIP.md) · [离屏用例](tools/fixtures/RenderOwnershipProbe.java)
 
 - 整合 Gemini AE2 Round 3 的生命周期与 Forge 零顶点用例，关闭四项审查问题。Angelica 在绘制前后验证有效方块实体及纹理覆写，旧总线失效或被替换时记为宿主回退。晚期 Mixin 注册使用加载器提供的模组集合。Forge Pass 0 对已知模型的零顶点绘制保留地形覆盖，Pass 1 继续验证原始返回值和顶点计数。Gradle 构建、139 项 JVM 测试和 9 组离屏 OpenGL 合成回归通过。实机 Mixin 加载、AE2 部件切换与混排画面待 RTX 5070 核对。 [审查闭环](AE2_MODEL_CAPTURE.md#63-主分支修复)
 - 整合 Gemini AE2 两轮交付。首批 ME 智能线缆和两种 ME 接口可通过 `captureAe2` 接入。Forge 验证每次方块绘制实际写入的顶点，并为确认的空 Pass 1 保留对应区块的透明覆盖。Angelica 在现有主线程延迟绘制中记录总线状态，随网格发布同版本快照。伪装板、未知部件、异常叠层和缺失快照使用宿主回退。Gradle 构建及 137 项 JVM 测试通过。游戏内接入、叠层表现和部件卸载待 RTX 5070 验证。 [实现与验收范围](AE2_MODEL_CAPTURE.md#5-renderer-next-接入)
