@@ -24,6 +24,11 @@
 - [ ] **对齐场景数据和画质。** 检查法线和切线、UV、材质、自发光、相机和模型变换、深度、透明度及动态对象的时域数据。用近似原版场景对照 NVIDIA 高版本，记录版本和场景差异，核对间接光照、阴影、反射和折射、水下、植被及 Ray Reconstruction 的时域稳定性。随后完善 GTNH 工业 PBR 材质。
 - [ ] **按 profiling 优化并准备发布。** 主要功能迁移后先记录 C，再根据 CPU/GPU 和帧时间剖析优化 D。关注区块准备与上传、动态实例及光源、资源复用和显存、GL/Vulkan 同步与复制、移动或传送卡顿。按相同画质和覆盖复测 A/B/C/D，完成 Forge、Angelica/Celeritas、OpenGL 和 Vulkan 回归，记录实测证据、安装方式和回退方式。每个可独立验证的改动单独提交并推送。
 
+### 下一轮并行开发
+
+- Codex 在 `codex/renderer-next` 负责原版冰的 Forge 和 Celeritas 采集、同帧提交、按方块配置的宿主回退，以及跨介质接缝的集成。通过 `TranslucentMaterialRegistry.BlockMatch` 复用 `vanilla:ice` 材质和现有透明几何组。相邻介质以采集时的区块数据为准，保留合成中的前景保护。
+- Gemini 审查 `5a39ff9` 的清玻璃与水面互相遮挡，在 `gemini/translucent-materials` 核验 GregTech `gt.blockglass1@10`、BartWorks 硼硅玻璃和 IC2 强化玻璃的渲染层、贴图及相邻面。审查与工业玻璃规则分别交付，记录在独立分支的 `GEMINI_HANDOFF.md`。Codex 收到证据后统一接入实际几何和回归。
+
 ## 2026-11-27
 
 - 整合 Gemini 的原生透射描述、16 色及工业玻璃规则、配置测试和扩展验证场景。普通无色玻璃方块与玻璃板在 Forge 和 Celeritas 主场景中使用镂空预览，最终与染色玻璃和水统一提交原生透射。透明层或深度快照不可靠时保留兼容画面。Gradle 构建、118 项 JVM 测试和 AMD 核显上的 7 组离屏 OpenGL 合成校验通过。实际折射、彩色阴影、资源包及游戏内覆盖待 RTX 5070 验证。工业目录、冰、按方块映射和薄壁选项仍待采集接入。 [协作与交接](GEMINI_HANDOFF.md#8-后续并行开发约定)
