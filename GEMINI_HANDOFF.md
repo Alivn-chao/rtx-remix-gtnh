@@ -1,5 +1,34 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Angelica 渲染所有权、双重混合与 `primaryScene` 双提交审计交付（基于 `fa74919`）
+
+- **基准 Commit**：`origin/codex/renderer-next` `fa74919`（复用 `origin/gemini/ae2-runtime-qa` `f644bfe` 的 AE2 验收场景）
+- **独立分支 / Worktree**：`gemini/angelica-render-ownership`（`D:\workmainGemini\rtx-remix-gtnh-angelica-ownership`，仅新增审计文档与 3 个零冲突离线/离屏回归测试类，**零修改生产渲染代码与 `build.gradle.kts`**，未触碰 `D:\workmain`，未启动 Minecraft）
+- **测试结果**：`gradlew.bat test :renderer-core:test` **148/148 全部通过（root 72 + renderer-core 76，新增 9 项回归用例）**
+- **完整审计报告**：[ANGELICA_RENDER_OWNERSHIP.md](ANGELICA_RENDER_OWNERSHIP.md)
+
+### 核心发现摘要（按类别与优先级，详证与逐行代码见 `ANGELICA_RENDER_OWNERSHIP.md`）
+
+1. **`[OWN-DB-01]`（严重 | 类别 A 原版覆盖 PBR / 双重混合）**：`TerrainComposite.java` L169, L184, L193-195, L220-226, L251, L283-312
+   - 宿主混合色不会进 RTX 路径追踪器，但会在最终合成经 3 条路径污染/覆盖画面：① `waterColor` 岸边按 **20%** 将宿主 `rasterColor` 混入 RTX 水色；② `glass → water` / `clearGlass → water` 因折射深度 `traced` 既不等于前表面也不等于直线 `background` 而 `discard`，直接暴露宿主双重 Alpha 混合色（且清玻璃失败不回落 `deferredWater` 连带丢水）；③ `visiblePhysicalSurface` / `visibleClearGlass` 检查 `translucentFallbackDepth < before`（不透明底面）而非 `< surfaceDepth`，导致后台 `TRANSLUCENT_FALLBACK`（如工业玻璃/染色玻璃伪装板）误杀前景物理水/玻璃。
+2. **`[OWN-DS-01]`（严重 | 类别 B + C 双提交时域破坏）**：`RendererFrameCoordinator.java:100-136, 197-235`、`RemixSession.java:302-312, 346-364, 384-390`
+   - 单宿主帧触发 **2× `api.submit` + 2× `api.present` + 2× `terrain.framePresented()`** 且复用同一 `CameraInfo`；更严重的是 `publishPrimaryTerrain` 每帧调用 `chests.clearWorld(); worldEntities.clearWorld();` 清空持久实体实例，并把清玻璃从 `CLEAR_VOLUME` 翻回 `CLEAR_CUTOUT`，随后晚期提交再重建实体并翻回 `CLEAR_VOLUME`，破坏 DXVK-Remix 运动矢量与时域去噪历史。
+   - **最小单提交收敛方案**：在 `CeleritasTerrainDrawMixin`（及 Forge `RenderGlobalMixin`）接管全覆盖 Pass 0 时，用关闭颜色写入的 **Host Depth-Only Pre-Pass**（`glColorMask(false,false,false,false)` + `glDepthMask(true)` + 保持 `cutout_mipped` alpha-test）为早期宿主叠层提供全分辨率无抖动精确深度及 `terrainPreviewDepth`，彻底消除 Pass #1 RTX 提交与实体清空循环，帧末执行唯一 1 次 `api.submit` + `api.present`。
+3. **`[OWN-DB-02]`（高 | 类别 A）**：`TerrainComposite.java:374-385` — `matchesShape` 向暗部 `Layer.MACHINE`（AE2 智能线缆/接口、GT 机器）混回最高 **72%** 的 `rasterColor`（回退帧为原版无 PBR 色，`primaryScene` 帧为无实体阴影早期地形色，直接洗白实体投在 AE2 线缆上的阴影）。建议删除亮度回混，发光需求统一走 `AtlasMaterials` 自发光。
+4. **`[OWN-DB-03]`（高 | 类别 A + B）**：`WorldEntityCapture.java` / `AngelicaTemplateCapture.java` / `TerrainComposite.java:313-319` — 首轮/二轮标准实体与 Alpha 混合 TESR 在宿主与 RTX 间双写，第二轮像素被 `preserveLaterRaster` 100% 丢弃而保留宿主原版色。
+5. **`[OWN-DB-04]`（高 | 类别 B）**：`RenderRegionManagerMixin.java:63-69` / `TerrainScene.java:390-392` / `TerrainOptics.java:22-33` — Angelica 下 `gregtech:gt.blockmachines`（`BlockMachines.canRenderInPass(0/1) == true`）与 `minecraft:grass` 留在 `Layer.CUTOUT`，跳过 `TerrainFaceLayers.separate`；Pass 0 工业玻璃（如 `IC2:blockAlloyGlass`）暂被当不透明 `CUTOUT` 送进 RTX，Pass 1 工业玻璃入 `TRANSLUCENT_FALLBACK`。
+6. **`[OWN-TR-01]` & `[OWN-TR-03]`（中/高 | 类别 C）**：① `ChunkSortOutput` 透明重排不改 `remixGtnh$meshVersion`（核验正确），但图集重载屏障/队列压力期间 `RenderRegionManagerMixin` `RETURN` 仍推进版本会造成短暂失配；② `GeometryDepthMask.java:64, 108` 对 Angelica 机器/树叶遮罩硬编码 `forgeExpansion = true`；③ `primaryTerrain` 将低分辨率带抖动 `remixDepth` 写入主帧缓冲导致与无抖动宿主叠层边缘错位（随单提交 Depth-Only Pre-Pass 根治）。
+
+### 可单独 Cherry-Pick 的交付文件（单笔独立提交）
+
+- `ANGELICA_RENDER_OWNERSHIP.md`
+- `src/test/java/com/nvidia/rtxremix/gtnh/client/AngelicaRenderOwnershipTest.java`
+- `src/test/java/com/nvidia/rtxremix/gtnh/terrain/AngelicaLayerOwnershipTest.java`
+- `renderer-core/test/com/nvidia/rtxremix/core/PrimarySceneDualSubmitOwnershipTest.java`
+- `GEMINI_HANDOFF.md`
+
+---
+
 ## AE2 Round 3：`codex/renderer-next` (`42f389b`) 交叉审查与离线验证交付
 
 - **审查对象**：`codex/renderer-next` `42f389b` (`Wire verified AE2 chunk capture into Forge and Angelica`，只读审查，未修改主分支与 Codex 主工作区)
