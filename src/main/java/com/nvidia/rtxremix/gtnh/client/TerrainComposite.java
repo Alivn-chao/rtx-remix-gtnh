@@ -140,13 +140,16 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 return best < 1e6;
             }
-            float visiblePhysicalSurface(vec2 point, float surfaceDepth);
+            float visiblePhysicalSurface(ivec2 pixel, float surfaceDepth);
             float visibleWater(vec2 point) {
-                float water = texture(waterMask, point).r;
                 if (deferredWater) {
-                    if (hasGlass && texture(waterMask, point).g > 0.5) return 1.0;
-                    return visiblePhysicalSurface(point, water);
+                    ivec2 size = textureSize(waterMask, 0);
+                    ivec2 pixel = clamp(ivec2(point * vec2(size)), ivec2(0), size - 1);
+                    vec2 physical = texelFetch(waterMask, pixel, 0).rg;
+                    if (physical.g > 0.5) return 1.0;
+                    return visiblePhysicalSurface(pixel, physical.r);
                 }
+                float water = texture(waterMask, point).r;
                 float nearest = texture(terrainDepth, point).r;
                 float opaque = texture(opaqueDepth, point).r;
                 if (!surface(water) || nearest >= opaque
@@ -155,10 +158,8 @@ final class TerrainComposite implements AutoCloseable {
                 if (abs(viewDepth(nearest) - distance) > max(0.006, distance * 0.0004)) return 1.0;
                 return water;
             }
-            float visiblePhysicalSurface(vec2 point, float surfaceDepth) {
+            float visiblePhysicalSurface(ivec2 pixel, float surfaceDepth) {
                 if (!surface(surfaceDepth)) return 1.0;
-                ivec2 size = textureSize(terrainDepth, 0);
-                ivec2 pixel = clamp(ivec2(point * vec2(size)), ivec2(0), size - 1);
                 // These pairs bracket the same complete host translucent terrain draw.
                 float before = texelFetch(opaqueDepth, pixel, 0).r;
                 float after = texelFetch(terrainBeforeEntities, pixel, 0).r;
@@ -175,10 +176,7 @@ final class TerrainComposite implements AutoCloseable {
                         || after != texelFetch(terrainDepth, pixel, 0).r) return 1.0;
                 return surfaceDepth;
             }
-            bool visibleClearGlass(ivec2 pixel, float depth, float previewDepth, float traced) {
-                if (!surface(depth)) return false;
-                float background = texelFetch(beforeLateDepth, pixel, 0).r;
-                if (depth > background && viewDepth(depth) - viewDepth(background) > 0.006) return false;
+            bool visibleClearGlass(ivec2 pixel, float depth, float previewDepth, float traced, float background) {
                 float finalDepth = texelFetch(terrainDepth, pixel, 0).r;
                 vec4 finalColor = texelFetch(rasterColor, pixel, 0);
                 vec4 backgroundColor = texelFetch(beforeLateColor, pixel, 0);
@@ -283,29 +281,33 @@ final class TerrainComposite implements AutoCloseable {
                     }
                 }
                 if (deferredWater || hasGlass) {
-                    vec3 physical = texelFetch(waterMask, ivec2(gl_FragCoord.xy), 0).rgb;
+                    ivec2 pixel = ivec2(gl_FragCoord.xy);
+                    vec3 physical = texelFetch(waterMask, pixel, 0).rgb;
                     if (hasGlass && physical.g > 1.5) {
-                        if (!visibleClearGlass(ivec2(gl_FragCoord.xy), physical.r, physical.b, traced)) discard;
-                        color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(physical.r)), 1.0);
-                        gl_FragDepth = texture(terrainDepth, uv).r;
-                        return;
-                    }
-                }
-                if (deferredWater) {
-                    vec2 physical = texture(waterMask, uv).rg;
-                    float nearest = visiblePhysicalSurface(uv, physical.r);
-                    if (surface(nearest)) {
-                        if (hasGlass && physical.g > 0.5) {
-                            float background = texture(opaqueDepth, uv).r;
-                            if (!depthMatches(traced, nearest, 0.0)
-                                    && !(surface(background) && depthMatches(traced, background, 0.0))
-                                    && !(background >= 1.0 && traced >= 1.0)) discard;
-                            color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(nearest)), 1.0);
-                        } else {
-                            color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
+                        float background = texelFetch(beforeLateDepth, pixel, 0).r;
+                        // The physical mask does not contain opaque terrain or entities.
+                        if (surface(physical.r) && (physical.r <= background
+                                || viewDepth(physical.r) - viewDepth(background) <= 0.006)) {
+                            if (!visibleClearGlass(pixel, physical.r, physical.b, traced, background)) discard;
+                            color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(physical.r)), 1.0);
+                            gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
+                            return;
                         }
-                        gl_FragDepth = texture(terrainDepth, uv).r;
-                        return;
+                    } else if (deferredWater && physical.g < 1.5) {
+                        float nearest = visiblePhysicalSurface(pixel, physical.r);
+                        if (surface(nearest)) {
+                            if (hasGlass && physical.g > 0.5) {
+                                float background = texelFetch(opaqueDepth, pixel, 0).r;
+                                if (!depthMatches(traced, nearest, 0.0)
+                                        && !(surface(background) && depthMatches(traced, background, 0.0))
+                                        && !(background >= 1.0 && traced >= 1.0)) discard;
+                                color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(nearest)), 1.0);
+                            } else {
+                                color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
+                            }
+                            gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
+                            return;
+                        }
                     }
                 }
                 if (preserveLaterRaster) {
