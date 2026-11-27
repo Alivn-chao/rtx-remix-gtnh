@@ -3,6 +3,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.HardcodedVertex;
 
 import java.nio.ByteBuffer;
+import java.util.HashMap;
 import java.util.HashSet;
 
 /**
@@ -11,11 +12,14 @@ import java.util.HashSet;
  *
  * <p>Checks invariants required by NVIDIA RTX Remix's volumetric dielectric path tracer:
  * non-degenerate quads, finite unit normals, absence of exact duplicate coplanar faces,
- * and projected horizontal area conservation after connected-pane cap deduplication.
+ * per-block cardinal-face uniqueness (to catch same-UV stacked overlays such as GregTech
+ * {@code RenderOverlay}), and projected horizontal area conservation after connected-pane
+ * cap deduplication.
  */
 public final class TranslucentGeometryValidator {
     private static final int STRIDE = HardcodedVertex.STRIDE;
     private static final int QUAD_BYTES = 4 * STRIDE;
+    private static final float INWARD = 1f / 256f;
 
     public record ValidationReport(
             int quadCount,
@@ -26,6 +30,25 @@ public final class TranslucentGeometryValidator {
 
         public boolean isClean() {
             return degenerateQuads == 0 && duplicateFaces == 0 && nonUnitNormals == 0;
+        }
+    }
+
+    /**
+     * Audit result for full-cube translucent blocks (such as GregTech {@code gt.blockglass1@10})
+     * comparing UV-only overlay detection against per-block cardinal-face uniqueness.
+     */
+    public record OverlayAudit(
+            int quadCount,
+            int uvMismatchQuads,
+            int duplicateCardinalFaceQuads,
+            int tintedQuads) {
+
+        public boolean uvOnlyRejected() {
+            return uvMismatchQuads > 0;
+        }
+
+        public boolean safeForVolumetricCapture() {
+            return quadCount > 0 && uvMismatchQuads == 0 && duplicateCardinalFaceQuads == 0;
         }
     }
 
@@ -67,6 +90,75 @@ public final class TranslucentGeometryValidator {
         }
 
         return new ValidationReport(quadCount, degenerate, duplicates, badNormals, horizontalArea);
+    }
+
+    /**
+     * Audits a full-cube translucent block mesh for stacked overlays (e.g. GregTech
+     * {@code GTRendererCasing} + {@code RenderOverlay}) by checking both sprite UV bounds
+     * and whether any block cell emits more than one quad on the same cardinal face.
+     */
+    public static OverlayAudit inspectOverlaySafety(ByteBuffer remixVertices,
+            float minU, float minV, float maxU, float maxV, float uvTolerance) {
+        var view = remixVertices.slice().order(remixVertices.order());
+        int quadCount = view.remaining() / QUAD_BYTES;
+        int uvMismatch = 0;
+        int duplicateCardinalFaces = 0;
+        int tinted = 0;
+        var blockFaceMasks = new HashMap<Long, Integer>(Math.max(4, quadCount));
+
+        for (int first = 0; first + QUAD_BYTES <= view.limit(); first += QUAD_BYTES) {
+            boolean uvOk = true;
+            boolean hasTint = false;
+            float cx = 0f, cy = 0f, cz = 0f;
+            for (int v = 0; v < 4; v++) {
+                int off = first + v * STRIDE;
+                cx += view.getFloat(off);
+                cy += view.getFloat(off + 4);
+                cz += view.getFloat(off + 8);
+                float u = view.getFloat(off + 24);
+                float vCoord = view.getFloat(off + 28);
+                if (u < minU - uvTolerance || u > maxU + uvTolerance
+                        || vCoord < minV - uvTolerance || vCoord > maxV + uvTolerance) {
+                    uvOk = false;
+                }
+                int argb = view.getInt(off + 32);
+                if ((argb & 0x00ffffff) != 0x00ffffff) {
+                    hasTint = true;
+                }
+            }
+            if (!uvOk) uvMismatch++;
+            if (hasTint) tinted++;
+
+            float nx = view.getFloat(first + 12);
+            float ny = view.getFloat(first + 16);
+            float nz = view.getFloat(first + 20);
+            int faceBit = cardinalFaceBit(nx, ny, nz);
+            if (faceBit != 0) {
+                int bx = (int) Math.floor(cx * 0.25f - nx * INWARD);
+                int by = (int) Math.floor(cy * 0.25f - ny * INWARD);
+                int bz = (int) Math.floor(cz * 0.25f - nz * INWARD);
+                long key = (((long) bx & 0x1fffffL) << 42)
+                        | (((long) by & 0x1fffffL) << 21)
+                        | ((long) bz & 0x1fffffL);
+                int previous = blockFaceMasks.getOrDefault(key, 0);
+                if ((previous & faceBit) != 0) {
+                    duplicateCardinalFaces++;
+                } else {
+                    blockFaceMasks.put(key, previous | faceBit);
+                }
+            }
+        }
+        return new OverlayAudit(quadCount, uvMismatch, duplicateCardinalFaces, tinted);
+    }
+
+    private static int cardinalFaceBit(float nx, float ny, float nz) {
+        if (ny < -0.9f) return 1;
+        if (ny > 0.9f) return 1 << 1;
+        if (nz < -0.9f) return 1 << 2;
+        if (nz > 0.9f) return 1 << 3;
+        if (nx < -0.9f) return 1 << 4;
+        if (nx > 0.9f) return 1 << 5;
+        return 0;
     }
 
     /** Quantized center + bounding extent + normal direction to detect exact duplicate coplanar quads. */
