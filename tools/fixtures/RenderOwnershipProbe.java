@@ -1,0 +1,156 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import com.nvidia.rtxremix.CameraInfoParameterizedEXT;
+import com.nvidia.rtxremix.core.CompositeDepthFrame;
+import org.lwjgl.opengl.GL;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import static org.lwjgl.glfw.GLFW.*;
+import static org.lwjgl.opengl.GL45C.*;
+import static org.lwjgl.system.MemoryStack.stackPush;
+
+/** Runs the release JAR's real compositor in a hidden OpenGL 4.5 context. */
+final class RenderOwnershipProbe {
+    private static final int WIDTH = 11;
+    private static final float OPAQUE = 0.90f;
+    private static final float WATER = 0.70f;
+    private static final float GLASS = 0.60f;
+    private static final float CLEAR = 0.50f;
+    private static final int SHORE = 0xff7627;
+    private static final int HOST_BACKGROUND = 0xf4f4f4;
+    private static final int HOST_BLEND = 0xe83692;
+    private static final int HOST_OVERLAY = 0xffee0c;
+    private static final int RTX = 0x17dc64;
+    private static final int RTX_SHADOW = 0x14171a;
+    private static final String[] CASES = {"unmatched opaque shore", "water over glass at shore", "water over glass",
+            "stained glass over water", "clear glass over water", "foreground fallback", "background fallback",
+            "uncovered host transparency", "shadowed machine", "late overlay over clear glass", "foreground RTX hit"};
+
+    public static void main(String[] args) {
+        require(glfwInit(), "GLFW initialization");
+        try {
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            long window = glfwCreateWindow(WIDTH, 1, "RTX color ownership", 0, 0);
+            require(window != 0, "hidden OpenGL window");
+            try {
+                glfwMakeContextCurrent(window);
+                GL.createCapabilities();
+                System.out.println(glGetString(GL_RENDERER) + " / " + glGetString(GL_VERSION));
+                var failures = new ArrayList<String>();
+                verify(false, failures);
+                verify(true, failures);
+                require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
+            } finally {
+                glfwDestroyWindow(window);
+            }
+        } finally {
+            glfwTerminate();
+        }
+    }
+
+    private static void verify(boolean writesDepth, List<String> failures) {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F);
+        int physical = texture(GL_RGBA32F);
+        int fallback = texture(GL_R32F);
+        int machines = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            float[] before = {0.40f, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE};
+            depths(hostDepth, before);
+            colors(hostColor, SHORE, HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND,
+                    HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null && composite.checkpointLateRaster(target), "late raster checkpoint");
+            require(composite.canCaptureLateRaster(target), "translucent capture target");
+            composite.captureDeferredTranslucency(target, false);
+
+            float[] after = writesDepth
+                    ? new float[] {0.40f, WATER, WATER, GLASS, WATER, 0.55f, WATER, 0.75f, OPAQUE, WATER, GLASS}
+                    : before;
+            depths(hostDepth, after);
+            int[] mixedHost = {SHORE, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND,
+                    HOST_BLEND, HOST_BACKGROUND, HOST_BLEND, HOST_BLEND};
+            colors(hostColor, mixedHost);
+            composite.captureDeferredTranslucency(target, true);
+            mixedHost[9] = HOST_OVERLAY;
+            colors(hostColor, mixedHost);
+
+            colors(rtxColor, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX_SHADOW, RTX, RTX);
+            depths(rtxDepth, 1, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, 0.84f, OPAQUE, 0.84f, 0.30f);
+            depths(fallback, 1, 1, 1, 1, 1, 0.55f, 0.80f, 1, 1, 1, 1);
+            depths(machines, 1, 1, 1, 1, 1, 1, 1, 1, OPAQUE, 1, 1);
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, stack.floats(
+                    1, 0, 1, 1, WATER, 0, 1, 1, WATER, 0, 1, 1, GLASS, 1, 1, 1, CLEAR, 2, OPAQUE, 1,
+                    WATER, 0, 1, 1, WATER, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, CLEAR, 2, OPAQUE, 1, GLASS, 1, 1, 1));
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    machines, 0, null, true, state), "world composite draw");
+            var rgba = stack.malloc(WIDTH * 4);
+            var depth = stack.mallocFloat(WIDTH);
+            glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glReadPixels(0, 0, WIDTH, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            int[] expected = {SHORE, RTX, RTX, RTX, RTX, HOST_BLEND, HOST_BLEND, HOST_BLEND,
+                    RTX_SHADOW, HOST_OVERLAY, HOST_BLEND};
+            String mode = writesDepth ? "depth-writing host" : "depth-write-disabled host";
+            for (int x = 0; x < WIDTH; x++) {
+                int offset = x * 4;
+                int rgb = Byte.toUnsignedInt(rgba.get(offset)) << 16
+                        | Byte.toUnsignedInt(rgba.get(offset + 1)) << 8 | Byte.toUnsignedInt(rgba.get(offset + 2));
+                if (rgb != expected[x] || Math.abs(depth.get(x) - after[x]) > 0.000001f) {
+                    failures.add("%s: %s expected %06x at depth %.4f, got %06x at %.4f"
+                            .formatted(mode, CASES[x], expected[x], after[x], rgb, depth.get(x)));
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "OpenGL error");
+            System.out.println(mode + ": " + Arrays.toString(CASES));
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback, machines});
+        }
+    }
+
+    private static int texture(int format) {
+        int texture = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(texture, 1, format, WIDTH, 1);
+        glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        return texture;
+    }
+
+    private static void depths(int texture, float... values) {
+        try (var stack = stackPush()) {
+            int internal = glGetTextureLevelParameteri(texture, 0, GL_TEXTURE_INTERNAL_FORMAT);
+            int format = internal == GL_DEPTH_COMPONENT32F ? GL_DEPTH_COMPONENT : GL_RED;
+            glTextureSubImage2D(texture, 0, 0, 0, WIDTH, 1, format, GL_FLOAT, stack.floats(values));
+        }
+    }
+
+    private static void colors(int texture, int... values) {
+        try (var stack = stackPush()) {
+            var rgba = stack.malloc(values.length * 4);
+            for (int rgb : values) rgba.put((byte) (rgb >> 16)).put((byte) (rgb >> 8)).put((byte) rgb).put((byte) 255);
+            glTextureSubImage2D(texture, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba.flip());
+        }
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

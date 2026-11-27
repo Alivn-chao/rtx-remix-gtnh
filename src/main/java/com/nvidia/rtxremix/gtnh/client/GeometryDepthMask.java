@@ -60,13 +60,14 @@ final class GeometryDepthMask implements AutoCloseable {
         glNamedFramebufferReadBuffer(framebuffer, GL_NONE);
     }
 
-    int render(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false, true, true);
+    int render(int frameWidth, int frameHeight, SceneCamera camera,
+            List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
+        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, true);
     }
 
     int renderWater(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, true);
+        return render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
     }
 
     int renderPhysicalTranslucency(int frameWidth, int frameHeight, SceneCamera camera,

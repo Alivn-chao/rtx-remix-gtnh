@@ -449,7 +449,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         int machineDepth = 0;
         if (!terrain.visibleMachines().isEmpty()) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
-            machineDepth = machineMask.render(target.width(), target.height(), camera, terrain.visibleMachines());
+            machineDepth = machineMask.render(target.width(), target.height(), camera, terrain.visibleMachines(),
+                    !RemixClient.angelicaLoaded());
         }
         int leafDepth = 0;
         if (!composite.hasHandBackground() && !terrain.distantLeaves().isEmpty() && !leafMaskFailed) {

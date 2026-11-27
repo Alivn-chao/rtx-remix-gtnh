@@ -176,6 +176,10 @@ final class TerrainComposite implements AutoCloseable {
                         || after != texelFetch(terrainDepth, pixel, 0).r) return 1.0;
                 return surfaceDepth;
             }
+            bool hitsAtOrBeyond(float traced, float front) {
+                float distance = viewDepth(front);
+                return surface(traced) && viewDepth(traced) >= distance - depthTolerance(distance);
+            }
             bool visibleClearGlass(ivec2 pixel, float depth, float previewDepth, float traced, float background) {
                 float finalDepth = texelFetch(terrainDepth, pixel, 0).r;
                 vec4 finalColor = texelFetch(rasterColor, pixel, 0);
@@ -186,6 +190,10 @@ final class TerrainComposite implements AutoCloseable {
                             || finalDepth != texelFetch(terrainBeforeEntities, pixel, 0).r
                             || any(notEqual(backgroundColor, texelFetch(beforeWaterColor, pixel, 0)))
                             || any(notEqual(finalColor, texelFetch(afterWaterColor, pixel, 0)))) return false;
+                    // A covered physical layer behind this pane can change both the host depth and the traced hit.
+                    if (finalDepth < depth && !depthMatches(finalDepth, depth, 0.0)) return false;
+                    if (background == previewDepth && (background != finalDepth || any(notEqual(backgroundColor, finalColor)))
+                            && hitsAtOrBeyond(traced, depth)) return true;
                 } else if (background != finalDepth || any(notEqual(backgroundColor, finalColor))) {
                     return false;
                 }
@@ -198,9 +206,7 @@ final class TerrainComposite implements AutoCloseable {
                 return vec2(screenUv.x, 1.0 - screenUv.y);
             }
             bool validWaterRay(vec2 screenUv, float water) {
-                float traced = texture(remixDepth, remixUv(screenUv)).r;
-                float distance = viewDepth(water);
-                return surface(traced) && viewDepth(traced) >= distance - depthTolerance(distance);
+                return hitsAtOrBeyond(texture(remixDepth, remixUv(screenUv)).r, water);
             }
             vec3 waterColor(float water) {
                 bool centerValid = validWaterRay(uv, water);
@@ -212,18 +218,9 @@ final class TerrainComposite implements AutoCloseable {
                 vec2 footprint = max(pixel, 1.0 / vec2(textureSize(remixDepth, 0)));
                 vec2 axes[4] = vec2[4](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
                 vec2 inward = vec2(0.0);
-                vec3 shoreline = vec3(0.0);
-                float shoreSamples = 0.0;
                 for (int index = 0; index < 4; index++) {
                     vec2 axis = axes[index];
                     if (!surface(visibleWater(uv + axis * footprint))) inward -= axis;
-                    vec2 neighbor = uv + axis * pixel;
-                    float neighborDepth = texture(opaqueDepth, neighbor).r;
-                    if (surface(neighborDepth) && neighborDepth <= water
-                            && !surface(visibleWater(neighbor))) {
-                        shoreline += texture(rasterColor, neighbor).rgb;
-                        shoreSamples += 1.0;
-                    }
                 }
                 vec2 samplePoint = uv;
                 if (dot(inward, inward) > 0.0 || !centerValid) {
@@ -247,9 +244,7 @@ final class TerrainComposite implements AutoCloseable {
                     }
                 }
                 if (!centerValid) discard;
-                vec3 result = texture(remixColor, remixUv(samplePoint)).rgb;
-                if (shoreSamples > 0.0) result = mix(result, shoreline / shoreSamples, 0.20);
-                return result;
+                return texture(remixColor, remixUv(samplePoint)).rgb;
             }
             vec3 scatterWater(vec3 rayColor, float water) {
                 if (waterView.w <= 0.0) return rayColor;
@@ -298,9 +293,7 @@ final class TerrainComposite implements AutoCloseable {
                         if (surface(nearest)) {
                             if (hasGlass && physical.g > 0.5) {
                                 float background = texelFetch(opaqueDepth, pixel, 0).r;
-                                if (!depthMatches(traced, nearest, 0.0)
-                                        && !(surface(background) && depthMatches(traced, background, 0.0))
-                                        && !(background >= 1.0 && traced >= 1.0)) discard;
+                                if (!hitsAtOrBeyond(traced, nearest) && !(background >= 1.0 && traced >= 1.0)) discard;
                                 color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(nearest)), 1.0);
                             } else {
                                 color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
@@ -371,18 +364,11 @@ final class TerrainComposite implements AutoCloseable {
                     gl_FragDepth = raster;
                     confidence = 1.0;
                 }
+                // A validated machine surface belongs to one renderer even in shadow.
+                if (matchesShape && confidence < 0.5) discard;
                 vec3 result = texture(remixColor, tracedUv).rgb;
-                vec3 original = texture(rasterColor, uv).rgb;
-                if (matchesShape) {
-                    vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
-                    float rayLuma = dot(result, luminance);
-                    float originalLuma = dot(original, luminance);
-                    // Keep the texture readable when the path-traced face is in deep shadow.
-                    float blend = clamp((0.72 * originalLuma - rayLuma) / max(0.001, originalLuma - rayLuma),
-                                        0.0, 0.72);
-                    result = mix(result, original, blend);
-                }
-                color = vec4(mix(original, applyAerialPerspective(result, distance), confidence), 1.0);
+                vec3 lit = applyAerialPerspective(result, distance);
+                color = vec4(matchesShape ? lit : mix(texture(rasterColor, uv).rgb, lit, confidence), 1.0);
             }
             """;
 
