@@ -301,12 +301,13 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(TranslucentMaterialProfile.WATER_IOR, 0.76f, 0.80f, 0.70f, 2.1f, 0f, false),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
-            // 2. GTNH 2.9.0 Industrial Glass profiles (verified from mod JARs)
+            // 2. GTNH 2.9.0 Industrial Glass profiles (verified from mod JAR bytecode + PNG RGBA histograms)
+            // GLASS_PH_RESISTANT.png: a0=0%, amid=75% (alpha=150, rgb=156,166,168), a255=25% -> atlas transmittance volume
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_chemical_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.52f, 0.96f, 0.98f, 0.97f, 0.45f, 0f, true),
-                    false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+                    new TranslucentSurface(1.52f, 0.96f, 0.98f, 0.97f, 0.45f, 0f, false),
+                    true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_uv_glass",
@@ -314,6 +315,7 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(1.54f, 0.95f, 0.93f, 0.84f, 0.40f, 0f, false),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // REINFORCED_GLASS.png (meta 10): a0=50% (rgba=0,0,0,0), a255=50% -> clear volume + diffuse frame overlay
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_reinforced_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
@@ -344,6 +346,8 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(1.52f, 0.96f, 0.96f, 0.96f, 0.40f, 0f, false),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // BWBlocksGlass.shouldSideBeRendered culls against ANY BWBlocksGlass regardless of tier metadata,
+            // so all BW_TieredGlass tiers share the same borosilicate IOR (1.47) to avoid open-seam IOR mismatches.
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:bw_borosilicate_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
@@ -353,15 +357,17 @@ public final class TranslucentMaterialRegistry {
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:bw_high_tier_borosilicate_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.56f, 0.94f, 0.96f, 0.98f, 0.45f, 0f, false),
+                    new TranslucentSurface(TranslucentMaterialProfile.BOROSILICATE_IOR, 0.94f, 0.96f, 0.98f, 0.45f, 0f, false),
                     true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // BW_ExtraGlass metas 1..5 (*Transparent.png): a0=77% (Universium has a0rgb=0,0,0), a255=23% -> diffuse overlay
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:bw_transparent_borosilicate_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.54f, 0.96f, 0.97f, 0.98f, 0.50f, 0f, true),
+                    new TranslucentSurface(TranslucentMaterialProfile.BOROSILICATE_IOR, 0.96f, 0.97f, 0.98f, 0.50f, 0f, true),
                     false, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // IC2:blockAlloyGlass (blockAlloyGlass.png): Pass 0, a0=59%, a255=41% -> clear volume + diffuse frame overlay
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:ic2_reinforced_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,

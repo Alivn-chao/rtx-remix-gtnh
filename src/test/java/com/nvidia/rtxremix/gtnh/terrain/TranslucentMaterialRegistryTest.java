@@ -215,4 +215,57 @@ class TranslucentMaterialRegistryTest {
         assertFalse(registry.resolve("gregtech:gt.blockglass1", 0).isEligibleForNativeCapture());
         assertFalse(registry.resolve("bartworks:BW_TieredGlass", 2).isEligibleForNativeCapture());
     }
+
+    @Test
+    void enforcesVerifiedFirstBatchIndustrialOpticalAndPassContracts() throws IOException {
+        var registry = TranslucentMaterialRegistry.defaults();
+
+        // GT Reinforced Glass (meta 10): binary-alpha PNG with a0rgb=(0,0,0) -> must use diffuse overlay without atlas transmittance
+        var gtReinforced = registry.resolve("gregtech:gt.blockglass1", 10);
+        assertEquals(1, gtReinforced.expectedRenderPass());
+        assertEquals(MaterialClass.PHYSICAL_TRANSLUCENT, gtReinforced.materialClass());
+        assertTrue(gtReinforced.profile().isClearDiffuseOverlay());
+        assertEquals(0L, gtReinforced.profile().toMaterialInfo(1L, 99L, 0L, 0L, 0f).translucentExt.transmittanceTexture);
+
+        // GT pH-Resistant Glass (meta 0): semi-transparent interior (a0=0%, avgA=150) -> atlas transmittance volume
+        var gtChemical = registry.resolve("gregtech:gt.blockglass1", 0);
+        assertFalse(gtChemical.profile().isClearDiffuseOverlay());
+        assertTrue(gtChemical.profile().sampleAtlasTransmittance());
+        assertEquals(99L, gtChemical.profile().toMaterialInfo(2L, 99L, 0L, 0L, 0f).translucentExt.transmittanceTexture);
+
+        // BartWorks BW_TieredGlass culls across all metas (0..10), so every tier shares uniform borosilicate IOR 1.47
+        for (int tier = 0; tier <= 10; tier++) {
+            var bw = registry.resolve("bartworks:BW_TieredGlass", tier);
+            assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR, bw.profile().surface().refractiveIndex(),
+                    "Tier " + tier + " must share borosilicate IOR to avoid open-seam IOR mismatch");
+            assertTrue(bw.profile().sampleAtlasTransmittance());
+            assertFalse(bw.profile().surface().diffuseLayer());
+            assertEquals(0f, bw.profile().surface().thinWallThickness());
+        }
+
+        // BartWorks BW_ExtraGlass transparent variants (meta 1..5, e.g. Universium a0rgb=0,0,0) must use diffuse overlay
+        for (int meta = 1; meta <= 5; meta++) {
+            var extra = registry.resolve("bartworks:BW_ExtraGlass", meta);
+            assertTrue(extra.profile().isClearDiffuseOverlay());
+            assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR, extra.profile().surface().refractiveIndex());
+        }
+
+        // IC2 Reinforced Glass: Pass 0 standard cube, binary alpha -> diffuse overlay + CUTOUT fallback
+        var ic2 = registry.resolve("IC2:blockAlloyGlass", 0);
+        assertEquals(0, ic2.expectedRenderPass());
+        assertEquals(TranslucentMaterialRegistry.GeometryKind.FULL_CUBE, ic2.geometryKind());
+        assertEquals(TranslucentFallbackPolicy.CUTOUT, ic2.fallbackPolicy());
+        assertTrue(ic2.profile().isClearDiffuseOverlay());
+
+        // Per-block host_raster overrides cleanly disable ice, IC2, GT meta 10, or individual BartWorks tiers
+        var disabled = TranslucentMaterialConfig.parse(new StringReader("""
+                rule.minecraft:ice=host_raster
+                rule.IC2:blockAlloyGlass=host_raster
+                rule.gregtech:gt.blockglass1@10=host_raster
+                """));
+        assertTrue(disabled.resolve("minecraft:ice", 0).requiresHostFallback());
+        assertTrue(disabled.resolve("IC2:blockAlloyGlass", 0).requiresHostFallback());
+        assertTrue(disabled.resolve("gregtech:gt.blockglass1", 10).requiresHostFallback());
+        assertTrue(disabled.resolve("gregtech:gt.blockglass1", 0).isEligibleForNativeCapture());
+    }
 }
