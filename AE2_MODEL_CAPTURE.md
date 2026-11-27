@@ -57,3 +57,29 @@
 1. **线缆连接拓扑 / 频道数变化**：`PartCableSmart.channelUpdated` / `powerRender` 与 `CableBusContainer.updateConnections` 调用 `TileCableBus.markForUpdate()` -> 触发 Forge `WorldRenderer.needsUpdate` / Angelica 区块重建 -> `ChunkManager.capture` 以新 `buildVersion` 替换整节网格并退役旧网格。
 2. **部件移除与整块清空**：`CableBusContainer.removePart` 调用 `updateDynamicRender()`、`updateConnections()`、`markForUpdate()`；若所有部件被移除，总线变为 `EMPTY_BUS` / `Blocks.air`，Forge 由 `skipRenderPass[0] && skipRenderPass[1]` 触发 `section.isInvalid()`，Angelica 由空 `buffers` 替换网格，均通过 `ChunkManager` 干净退役旧几何（已由 `Ae2ModelCaptureTest.partRemovalAndEmptyBusRetireStaleMeshesCleanlyThroughChunkManager` 离线验证）。
 3. **动态 TESR 部件移除降级**：`TileCableBusTESR.updateTileSetting()` 检测到 `isRequiresDynamicRender() == false` 后，在同一 `(x, y, z)` 用新 `TileCableBus` 替换 `TileCableBusTESR`；`WorldEntityCapture.isPresent` 检查 `world.getTileEntity(...) == tile` 立即返回 `false` 退役旧 TESR 实例，且总线重新通过 `Ae2ModelCapture.inspectBlock` 恢复为 `NATIVE_CABLE_BUS_PASS0`。
+
+---
+
+## 4. Round 2 关键加固：部分重叠叠层检测 & Angelica 网格与总线状态版本绑定
+
+### 4.1 同平面部分重叠叠层修复（`PlaneKey` + `FaceRect` 2D 内重叠检测）
+- **原缺陷**：Round 1 按精确 6 元组 `(owner, direction, plane, minA, minB, maxA, maxB)` 计数，当智能线缆已有 3 层同尺寸频道面（如 `[11..16]×[5..11]`）并叠加第 4 层**更小**或**跨缝**的共面叠层（如 `[12..15]×[6..10]` 或 `[10..13]×[6..10]`）时，因外接矩形不同导致计数为 `1 <= 3`，漏进 `Layer.MACHINE`；且 `TerrainFaceLayers.separate` 同样按精确边界分组，无法对不同尺寸的重叠面做偏移分离。
+- **修复规则（`Ae2ModelCapture.recordPlaneFace`）**：
+  - 改为按 `(owner, direction, plane)` 分组并记录 2D 量化矩形 `FaceRect(minA, minB, maxA, maxB)`（精度 `1/4096`）。
+  - 同平面上：
+    1. **精确同边界**：累计层数，超过 `maxLayers`（线缆总线 `3`、完整接口 `1`）整块回退 `HOST_CUTOUT`；
+    2. **不同边界但 2D 内部严格重叠**（`minA < other.maxA && other.minA < maxA && minB < other.maxB && other.minB < maxB`）：立即整块回退 `HOST_CUTOUT`（无论总层数是否 `<=3`，防止 `TerrainFaceLayers.separate` 无法分离）；
+    3. **同平面但 2D 内部不相交**（仅共边相接如中心盒 `[5..11]` 与左右臂 `[0..5]` / `[11..16]`，或存在间隙的同平面子面）：正常放行至 `Layer.MACHINE`。
+
+### 4.2 Angelica 网格与 AE2 总线状态版本核对（“旧网格含伪装板，上传前已拆掉”竞态）
+- **字节码核实（`angelica-2.2.43.jar`）**：
+  - `ClonedChunkSection.tileEntities`（`Short2ObjectOpenHashMap<TileEntity>`）仅浅拷贝 **`TileEntity` 对象引用**，不深拷贝 `CableBusContainer`；玩家拆除伪装板时，`FacadeContainer.removeFacade` 在主线程**原地修改**同一 `TileCableBus` 内的 `facades[side] = null`。
+  - `RenderRegionManager.uploadMeshes` 仅接收 `ChunkBuildOutput(render, info, meshes, buildTime)`，**当前接口无法从 `ChunkBuildOutput` 获取构建 `T0` 时的总线部件状态**。若在 `uploadMeshes`（`T2`）读实时 `world.getTileEntity`，会把 `T0` 构建出的**含伪装板旧网格**误判为 `NATIVE_CABLE_BUS_PASS0` 并漏入 `Layer.MACHINE`（未遮盖侧面的伪装板仅 1 层四边形，不会触发叠层上限！）。
+- **可挂钩的精确入口（统一覆盖工作线程构建 + 延迟主线程构建）**：
+  1. **状态载体（`ChunkBuildOutput`）**：给 `org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildOutput` 增加 Mixin 接口携带不可变 `Ae2ModelCapture.SectionSnapshot`（含 `buildTime` 与稀疏 `(localX, localY, localZ) -> CaptureDisposition` 映射）。
+  2. **构建期采样与撕裂保护（`AngelicaChunkBuilderMeshingTask.drawBlock`）**：反汇编确认 `execute()`（经 `renderBlock`）与 `captureDeferred()` **共同汇聚到 `drawBlock(Block, int x, int y, int z, int pass, Tessellator, RenderBlocks)`**。在 `pass == 0` 绘制 `BlockInterface` / `BlockCableBus` **前后各调一次** `Ae2ModelCapture.inspectBlock(block, blockAccess.getTileEntity(x, y, z))`，写入 `SectionSnapshotBuilder.recordBlock(lx, ly, lz, before, after)`；若绘制瞬间主线程并发修改导致 `before != after`，SeqLock 式双检自动保守降级为 `HOST_FALLBACK`。
+  3. **版本绑定（`AngelicaChunkBuilderMeshingTask.finalizeSection`）**：反汇编确认 `execute()`（offset `1560`）与 `finishDeferred()`（offset `356`）**共同汇聚到 `finalizeSection(...)`** 构造 `new ChunkBuildOutput(this.render, data, meshes, this.buildTime)`；在 `finalizeSection` `@At("RETURN")` 将 `builder.build(this.buildTime)` 挂到返回的 `ChunkBuildOutput` 上。
+  4. **上传期消费与保守回退条件（`RenderRegionManagerMixin.remixGtnh$captureMeshes`）**：调用 `Ae2ModelCapture.splitPass0SurfaceVersioned(cutout, build.buildTime, snapshot, liveFallback)`：
+     - 仅当 `snapshot != null && snapshot.buildTime() == build.buildTime` 时，采用该构建版本绑定的 `snapshot::at`（`T0` 含伪装板旧网格稳定落入 `HOST_CUTOUT`，待 `T1` 重建无伪装板网格到达后自动升回 `MACHINE`）；
+     - 若快照缺失或 `snapshot.buildTime() != build.buildTime`，**绝不信任实时世界将任何 `BlockCableBus` 提升为 `NATIVE_CABLE_BUS_PASS0`**，一律保守回退 `HOST_CUTOUT`（仅无部件/无伪装板的完整方块 `BlockInterface` 可继续进 `MACHINE`）。
+- **反射桥多线程加固**：`Ae2ModelCapture.ReflectionBridge` 由单类缓存升级为无锁线程安全的 `ClassValue<ReflectionBridge>`，同时兼容并发 Angelica 工作线程与 `TileCableBus` / `TileCableBusTESR` 多子类并存。

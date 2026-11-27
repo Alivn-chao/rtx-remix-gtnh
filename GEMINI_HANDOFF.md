@@ -1,18 +1,50 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
-## Round 3：GTNH 2.9.0 AE2 模型采集专项（ME 智能线缆 + ME 接口）
+## Round 3：GTNH 2.9.0 AE2 模型采集专项（ME 智能线缆 + ME 接口，含 Round 2 加固）
 
 - **基准 Commit**：`fdb0716` (`codex/renderer-next`)
 - **独立分支 / Worktree**：`gemini/ae2-capture-audit` (`G:\work\rtx-remix-gtnh-ae2-capture`，未修改 Codex 主工作区与主渲染核心类，保留原版绘制)
-- **测试结果**：`gradlew.bat test :renderer-core:test` **132/132 全部通过（root 58 + renderer-core 74）**
-- **实机视觉状态**：游戏内光追显示与自发光效果标为**待 RTX 5070 实机验证**（未启动游戏）
+- **测试结果**：`gradlew.bat test :renderer-core:test` **135/135 全部通过（root 61 + renderer-core 74）**
+- **实机视觉状态**：游戏内光追显示、频道条/状态灯观感与实机并发切换均标为**待 RTX 5070 实机验证**（未启动游戏）
 
 ### 可单独 Cherry-Pick 的提交
 
 | 顺序 | Commit SHA | 内容 | 冲突风险 |
 | --- | --- | --- | --- |
-| 1 | `67acfe8` | `Add first-batch AE2 smart cable and interface capture classifier and offline tests`（新增 `Ae2ModelCapture.java` 与 `Ae2ModelCaptureTest.java`，零修改核心类） | **无**（纯新增文件） |
-| 2 | 本次文档提交（见 `git log -n 1`） | `Add GTNH 2.9.0 AE2 render entrypoint audit and Codex integration handoff`（新增 `AE2_MODEL_CAPTURE.md`，更新 `GEMINI_HANDOFF.md`） | 仅 `GEMINI_HANDOFF.md` 增量 |
+| 1 | `67acfe8` | `Add first-batch AE2 smart cable and interface capture classifier and offline tests`（Round 1：`Ae2ModelCapture.java` 与 `Ae2ModelCaptureTest.java`，纯新增） | **无** |
+| 2 | `7ffd3c1` | `Add GTNH 2.9.0 AE2 render entrypoint audit and Codex integration handoff`（Round 1：`AE2_MODEL_CAPTURE.md` 与 `GEMINI_HANDOFF.md`） | 仅 `GEMINI_HANDOFF.md` 增量 |
+| 3 | `07a17cc` | `Fix AE2 partial-overlap overlay leak, add versioned snapshots, and test reflection bridge`（**AE2 Round 2 代码与回归**：修复部分重叠叠层漏判、新增 `SectionSnapshot` / `splitPass0SurfaceVersioned`、升级 `ClassValue` 线程安全反射桥、补齐 3 组跨三后端离线回归与实际反射桥用例） | **无**（仅更新 `Ae2ModelCapture.java` 与 `Ae2ModelCaptureTest.java`） |
+| 4 | 本次文档提交（见 `git log -n 1`） | `Document AE2 partial-overlap fix, Angelica build-version hooks, and Round 2 handoff`（更新 `AE2_MODEL_CAPTURE.md` §4 与 `GEMINI_HANDOFF.md`） | 仅 `GEMINI_HANDOFF.md` 增量 |
+
+### AE2 Round 2 修复、复现步骤与 Angelica 版本绑定挂钩说明（详证见 `AE2_MODEL_CAPTURE.md` §4）
+
+1. **修复部分重叠叠层漏判（`07a17cc`）**：
+   - **改动**：`Ae2ModelCapture.splitPass0Surface` 将叠层检测从精确 6 元组 `BlockFaceKey` 改为按 `PlaneKey(owner, direction, plane)` 收集 2D 矩形 `FaceRect(minA, minB, maxA, maxB)`；同平面出现任意**不同边界但 2D 内部严格重叠**的四边形（包含 3 层同尺寸 + 1 层更小或跨缝重叠，以及即使总层数 `<=3` 但 `TerrainFaceLayers.separate` 无法分离的小贴片）立即整块原子回退 `HOST_CUTOUT`；**同平面但 2D 内部不相交**（仅共边相接的中心盒+左右臂、或带间隙的同平面子面）与**正常 3 层同尺寸频道面**保持在 `MACHINE`。
+   - **离线复现命令**：
+     ```powershell
+     .\gradlew.bat test --tests "com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCaptureTest" -PgtnhGameDir="..." -PprismLibraries="..." --no-daemon
+     ```
+     - `partialOverlapSmallerOverlayFallsBackWhileThreeLayerAndDisjointCoplanarStayMachine` 覆盖 `FORGE`、`VANILLA_LIKE`、`COMPACT`：验证 `x=2`（正常 3 层）与 `x=3`（同平面共边/带间隙 7+2 个互不重叠四边形）留在 `MACHINE` 且分离后 `isClean()==true`；`x=4`（3 层 + 缩小内含第 4 层）、`x=5`（3 层 + 跨缝第 4 层）、`x=6`（1 层 + 缩小重叠）整块回退 `HOST_CUTOUT`。
+2. **Angelica 网格与 AE2 总线状态版本核对（“旧网格含伪装板，上传前已拆掉”）**：
+   - **当前接口结论**：`angelica-2.2.43.jar` 的 `ClonedChunkSection.tileEntities` 仅浅拷贝 `TileEntity` 引用，`FacadeContainer.removeFacade` 原地修改 `TileCableBus`，且 `RenderRegionManager.uploadMeshes` 的 `ChunkBuildOutput` 不含构建期部件快照——**因此仅靠当前 `RenderRegionManagerMixin` 无法把 `uploadMeshes` 与 `T0` 部件状态绑定**。
+   - **可挂钩精确位置（供 Codex 接线，统一覆盖工作线程与主线程延迟构建）**：
+     - **采样点**：`com.gtnewhorizons.angelica.rendering.celeritas.AngelicaChunkBuilderMeshingTask.drawBlock(Block, int, int, int, int, Tessellator, RenderBlocks)`（反汇编确认 `execute()` 与 `captureDeferred()` 共同调用此处）。`pass == 0` 绘制 AE2 方块前后各调一次 `Ae2ModelCapture.inspectBlock(block, blockAccess.getTileEntity(x, y, z))`，写入 `SectionSnapshotBuilder.recordBlock(lx, ly, lz, before, after)`（若绘制瞬间主线程并发修改导致 `before != after`，自动保守降级 `HOST_FALLBACK`）。
+     - **版本绑定点**：`AngelicaChunkBuilderMeshingTask.finalizeSection(...)` `@At("RETURN")`（`execute()` 与 `finishDeferred()` 共同收敛于此），将 `builder.build(this.buildTime)` 挂到返回的 `ChunkBuildOutput`（Mixin 载体接口）。
+     - **上传消费与保守回退条件**：`RenderRegionManagerMixin.remixGtnh$captureMeshes` 调用 `Ae2ModelCapture.splitPass0SurfaceVersioned(cutout, build.buildTime, snapshot, liveFallback)`：
+       - `snapshot != null && snapshot.buildTime() == build.buildTime`：严格使用构建期 `snapshot::at`（`T0` 含伪装板旧网格进 `HOST_CUTOUT`，`T1` 无伪装板重建网格进 `MACHINE`）；
+       - 快照缺失或 `snapshot.buildTime() != build.buildTime`：保守把所有 `BlockCableBus` 强制降级为 `HOST_FALLBACK`（`HOST_CUTOUT`），绝不用实时世界状态把未知版本的线缆网格提升进 `MACHINE`（仅无部件/无伪装板的完整方块 `BlockInterface` 仍可进 `MACHINE`）。
+   - **离线复现用例**：`staleMeshWithRemovedFacadeFallsBackWithVersionedSnapshotAndConservativeGuard` 跨三格式复现 `T0`（含 1 层未遮盖伪装板旧网格）-> `T1` 拆伪装板 -> `T2` 上传：证明纯实时查询会漏入 `MACHINE`，而 `splitPass0SurfaceVersioned`（含 `T0` 绑定快照、缺失快照、版本失配快照与绘制期 `before!=after` 撕裂）均安全回退 `HOST_CUTOUT`，`T1` 重建到达后再升回 `MACHINE`。
+3. **实际 AE2 反射桥离线用例与线程安全加固**：
+   - `Ae2ModelCapture.ReflectionBridge` 升级为 `ClassValue<ReflectionBridge>`（线程安全且支持 `TileCableBus` 与 `TileCableBusTESR` 多子类无抖动缓存）。
+   - `reflectionBridgeInspectsRealAe2MethodContractForSmartCableFacadeAndDynamicTesr` 使用真实 `TileEntity` 子类（`FakeTileCableBus` + `FakeTileCableBusTESR`）、真实 `ForgeDirection` 与内存类加载器构造的精确 AE2 FQCN（`PartCableSmart` / `PartInterface` / `PartTerminal`），直接调用 `Ae2ModelCapture.snapshotFromTile(tile)` 验证纯智能线缆、智能线缆+面板接口、伪装板、动态 TESR、未知部件及非 AE2 TE 回退。
+
+### 仍待验证事项（留待 Codex 接线后与 RTX 5070 实机验收）
+
+1. **主渲染接线验证（Codex 侧）**：Forge `WorldRendererMixin`（Pass 0 放行 + Pass 1 `isPass1NoOp()` 空绘制保护）与 Angelica `AngelicaChunkBuilderMeshingTask`（`drawBlock` / `finalizeSection`）+ `ChunkBuildOutput` + `RenderRegionManagerMixin` 实装后，需在 GTNH 2.9.0 客户端实测真实 `TileCableBus`（含 `ApiPart.getCombinedInstance` ASM 合并类）与 `TileCableBusTESR` 的反射命中。
+2. **RTX 5070 实机画面验收**：
+   - ME 智能线缆 3 层频道条与面板 ME 接口状态灯在 Forge / Celeritas Compact / Vanilla-like 下是否彻底无共面 Z-fighting；
+   - 线缆连断、增删面板接口、拆除伪装板瞬间切换及动态 TESR 部件（如存储监控器）拆装时无残留几何与闪烁；
+   - 全亮频道灯 / 状态灯与 `BlockInterface` 堵料红染在 RTX 光照下的实际观感（评估是否补充 `AtlasMaterials.isMachineIndicator` 自发光映射）。
 
 ### 1. Forge & Angelica 实际渲染入口汇总（详证见 `AE2_MODEL_CAPTURE.md` §1）
 
