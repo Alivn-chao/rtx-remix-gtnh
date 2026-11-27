@@ -26,6 +26,22 @@
 
 主场景实验在同一构建上对比原有混合路径与 `primaryScene`。同时记录 `RTX primary terrain frames`、`late raster composites`、`deferred water composites`、呈现后端和场景覆盖。成功接管的宿主帧包含一次地形底图和一次完整场景的 RTX 提交，均计入同一宿主帧的开销。水面与透明场景单独记录差异，待绘制范围一致后再比较帧时间。
 
+### 透明材质测试室
+
+将 [rtx-transparency-room.schematic](tools/fixtures/rtx-transparency-room.schematic) 放进测试实例的 `schematics` 目录，在创造模式的测试存档中用 Schematica 加载并放置方块。将结构的 X 起点对齐到区块边界，便于观察局部 X=15 和 X=16 的异色玻璃接缝。如果摆放工具跳过液体，用水源填满水池，并给 AE2 扩展的石英储罐加入一种能看见的流体。把一台正在工作的 GT 机器放在工业玻璃背后，再放置或引导一个生物分别站到玻璃前后。
+
+从入口面向结构的局部 `+Z`。以下位置用结构左下角作为原点。
+
+| 局部位置 | 场景 | 对照内容 |
+| --- | --- | --- |
+| Z=5、11 | 普通玻璃、冰、16 色完整方块及 16 色玻璃板 | 颜色、厚度、折射、掠射角反射、资源重载 |
+| X=3–16，Z=17–22 | 同色和异色多层、跨区块的相邻玻璃、金属背板 | 吸收叠加、接缝、倒影及玻璃前后的生物 |
+| X=15–25，Z=21–28 | 石英地面、染色天窗、萤石灯与玻璃 | 固定昼夜时刻比较自然光和人工光源的透射与阴影 |
+| X=29–41，Z=16–27 | 水池、池沿玻璃、水中的染色玻璃 | 低视角观察水前和水后材质，以及靠近水下时的回退 |
+| X=43–48，Z=19–25 | 强化玻璃、硼硅玻璃和模组储罐位置 | 机器发光面、流体和尚未接入 RTX 的模型是否正确保留 |
+
+在同一构建及视角下各录一遍 `primaryScene` 和 `primaryScene + physicalGlass`，分别使用 Forge、Celeritas Compact 和 Vanilla-like。先在 RTX 5070 上记录渲染覆盖、阴影与折射，再采集性能。生成器见 [New-TransparencyTestRoom.py](tools/New-TransparencyTestRoom.py)。
+
 Forge 颜色接管实验单独采集 `Tessellator color handoffs` 和 `raster replays` 的增量，并检查接管和回退画面。分别记录单批、不相交的多批以及多个批次相互遮挡的场景。快照、GPU 像素记录、同步覆盖检查和实体重绘均计入实验开销，RTX 5070 数据待采集。
 
 ## 2026-11-24 实机初测
