@@ -30,9 +30,9 @@
 
 实验分支可添加 JVM 参数 `-Drtxremix.gtnh.retainedTerrain=true`，让 RTX Remix 持久保存 Forge 和 Angelica/Celeritas 的地形实例。进世界后用 `/rtxremix status` 确认 `retained terrain`。移除参数并重启即可恢复逐帧提交。[架构记录](ARCHITECTURE.md) · [对照流程](BENCHMARKS.md)
 
-`-Drtxremix.gtnh.primaryScene=true` 启用 RTX 主场景实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 在确认不透明和镂空地形完整覆盖后，由 RTX 输出地形颜色与深度，并继续提交同帧实体、TESR 和水面。旧参数 `primaryTerrain` 和 `sameFrameScene` 兼容同一模式。用 `/rtxremix status` 查看 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。移除主场景参数并重启可恢复原有混合路径。 [架构记录](ARCHITECTURE.md#rtx-主场景)
+`-Drtxremix.gtnh.primaryScene=true` 启用 RTX 主场景实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 每个宿主世界帧至多提交一次 RTX 场景。宿主提供地形深度和兼容底图，RTX 输出确认覆盖的地形颜色，并继续提交同帧实体、TESR 和水面。旧参数 `primaryTerrain` 和 `sameFrameScene` 兼容同一模式。用 `/rtxremix status` 查看 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。移除主场景参数并重启可恢复原有混合路径。 [架构记录](ARCHITECTURE.md#rtx-主场景)
 
-主场景加上 `-Drtxremix.gtnh.physicalGlass=true` 可试用无色及 16 色原版玻璃、玻璃板和原版冰的物理透射。首轮地形保留无色玻璃的镂空深度，冰、玻璃和水进入同一最终场景。可在 `config/rtxremixgtnh-translucent.properties` 中设置 `rule.minecraft:ice=host_raster`，资源重载后用原版绘制冰。游戏内光学效果待 RTX 5070 验证。 [透明材质说明](ARCHITECTURE.md#物理透明材质)
+主场景加上 `-Drtxremix.gtnh.physicalGlass=true` 可试用原版玻璃、玻璃板、冰、IC2 强化玻璃以及 BartWorks 硼硅玻璃的物理透射。首轮地形保留无色玻璃的镂空深度，冰、玻璃和水进入同一最终场景。可在 `config/rtxremixgtnh-translucent.properties` 设置 `enableIndustrialGlass=false`，资源重载后恢复工业玻璃的宿主绘制。BartWorks 同一系列会跨档位剔除内侧面，任一档位退出物理采集时，该系列整体交给宿主绘制。游戏内光学效果待 RTX 5070 验证。 [透明材质说明](ARCHITECTURE.md#物理透明材质)
 
 在主场景模式中加上 `-Drtxremix.gtnh.captureFirstPerson=true`，可将标准第一人称手臂及手持物中可采集的模型和 Tessellator 几何同帧提交给 RTX。`/rtxremix status` 中的 `first-person parts` 统计已提交部件。游戏画面继续保留原版手持物与第一人称叠层，RTX 5070 游戏验证待完成。
 

@@ -127,6 +127,8 @@ final class TerrainComposite implements AutoCloseable {
                         vec2 sampleUv = (center + vec2(x, y)) / raySize;
                         if (any(lessThan(sampleUv, vec2(0))) || any(greaterThan(sampleUv, vec2(1)))) continue;
                         vec2 rasterUv = vec2(sampleUv.x, 1.0 - sampleUv.y);
+                        // Opaque recovery cannot borrow radiance from a ray passing through a distinct optical surface.
+                        if ((deferredWater || hasGlass) && surface(texture(waterMask, rasterUv).r)) continue;
                         float nearby = terrainAt(rasterUv);
                         float candidate = texture(remixDepth, sampleUv).r;
                         if (!surface(nearby) || !depthMatches(nearby, raster, slope)
@@ -143,6 +145,10 @@ final class TerrainComposite implements AutoCloseable {
                 return best < 1e6;
             }
             float visiblePhysicalSurface(ivec2 pixel, float surfaceDepth);
+            bool changedSinceTerrain(ivec2 pixel, float depth, vec4 colorAtCheckpoint) {
+                return hasTerrainPreview && depth == texelFetch(terrainPreviewDepth, pixel, 0).r
+                        && any(notEqual(colorAtCheckpoint, texelFetch(terrainPreviewColor, pixel, 0)));
+            }
             float visibleWater(vec2 point) {
                 if (deferredWater) {
                     ivec2 size = textureSize(waterMask, 0);
@@ -171,7 +177,7 @@ final class TerrainComposite implements AutoCloseable {
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
                 vec4 afterColor = texelFetch(afterWaterColor, pixel, 0);
-                if (all(equal(beforeColor, afterColor))
+                if (changedSinceTerrain(pixel, before, beforeColor) || all(equal(beforeColor, afterColor))
                         || any(notEqual(beforeColor, texelFetch(beforeLateColor, pixel, 0)))
                         || any(notEqual(afterColor, texelFetch(rasterColor, pixel, 0)))
                         || before != texelFetch(beforeLateDepth, pixel, 0).r
@@ -186,6 +192,7 @@ final class TerrainComposite implements AutoCloseable {
                 float finalDepth = texelFetch(terrainDepth, pixel, 0).r;
                 vec4 finalColor = texelFetch(rasterColor, pixel, 0);
                 vec4 backgroundColor = texelFetch(beforeLateColor, pixel, 0);
+                if (changedSinceTerrain(pixel, background, backgroundColor)) return false;
                 if (deferredWater) {
                     if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < background) return false;
                     if (background != texelFetch(opaqueDepth, pixel, 0).r
@@ -310,8 +317,7 @@ final class TerrainComposite implements AutoCloseable {
                 gl_FragDepth = rasterDepth;
                 ivec2 pixel = ivec2(gl_FragCoord.xy);
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
-                if (coveredTerrain && any(notEqual(texelFetch(terrainPreviewColor, pixel, 0),
-                        texelFetch(rasterColor, pixel, 0)))) discard;
+                if (changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
                 if (tessellatorColor) {
                     // The opaque handoff uses the otherwise unused water mask sampler.
                     if (texelFetch(waterMask, pixel, 0).r > 0.0) {

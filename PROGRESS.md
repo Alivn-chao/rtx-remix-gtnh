@@ -31,6 +31,8 @@
 
 ## 2026-11-27
 
+- 合入 IC2 强化玻璃 Pass 0 与 BartWorks 硼硅玻璃 Pass 1。审查后保护了早期只修改颜色的宿主叠层，禁止不透明边缘修补借用相邻物理透明颜色，并让无法完整采集的 BartWorks 剔面系列回退宿主。Gradle 发布构建、146 项 JVM 测试及 RTX 5070 的 36 个离屏颜色/深度场景通过。IC2 裂纹及资源包、BartWorks 跨区块折射、GT 格栅和动态覆盖板对照待游戏内验证。 [工业玻璃交接](GEMINI_HANDOFF.md)
+
 - 落实 Gemini 的 Angelica 所有权审查。`primaryScene` 移除早期 RTX 提交，以宿主地形深度和颜色保护兼容叠层，晚期只提交一次完整场景。去除水岸和机器暗部的宿主颜色回混，接受水后方的有效折射深度，并保留含未知透明物的宿主画面。Celeritas 路由 GT 机器和草方块叠层，机器或草方块同批次移除完全重复的面，IC2 强化玻璃保持宿主绘制。RTX 5070 离屏验证覆盖 26 个颜色及深度检查。实机时域稳定性、整层宿主颜色跳过及工业玻璃原生折射仍待验证。 [Gemini 审查](https://github.com/Alivn-chao/rtx-remix-gtnh/blob/fe4944aa031c77941cc820947c2d13dd22e7376b/ANGELICA_RENDER_OWNERSHIP.md) · [离屏用例](tools/fixtures/RenderOwnershipProbe.java)
 
 - 整合 Gemini AE2 Round 3 的生命周期与 Forge 零顶点用例，关闭四项审查问题。Angelica 在绘制前后验证有效方块实体及纹理覆写，旧总线失效或被替换时记为宿主回退。晚期 Mixin 注册使用加载器提供的模组集合。Forge Pass 0 对已知模型的零顶点绘制保留地形覆盖，Pass 1 继续验证原始返回值和顶点计数。Gradle 构建、139 项 JVM 测试和 9 组离屏 OpenGL 合成回归通过。实机 Mixin 加载、AE2 部件切换与混排画面待 RTX 5070 核对。 [审查闭环](AE2_MODEL_CAPTURE.md#63-主分支修复)

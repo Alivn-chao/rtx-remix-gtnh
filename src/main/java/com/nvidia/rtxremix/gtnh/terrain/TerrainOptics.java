@@ -8,6 +8,8 @@ import com.nvidia.rtxremix.gtnh.terrain.TranslucentMaterialRegistry.GeometryKind
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 
+import java.util.Arrays;
+
 /** Optical rules shared by capture and the atlas for the lifetime of a terrain build. */
 public final class TerrainOptics {
     static final String IC2_REINFORCED_GLASS = "IC2:blockAlloyGlass";
@@ -57,6 +59,18 @@ public final class TerrainOptics {
             } else if (supports(BW_EXTRA_GLASS, meta, Layer.BW_TRANSPARENT_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
                 bwExtraGlass[meta] = Layer.BW_TRANSPARENT_BOROSILICATE_GLASS;
             }
+        }
+        requireCompleteCullFamily(bwTieredGlass, 11);
+        requireCompleteCullFamily(bwExtraGlass, 6);
+    }
+
+    private static void requireCompleteCullFamily(Layer[] layers, int validVariants) {
+        // BartWorks culls shared faces across variants of the same block. A host-only variant would leave
+        // its RTX neighbors without a volume boundary, including neighbors in a different section.
+        for (int meta = 0; meta < validVariants; meta++) {
+            if (layers[meta] != null) continue;
+            Arrays.fill(layers, null);
+            return;
         }
     }
 

@@ -404,12 +404,14 @@ class IndustrialGlassOwnershipTest {
         assertEquals(ForgeGlassCapture.Status.HOST_FALLBACK, ForgeGlassCapture.classifyPass1(
                 optics, true, false, gtGlass1, 10, gt10Ints, 0, gt10Ints.length, FORGE_QUADS, true).status());
 
-        // Per-tier config opt-out disables only meta 0 while leaving meta 1..10 active.
+        // Every tier in a family culls its shared face, so opting out one tier keeps that family in the host.
         var optOutHv = new TerrainOptics(
                 TranslucentMaterialConfig.parse(new StringReader("rule.bartworks:BW_TieredGlass@0=host_raster\n")),
                 null, bwTiered, bwExtra);
         assertNull(optOutHv.glassLayer(bwTiered, 0));
-        assertEquals(Layer.BW_BOROSILICATE_GLASS, optOutHv.glassLayer(bwTiered, 1));
+        assertNull(optOutHv.glassLayer(bwTiered, 1));
+        assertEquals(TranslucentMediaBoundary.NO_MEDIUM, TerrainMediaSnapshot.mediumFor(bwTiered, 10, optOutHv, true));
+        assertEquals(Layer.BW_EXTRA_BOROSILICATE_GLASS, optOutHv.glassLayer(bwExtra, 0));
         assertEquals(ForgeGlassCapture.Status.HOST_FALLBACK, ForgeGlassCapture.classifyPass1(
                 optOutHv, true, false, bwTiered, 0, hvInts, 0, hvInts.length, FORGE_QUADS, true).status());
 
