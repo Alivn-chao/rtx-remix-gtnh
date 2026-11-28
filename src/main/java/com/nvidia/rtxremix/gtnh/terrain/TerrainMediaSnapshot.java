@@ -90,6 +90,11 @@ final class TerrainMediaSnapshot {
     }
 
     void separate(ByteBuffer vertices, int count) {
-        TranslucentMediaBoundary.separateMedia(vertices, count, section.x(), section.y(), section.z(), this::mediumAt);
+        separate(vertices, count, TranslucentMediaBoundary.NO_MEDIUM);
+    }
+
+    void separate(ByteBuffer vertices, int count, int expectedMedium) {
+        TranslucentMediaBoundary.separateMedia(vertices, count, section.x(), section.y(), section.z(), this::mediumAt,
+                expectedMedium);
     }
 }

@@ -377,7 +377,7 @@ public final class TerrainScene {
         source.writeRemixVertices(vertices);
         var layer = source.layer();
         if (layer.isWater()) {
-            if (source.media() != null) source.media().separate(vertices, count);
+            if (source.media() != null) source.media().separate(vertices, count, TerrainMediaSnapshot.mediumId(Layer.WATER, 0));
             applyWaterTexcoords(vertices, count, section);
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }

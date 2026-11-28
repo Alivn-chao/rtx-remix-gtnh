@@ -226,6 +226,74 @@ class CeleritasTranslucentCaptureTest {
         }
     }
 
+    @Test
+    void capturesInwardWaterBackfaceWithoutPoisoningAdjacentGlass() {
+        var glass = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.STAINED_GLASS,
+                new CeleritasTranslucentCapture.SpriteBounds(0f, 0f, 0.125f, 0.125f), null);
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(4 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            // Water block at x=5 meets stained glass at x=6 on the x=6 plane.
+            verticalXFace(vertices, format, 6f, true, 0.5f, 0.5f);   // water outward (+X)
+            verticalXFace(vertices, format, 6f, false, 0.5f, 0.5f);  // water inward backface (-X)
+            verticalXFace(vertices, format, 6f, false, 0f, 0f);      // stained glass outward (-X)
+            // Water block at section edge x=15 emits inward backface at x=16 (-X, -normal steps outside [0,16)).
+            verticalXFace(vertices, format, 16f, false, 0.5f, 0.5f);
+            vertices.flip();
+
+            var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                    STILL, FLOWING,
+                    (x, y, z) -> (x == 5 || x == 15) && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null,
+                    (x, y, z) -> x == 6 && y == 0 && z == 4 ? glass : null,
+                    true);
+
+            assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.STAINED_GLASS),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(3 * quadBytes, surfaces.get(0).vertices().remaining());
+            assertEquals(quadBytes, surfaces.get(1).vertices().remaining());
+        }
+    }
+
+    @Test
+    void acceptsAdditionalCtmGlassSpritesWhileStillRejectingUnknownSprites() {
+        var base = new CeleritasTranslucentCapture.SpriteBounds(0f, 0f, 0.125f, 0.125f);
+        var ctm = new CeleritasTranslucentCapture.SpriteBounds(0.25f, 0.25f, 0.375f, 0.375f);
+        var ctmGlass = new CeleritasTranslucentCapture.GlassSprite(TerrainScene.Layer.STAINED_GLASS, List.of(base, ctm));
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(4 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 2, 0f, 0f);        // base sprite on x=2
+            quad(vertices, format, 2, 0.25f, 0.25f);  // CTM connected sprite on x=2
+            quad(vertices, format, 3, 0.25f, 0.25f);  // CTM sprite on x=3
+            quad(vertices, format, 3, 0.75f, 0.75f);  // unknown sprite on x=3 forces atomic host fallback
+            vertices.flip();
+
+            var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                    null, null, (x, y, z) -> null, (x, y, z) -> (x == 2 || x == 3) && y == 0 && z == 4 ? ctmGlass : null,
+                    true);
+
+            assertEquals(List.of(TerrainScene.Layer.STAINED_GLASS, TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(2 * quadBytes, surfaces.get(0).vertices().remaining());
+            assertEquals(2 * quadBytes, surfaces.get(1).vertices().remaining());
+        }
+    }
+
+    private static void verticalXFace(ByteBuffer output, TerrainVertexFormat format, float x, boolean positiveX,
+            float u, float v) {
+        if (positiveX) {
+            vertex(output, format, x, 0f, 4f, u, v + 0.125f);
+            vertex(output, format, x, 1f, 4f, u, v);
+            vertex(output, format, x, 1f, 5f, u + 0.125f, v);
+            vertex(output, format, x, 0f, 5f, u + 0.125f, v + 0.125f);
+        } else {
+            vertex(output, format, x, 0f, 5f, u, v + 0.125f);
+            vertex(output, format, x, 1f, 5f, u, v);
+            vertex(output, format, x, 1f, 4f, u + 0.125f, v);
+            vertex(output, format, x, 0f, 4f, u + 0.125f, v + 0.125f);
+        }
+    }
+
     private static void quad(ByteBuffer output, TerrainVertexFormat format, float x, float u, float v) {
         horizontal(output, format, x, x + 1, 1, 4, 5, u, v);
     }

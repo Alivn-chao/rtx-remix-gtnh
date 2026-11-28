@@ -63,6 +63,30 @@ class TranslucentMediaBoundaryTest {
         assertEquals(1f - TranslucentMediaBoundary.MEDIA_GAP, topOfWater.getFloat(4), 1e-6f);
     }
 
+    @Test
+    void separatesInwardWaterBackfaceIntoWaterInsteadOfAdjacentGlass() {
+        int water = TranslucentMediaBoundary.encodeMediumId(2, 0);
+        int redGlass = TranslucentMediaBoundary.encodeMediumId(1, 14);
+
+        var waterOutward = xFace(6f, 1f);
+        var waterBackface = xFace(6f, -1f);
+        var glassOutward = xFace(6f, -1f);
+        TranslucentMediaBoundary.MediumAt media = (x, y, z) -> {
+            if (y != 0 || z != 0) return TranslucentMediaBoundary.NO_MEDIUM;
+            if (x == 5) return water;
+            if (x == 6) return redGlass;
+            return TranslucentMediaBoundary.NO_MEDIUM;
+        };
+
+        assertEquals(4, TranslucentMediaBoundary.separateMedia(waterOutward, 4, 0, 0, 0, media, water));
+        assertEquals(4, TranslucentMediaBoundary.separateMedia(waterBackface, 4, 0, 0, 0, media, water));
+        assertEquals(4, TranslucentMediaBoundary.separateMedia(glassOutward, 4, 0, 0, 0, media));
+
+        assertEquals(6f - TranslucentMediaBoundary.MEDIA_GAP, waterOutward.getFloat(0), 1e-6f);
+        assertEquals(6f - TranslucentMediaBoundary.MEDIA_GAP, waterBackface.getFloat(0), 1e-6f);
+        assertEquals(6f + TranslucentMediaBoundary.MEDIA_GAP, glassOutward.getFloat(0), 1e-6f);
+    }
+
     private static ByteBuffer xFace(float x, float normalX) {
         var vertices = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE);
         for (int corner = 0; corner < 4; corner++) {

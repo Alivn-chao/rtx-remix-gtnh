@@ -85,6 +85,9 @@ final class RenderOwnershipProbe {
             GL.createCapabilities();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColorMask(false, true, false, true);
             var camera = new SceneCamera();
             camera.update(new Matrix4f(), new Matrix4f().ortho(-16, 16, -8, 8, 1, 64), 0, 0, 0);
             int waterBuffer = glCreateBuffers();
@@ -103,11 +106,18 @@ final class RenderOwnershipProbe {
                 var gSample = stack.mallocFloat(4);
                 glGetTextureSubImage(physical, 0, 20, 16, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, wSample);
                 glGetTextureSubImage(physical, 0, 46, 16, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, gSample);
-                require(wSample.get(0) > 0f && wSample.get(0) < 1f && wSample.get(1) < 0.5f,
-                        "water mask writes fragments when GL_ALPHA_TEST is enabled");
-                require(gSample.get(0) > 0f && gSample.get(0) < 1f && gSample.get(1) > 0.5f && gSample.get(1) < 1.5f,
-                        "stained glass mask writes fragments when GL_ALPHA_TEST is enabled");
+                require(wSample.get(0) > 0f && wSample.get(0) < 1f && wSample.get(1) < 0.5f && wSample.get(3) == 1f,
+                        "water mask writes all RGBA channels when GL_ALPHA_TEST, GL_BLEND, and color mask are active");
+                require(gSample.get(0) > 0f && gSample.get(0) < 1f && gSample.get(1) > 0.5f && gSample.get(1) < 1.5f
+                        && gSample.get(3) == 1f,
+                        "stained glass mask writes all RGBA channels when GL_ALPHA_TEST, GL_BLEND, and color mask are active");
                 require(GL11.glIsEnabled(GL11.GL_ALPHA_TEST), "GL_ALPHA_TEST state is restored after mask draw");
+                require(glIsEnabled(GL_BLEND), "GL_BLEND state is restored after mask draw");
+                var restoredMask = stack.malloc(4);
+                glGetBooleanv(GL_COLOR_WRITEMASK, restoredMask);
+                require(restoredMask.get(0) == 0 && restoredMask.get(1) != 0
+                        && restoredMask.get(2) == 0 && restoredMask.get(3) != 0,
+                        "non-indexed GL_COLOR_WRITEMASK is restored after mask draw");
 
                 int fbDepth = mask.renderTranslucentFallback(64, 32, camera, water, List.of(), true);
                 var fbSample = stack.mallocFloat(1);
@@ -115,8 +125,11 @@ final class RenderOwnershipProbe {
                 require(fbSample.get(0) > 0f && fbSample.get(0) < 1f,
                         "fallback mask writes depth when GL_ALPHA_TEST is enabled");
                 require(GL11.glIsEnabled(GL11.GL_ALPHA_TEST), "GL_ALPHA_TEST state is restored after fallback draw");
+                require(glIsEnabled(GL_BLEND), "GL_BLEND state is restored after fallback draw");
+                glColorMask(true, true, true, true);
+                glDisable(GL_BLEND);
                 require(glGetError() == GL_NO_ERROR, "compatibility-profile mask OpenGL error");
-                System.out.println("PASS compatibility-profile GL_ALPHA_TEST does not discard physical or fallback masks");
+                System.out.println("PASS compatibility-profile GL_ALPHA_TEST, GL_BLEND, and non-indexed color-mask isolation");
             } finally {
                 glDeleteBuffers(waterBuffer);
                 glDeleteBuffers(glassBuffer);
@@ -206,11 +219,16 @@ final class RenderOwnershipProbe {
             require(composite.checkpointLateRaster(target), "late raster checkpoint");
             require(composite.canCaptureLateRaster(target), "translucent capture target");
             glEnable(GL_STENCIL_TEST);
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(true);
             glStencilFunc(GL_ALWAYS, 0, -1);
             require(composite.canCaptureDeferredRaster(target), "an unrestrictive stencil allows the host snapshot");
+            require(composite.supportsPrimaryTerrain(target), "an unrestrictive stencil allows primary terrain");
             glStencilFuncSeparate(GL_BACK, GL_EQUAL, 0, -1);
             require(!composite.canCaptureDeferredRaster(target), "a stencil that clips back faces still uses host fallback");
+            require(!composite.supportsPrimaryTerrain(target), "a stencil that clips back faces blocks primary terrain");
             glStencilFunc(GL_ALWAYS, 0, -1);
+            glDisable(GL_DEPTH_TEST);
             glDisable(GL_STENCIL_TEST);
             composite.captureDeferredTranslucency(target, false);
 

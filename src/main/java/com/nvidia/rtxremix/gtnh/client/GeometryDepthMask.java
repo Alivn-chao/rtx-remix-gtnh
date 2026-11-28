@@ -45,7 +45,7 @@ final class GeometryDepthMask implements AutoCloseable {
             }
             """;
     private static final int[] STATES = {
-            GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST,
+            GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST,
             GL_COLOR_LOGIC_OP, GL_POLYGON_OFFSET_FILL, GL_RASTERIZER_DISCARD, GL_SAMPLE_ALPHA_TO_COVERAGE
     };
     private final boolean[] enabled = new boolean[STATES.length];
@@ -233,8 +233,9 @@ final class GeometryDepthMask implements AutoCloseable {
             var viewport = stack.mallocInt(4);
             glGetIntegerv(GL_VIEWPORT, viewport);
             var colorMask = classify ? stack.malloc(4) : null;
-            boolean blend = classify && glIsEnabledi(GL_BLEND, 0);
-            if (classify) glGetBooleani_v(GL_COLOR_WRITEMASK, 0, colorMask);
+            // Use non-indexed color-mask and blend state so Angelica's GLSM keeps its cache synchronized
+            // (Angelica 2.2.43's glGetBooleani_v only writes one byte and does not track glColorMaski).
+            if (classify) glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
             try {
                 glNamedFramebufferDrawBuffer(framebuffer, classify ? GL_COLOR_ATTACHMENT0 : GL_NONE);
                 if (classify && glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -243,6 +244,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
                 glViewport(0, 0, width, height);
                 glEnable(GL_DEPTH_TEST);
+                glDisable(GL_BLEND);
                 if (chunkGeometry) glEnable(GL_CULL_FACE);
                 else glDisable(GL_CULL_FACE);
                 glDisable(GL_STENCIL_TEST);
@@ -257,8 +259,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glDepthMask(true);
                 glDepthFunc(GL_LESS);
                 if (classify) {
-                    glDisablei(GL_BLEND, 0);
-                    glColorMaski(0, true, true, true, true);
+                    glColorMask(true, true, true, true);
                     glClearNamedFramebufferfv(framebuffer, GL_COLOR, 0, stack.floats(1f, 0f, 0f, 0f));
                 }
                 glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
@@ -277,8 +278,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glFrontFace(oldFrontFace);
                 glCullFace(oldCull);
                 if (classify) {
-                    if (blend) glEnablei(GL_BLEND, 0);
-                    glColorMaski(0, colorMask.get(0) != 0, colorMask.get(1) != 0,
+                    glColorMask(colorMask.get(0) != 0, colorMask.get(1) != 0,
                             colorMask.get(2) != 0, colorMask.get(3) != 0);
                 }
                 for (int i = 0; i < STATES.length; i++) {

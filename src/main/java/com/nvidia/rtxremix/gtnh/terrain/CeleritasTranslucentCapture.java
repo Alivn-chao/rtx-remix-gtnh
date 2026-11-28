@@ -172,6 +172,7 @@ public final class CeleritasTranslucentCapture {
         var corners = new Vector3f[] {new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
         var normal = new Vector3f();
         var diagonal = new Vector3f();
+        var midpoint = new Vector3f();
         var center = new Vector3f();
         for (int quad = 0; quad < profiles.length; quad++) {
             int offset = quad * quadBytes;
@@ -184,11 +185,32 @@ public final class CeleritasTranslucentCapture {
             corners[3].sub(corners[1], diagonal);
             normal.cross(diagonal);
             if (!(normal.lengthSquared() > 1e-12f)) continue;
-            center.set(corners[0]).add(corners[1]).add(corners[2]).add(corners[3]).mul(0.25f)
-                    .fma(-INWARD, normal.normalize());
-            if (!insideSection(center.x) || !insideSection(center.y) || !insideSection(center.z)) continue;
+            normal.normalize();
+            midpoint.set(corners[0]).add(corners[1]).add(corners[2]).add(corners[3]).mul(0.25f);
+            center.set(midpoint).fma(-INWARD, normal);
+            TerrainScene.Layer layer = null;
+            boolean matchedWaterBackface = false;
+            if (waterSprite) {
+                if (insideSection(center.x) && insideSection(center.y) && insideSection(center.z)) {
+                    layer = waterAt.profile((int) center.x, (int) center.y, (int) center.z);
+                }
+                if (layer == null && normal.y <= 0.5f) {
+                    // RenderBlocks.renderBlockLiquid emits inward-facing side and top-underside backfaces
+                    // inset by only 0.001 < INWARD; step along +normal so they stay owned by the water block
+                    // instead of falling into TRANSLUCENT_FALLBACK or poisoning an adjacent glass block.
+                    float bx = midpoint.x + INWARD * normal.x;
+                    float by = midpoint.y + INWARD * normal.y;
+                    float bz = midpoint.z + INWARD * normal.z;
+                    if (insideSection(bx) && insideSection(by) && insideSection(bz)) {
+                        layer = waterAt.profile((int) bx, (int) by, (int) bz);
+                        matchedWaterBackface = layer != null;
+                    }
+                }
+            }
+            if (!matchedWaterBackface && (!insideSection(center.x) || !insideSection(center.y) || !insideSection(center.z))) {
+                continue;
+            }
             int x = (int) center.x, y = (int) center.y, z = (int) center.z;
-            var layer = waterSprite ? waterAt.profile(x, y, z) : null;
             if (layer == null && opaqueAt != null) layer = opaqueAt.at(x, y, z);
             if (layer == null && glassAt != null) {
                 var sprites = glassAt.at(x, y, z);
@@ -283,13 +305,21 @@ public final class CeleritasTranslucentCapture {
         static GlassSprite sides(TerrainScene.Layer layer, Block block, int meta, IIcon edge) {
             if (layer == null) return null;
             if (layer == TerrainScene.Layer.HOST_CUTOUT) return new GlassSprite(layer, List.of());
+            var baseIcons = new ArrayList<IIcon>(7);
             var bounds = new LinkedHashSet<SpriteBounds>();
             for (int side = 0; side < 6; side++) {
-                var sprite = SpriteBounds.of(block.getIcon(side, meta));
+                var icon = block.getIcon(side, meta);
+                if (icon != null) baseIcons.add(icon);
+                var sprite = SpriteBounds.of(icon);
                 if (sprite != null) bounds.add(sprite);
             }
+            if (edge != null) baseIcons.add(edge);
             var edgeBounds = SpriteBounds.of(edge);
             if (edgeBounds != null) bounds.add(edgeBounds);
+            for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons)) {
+                var sprite = SpriteBounds.of(ctmIcon);
+                if (sprite != null) bounds.add(sprite);
+            }
             return new GlassSprite(layer, List.copyOf(bounds));
         }
 

@@ -48,17 +48,42 @@ public final class TranslucentMediaBoundary {
      */
     public static int separateMedia(ByteBuffer vertices, int vertexCount,
             int sectionWorldX, int sectionWorldY, int sectionWorldZ, MediumAt mediumAt) {
+        return separateMedia(vertices, vertexCount, sectionWorldX, sectionWorldY, sectionWorldZ, mediumAt, NO_MEDIUM);
+    }
+
+    /**
+     * Separates coincident boundary faces between dissimilar translucent media inside a section's
+     * Remix vertex buffer. When {@code expectedMedium != NO_MEDIUM}, inward-facing double-sided
+     * quads (such as Minecraft water side backfaces) fall back to the {@code +normal} side so they
+     * pull inward into their owning medium rather than into an adjacent dielectric.
+     */
+    public static int separateMedia(ByteBuffer vertices, int vertexCount,
+            int sectionWorldX, int sectionWorldY, int sectionWorldZ, MediumAt mediumAt, int expectedMedium) {
         int adjustedVertices = 0;
         int quadBytes = 4 * HardcodedVertex.STRIDE;
         int limit = vertexCount * HardcodedVertex.STRIDE;
         for (int first = 0; first + quadBytes <= limit; first += quadBytes) {
-            int localX = ownerCoordinate(vertices, first, 0);
-            int localY = ownerCoordinate(vertices, first, 4);
-            int localZ = ownerCoordinate(vertices, first, 8);
+            int localX = ownerCoordinate(vertices, first, 0, -1f);
+            int localY = ownerCoordinate(vertices, first, 4, -1f);
+            int localZ = ownerCoordinate(vertices, first, 8, -1f);
             int worldX = sectionWorldX + localX;
             int worldY = sectionWorldY + localY;
             int worldZ = sectionWorldZ + localZ;
             int medium = mediumAt.mediumId(worldX, worldY, worldZ);
+            if (expectedMedium != NO_MEDIUM && medium != expectedMedium) {
+                int oppX = ownerCoordinate(vertices, first, 0, 1f);
+                int oppY = ownerCoordinate(vertices, first, 4, 1f);
+                int oppZ = ownerCoordinate(vertices, first, 8, 1f);
+                if (mediumAt.mediumId(sectionWorldX + oppX, sectionWorldY + oppY, sectionWorldZ + oppZ) == expectedMedium) {
+                    localX = oppX;
+                    localY = oppY;
+                    localZ = oppZ;
+                    worldX = sectionWorldX + localX;
+                    worldY = sectionWorldY + localY;
+                    worldZ = sectionWorldZ + localZ;
+                    medium = expectedMedium;
+                }
+            }
             if (medium == NO_MEDIUM) continue;
 
             adjustedVertices += separateAxis(vertices, first, 0, localX, medium,
@@ -85,13 +110,13 @@ public final class TranslucentMediaBoundary {
         return ((profileIndex + 1) << 16) | variant;
     }
 
-    private static int ownerCoordinate(ByteBuffer vertices, int first, int axisOffset) {
+    private static int ownerCoordinate(ByteBuffer vertices, int first, int axisOffset, float normalSign) {
         float center = 0f;
         for (int corner = 0; corner < 4; corner++) {
             center += vertices.getFloat(first + corner * HardcodedVertex.STRIDE + axisOffset);
         }
         float normal = vertices.getFloat(first + 12 + axisOffset);
-        return (int) Math.floor(center * 0.25f - normal / 256f);
+        return (int) Math.floor(center * 0.25f + normalSign * normal / 256f);
     }
 
     private static int separateAxis(ByteBuffer vertices, int first, int axisOffset, int origin,

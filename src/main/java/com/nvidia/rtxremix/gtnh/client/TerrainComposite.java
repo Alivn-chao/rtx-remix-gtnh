@@ -589,8 +589,12 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     boolean canCaptureDeferredRaster(CompositeDepthFrame.Target target) {
-        return matchesLateRasterTarget(target) && (!glIsEnabled(GL_STENCIL_TEST)
-                || (glGetInteger(GL_STENCIL_FUNC) == GL_ALWAYS && glGetInteger(GL_STENCIL_BACK_FUNC) == GL_ALWAYS));
+        return matchesLateRasterTarget(target) && unrestrictiveStencil();
+    }
+
+    private static boolean unrestrictiveStencil() {
+        return !glIsEnabled(GL_STENCIL_TEST)
+                || (glGetInteger(GL_STENCIL_FUNC) == GL_ALWAYS && glGetInteger(GL_STENCIL_BACK_FUNC) == GL_ALWAYS);
     }
 
     private boolean matchesLateRasterTarget(CompositeDepthFrame.Target target) {
@@ -658,7 +662,7 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean supportsPrimaryTerrain(CompositeDepthFrame.Target target) {
         if (target == null || rasterColorAttachment(target) == 0 || lateDepthCopyFormat(target) == 0
-                || glGetInteger(GL_DRAW_BUFFER1) != GL_NONE || glIsEnabled(GL_STENCIL_TEST)
+                || glGetInteger(GL_DRAW_BUFFER1) != GL_NONE || !unrestrictiveStencil()
                 || glIsEnabled(GL_SCISSOR_TEST) || !glIsEnabled(GL_DEPTH_TEST) || !glGetBoolean(GL_DEPTH_WRITEMASK)
                 || glIsEnabled(GL_POLYGON_OFFSET_FILL) || glIsEnabled(GL_RASTERIZER_DISCARD)
                 || glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT
