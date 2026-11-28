@@ -1,5 +1,37 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Forge 同帧模式原版蓝水修复专项：`gemini/forge-sameframe-water`（基于 `codex/renderer-next` `015c90e` + 现场 Pass 1 未提交改动）
+
+- **基准 Commit**：`015c90e`（带入 `D:/workmain/rtx-remix-gtnh` 当时未提交的 Forge Pass 1 采集改动，未修改 `D:/workmain`、`F:/prism/290` 或用户测试实例）
+- **独立分支 / Worktree**：`gemini/forge-sameframe-water`（`D:/workmainGemini/rtx-remix-gtnh-forge-water`）
+- **离线测试与探针结果**：
+  - `gradlew.bat test :renderer-core:test`：**全部通过**（含新增 `ForgeDisplayListStateTest` 3 组状态机用例）
+  - `tools/fixtures/RenderOwnershipProbe`（真实隐藏 OpenGL 4.5 上下文，`NVIDIA GeForce RTX 5070 / OpenGL 4.5.0 NVIDIA 621.24`，直连正式 `reobfJar`）：
+    - Core Profile：`depth-write-disabled host`（Forge）与 `depth-writing host`（Angelica）各 **21/21 用例全部通过**（含新增染色玻璃 TIR 天空反射、水面天空反射、未追踪帧拒绝 3 项用例），以及 `unresolved section bounds`、`chest depth buffer release` 通过
+    - Compatibility Profile：**新增 `GL_ALPHA_TEST` 隔离验证通过**（开启 `GL_ALPHA_TEST` + `GL_GREATER, 0.1f` 时物理透明与回退掩码正常写入且状态正确恢复）
+- **实机视觉验收结果（`GTNH RTX Biome QA`，Angelica 禁用，RTX 5070）**：
+  - 同机位截图覆盖 `RTX off`、首次 `RTX on`（`stage-2`）、`RTX off → on`（`stage-3`），场景包含静水、流水溢流道、染色玻璃前后的水面、同区块 `Blocks.portal` 标准 Pass 1 回退与跨区块 `gregtech:gt.blockglass1` 自定义 ISBRH 回退
+  - 首次 `on` 与 `off → on` 均稳定显示 RTX 折射水面（含波纹与池底棋盘折射）与完整染色玻璃折射/全内反射，无原版蓝水回漏、无玻璃底边紫带残留，紧邻 `Blocks.portal` 与跨区块 `gregtech:gt.blockglass1` 均保留宿主画面；未解析透明区块计数从 `1499/1500` 收敛为 **`1/2 translucent sections pending or host-only`**（无跨区块自定义块时为 **`0/1`**）
+- **正式无 QA 成品 JAR**：
+  - `D:/workmainGemini/rtx-remix-gtnh-forge-water/build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`
+  - SHA-256：`ED877498D798E3EE4BB8936D3F3BA51172BFF187148BDA7B9A13BA59CB8E1766`
+  - 已核验 `334` 条目中 `ForgePassQa*` / `qa` 匹配数为 **`0`**，`META-INF/MANIFEST.MF` 无 QA coremod 引导项
+
+### 1. 三项根因与按渲染归属的修复
+
+1. **兼容上下文 `GL_ALPHA_TEST` 丢弃 100% 物理透明/回退掩码（主因：为什么 `deferred water composites=99` 但画面仍是原版蓝水）**：
+   - 诊断实测：`deferredWaterGeometry=(0,64,0 v=1392)` 顶点与相机投影均正确（视锥内 CCW），但 `waterMask` 扫描为 `hits=0`、`fallbackMask` 同样全空。
+   - 根因：`GeometryDepthMask.FRAGMENT` 输出 `surface = vec4(gl_FragCoord.z, glassSurface, previewDepth, 0.0)`（`alpha = 0.0`），且未关闭 `GL_ALPHA_TEST`。Minecraft 1.7.10 运行在 OpenGL 4.5 兼容上下文，`dispatchRenderLast` 前 `GL_ALPHA_TEST (GREATER, 0.1)` 处于开启态，导致兼容上下文下 GLSL 330 core 片元着色器输出 `alpha = 0.0` 被全部丢弃；像素随后落入 `preserveLaterRaster` 检查到 `beforeLateColor != rasterColor` 而丢弃，画面全部保留 Forge Pass 1 混合后的原版蓝水与红玻璃。
+   - 修复：`GeometryDepthMask.java` 将 `surface.a` 改为 `1.0`，并在 `GeometryDepthMask.java` 与 `TerrainComposite.java` 中按 `GL_CONTEXT_COMPATIBILITY_PROFILE_BIT` 检测兼容上下文并保存/关闭/恢复 `GL_ALPHA_TEST`（同时补充 `GL_COLOR_LOGIC_OP`、`GL_POLYGON_OFFSET_FILL`、`GL_RASTERIZER_DISCARD`、`GL_SAMPLE_ALPHA_TO_COVERAGE` 隔离），不影响 Core Profile 探针上下文。
+2. **ArchaicFix `MixinWorldRenderer.forceRender` 导致 `1499/1500 translucent sections pending or host-only`**：
+   - 字节码与实机日志证实：`archaicfix-0.8.2.jar` 在 `WorldRenderer.markDirty()` 尾部强制置 `skipRenderPass[0] = false; skipRenderPass[1] = false;`。`RenderGlobal.loadRenderers()` 创建的全部未初始化空 `WorldRenderer` 因此被 `renderSortedRenderers` 放入 `glRenderLists`（`verZero=1552/1553, dirty=1552`）。修复 `GL_ALPHA_TEST` 后，若不过滤这些空显示列表，其包围盒会通过 `nearSectionBounds` / `fallbackTranslucencyMask` 误挡正常 RTX 水面。
+   - 修复：在 `ForgeTerrainBuild.DisplayListState` + `WorldRendererMixin` 中无条件追踪 `setDontDraw()` 重置与 `updateRenderer()` 实际编译结果（`compiledPass0/1` 与 `pass0/1ListNonEmpty`），在 `RenderGlobalMixin.remixGtnh$translucentBuilds`（先校验 `rendered == glRenderLists.size()`）和 `remixGtnh$submitOpaqueLayer` 中仅过滤确定从未编译过的空列表（`EMPTY_DISPLAY_LIST`），对“曾编译过但现已清空、又被 ArchaicFix `markDirty` 强行开启”的过期列表返回 `STALE_DISPLAY_LIST (-1)` 走保守宿主回退；`TerrainSection.discarded` 同步改用 `!hasAnyCompiledPass()`。
+3. **染色玻璃/水面全内反射（TIR）与天空反射被 `hitsAtOrBeyond` 误拒（实机审图发现的底边紫带与零星蓝点）**：
+   - 诊断实测：红色染色玻璃底边 40% 区域发生底面全内反射（入射 35° → 折射 22.2° → 底面入射角 67.8° > 临界角 41.1°）反射至天空，DXVK-Remix 输出 `remixDepth = 1.00000`；原 `hitsAtOrBeyond` 仅接受 `0 < traced < 1`，在 `background < 1.0` 时拒绝该像素导致底边露出宿主混合紫带（`#6D549C`）。
+   - 修复：`TerrainComposite.java` 中已通过 `visiblePhysicalSurface` 归属校验的物理透明表面允许 `traced >= 1.0`（保留 `traced <= 0.0` 未追踪帧拒绝与 `0 < traced < front` 前景遮挡拒绝）。
+
+---
+
 ## 工业玻璃归属与介质边界专项：`gemini/industrial-glass-ownership`（基于 `codex/renderer-next` `c1c75d5`）
 
 - **基准 Commit**：`c1c75d5` (`origin/codex/renderer-next`，未改动主分支、未触碰 `D:/workmain`、未启动 Minecraft、未改主帧调度与整层停画回退)
