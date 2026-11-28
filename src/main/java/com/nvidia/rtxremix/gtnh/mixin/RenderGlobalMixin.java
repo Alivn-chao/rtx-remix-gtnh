@@ -7,6 +7,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainBuild;
+import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainDraw;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.WorldRenderer;
@@ -20,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Mixin(RenderGlobal.class)
-public abstract class RenderGlobalMixin {
+public abstract class RenderGlobalMixin implements ForgeTerrainDraw {
     @Shadow private WorldClient theWorld;
     @Shadow private List<WorldRenderer> glRenderLists;
 
@@ -31,28 +32,34 @@ public abstract class RenderGlobalMixin {
         if (pass == 0 && !RemixClient.angelicaLoaded() && !Minecraft.getMinecraft().gameSettings.advancedOpengl
                 && !glRenderLists.isEmpty()) {
             RemixClient.assessPrimaryTerrain(covered -> {
-                    for (WorldRenderer section : glRenderLists) {
-                        if (section.needsUpdate || !(section instanceof ForgeTerrainBuild version)
-                                || !covered.covers(section.posX, section.posY, section.posZ, section,
-                                        version.remixGtnh$terrainBuildVersion())) return false;
-                    }
-                    return true;
+                boolean hasCompiledSection = false;
+                for (WorldRenderer section : glRenderLists) {
+                    if (!(section instanceof ForgeTerrainBuild build)) return false;
+                    int version = build.remixGtnh$opaqueDisplayListVersion();
+                    if (version == ForgeTerrainBuild.EMPTY_DISPLAY_LIST) continue;
+                    hasCompiledSection = true;
+                    if (section.needsUpdate || version < 0
+                            || !covered.covers(section.posX, section.posY, section.posZ, section, version)) return false;
+                }
+                return hasCompiledSection;
             });
         }
-        if (pass != 1) {
-            original.call(renderer, pass, partialTicks);
-            return;
+        original.call(renderer, pass, partialTicks);
+    }
+
+    @Override
+    public List<TerrainSection.Build> remixGtnh$translucentBuilds(int rendered) {
+        if (rendered == 0) return List.of();
+        if (rendered != glRenderLists.size()) return null;
+        var builds = new ArrayList<TerrainSection.Build>();
+        for (var section : glRenderLists) {
+            // The display list can still use the last completed build while a replacement is queued.
+            if (!(section instanceof ForgeTerrainBuild build)) return null;
+            int version = build.remixGtnh$translucentDisplayListVersion();
+            if (version == ForgeTerrainBuild.EMPTY_DISPLAY_LIST) continue;
+            builds.add(new TerrainSection.Build(section.posX, section.posY, section.posZ, section, version));
         }
-        RemixClient.renderCapturedTranslucent(() -> {
-            var builds = new ArrayList<TerrainSection.Build>(glRenderLists.size());
-            for (var section : glRenderLists) {
-                // The display list can still use the last completed build while a replacement is queued.
-                if (!(section instanceof ForgeTerrainBuild version)) return null;
-                builds.add(new TerrainSection.Build(section.posX, section.posY, section.posZ, section,
-                        version.remixGtnh$terrainBuildVersion()));
-            }
-            return builds;
-        }, () -> original.call(renderer, pass, partialTicks));
+        return builds;
     }
 
     @WrapMethod(method = "loadRenderers")

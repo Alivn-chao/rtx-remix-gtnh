@@ -40,7 +40,7 @@ public abstract class EntityRendererMixin {
         if (pass == 0) return RemixClient.renderOpaqueTerrain((float) partialTicks,
                 () -> original.call(renderer, viewer, pass, partialTicks));
         if (pass != 1) return original.call(renderer, viewer, pass, partialTicks);
-        return RemixClient.renderTranslucent(() -> original.call(renderer, viewer, pass, partialTicks));
+        return RemixClient.renderTranslucent(renderer, () -> original.call(renderer, viewer, pass, partialTicks));
     }
 
     @WrapOperation(method = "renderCloudsCheck", at = @At(value = "INVOKE",

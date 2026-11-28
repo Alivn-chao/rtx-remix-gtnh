@@ -11,6 +11,7 @@ import org.lwjgl.system.MemoryStack;
 
 import java.util.List;
 
+import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
@@ -40,11 +41,16 @@ final class GeometryDepthMask implements AutoCloseable {
             out vec4 surface;
             void main() {
                 float previewDepth = glassSurface > 1.5 ? texelFetch(terrainPreview, ivec2(gl_FragCoord.xy), 0).r : 1.0;
-                surface = vec4(gl_FragCoord.z, glassSurface, previewDepth, 0.0);
+                surface = vec4(gl_FragCoord.z, glassSurface, previewDepth, 1.0);
             }
             """;
-    private static final int[] STATES = {GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST};
+    private static final int[] STATES = {
+            GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST,
+            GL_COLOR_LOGIC_OP, GL_POLYGON_OFFSET_FILL, GL_RASTERIZER_DISCARD, GL_SAMPLE_ALPHA_TO_COVERAGE
+    };
     private final boolean[] enabled = new boolean[STATES.length];
+    private final boolean compatibilityProfile =
+            (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
     private final int program = GlProgram.graphics(VERTEX, FRAGMENT);
     private final int matrix = glGetUniformLocation(program, "modelToClip");
     private final int sectionOffset = glGetUniformLocation(program, "sectionOffset");
@@ -220,6 +226,7 @@ final class GeometryDepthMask implements AutoCloseable {
         int oldFrontFace = glGetInteger(GL_FRONT_FACE);
         int oldCull = glGetInteger(GL_CULL_FACE_MODE);
         boolean oldDepthMask = glGetBoolean(GL_DEPTH_WRITEMASK);
+        boolean oldAlphaTest = compatibilityProfile && glIsEnabled(GL_ALPHA_TEST);
         for (int i = 0; i < STATES.length; i++) enabled[i] = glIsEnabled(STATES[i]);
 
         try (var stack = MemoryStack.stackPush()) {
@@ -240,6 +247,11 @@ final class GeometryDepthMask implements AutoCloseable {
                 else glDisable(GL_CULL_FACE);
                 glDisable(GL_STENCIL_TEST);
                 glDisable(GL_SCISSOR_TEST);
+                glDisable(GL_COLOR_LOGIC_OP);
+                glDisable(GL_POLYGON_OFFSET_FILL);
+                glDisable(GL_RASTERIZER_DISCARD);
+                glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+                if (compatibilityProfile) glDisable(GL_ALPHA_TEST);
                 glCullFace(GL_BACK);
                 glFrontFace(GL_CCW);
                 glDepthMask(true);
@@ -273,6 +285,7 @@ final class GeometryDepthMask implements AutoCloseable {
                     if (enabled[i]) glEnable(STATES[i]);
                     else glDisable(STATES[i]);
                 }
+                if (oldAlphaTest) glEnable(GL_ALPHA_TEST);
                 glViewport(viewport.get(0), viewport.get(1), viewport.get(2), viewport.get(3));
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
             }

@@ -54,9 +54,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 import static org.lwjgl.opengl.GL11.GL_QUADS;
 import static org.lwjgl.opengl.GL45C.*;
@@ -157,6 +157,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int unresolvedTranslucentSections;
     private List<TerrainSection.Build> deferredTranslucentBuilds = List.of();
     private boolean deferredTranslucencyAttempted;
+    private String translucentPassStatus = "pass not reached";
     private long deferredWaterFrames;
     private long deferredGlassFrames;
     private long clearGlassFrames;
@@ -279,6 +280,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainCovered = false;
         waterComposited = false;
         deferredTranslucencyAttempted = false;
+        translucentPassStatus = "pass not reached";
         clearDeferredTranslucency();
         chestCaptureReady = false;
         chestParts = 0;
@@ -742,41 +744,52 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    void captureDeferredTranslucency(Minecraft game, Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
-        if (!worldFrame.hasLateOpaqueCapture() || deferredTranslucencyFailed
-                || (!waterAllowed(game) && !glassAllowed(game))) {
-            draw.run();
-            return;
+    int captureDeferredTranslucency(Minecraft game, IntSupplier draw, IntFunction<List<TerrainSection.Build>> builds) {
+        if (!worldFrame.hasLateOpaqueCapture() || deferredTranslucencyFailed) {
+            translucentPassStatus = deferredTranslucencyFailed ? "capture disabled after error" : "no late scene capture";
+            return draw.getAsInt();
+        }
+        if (!waterAllowed(game) && !glassAllowed(game)) {
+            translucentPassStatus = "optics disabled for current view";
+            return draw.getAsInt();
         }
         if (deferredTranslucencyAttempted) {
             // The capture represents exactly one complete host terrain draw.
+            translucentPassStatus = "multiple terrain draws";
             clearDeferredTranslucency();
-            draw.run();
-            return;
+            return draw.getAsInt();
         }
         deferredTranslucencyAttempted = true;
         CompositeDepthFrame.Capture<CompositeDepthFrame.Target> capture = null;
-        List<TerrainSection.Build> drawn = null;
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
-            if (composite.canCaptureLateRaster(target)) {
-                drawn = builds.get();
-                if (drawn != null && !drawn.isEmpty()) {
-                    capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false));
-                }
+            translucentPassStatus = "before-draw framebuffer unavailable";
+            if (composite.canCaptureDeferredRaster(target)) {
+                capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false));
+                translucentPassStatus = "frame target mismatch";
             }
         } catch (RuntimeException | LinkageError error) {
             failDeferredTranslucency(error);
         }
-        draw.run();
-        if (capture == null || deferredTranslucencyFailed) return;
+        int rendered = draw.getAsInt();
+        if (capture == null || deferredTranslucencyFailed) return rendered;
         try {
+            var drawn = builds.apply(rendered);
+            if (drawn == null || drawn.isEmpty()) {
+                translucentPassStatus = drawn == null ? "draw list mismatch" : "no transparent sections";
+                return rendered;
+            }
             var target = currentCompositeTarget(game.getFramebuffer());
-            if (composite.canCaptureLateRaster(target) && worldFrame.finishDeferredTranslucent(capture, target,
-                    () -> composite.captureDeferredTranslucency(target, true))) deferredTranslucentBuilds = drawn;
+            translucentPassStatus = "after-draw framebuffer unavailable";
+            if (composite.canCaptureDeferredRaster(target) && worldFrame.finishDeferredTranslucent(capture, target,
+                    () -> composite.captureDeferredTranslucency(target, true))) {
+                deferredTranslucentBuilds = drawn;
+                translucentPassStatus = "captured";
+            }
         } catch (RuntimeException | LinkageError error) {
             failDeferredTranslucency(error);
         }
+        return rendered;
     }
 
     private void clearDeferredTranslucency() {
@@ -1547,7 +1560,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
                         + lateRasterComposites + " late raster composites, "
                         + deferredWaterFrames + " deferred water composites"
-                        + (checkedTranslucentSections == 0 ? "" : ", " + unresolvedTranslucentSections
+                        + (checkedTranslucentSections == 0 ? ", translucent pass " + translucentPassStatus : ", " + unresolvedTranslucentSections
                                 + "/" + checkedTranslucentSections + " translucent sections pending or host-only")
                         + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "
                                 + clearGlassFrames + " clear glass composites" : "") : "")

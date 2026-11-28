@@ -49,15 +49,28 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
     @Unique private boolean remixGtnh$capturedOpaque;
     @Unique private boolean remixGtnh$translucentSupported;
     @Unique private boolean remixGtnh$capturedTranslucent;
-    @Unique private int remixGtnh$buildVersion;
+    @Unique private boolean remixGtnh$rebuilding;
+    @Unique private final ForgeTerrainBuild.DisplayListState remixGtnh$displayLists = new ForgeTerrainBuild.DisplayListState();
 
     @Override
-    public int remixGtnh$terrainBuildVersion() { return remixGtnh$buildVersion; }
+    public int remixGtnh$terrainBuildVersion() { return remixGtnh$displayLists.buildVersion(); }
+
+    @Override
+    public int remixGtnh$opaqueDisplayListVersion() { return remixGtnh$displayLists.opaqueDisplayListVersion(); }
+
+    @Override
+    public int remixGtnh$translucentDisplayListVersion() { return remixGtnh$displayLists.translucentDisplayListVersion(); }
+
+    @Inject(method = "setDontDraw", at = @At("HEAD"))
+    private void remixGtnh$resetDisplayLists(CallbackInfo ci) {
+        remixGtnh$displayLists.reset();
+    }
 
     @Inject(method = "updateRenderer", at = @At("HEAD"))
     private void remixGtnh$startCapture(EntityLivingBase viewer, CallbackInfo ci) {
         boolean rebuilding = ((WorldRenderer) (Object) this).needsUpdate;
-        if (rebuilding) remixGtnh$buildVersion++;
+        remixGtnh$rebuilding = rebuilding;
+        if (rebuilding) remixGtnh$displayLists.beginBuild();
         remixGtnh$surfaces = rebuilding && RemixClient.wantsTerrainCapture() && !RemixClient.angelicaLoaded()
                 ? new ArrayList<>(3) : null;
         remixGtnh$opaqueSupported = true;
@@ -419,17 +432,21 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
 
     @Inject(method = "updateRenderer", at = @At("RETURN"))
     private void remixGtnh$publishCapture(EntityLivingBase viewer, CallbackInfo ci) {
+        var renderer = (WorldRenderer) (Object) this;
+        if (remixGtnh$rebuilding) {
+            remixGtnh$rebuilding = false;
+            remixGtnh$displayLists.finishBuild(!renderer.skipRenderPass[0], !renderer.skipRenderPass[1]);
+        }
         var surfaces = remixGtnh$surfaces;
         remixGtnh$surfaces = null;
         if (surfaces == null) return;
-        var renderer = (WorldRenderer) (Object) this;
         int x = renderer.posX, y = renderer.posY, z = renderer.posZ;
         var originWorld = renderer.worldObj;
         var section = new TerrainSection(x, y, z, renderer, () -> renderer.worldObj != originWorld
                 || renderer.posX != x || renderer.posY != y || renderer.posZ != z
-                || (renderer.skipRenderPass[0] && renderer.skipRenderPass[1]),
+                || !remixGtnh$displayLists.hasAnyCompiledPass(),
                 remixGtnh$opaqueSupported && remixGtnh$sawOpaqueBlock && remixGtnh$capturedOpaque,
                 remixGtnh$capturedTranslucent);
-        RemixClient.capture(section, remixGtnh$buildVersion, surfaces);
+        RemixClient.capture(section, remixGtnh$displayLists.buildVersion(), surfaces);
     }
 }

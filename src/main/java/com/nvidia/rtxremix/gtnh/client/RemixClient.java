@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
+import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainDraw;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainOptics;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -329,15 +330,23 @@ public final class RemixClient {
         }
     }
 
-    public static int renderTranslucent(IntSupplier draw) {
+    public static int renderTranslucent(RenderGlobal renderer, IntSupplier draw) {
         translucentHookSeen = true;
-        return wantsTerrain() && worldRenderDepth == 1
-                ? session.renderTranslucent(Minecraft.getMinecraft(), draw) : draw.getAsInt();
+        if (!wantsTerrain() || worldRenderDepth != 1) return draw.getAsInt();
+        var game = Minecraft.getMinecraft();
+        if (!angelicaLoaded() && wantsDeferredTranslucency() && wantsTerrainCapture()
+                && renderer instanceof ForgeTerrainDraw forge) {
+            return session.captureDeferredTranslucency(game, draw, forge::remixGtnh$translucentBuilds);
+        }
+        return session.renderTranslucent(game, draw);
     }
 
     public static void renderCapturedTranslucent(Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
         if (wantsDeferredTranslucency() && wantsTerrainCapture() && worldRenderDepth == 1) {
-            session.captureDeferredTranslucency(Minecraft.getMinecraft(), builds, draw);
+            session.captureDeferredTranslucency(Minecraft.getMinecraft(), () -> {
+                draw.run();
+                return 1;
+            }, ignored -> builds.get());
         } else {
             draw.run();
         }

@@ -6,6 +6,7 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
+import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
@@ -185,8 +186,9 @@ final class TerrainComposite implements AutoCloseable {
                 return surfaceDepth;
             }
             bool hitsAtOrBeyond(float traced, float front) {
+                if (traced >= 1.0) return true;
                 float distance = viewDepth(front);
-                return surface(traced) && viewDepth(traced) >= distance - depthTolerance(distance);
+                return traced > 0.0 && viewDepth(traced) >= distance - depthTolerance(distance);
             }
             bool visibleClearGlass(ivec2 pixel, float depth, float previewDepth, float traced, float background) {
                 float finalDepth = texelFetch(terrainDepth, pixel, 0).r;
@@ -295,8 +297,7 @@ final class TerrainComposite implements AutoCloseable {
                         float nearest = visiblePhysicalSurface(pixel, physical.r);
                         if (surface(nearest)) {
                             if (hasGlass && physical.g > 0.5) {
-                                float background = texelFetch(opaqueDepth, pixel, 0).r;
-                                if (!hitsAtOrBeyond(traced, nearest) && !(background >= 1.0 && traced >= 1.0)) discard;
+                                if (!hitsAtOrBeyond(traced, nearest)) discard;
                                 color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(nearest)), 1.0);
                             } else {
                                 color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
@@ -378,9 +379,12 @@ final class TerrainComposite implements AutoCloseable {
             """;
 
     private static final int[] CAPABILITIES = {
-            GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST
+            GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_SCISSOR_TEST, GL_STENCIL_TEST,
+            GL_COLOR_LOGIC_OP, GL_POLYGON_OFFSET_FILL, GL_RASTERIZER_DISCARD, GL_SAMPLE_ALPHA_TO_COVERAGE
     };
     private final boolean[] enabled = new boolean[CAPABILITIES.length];
+    private final boolean compatibilityProfile =
+            (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
     private final int[] textureBindings = new int[18];
     private final int[] samplerBindings = new int[18];
     private final int[] viewport = new int[4];
@@ -581,10 +585,19 @@ final class TerrainComposite implements AutoCloseable {
     void markHandDrawn() { handDrawn = true; }
 
     boolean canCaptureLateRaster(CompositeDepthFrame.Target target) {
+        return matchesLateRasterTarget(target) && !glIsEnabled(GL_STENCIL_TEST);
+    }
+
+    boolean canCaptureDeferredRaster(CompositeDepthFrame.Target target) {
+        return matchesLateRasterTarget(target) && (!glIsEnabled(GL_STENCIL_TEST)
+                || (glGetInteger(GL_STENCIL_FUNC) == GL_ALWAYS && glGetInteger(GL_STENCIL_BACK_FUNC) == GL_ALWAYS));
+    }
+
+    private boolean matchesLateRasterTarget(CompositeDepthFrame.Target target) {
         return target != null && lateRaster != null && lateRaster.target().equals(target)
                 && lateRaster.colorAttachment() == rasterColorAttachment(target)
                 && depthCopyFormat == lateDepthCopyFormat(target)
-                && !glIsEnabled(GL_SCISSOR_TEST) && !glIsEnabled(GL_STENCIL_TEST);
+                && !glIsEnabled(GL_SCISSOR_TEST);
     }
 
     void captureDeferredTranslucency(CompositeDepthFrame.Target target, boolean after) {
@@ -749,6 +762,7 @@ final class TerrainComposite implements AutoCloseable {
         int previousDepthFunc = writeDepth ? glGetInteger(GL_DEPTH_FUNC) : 0;
         boolean previousDepthMask = writeDepth && glGetBoolean(GL_DEPTH_WRITEMASK);
         int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
+        boolean previousAlphaTest = compatibilityProfile && glIsEnabled(GL_ALPHA_TEST);
         glGetIntegerv(GL_VIEWPORT, viewport);
         for (int i = 0; i < enabled.length; i++) enabled[i] = glIsEnabled(CAPABILITIES[i]);
 
@@ -788,6 +802,7 @@ final class TerrainComposite implements AutoCloseable {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
             glViewport(0, 0, width, height);
             for (int capability : CAPABILITIES) glDisable(capability);
+            if (compatibilityProfile) glDisable(GL_ALPHA_TEST);
             if (writeDepth) {
                 glEnable(GL_DEPTH_TEST);
                 glDepthFunc(GL_ALWAYS);
@@ -889,6 +904,7 @@ final class TerrainComposite implements AutoCloseable {
             for (int i = 0; i < enabled.length; i++) {
                 if (enabled[i]) glEnable(CAPABILITIES[i]);
             }
+            if (previousAlphaTest) glEnable(GL_ALPHA_TEST);
             glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
