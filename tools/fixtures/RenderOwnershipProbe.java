@@ -60,6 +60,7 @@ final class RenderOwnershipProbe {
                 var failures = new ArrayList<String>();
                 verify(false, failures);
                 verify(true, failures);
+                verifyStableLowResolutionEdge();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
@@ -69,6 +70,55 @@ final class RenderOwnershipProbe {
             verifyCompatibilityProfileAlphaTestIsolation();
         } finally {
             glfwTerminate();
+        }
+    }
+
+    private static void verifyStableLowResolutionEdge() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F, 11);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var host = new int[WIDTH];
+            var output = new int[WIDTH];
+            var depth = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(output, RTX);
+            Arrays.fill(depth, 0, 11, 0.70f);
+            Arrays.fill(depth, 11, WIDTH, OPAQUE);
+            colors(rtxColor, output);
+            depths(hostDepth, depth);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            var tiny = new float[11];
+            for (float jitteredHit : new float[]{0.70f, OPAQUE, OPAQUE, 0.70f}) {
+                Arrays.fill(tiny, 0, 5, 0.70f);
+                Arrays.fill(tiny, 5, tiny.length, OPAQUE);
+                tiny[5] = jitteredHit;
+                depths(rtxDepth, tiny);
+                colors(hostColor, host);
+                require(composite.checkpointLateRaster(target), "cutout edge checkpoint");
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, null), "cutout edge draw");
+                var rgba = stack.malloc(WIDTH * 4);
+                glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                require(Byte.toUnsignedInt(rgba.get(10 * 4)) == HOST_BACKGROUND >> 16,
+                        "the unresolved host silhouette remains stable across the jitter cycle");
+                require(Byte.toUnsignedInt(rgba.get(4 * 4)) == RTX >> 16,
+                        "the foreground away from the edge stays ray-traced");
+                require(Byte.toUnsignedInt(rgba.get(16 * 4)) == RTX >> 16,
+                        "the background away from the edge stays ray-traced");
+            }
+            require(glGetError() == GL_NO_ERROR, "cutout edge OpenGL error");
+            System.out.println("PASS low-resolution depth keeps the silhouette stable through four jitter phases");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth});
         }
     }
 
@@ -296,8 +346,12 @@ final class RenderOwnershipProbe {
     }
 
     private static int texture(int format) {
+        return texture(format, WIDTH);
+    }
+
+    private static int texture(int format, int width) {
         int texture = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(texture, 1, format, WIDTH, 1);
+        glTextureStorage2D(texture, 1, format, width, 1);
         glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -309,7 +363,7 @@ final class RenderOwnershipProbe {
         try (var stack = stackPush()) {
             int internal = glGetTextureLevelParameteri(texture, 0, GL_TEXTURE_INTERNAL_FORMAT);
             int format = internal == GL_DEPTH_COMPONENT32F ? GL_DEPTH_COMPONENT : GL_RED;
-            glTextureSubImage2D(texture, 0, 0, 0, WIDTH, 1, format, GL_FLOAT, stack.floats(values));
+            glTextureSubImage2D(texture, 0, 0, 0, values.length, 1, format, GL_FLOAT, stack.floats(values));
         }
     }
 

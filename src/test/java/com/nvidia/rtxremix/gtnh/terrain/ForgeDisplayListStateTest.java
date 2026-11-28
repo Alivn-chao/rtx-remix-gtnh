@@ -8,6 +8,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ForgeDisplayListStateTest {
     @Test
+    void onlyAuditedEmptyOreDrawsKeepTranslucentCoverage() {
+        String ore = "gregtech.common.blocks.GTBlockOre";
+        assertTrue(ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(ore, false, 0, 0));
+        assertTrue(ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(ore, true, 32, 32));
+        assertFalse(ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(ore, true, 0, 0));
+        assertFalse(ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(ore, false, 32, 64));
+        assertFalse(ForgeTerrainBuild.coversEmptyCustomTranslucentDraw("unknown.BlockWithGl", false, 0, 0));
+    }
+
+    @Test
     void uninitializedRendererReportsEmptyDisplayListsEvenWhenDirty() {
         var state = new ForgeTerrainBuild.DisplayListState();
         assertEquals(0, state.buildVersion());

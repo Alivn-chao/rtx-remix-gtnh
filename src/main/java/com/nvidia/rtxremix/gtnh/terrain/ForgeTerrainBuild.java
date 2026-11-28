@@ -10,6 +10,12 @@ public interface ForgeTerrainBuild {
 
     int remixGtnh$translucentDisplayListVersion();
 
+    static boolean coversEmptyCustomTranslucentDraw(String blockClass, boolean drew, int start, int end) {
+        // The GT ore renderer submits through the Tessellator and reports its aggregate hasVertices state.
+        // A different custom renderer may emit GL commands even when it returns false and adds no vertices.
+        return start == end && (!drew || start > 0) && "gregtech.common.blocks.GTBlockOre".equals(blockClass);
+    }
+
     /** Tracks which Forge pass display lists actually hold compiled geometry despite dirty-flag overrides. */
     final class DisplayListState {
         private int buildVersion;

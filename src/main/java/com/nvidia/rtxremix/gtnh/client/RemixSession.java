@@ -67,6 +67,9 @@ import static org.lwjgl.sdl.SDLVideo.*;
 final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RendererFrameCoordinator.PrimaryTerrainHost<RemixSession.OpaqueInput, CompositeDepthFrame.Target> {
     private static final float SUN_RADIANCE = 30f;
+    private static final int DIRECT_LIGHT_TICKS = 2;
+    private static final int CLEAR_DOME_TICKS = 8;
+    private static final int CLOUD_DOME_TICKS = 40;
     private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
     private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
     private static final ImageLayout ATMOSPHERE_DOME = new ImageLayout(SkyAtmosphere.WIDTH, SkyAtmosphere.HEIGHT,
@@ -114,6 +117,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final RemixDomeLight skyDome;
     private final Map<Option, String> localGraphics = new EnumMap<>(Option.class);
     private boolean skyFillDirty, skyFillUnavailable;
+    private boolean atmosphereCloudLighting;
+    private float skyFillStrength;
     private long compositedFrames;
     private long primaryTerrainFrames;
     private float primaryTerrainTicks = Float.NaN;
@@ -899,7 +904,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         float rain = game.theWorld.getRainStrength(partialTicks);
         float distanceScale = (float) Math.sqrt(12.0 / Math.max(4, game.gameSettings.renderDistanceChunks));
         float density = (0.0028f + 0.0028f * rain) * distanceScale * skylight * skylight * number(Option.FOG) / 100f;
-        composite.setAerialPerspective(camera.parameters(), atmosphere.environmentTexture(), density);
+        composite.setAerialPerspective(camera.parameters(), atmosphere.lightingTexture(), density);
     }
 
     boolean acceptsWaterCapture() { return !waterFailed; }
@@ -1071,7 +1076,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         prepareSky(game, partialTicks);
         directionalLights.draw(directLight);
         skyDome.draw();
-        if (atmosphere != null && supportsAtmosphere(game) && sunY > 0f && !skyFillUnavailable) {
+        if (atmosphere != null && supportsAtmosphere(game) && !skyFillUnavailable) {
             drawSkyFill();
         }
         submitCloudShadows(game, partialTicks);
@@ -1117,12 +1122,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 refreshFallbackDome = true;
             }
         }
-        int step = (int) (Math.floorMod(world.getWorldTime(), 24000) / 40);
+        int dayTicks = Math.floorMod(world.getWorldTime(), 24000);
+        int directInterval = atmospheric ? DIRECT_LIGHT_TICKS : CLOUD_DOME_TICKS;
+        int step = dayTicks - dayTicks % directInterval;
         int rain = Math.round(world.getRainStrength(partialTicks) * 20);
         float clear = 1f - 0.8f * rain / 20f;
         boolean changed = directLight == null || sunStep != step || rainStep != rain;
         if (changed) {
-            double angle = world.provider.calculateCelestialAngle(step * 40L, 0) * 2 * Math.PI;
+            double angle = world.provider.calculateCelestialAngle(step, 0) * 2 * Math.PI;
             double tilt = atmospheric ? OVERWORLD_SUN_PATH_TILT : 0;
             double altitude = Math.cos(angle);
             sunX = -(float) Math.sin(angle);
@@ -1140,6 +1147,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 double zenith = Math.toDegrees(Math.acos(Math.min(1, sunY)));
                 double airMass = 1 / (sunY + 0.15 * Math.pow(93.885 - zenith, -1.253));
                 float radiance = SUN_RADIANCE * clear * number(Option.SUN_STRENGTH) / 100f;
+                if (atmospheric) radiance *= twilightFade(sunY, 0.04f);
                 float red = (float) (radiance * Math.exp(-0.225 * airMass));
                 float green = (float) (radiance * Math.exp(-0.420 * airMass));
                 float blue = (float) (radiance * Math.exp(-0.660 * airMass));
@@ -1151,7 +1159,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 light.radiance(red + (neutral - red) * balance, green + (neutral - green) * balance,
                         blue + (neutral - blue) * balance);
             } else {
-                light.radiance(0.12f * clear, 0.108f * clear, 0.132f * clear);
+                float moon = atmospheric ? clear * twilightFade(-sunY, 0.08f) : clear;
+                light.radiance(0.12f * moon, 0.108f * moon, 0.132f * moon);
             }
             var source = day ? DirectionalLight.SUN : DirectionalLight.MOON;
             if (directLight != source) {
@@ -1162,8 +1171,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             sunStep = step;
             rainStep = rain;
         }
-        if (atmospheric) updateAtmosphere(game, partialTicks, clear);
+        if (atmospheric) updateAtmosphere(game, partialTicks, clear, dayTicks);
         else if (changed || refreshFallbackDome) refreshSkyDome(game, partialTicks);
+    }
+
+    private static float twilightFade(float elevation, float range) {
+        float t = Math.max(0f, Math.min(1f, elevation / range));
+        return t * t * (3f - 2f * t);
     }
 
     private static boolean supportsAtmosphere(Minecraft game) {
@@ -1172,25 +1186,39 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && provider.getSkyRenderer() == null;
     }
 
-    private void updateAtmosphere(Minecraft game, float partialTicks, float clear) {
+    private void updateAtmosphere(Minecraft game, float partialTicks, float clear, int dayTicks) {
         var world = game.theWorld;
         boolean clouds = enabled(Option.VOLUME_CLOUDS) && game.gameSettings.shouldRenderClouds()
                 && world.provider.getCloudRenderer() == null;
-        long tick = world.getTotalWorldTime() / 40;
+        // Cloud motion uses elapsed world time. When cloud shadows are off, moving cloud texels
+        // stay in the visible sky and cannot change the dome or the upper-hemisphere fill used for lighting.
+        boolean cloudsLightScene = clouds && enabled(Option.CLOUD_SHADOWS);
+        int interval = cloudsLightScene ? CLOUD_DOME_TICKS : CLEAR_DOME_TICKS;
+        int lightingStep = dayTicks - dayTicks % interval;
+        long tick = Math.floorDiv(world.getTotalWorldTime(), CLOUD_DOME_TICKS);
         var viewer = game.renderViewEntity;
         boolean moved = lastCloudFrame != null && (Math.abs(lastCloudFrame.x() - viewer.posX) >= 32
                 || Math.abs(lastCloudFrame.z() - viewer.posZ) >= 32 || Math.abs(lastCloudFrame.y() - viewer.posY) >= 32);
-        if (atmosphereSunStep == sunStep && atmosphereRainStep == rainStep
-                && atmosphere != null && atmosphere.canDraw() && clouds == (lastCloudFrame != null)
-                && (!clouds || tick == atmosphereTick && !moved && !atmosphere.cloudNoiseReadyForFirstDome())) return;
+        boolean lightingChanged = atmosphereSunStep != lightingStep || atmosphereRainStep != rainStep
+                || atmosphere == null || !atmosphere.canDraw() || cloudsLightScene != atmosphereCloudLighting;
+        boolean refreshClouds = clouds && (lastCloudFrame == null || tick != atmosphereTick || moved
+                || atmosphere == null || atmosphere.cloudNoiseReadyForFirstDome() || (cloudsLightScene && lightingChanged));
+        if (!lightingChanged && !refreshClouds && clouds == (lastCloudFrame != null)) return;
         try {
             if (atmosphere == null) atmosphere = new SkyAtmosphere();
-            var frame = clouds ? new SkyCloudDome.Frame(viewer.posX, viewer.posY, viewer.posZ, tick * 40,
-                    world.getRainStrength(partialTicks), world.getWeightedThunderStrength(partialTicks)) : null;
-            if (atmosphere.generate(sunX, sunY, sunZ, 18f * clear, 0.16f * clear, frame)) {
+            var frame = !clouds ? null : refreshClouds
+                    ? new SkyCloudDome.Frame(viewer.posX, viewer.posY, viewer.posZ, tick * CLOUD_DOME_TICKS,
+                            world.getRainStrength(partialTicks), world.getWeightedThunderStrength(partialTicks))
+                    : lastCloudFrame;
+            double angle = world.provider.calculateCelestialAngle(lightingStep, 0) * 2 * Math.PI;
+            double altitude = Math.cos(angle);
+            if (atmosphere.generate(-(float) Math.sin(angle), (float) (altitude * Math.cos(OVERWORLD_SUN_PATH_TILT)),
+                    (float) (altitude * Math.sin(OVERWORLD_SUN_PATH_TILT)), 18f * clear, 0.16f * clear, frame,
+                    refreshClouds, cloudsLightScene, lightingChanged || (refreshClouds && cloudsLightScene))) {
                 atmosphereTick = tick;
-                atmosphereSunStep = sunStep;
+                atmosphereSunStep = lightingStep;
                 atmosphereRainStep = rainStep;
+                atmosphereCloudLighting = cloudsLightScene;
                 lastCloudFrame = frame;
             }
         } catch (RuntimeException | LinkageError error) {
@@ -1214,10 +1242,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private void drawSkyFill() {
         try {
-            if (skyFillDirty) {
+            float strength = SKY_FILL_RADIANCE * (number(Option.SKY_FILL) / 100f)
+                    * Math.max(0f, Math.min(1f, 3f * sunY)) * twilightFade(sunY, 0.06f);
+            if (skyFillDirty || skyFillStrength != strength) {
                 var mean = atmosphere.upperMean();
-                float strength = SKY_FILL_RADIANCE * (number(Option.SKY_FILL) / 100f)
-                        * Math.min(1f, 3f * sunY);
                 if (strength > 0f && mean.red() + mean.green() + mean.blue() > 0f) {
                     // Approximate sky illumination with broad angular sources. Each direction
                     // uses the scene's visibility rays, including for samples behind the camera.
@@ -1230,6 +1258,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 } else {
                     releaseSkyFill();
                 }
+                skyFillStrength = strength;
                 skyFillDirty = false;
             }
             for (var light : SKY_FILL_LIGHTS) directionalLights.draw(light);
@@ -1325,6 +1354,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void resetSkyLightState() {
         directLight = null;
+        skyFillStrength = 0;
         skyFillDirty = false;
     }
 
@@ -1336,6 +1366,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         drewClouds = false;
         lastCloudFrame = null;
         atmosphereTick = Long.MIN_VALUE;
+        atmosphereCloudLighting = false;
         atmosphereSunStep = Integer.MIN_VALUE;
         atmosphereRainStep = Integer.MIN_VALUE;
         sunStep = Integer.MIN_VALUE;

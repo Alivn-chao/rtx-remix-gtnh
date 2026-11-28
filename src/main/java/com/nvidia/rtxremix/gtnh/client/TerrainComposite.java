@@ -117,6 +117,11 @@ final class TerrainComposite implements AutoCloseable {
                 return error <= depthTolerance(distance)
                     || (abs(traced - raster) <= 1.1 * slope && error <= 0.06 * distance);
             }
+            bool crossesDepthEdge(vec2 axis, float raster) {
+                float slope = depthSlope(axis, raster);
+                return !depthMatches(terrainAt(uv - axis), raster, slope)
+                        || !depthMatches(terrainAt(uv + axis), raster, slope);
+            }
             bool recoverEdge(vec2 rayUv, vec2 raySize, float raster, float slope, out vec2 recovered) {
                 float distance = viewDepth(raster);
                 float tolerance = depthTolerance(distance);
@@ -343,11 +348,19 @@ final class TerrainComposite implements AutoCloseable {
                     matchesShape = surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
                 }
                 if (specialOnly && !matchesShape) discard;
+                bool exclusive = coveredTerrain || matchesShape;
+                vec2 size = vec2(textureSize(terrainDepth, 0));
+                vec2 raySize = vec2(textureSize(remixDepth, 0));
+                if (preserveLaterRaster && !exclusive && raster == rasterDepth && any(lessThan(raySize, size))) {
+                    // A low-resolution ray can alternately hit a cutout and its background as its jitter moves.
+                    // Keep the host silhouette when the full-resolution depth spans both surfaces in its footprint.
+                    vec2 footprint = max(1.0 / size, 0.75 / raySize);
+                    if (crossesDepthEdge(vec2(footprint.x, 0.0), raster)
+                            || crossesDepthEdge(vec2(0.0, footprint.y), raster)) discard;
+                }
                 float confidence = 1.0;
                 float threshold = depthTolerance(distance) * (legacyDepthCut ? 1.0 : 0.80);
                 if (!surface(traced) || abs(viewDepth(traced) - distance) > threshold) {
-                    vec2 size = vec2(textureSize(terrainDepth, 0));
-                    vec2 raySize = vec2(textureSize(remixDepth, 0));
                     vec2 rayPixel = max(vec2(1.0), size / raySize);
                     // Remix jitters its rays for denoising. On a sloped plane, a subpixel
                     // offset can move the sample further in depth than at a facing wall.
@@ -370,7 +383,6 @@ final class TerrainComposite implements AutoCloseable {
                     gl_FragDepth = raster;
                     confidence = 1.0;
                 }
-                bool exclusive = coveredTerrain || matchesShape;
                 if (exclusive && confidence < 0.5) discard;
                 vec3 result = texture(remixColor, tracedUv).rgb;
                 vec3 lit = applyAerialPerspective(result, distance);

@@ -103,6 +103,8 @@ final class SkyAtmosphere implements AutoCloseable {
     private SkyCloudDome cloudDome;
     private boolean cloudFailed;
     private int environmentTexture;
+    private int cloudTexture;
+    private int lightingTexture;
     private SkyRadiance upperMean = new SkyRadiance(0, 0, 0);
 
     SkyAtmosphere() {
@@ -136,7 +138,8 @@ final class SkyAtmosphere implements AutoCloseable {
         }
     }
 
-    boolean generate(float sunX, float sunY, float sunZ, float sunlight, float moonlight, SkyCloudDome.Frame clouds) {
+    boolean generate(float sunX, float sunY, float sunZ, float sunlight, float moonlight, SkyCloudDome.Frame clouds,
+            boolean refreshClouds, boolean cloudsLightScene, boolean refreshLighting) {
         if (readbackFence != 0) return false;
         uniform(computeProgram, "SunDirectionAndRadius", -sunX, sunY, sunZ, SUN_RADIUS);
         uniform(computeProgram, "MoonDirectionAndRadius", sunX, -sunY, -sunZ, SUN_RADIUS);
@@ -167,9 +170,11 @@ final class SkyAtmosphere implements AutoCloseable {
             glProgramUniform1i(computeProgram, pass, 2);
             glDispatchCompute(1, 1, 1);
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-            environmentTexture = images[3];
-            if (clouds != null && !cloudFailed) composeClouds(clouds, sunX, sunY, sunZ, sunlight, moonlight);
-            queueReadback();
+            if (clouds == null) cloudTexture = 0;
+            else if (refreshClouds && !cloudFailed) composeClouds(clouds, sunX, sunY, sunZ, sunlight, moonlight);
+            environmentTexture = cloudTexture == 0 ? images[3] : cloudTexture;
+            lightingTexture = cloudsLightScene ? environmentTexture : images[3];
+            if (refreshLighting) queueReadback(lightingTexture);
         } finally {
             for (int i = 0; i < images.length; i++) {
                 var state = imageState[i];
@@ -191,9 +196,10 @@ final class SkyAtmosphere implements AutoCloseable {
                 cloudDome = new SkyCloudDome(noise);
                 RemixClient.LOG.info("RTX Remix enabled Community Edition volumetric clouds for the sky and reflections.");
             }
-            environmentTexture = cloudDome.render(images[3], images[0], frame, sunX, sunY, sunZ, sunlight, moonlight);
+            cloudTexture = cloudDome.render(images[3], images[0], frame, sunX, sunY, sunZ, sunlight, moonlight);
         } catch (RuntimeException | LinkageError error) {
             cloudFailed = true;
+            cloudTexture = 0;
             RemixClient.LOG.warn("RTX Remix volumetric clouds unavailable. Using the dimension cloud renderer.", error);
         }
     }
@@ -208,7 +214,7 @@ final class SkyAtmosphere implements AutoCloseable {
         state[5] = glGetIntegeri(GL_IMAGE_BINDING_FORMAT, unit);
     }
 
-    private void queueReadback() {
+    private void queueReadback(int lightingSource) {
         int oldPackBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         try (var stack = MemoryStack.stackPush()) {
             var state = stack.ints(GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_SWAP_BYTES);
@@ -219,10 +225,10 @@ final class SkyAtmosphere implements AutoCloseable {
             }
             glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
             try {
-                glGetTextureSubImage(environmentTexture, 0, 0, 0, 0, WIDTH, HEIGHT, 1, GL_RGBA, GL_HALF_FLOAT, DOME_BYTES, 0L);
-                glGetTextureSubImage(environmentTexture, 0, 0, HEIGHT / 2 - 3, 0, WIDTH, 1, 1, GL_RGBA, GL_FLOAT,
+                glGetTextureSubImage(lightingSource, 0, 0, 0, 0, WIDTH, HEIGHT, 1, GL_RGBA, GL_HALF_FLOAT, DOME_BYTES, 0L);
+                glGetTextureSubImage(lightingSource, 0, 0, HEIGHT / 2 - 3, 0, WIDTH, 1, 1, GL_RGBA, GL_FLOAT,
                         HORIZON_BYTES, (long) DOME_BYTES);
-                glGetTextureSubImage(environmentTexture, 0, 0, HEIGHT, 0, 1, 1, 1, GL_RGBA, GL_FLOAT,
+                glGetTextureSubImage(lightingSource, 0, 0, HEIGHT, 0, 1, 1, 1, GL_RGBA, GL_FLOAT,
                         4 * Float.BYTES, (long) MEAN_OFFSET);
                 readbackFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             } finally {
@@ -256,7 +262,7 @@ final class SkyAtmosphere implements AutoCloseable {
 
     boolean canDraw() { return environmentTexture != 0; }
 
-    int environmentTexture() { return environmentTexture; }
+    int lightingTexture() { return lightingTexture; }
 
     boolean showingClouds() { return environmentTexture != 0 && environmentTexture != images[3]; }
 
@@ -272,6 +278,8 @@ final class SkyAtmosphere implements AutoCloseable {
         readbackFence = 0;
         horizonReady = false;
         environmentTexture = 0;
+        cloudTexture = 0;
+        lightingTexture = 0;
     }
 
     int withHorizonFog(CameraInfoParameterizedEXT camera, float alpha, IntSupplier draw) {

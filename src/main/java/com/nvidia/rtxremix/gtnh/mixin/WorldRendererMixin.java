@@ -123,11 +123,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         TerrainScene.Layer layer;
         boolean captureAlbedo = false;
         boolean validateIndustrialGlass = false;
+        boolean customTranslucent = waterPass && RemixClient.wantsDeferredTranslucency()
+                && !remixGtnh$standardDraw(block.getRenderType());
         if (waterPass) {
             remixGtnh$trackedTranslucentBlocks = true;
-            if (RemixClient.wantsDeferredTranslucency() && !remixGtnh$standardDraw(block.getRenderType())) {
-                remixGtnh$translucentSupported = false;
-            }
             if (glass != null && glass.isGlass()) {
                 layer = glass;
                 validateIndustrialGlass = glass.isIndustrialGlass();
@@ -136,6 +135,14 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
                     && optics.waterEnabled(block, meta)) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
             } else {
+                if (customTranslucent && remixGtnh$translucentSupported) {
+                    var tessellator = (TessellatorAccessor) Tessellator.instance;
+                    int start = tessellator.remixGtnh$usedInts();
+                    boolean drew = draw.call(renderer, block, x, y, z);
+                    remixGtnh$translucentSupported = ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(
+                            block.getClass().getName(), drew, start, tessellator.remixGtnh$usedInts());
+                    return drew;
+                }
                 return draw.call(renderer, block, x, y, z);
             }
         } else {
@@ -159,6 +166,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         int start = tessellator.remixGtnh$usedInts();
         boolean drew = draw.call(renderer, block, x, y, z);
         int end = tessellator.remixGtnh$usedInts();
+        if (customTranslucent) remixGtnh$translucentSupported = false;
         if (validateIndustrialGlass) {
             var decision = waterPass
                     ? ForgeGlassCapture.classifyPass1(optics, RemixClient.wantsPhysicalGlass(),
