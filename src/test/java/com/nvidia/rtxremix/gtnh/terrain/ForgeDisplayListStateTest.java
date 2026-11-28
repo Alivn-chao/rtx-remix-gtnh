@@ -51,7 +51,7 @@ class ForgeDisplayListStateTest {
         assertEquals(ForgeTerrainBuild.STALE_DISPLAY_LIST, state.opaqueDisplayListVersion());
         assertEquals(ForgeTerrainBuild.STALE_DISPLAY_LIST, state.translucentDisplayListVersion());
 
-        // setDontDraw() clears both display lists, returning them to EMPTY while preserving monotonic buildVersion.
+        // The adapter calls reset after clearing the retired GL lists. Their build version stays monotonic.
         state.reset();
         assertFalse(state.hasAnyCompiledPass());
         assertEquals(3, state.buildVersion());

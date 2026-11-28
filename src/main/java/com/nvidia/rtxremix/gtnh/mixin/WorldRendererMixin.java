@@ -20,7 +20,9 @@ import net.minecraft.client.shader.TesselatorVertexState;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.IIcon;
+import org.lwjgl.opengl.GL11;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -37,6 +39,7 @@ import java.util.Map;
 
 @Mixin(WorldRenderer.class)
 public abstract class WorldRendererMixin implements ForgeTerrainBuild {
+    @Shadow private int glRenderList;
     @Unique private ArrayList<TerrainScene.RawSurface> remixGtnh$surfaces;
     @Unique private final ArrayList<int[]> remixGtnh$specialRanges = new ArrayList<>();
     @Unique private static final Map<Block, TerrainScene.Layer> remixGtnh$blockLayers = new IdentityHashMap<>();
@@ -63,7 +66,21 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
 
     @Inject(method = "setDontDraw", at = @At("HEAD"))
     private void remixGtnh$resetDisplayLists(CallbackInfo ci) {
+        // Forge invalidates the pass flags here but keeps the GL list contents. Clear retired geometry
+        // before ArchaicFix can re-enable the flags or RenderGlobal assigns these IDs to another section.
+        if (remixGtnh$displayLists.opaqueDisplayListVersion() != ForgeTerrainBuild.EMPTY_DISPLAY_LIST) {
+            remixGtnh$clearDisplayList(glRenderList);
+        }
+        if (remixGtnh$displayLists.translucentDisplayListVersion() != ForgeTerrainBuild.EMPTY_DISPLAY_LIST) {
+            remixGtnh$clearDisplayList(glRenderList + 1);
+        }
         remixGtnh$displayLists.reset();
+    }
+
+    @Unique
+    private static void remixGtnh$clearDisplayList(int list) {
+        GL11.glNewList(list, GL11.GL_COMPILE);
+        GL11.glEndList();
     }
 
     @Inject(method = "updateRenderer", at = @At("HEAD"))
