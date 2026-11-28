@@ -74,15 +74,15 @@ public final class TranslucentMediaBoundary {
                 int oppX = ownerCoordinate(vertices, first, 0, 1f);
                 int oppY = ownerCoordinate(vertices, first, 4, 1f);
                 int oppZ = ownerCoordinate(vertices, first, 8, 1f);
-                if (mediumAt.mediumId(sectionWorldX + oppX, sectionWorldY + oppY, sectionWorldZ + oppZ) == expectedMedium) {
-                    localX = oppX;
-                    localY = oppY;
-                    localZ = oppZ;
-                    worldX = sectionWorldX + localX;
-                    worldY = sectionWorldY + localY;
-                    worldZ = sectionWorldZ + localZ;
-                    medium = expectedMedium;
-                }
+                if (mediumAt.mediumId(sectionWorldX + oppX, sectionWorldY + oppY, sectionWorldZ + oppZ)
+                        != expectedMedium) continue;
+                localX = oppX;
+                localY = oppY;
+                localZ = oppZ;
+                worldX = sectionWorldX + localX;
+                worldY = sectionWorldY + localY;
+                worldZ = sectionWorldZ + localZ;
+                medium = expectedMedium;
             }
             if (medium == NO_MEDIUM) continue;
 

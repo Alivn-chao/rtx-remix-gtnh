@@ -31,6 +31,8 @@
 
 ## 2026-11-28
 
+- 合入 Angelica 物理透明归属修复。无裁剪的模板测试允许主地形预览及清玻璃合成。CTM 精灵按基础渲染阶段收集，读取注册表时要求取得 Angelica 的读锁，额外的背面和覆盖层保留宿主回退。原版水体背面按水方块归属做介质分离，两侧都找不到预期介质时保留原几何。透明遮罩使用原生四分量颜色掩码查询，只改动实际使用的 0 号颜色缓冲。主分支通过 155 项 JVM 测试和 RTX 5070 离屏合成探针，两种深度策略各 21 个场景，并验证了独立颜色缓冲的写入和混合状态。Gemini 的 Compact 和 Vanilla-like 实机对照涵盖 RTX 重开、染色玻璃、工业玻璃和跨区块重建。集成版额外复跑 Compact，跨区块重建后水与工业玻璃折射正常，仍为 `0/3 translucent sections pending or host-only`。 [验收证据](GEMINI_HANDOFF.md)
+
 - 合入 Forge 同帧水面修复。围绕实际 Pass 1 绘制采集宿主颜色、深度和区块版本。兼容 OpenGL 上下文中隔离 Alpha 测试，恢复透明遮罩输出。过滤 ArchaicFix 强行启用的空显示列表，回收区块时清理已失效的列表内容。允许已确认归属的水和玻璃使用 RTX 天空反射，同时保留前景遮挡与未知透明物的宿主回退。RTX 5070 的 Forge 同机位对照已验证静水、流水、染色玻璃和 RTX 重开。149 项 JVM 测试与 OpenGL 颜色、深度和 Alpha 测试回归通过。 [验收证据](GEMINI_HANDOFF.md)
 
 - 集成构建在 `GTNH RTX Biome QA` 再次用同机位比较 RTX 关闭、首次开启、`loadRenderers()` 重建后关闭并重开。重开后实拍可见波动折射，传送门保持宿主绘制，状态为 432 帧水面合成和 `0/1 translucent sections pending or host-only`。正式 JAR 的 303 个生产类与实测 JAR 一致。

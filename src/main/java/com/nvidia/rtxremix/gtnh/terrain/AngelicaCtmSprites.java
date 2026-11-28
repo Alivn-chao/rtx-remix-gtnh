@@ -22,6 +22,7 @@ import java.util.concurrent.locks.StampedLock;
  * for physical RTX capture while unknown/unsupported sprites still fall back to the host.
  */
 final class AngelicaCtmSprites {
+    private static final int CTM_TRANSLUCENT_PASS = 3;
     private static volatile boolean initialized;
     private static volatile boolean available;
     private static Field overridesField;
@@ -31,16 +32,16 @@ final class AngelicaCtmSprites {
     private static Method matcherMatchMethod;
     private static Method matcherDataMethod;
     private static Method overrideDisabledMethod;
+    private static Method overrideRenderPassMethod;
     private static Field overrideIconsField;
 
     private AngelicaCtmSprites() {}
 
-    static List<IIcon> collect(Block block, int meta, Collection<IIcon> baseIcons) {
+    static List<IIcon> collect(Block block, int meta, Collection<IIcon> baseIcons, boolean translucent) {
         if (block == null || !isAvailable()) return List.of();
         try {
-            Object lockObj = lockField.get(null);
-            StampedLock lock = lockObj instanceof StampedLock sl ? sl : null;
-            long stamp = lock != null ? lock.readLock() : 0L;
+            if (!(lockField.get(null) instanceof StampedLock lock)) return List.of();
+            long stamp = lock.readLock();
             try {
                 Object overrides = overridesField.get(null);
                 if (overrides == null) return List.of();
@@ -84,6 +85,8 @@ final class AngelicaCtmSprites {
                     while (!pendingOverrides.isEmpty()) {
                         Object override = pendingOverrides.poll();
                         if (Boolean.TRUE.equals(overrideDisabledMethod.invoke(override))) continue;
+                        int pass = (int) overrideRenderPassMethod.invoke(override);
+                        if (!appliesToBasePass(pass, translucent)) continue;
                         Object rawIcons = overrideIconsField.get(override);
                         if (!(rawIcons instanceof IIcon[] icons)) continue;
                         for (IIcon icon : icons) {
@@ -95,11 +98,16 @@ final class AngelicaCtmSprites {
                 }
                 return collected;
             } finally {
-                if (lock != null) lock.unlockRead(stamp);
+                lock.unlockRead(stamp);
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return List.of();
         }
+    }
+
+    static boolean appliesToBasePass(int pass, boolean translucent) {
+        // Default CTM can replace the base sprite. Extra backface or overlay passes have their own geometry.
+        return pass == -1 || (translucent ? pass == CTM_TRANSLUCENT_PASS : pass >= 0 && pass < CTM_TRANSLUCENT_PASS);
     }
 
     private static void enqueueOverride(Object override, java.util.Set<Object> seen, ArrayDeque<Object> pending) {
@@ -136,6 +144,7 @@ final class AngelicaCtmSprites {
                 matcherMatchMethod = matcherClass.getMethod("match", Block.class, int.class);
                 matcherDataMethod = matcherClass.getMethod("getData");
                 overrideDisabledMethod = overrideClass.getMethod("isDisabled");
+                overrideRenderPassMethod = overrideClass.getMethod("getRenderPass");
                 overrideIconsField = overrideClass.getDeclaredField("icons");
                 overrideIconsField.setAccessible(true);
                 available = true;

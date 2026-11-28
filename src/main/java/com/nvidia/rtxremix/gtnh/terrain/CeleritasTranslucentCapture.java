@@ -195,9 +195,9 @@ public final class CeleritasTranslucentCapture {
                     layer = waterAt.profile((int) center.x, (int) center.y, (int) center.z);
                 }
                 if (layer == null && normal.y <= 0.5f) {
-                    // RenderBlocks.renderBlockLiquid emits inward-facing side and top-underside backfaces
-                    // inset by only 0.001 < INWARD; step along +normal so they stay owned by the water block
-                    // instead of falling into TRANSLUCENT_FALLBACK or poisoning an adjacent glass block.
+                    // Liquid sides are vertical and the underside points down. A vanilla top changes height by
+                    // at most one block per axis, so its upward unit normal has y >= 1 / sqrt(3).
+                    // The 0.001 inset on the reversed side is smaller than INWARD; probe back into the liquid.
                     float bx = midpoint.x + INWARD * normal.x;
                     float by = midpoint.y + INWARD * normal.y;
                     float bz = midpoint.z + INWARD * normal.z;
@@ -316,7 +316,7 @@ public final class CeleritasTranslucentCapture {
             if (edge != null) baseIcons.add(edge);
             var edgeBounds = SpriteBounds.of(edge);
             if (edgeBounds != null) bounds.add(edgeBounds);
-            for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons)) {
+            for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons, layer.isGlass())) {
                 var sprite = SpriteBounds.of(ctmIcon);
                 if (sprite != null) bounds.add(sprite);
             }

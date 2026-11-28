@@ -87,6 +87,14 @@ class TranslucentMediaBoundaryTest {
         assertEquals(6f + TranslucentMediaBoundary.MEDIA_GAP, glassOutward.getFloat(0), 1e-6f);
     }
 
+    @Test
+    void leavesBoundaryInPlaceWhenNeitherSideMatchesExpectedMedium() {
+        var face = xFace(6f, -1f);
+        TranslucentMediaBoundary.MediumAt media = (x, y, z) -> x == 5 ? 3 : x == 6 ? 4 : 0;
+        assertEquals(0, TranslucentMediaBoundary.separateMedia(face, 4, 0, 0, 0, media, 1));
+        assertEquals(6f, face.getFloat(0));
+    }
+
     private static ByteBuffer xFace(float x, float normalX) {
         var vertices = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE);
         for (int corner = 0; corner < 4; corner++) {

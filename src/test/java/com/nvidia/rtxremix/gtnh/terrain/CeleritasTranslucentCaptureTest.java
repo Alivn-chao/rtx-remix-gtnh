@@ -279,6 +279,36 @@ class CeleritasTranslucentCaptureTest {
         }
     }
 
+    @Test
+    void keepsExtraCtmPassesOutOfTheBaseGlassWhitelist() {
+        assertTrue(AngelicaCtmSprites.appliesToBasePass(-1, false));
+        assertTrue(AngelicaCtmSprites.appliesToBasePass(-1, true));
+        for (int cutout = 0; cutout < 3; cutout++) {
+            assertTrue(AngelicaCtmSprites.appliesToBasePass(cutout, false));
+            assertFalse(AngelicaCtmSprites.appliesToBasePass(cutout, true));
+        }
+        assertFalse(AngelicaCtmSprites.appliesToBasePass(3, false));
+        assertTrue(AngelicaCtmSprites.appliesToBasePass(3, true));
+        for (int extra : new int[]{4, 5}) {
+            assertFalse(AngelicaCtmSprites.appliesToBasePass(extra, false));
+            assertFalse(AngelicaCtmSprites.appliesToBasePass(extra, true));
+        }
+    }
+
+    @Test
+    void upwardWaterSpriteCannotClaimWaterInTheBlockAbove() {
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            var vertices = ByteBuffer.allocate(4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            horizontal(vertices, format, 5, 6, 1, 4, 5, 0.5f, 0.5f);
+            vertices.flip();
+            var surfaces = CeleritasTranslucentCapture.capture(new CeleritasTranslucentCapture.Input(format, vertices),
+                    STILL, FLOWING, (x, y, z) -> x == 5 && y == 1 && z == 4 ? TerrainScene.Layer.WATER : null,
+                    null, true);
+            assertEquals(List.of(TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+        }
+    }
+
     private static void verticalXFace(ByteBuffer output, TerrainVertexFormat format, float x, boolean positiveX,
             float u, float v) {
         if (positiveX) {

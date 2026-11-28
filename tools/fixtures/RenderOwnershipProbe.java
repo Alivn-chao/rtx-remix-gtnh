@@ -88,6 +88,8 @@ final class RenderOwnershipProbe {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glColorMask(false, true, false, true);
+            glDisablei(GL_BLEND, 1);
+            glColorMaski(1, true, false, true, false);
             var camera = new SceneCamera();
             camera.update(new Matrix4f(), new Matrix4f().ortho(-16, 16, -8, 8, 1, 64), 0, 0, 0);
             int waterBuffer = glCreateBuffers();
@@ -117,7 +119,12 @@ final class RenderOwnershipProbe {
                 glGetBooleanv(GL_COLOR_WRITEMASK, restoredMask);
                 require(restoredMask.get(0) == 0 && restoredMask.get(1) != 0
                         && restoredMask.get(2) == 0 && restoredMask.get(3) != 0,
-                        "non-indexed GL_COLOR_WRITEMASK is restored after mask draw");
+                        "draw buffer zero's color mask is restored after mask draw");
+                glGetBooleani_v(GL_COLOR_WRITEMASK, 1, restoredMask);
+                require(restoredMask.get(0) != 0 && restoredMask.get(1) == 0
+                        && restoredMask.get(2) != 0 && restoredMask.get(3) == 0,
+                        "mask generation keeps the other draw buffer's color mask");
+                require(!glIsEnabledi(GL_BLEND, 1), "mask generation keeps the other draw buffer's blend state");
 
                 int fbDepth = mask.renderTranslucentFallback(64, 32, camera, water, List.of(), true);
                 var fbSample = stack.mallocFloat(1);
@@ -129,7 +136,7 @@ final class RenderOwnershipProbe {
                 glColorMask(true, true, true, true);
                 glDisable(GL_BLEND);
                 require(glGetError() == GL_NO_ERROR, "compatibility-profile mask OpenGL error");
-                System.out.println("PASS compatibility-profile GL_ALPHA_TEST, GL_BLEND, and non-indexed color-mask isolation");
+                System.out.println("PASS compatibility-profile alpha test and per-draw-buffer state isolation");
             } finally {
                 glDeleteBuffers(waterBuffer);
                 glDeleteBuffers(glassBuffer);
