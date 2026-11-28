@@ -1,5 +1,41 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Angelica 物理透明归属、CTM 玻璃与水体背面专项：`gemini/angelica-translucent-ownership`（基于 `29fc06c`）
+
+- **基准 Commit**：`29fc06c`（未修改 `D:/workmain`、`F:/prism/290` 或用户正式存档）
+- **独立分支 / Worktree**：`gemini/angelica-translucent-ownership`（`D:/workmainGemini/rtx-remix-gtnh-angelica-translucent`）
+- **离线测试与探针结果**：
+  - `gradlew.bat test :renderer-core:test`：**152/152 全部通过**（root `77` + `:renderer-core` `75`，0 failures / 0 errors / 0 skipped；含新增 `CeleritasTranslucentCaptureTest` 水体向内背面与 CTM 贴图 2 组跨 `COMPACT`/`VANILLA_LIKE` 回归及 `TranslucentMediaBoundaryTest` 水体背面内收用例）
+  - `tools/fixtures/RenderOwnershipProbe`（真实隐藏 OpenGL 4.5 上下文，`NVIDIA GeForce RTX 5070/PCIe/SSE2 / 4.5.0 NVIDIA 621.24`，直连正式无 QA `reobfJar`）：
+    - Core Profile：`depth-write-disabled host`（Forge）与 `depth-writing host`（Angelica）各 **21/21 用例全部通过**，并新增验证 `supportsPrimaryTerrain` 接受 `GL_STENCIL_TEST + GL_ALWAYS`、拒绝背面限制模板（`GL_EQUAL`），以及 `unresolved section bounds`、`chest depth buffer release` 通过
+    - Compatibility Profile：**`GL_ALPHA_TEST` + `GL_BLEND` + 非索引 `GL_COLOR_WRITEMASK` 隔离与恢复验证通过**（开启 `GL_ALPHA_TEST`、`GL_BLEND` 及 `glColorMask(false, true, false, true)` 时物理透明掩码完整写入 RGBA 四通道且绘制后三项状态准确恢复）
+- **实机视觉验收结果（`GTNH RTX Biome QA`，Angelica 2.2.43 启用，RTX 5070）**：
+  - 完整覆盖 **Angelica Compact**（`use_compact_vertex_format: true`）与 **Angelica Vanilla-like**（`use_compact_vertex_format: false`）双顶点格式，各 6 组同机位截图（`scene1-off` / `scene1-on1` / `scene1-on2`、`scene2-off` / `scene2-before-rebuild` / `scene2-after-rebuild`）全部通过（`ANGELICA_QA [compact] PASS`、`ANGELICA_QA [vanilla-like] PASS`）：
+    - **Scene 1（水与染色玻璃及宿主回退）**：静水、流水溢流道、水上及水下红/蓝染色玻璃均在首次 `RTX on` 与 `off → on` 稳定呈现 RTX 折射波纹与介质透射/反射，无原版蓝水回漏；前景 `Blocks.portal` 与 `gregtech:gt.blockglass1@0` 完整保留宿主绘制（`0/1 translucent sections pending or host-only`）。
+    - **Scene 2（工业玻璃、跨区块重建与格栅对照）**：`IC2:blockAlloyGlass` 金属边框单次绘制、窗格正常折射；`bartworks:BW_TieredGlass`（`@0`/`@6`/`@10` 跨档且跨 `X=15|16` 区块边界）与 `bartworks:BW_ExtraGlass`（`@0`/`@1`）紧贴水池无撕裂缝隙、无 Z-fighting；`gregtech:gt.blockglass1@6` 腔室格栅稳定留在宿主回退；跨 `X=15|16` 连续两次区块重建前后均保持 `0/3 translucent sections pending or host-only`（Compact `87 RTX primary terrain frames` / `112 deferred water` / `112 stained glass/ice` / `86 clear glass`；Vanilla-like `86 RTX primary terrain frames` / `111 deferred water` / `111 stained glass/ice` / `85 clear glass`）。
+  - 验收结束后已将 QA 实例 `angelica-options.json` 恢复为 `use_compact_vertex_format: true`，并将 QA mods 目录替换为正式无 QA 成品 JAR。
+- **正式无 QA 成品 JAR**：
+  - `D:/workmainGemini/rtx-remix-gtnh-angelica-translucent/build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`
+  - SHA-256：`14D681CBFBA5F9608798F076FA31DB40C0F7D354E6313D60FAD2F8398F3ADDC1`
+  - 已核验 `335` 条目中 `AngelicaQa*` / `ForgePassQa*` / `qa` 匹配数为 **`0`**，`META-INF/MANIFEST.MF` 无 QA coremod 引导项
+
+### 1. 四项 Angelica 透明归属根因与修复
+
+1. **Angelica 2.2.43 GLSM 与索引颜色掩码 / 混合状态失步（`GeometryDepthMask.java`）**：
+   - 根因：Angelica 2.2.43 的 `glGetBooleani_v` 仅写入单字节且 GLSM 不追踪 `glColorMaski` / `glDisablei(GL_BLEND, 0)`，导致保存/恢复颜色掩码和混合状态时破坏宿主 GLSM 缓存。
+   - 修复：统一改为非索引 `glGetBooleanv(GL_COLOR_WRITEMASK, colorMask)` / `glColorMask(...)`，并将 `GL_BLEND` 纳入 `STATES` 以非索引 `glDisable(GL_BLEND)` / 恢复方式隔离。
+2. **主地形条件过严拒收非限制模板测试（`TerrainComposite.java`）**：
+   - 根因：Angelica 环境下 `GL_STENCIL_TEST` 可能处于开启但 `GL_STENCIL_FUNC == GL_ALWAYS && GL_STENCIL_BACK_FUNC == GL_ALWAYS` 的无限制状态，`canCaptureDeferredRaster` 已放行，但 `supportsPrimaryTerrain` 仍硬判 `!glIsEnabled(GL_STENCIL_TEST)`，导致 `0 RTX primary terrain frames` 且清玻璃无法触发 `clear glass composites`。
+   - 修复：抽取共用 `unrestrictiveStencil()`，在 `canCaptureDeferredRaster` 与 `supportsPrimaryTerrain` 保持一致（仍严格拒绝会裁剪片元的模板函数）。
+3. **Angelica MCPatcherForge CTM 玻璃贴图被判未知精灵而整块回退（`AngelicaCtmSprites.java`、`CeleritasTranslucentCapture.java`）**：
+   - 根因：Angelica 内置 MCPatcherForge CTM 会将玻璃相邻面替换为 CTM 连接图集精灵，原有 `GlassSprite.sides` 仅采集 `block.getIcon(side, meta)`，导致相邻染色玻璃/工业玻璃被判 `incompleteGlass` 整块回退宿主（基线日志 `0 stained glass/ice composites`）。
+   - 修复：新增 `AngelicaCtmSprites.collect(block, meta, baseIcons)`，在检测到 Angelica 加载后通过 `CTMUtils` 读锁安全读取注册到该 `(block, meta)` 及基础精灵链上的合法 CTM 覆盖精灵并纳入 `GlassSprite` UV 白名单；非 Angelica 环境直接短路返回空列表，未知精灵仍整块原子回退宿主。
+4. **原版 `RenderBlocks.renderBlockLiquid` 向内水体背面越界归属与介质分离反转（`CeleritasTranslucentCapture.java`、`TranslucentMediaBoundary.java`、`TerrainMediaSnapshot.java`、`TerrainScene.java`）**：
+   - 根因：`renderBlockLiquid` 对水体侧面与顶面底侧均双面输出向内背面，仅内缩 `0.001 < INWARD (1/256)`；沿 `-normal` 采样会跨过方块平面落入相邻方块（如紧邻的染色/硼硅玻璃），既导致水体背面漏入 `TRANSLUCENT_FALLBACK` 并污染相邻玻璃置位 `incompleteGlass`，又在 `TranslucentMediaBoundary.separateMedia` 中被误判归属相邻介质而反方向内收。
+   - 修复：`CeleritasTranslucentCapture.classify` 对 `waterSprite` 在 `-normal` 未命中且 `normal.y <= 0.5f`（排除不会双面输出的向上顶面，避免误吞下方非水体方块）时沿 `+normal` 回溯水体归属；`TranslucentMediaBoundary.separateMedia(..., expectedMedium)` 与 `TerrainMediaSnapshot.separate(..., expectedMedium)` / `TerrainScene` 同步为水体层传入 `WATER` 介质 ID，使水体背面正确向水体内部内收 `MEDIA_GAP`。
+
+---
+
 ## Forge 同帧模式原版蓝水修复专项：`gemini/forge-sameframe-water`（基于 `codex/renderer-next` `015c90e` + 现场 Pass 1 未提交改动）
 
 - **基准 Commit**：`015c90e`（带入 `D:/workmain/rtx-remix-gtnh` 当时未提交的 Forge Pass 1 采集改动，未修改 `D:/workmain`、`F:/prism/290` 或用户测试实例）
