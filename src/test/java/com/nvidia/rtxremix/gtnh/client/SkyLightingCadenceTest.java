@@ -1,0 +1,49 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SkyLightingCadenceTest {
+    @Test
+    void twilightUsesFineCadenceWhileHighSunAndDeepNightStayCalm() {
+        assertEquals(RemixSession.TWILIGHT_DIRECT_TICKS, RemixSession.directLightInterval(true, 0.0f));
+        assertEquals(RemixSession.TWILIGHT_DIRECT_TICKS, RemixSession.directLightInterval(true, 0.05f));
+        assertEquals(RemixSession.TWILIGHT_DIRECT_TICKS, RemixSession.directLightInterval(true, -0.07f));
+        assertEquals(RemixSession.GOLDEN_HOUR_DIRECT_TICKS, RemixSession.directLightInterval(true, 0.20f));
+        assertEquals(RemixSession.DAY_DIRECT_TICKS, RemixSession.directLightInterval(true, 0.45f));
+        assertEquals(RemixSession.DAY_DIRECT_TICKS, RemixSession.directLightInterval(true, -0.40f));
+        assertEquals(40, RemixSession.directLightInterval(false, 0.05f));
+
+        assertEquals(RemixSession.TWILIGHT_CLEAR_DOME_TICKS, RemixSession.clearDomeInterval(0.03f));
+        assertEquals(RemixSession.DAY_CLEAR_DOME_TICKS, RemixSession.clearDomeInterval(0.20f));
+        assertEquals(RemixSession.DAY_CLEAR_DOME_TICKS, RemixSession.clearDomeInterval(0.45f));
+    }
+
+    @Test
+    void skyStepAdvancesMonotonicallyAcrossMidnightAndTimeSetJumps() {
+        assertTrue(RemixSession.shouldAdvanceSkyStep(Integer.MIN_VALUE, 1000, 60));
+        assertFalse(RemixSession.shouldAdvanceSkyStep(1000, 1059, 60));
+        assertTrue(RemixSession.shouldAdvanceSkyStep(1000, 1060, 60));
+
+        // Crossing 24000 -> 0 wraps cleanly.
+        assertFalse(RemixSession.shouldAdvanceSkyStep(23950, 9, 60));
+        assertTrue(RemixSession.shouldAdvanceSkyStep(23950, 10, 60));
+
+        // Backward /time set triggers an immediate update instead of stalling.
+        assertTrue(RemixSession.shouldAdvanceSkyStep(1000, 995, 60));
+        assertTrue(RemixSession.shouldAdvanceSkyStep(12000, 0, 60));
+    }
+
+    @Test
+    void domeGainTransitionsFromNightToDayAndKeepsBaseAtZeroFill() {
+        assertEquals(70f, RemixSession.atmosphereDomeStrength(-0.3f, 300f), 0.0001f);
+        assertEquals(43f, RemixSession.atmosphereDomeStrength(-0.075f, 300f), 0.0001f);
+        assertEquals(16f, RemixSession.atmosphereDomeStrength(0f, 300f), 0.0001f);
+        assertEquals(16f, RemixSession.atmosphereDomeStrength(0.5f, 300f), 0.0001f);
+        assertEquals(1.7f, RemixSession.atmosphereDomeStrength(-0.3f, 0f), 0.0001f);
+        assertEquals(1.7f, RemixSession.atmosphereDomeStrength(0.3f, 0f), 0.0001f);
+    }
+}

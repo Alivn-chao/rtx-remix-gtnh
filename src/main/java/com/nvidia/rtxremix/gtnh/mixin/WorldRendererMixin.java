@@ -20,6 +20,7 @@ import net.minecraft.client.shader.TesselatorVertexState;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.IIcon;
+import net.minecraftforge.fluids.FluidRegistry;
 import org.lwjgl.opengl.GL11;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -139,8 +140,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
                     var tessellator = (TessellatorAccessor) Tessellator.instance;
                     int start = tessellator.remixGtnh$usedInts();
                     boolean drew = draw.call(renderer, block, x, y, z);
-                    remixGtnh$translucentSupported = ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(
-                            block.getClass().getName(), drew, start, tessellator.remixGtnh$usedInts());
+                    int end = tessellator.remixGtnh$usedInts();
+                    remixGtnh$translucentSupported = ForgeTerrainBuild.coversCustomTranslucentDraw(
+                            block.getClass().getName(), block.getRenderType(), FluidRegistry.renderIdFluid,
+                            start, end, tessellator.remixGtnh$primitive(), tessellator.remixGtnh$hasTexture());
                     return drew;
                 }
                 return draw.call(renderer, block, x, y, z);

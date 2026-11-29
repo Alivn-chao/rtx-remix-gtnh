@@ -11,9 +11,20 @@ public interface ForgeTerrainBuild {
     int remixGtnh$translucentDisplayListVersion();
 
     static boolean coversEmptyCustomTranslucentDraw(String blockClass, boolean drew, int start, int end) {
-        // The GT ore renderer submits through the Tessellator and reports its aggregate hasVertices state.
-        // A different custom renderer may emit GL commands even when it returns false and adds no vertices.
-        return start == end && (!drew || start > 0) && "gregtech.common.blocks.GTBlockOre".equals(blockClass);
+        return coversCustomTranslucentDraw(blockClass, -1, -2, start, end, 7, true) && start == end;
+    }
+
+    static boolean coversCustomTranslucentDraw(String blockClass, int renderType, int fluidRenderType,
+            int start, int end, int primitive, boolean hasTexture) {
+        if (end < start) return false;
+        boolean tessellatorQuads = end == start
+                || (start % 32 == 0 && end % 32 == 0 && primitive == 7 && hasTexture);
+        if (!tessellatorQuads) return false;
+        // Forge's RenderBlockFluid and GregTech's GTRendererBlock world pass submit exclusively via
+        // Tessellator quads (never direct GL commands), so any Pass 1 vertices they emit are captured
+        // into TRANSLUCENT_FALLBACK for exact per-pixel host fallback without invalidating water in the section.
+        if (fluidRenderType >= 0 && renderType == fluidRenderType) return true;
+        return "gregtech.common.blocks.GTBlockOre".equals(blockClass);
     }
 
     /** Tracks which Forge pass display lists actually hold compiled geometry despite dirty-flag overrides. */
