@@ -127,13 +127,19 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     BlockLightColor lightColor(Block block, IBlockAccess world, int x, int y, int z) {
+        return lightColor(block, world, x, y, z, false);
+    }
+
+    BlockLightColor lightColor(Block block, IBlockAccess world, int x, int y, int z, boolean preserveBrightness) {
         try {
             BlockLightColor.Sample brightest = null;
             for (int side = 0; side < 6; side++) {
                 var sample = lightColors.get(block.getIcon(world, x, y, z, side));
                 if (sample != null && (brightest == null || sample.brightness() > brightest.brightness())) brightest = sample;
             }
-            return brightest == null ? null : brightest.color().tinted(block.colorMultiplier(world, x, y, z));
+            if (brightest == null) return null;
+            var color = brightest.color().tinted(block.colorMultiplier(world, x, y, z));
+            return preserveBrightness ? color.scaled(brightest.brightness()) : color;
         } catch (RuntimeException | LinkageError unavailable) {
             // Some mod renderers only provide an icon inside their own rendering callbacks.
             return null;

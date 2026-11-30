@@ -31,6 +31,8 @@
 
 ## 2026-11-30
 
+- 接入 Extra Utilities 的纯色光屏、染色红石灯和 Chisel 纯色方块。光屏读取实际发光等级和染色，红石灯使用方块所在位置的模组调色板，Chisel 按贴图提供较弱的 RTX 彩光，黑色纯色方块维持无光。光源放在外露面外侧。Gradle 构建和 160 项 JVM 测试通过。照墙、天花板与配色重载待 RTX 5070 实测。 [灯具清单与验证方法](LIGHT_SOURCES.md)
+
 - 盘点 GTNH 2.9.0 已安装灯具。ProjectRed 方块灯及多部件灯、Computronics RGB 灯和 Thaumic Horizons 光点按实际颜色提交原生 RTX 光源。其他有发光值的方块按当前图集的亮面和渲染染色估色，保留火把暖色及红石火把红光。Gradle 构建及 158 项 JVM 测试通过，另抽查灵魂提灯、Chisel 提灯、青金石灯和血灯的随包贴图。Forge、Angelica 游戏内照墙和开关回归待 RTX 5070 验证。 [灯具清单与验证方法](LIGHT_SOURCES.md)
 
 ## 2026-11-28

@@ -10,6 +10,7 @@ import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
@@ -25,6 +26,10 @@ final class BlockLights {
     private static final int MAX_INDICATORS = 20;
     private static final int INDICATOR_RANGE = 20;
     private static final int LIGHTS_PER_CELL = 4;
+    private static final ForgeDirection[] DECORATIVE_FACES = {
+            ForgeDirection.UP, ForgeDirection.DOWN, ForgeDirection.NORTH, ForgeDirection.SOUTH,
+            ForgeDirection.WEST, ForgeDirection.EAST
+    };
     private static final Comparator<Candidate> BY_DISTANCE = Comparator.comparingDouble(Candidate::distance)
             .thenComparingInt(candidate -> candidate.source().x())
             .thenComparingInt(candidate -> candidate.source().y())
@@ -59,6 +64,16 @@ final class BlockLights {
                     var lampKind = ModLampColors.kind(block);
                     if (lampKind == ModLampColors.Kind.OTHER && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
+                    if (lampKind.isDecorative()) {
+                        var fixture = ModLampColors.decorative(lampKind, block, world, wx, wy, wz,
+                                storage[cy].getExtBlockMetadata(x, y, z), atlas);
+                        if (fixture != null) {
+                            var face = exposedFace(world, wx, wy, wz);
+                            if (face != ForgeDirection.UNKNOWN) lights.add(new Source(wx, wy, wz, fixture.level(),
+                                    Emitter.DECORATIVE, face.ordinal(), true, null, fixture.color(), 0));
+                        }
+                        continue;
+                    }
                     if (lampKind != ModLampColors.Kind.OTHER) {
                         var fixtures = ModLampColors.read(lampKind, world.getTileEntity(wx, wy, wz),
                                 storage[cy].getExtBlockMetadata(x, y, z));
@@ -80,6 +95,14 @@ final class BlockLights {
             }
         }
         return lights;
+    }
+
+    private static ForgeDirection exposedFace(World world, int x, int y, int z) {
+        for (var face : DECORATIVE_FACES) {
+            int nx = x + face.offsetX, ny = y + face.offsetY, nz = z + face.offsetZ;
+            if (!world.getBlock(nx, ny, nz).isNormalCube(world, nx, ny, nz)) return face;
+        }
+        return ForgeDirection.UNKNOWN;
     }
 
     private static Source fromFixture(int x, int y, int z, boolean opaque, ModLampColors.Fixture fixture) {
@@ -199,6 +222,12 @@ final class BlockLights {
                 case 5 -> x += 0.20f;
             }
         }
+        if (source.type() == Emitter.DECORATIVE) {
+            var face = ForgeDirection.getOrientation(source.orientation());
+            x += 0.56f * face.offsetX;
+            y = source.y() + 0.5f + 0.56f * face.offsetY;
+            z += 0.56f * face.offsetZ;
+        }
         float intensity = source.level() * (torch ? 5f * 7.5f * 3f : 5f * 5f);
         var color = source.color() != null ? source.color()
                 : torch || source.type() == Emitter.LAVA ? BlockLightColor.WARM : BlockLightColor.NEUTRAL;
@@ -222,7 +251,7 @@ final class BlockLights {
         invalidate();
     }
 
-    enum Emitter { TORCH, LAVA, GENERIC, MULTIPART }
+    enum Emitter { TORCH, LAVA, GENERIC, MULTIPART, DECORATIVE }
     record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
                   BlockLightColor color, int slot) {
         Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {

@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -47,6 +48,44 @@ class BlockLightsTest {
         assertTrue(ModLampColors.projectRed(15).red() < ModLampColors.projectRed(0).red());
         var thaumicBlue = ModLampColors.read(ModLampColors.Kind.THAUMIC_HORIZONS, null, 4).get(0);
         assertTrue(thaumicBlue.color().blue() > thaumicBlue.color().red());
+    }
+
+    @Test
+    void selectsOnlyTheRequestedDecorativeBlocksAndUsesTheirDifferentLightLevels() {
+        assertEquals(ModLampColors.Kind.GREEN_SCREEN, ModLampColors.decorativeKind("ExtraUtilities:greenscreen"));
+        assertEquals(ModLampColors.Kind.COLORED_REDSTONE, ModLampColors.decorativeKind("extrautilities:color_redstoneLight"));
+        assertEquals(ModLampColors.Kind.ANTI_BLOCK, ModLampColors.decorativeKind("chisel:antiBlock"));
+        assertEquals(ModLampColors.Kind.OTHER, ModLampColors.decorativeKind("ExtraUtilities:color_wood"));
+
+        var screen = ModLampColors.tintedBlock(5, 0xff0000);
+        assertEquals(5, screen.level());
+        assertEquals(BlockLightColor.fromSrgb(0xff0000), screen.color());
+        var orangeLamp = ModLampColors.tintedBlock(15, 0xff7f00);
+        assertEquals(15, orangeLamp.level());
+        assertEquals(BlockLightColor.fromSrgb(0xff7f00), orangeLamp.color());
+        assertNull(ModLampColors.tintedBlock(0, 0xff0000));
+        assertNull(ModLampColors.tintedBlock(15, 0x000000));
+
+        assertNull(ModLampColors.antiBlock(0, BlockLightColor.NEUTRAL));
+        for (int meta = 1; meta < 16; meta++) assertEquals(4, ModLampColors.antiBlock(meta, null).level());
+        var red = ModLampColors.antiBlock(1, null).color();
+        assertTrue(red.red() > red.green() && red.red() > red.blue());
+        var replacement = BlockLightColor.fromSrgb(0x6677ff);
+        assertEquals(replacement, ModLampColors.antiBlock(1, replacement).color());
+    }
+
+    @Test
+    void placesACeilingLightOutsideTheBlockAndKeepsItsIdentityAcrossFaceChanges() {
+        var color = BlockLightColor.fromSrgb(0x0000ff);
+        var down = new BlockLights.Source(0, 5, 0, 4, BlockLights.Emitter.DECORATIVE, ForgeDirection.DOWN.ordinal(),
+                true, null, color, 0);
+        var east = new BlockLights.Source(0, 5, 0, 4, BlockLights.Emitter.DECORATIVE, ForgeDirection.EAST.ordinal(),
+                true, null, color, 0);
+        assertEquals(down.key(), east.key());
+        var ceiling = BlockLights.describe(down, 0, 0);
+        assertEquals(4.94f, ceiling.sphereExt.position.y, 0.0001f);
+        assertEquals(100f, ceiling.radiance.z);
+        assertEquals(1.06f, BlockLights.describe(east, 0, 0).sphereExt.position.x, 0.0001f);
     }
 
     @Test
