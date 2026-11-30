@@ -61,9 +61,12 @@ final class BlockLights {
                     var lampKind = ModLampColors.kind(block);
                     if (lampKind == ModLampColors.Kind.OTHER && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
+                    // The atlas already emits from these textures; adding a sphere would light the lamp itself.
+                    if (lampKind == ModLampColors.Kind.ANTI_BLOCK || (lampKind == ModLampColors.Kind.PROJECT_RED
+                            && atlas.hasProjectRedEmission(block, world, wx, wy, wz))) continue;
                     if (lampKind.isDecorative()) {
                         var fixture = ModLampColors.decorative(lampKind, block, world, wx, wy, wz,
-                                storage[cy].getExtBlockMetadata(x, y, z), atlas);
+                                storage[cy].getExtBlockMetadata(x, y, z));
                         if (fixture != null) decorative.put(x | y << 4 | z << 8, fixture);
                         continue;
                     }

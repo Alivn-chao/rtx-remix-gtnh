@@ -91,3 +91,11 @@
 - **Porting Strategy** B，使用同一个原生材质能力。 `BlockLights#read` 读取 Extra Utilities 纯色光屏、染色红石灯和 Chisel 纯色方块的调色及亮度。 `TerrainFaceLayers#splitDecorativeFaces` 按实际捕获的面分配 `TerrainAtlas#createMaterial` 创建的自发光材质。移除这三种方块原有的单面球光，复用区块网格、图集 UV 和材质场景生命周期。
 - **Required Differences** 1.7.10 同一图块可被多个世界颜色共用，使用方块与可见面确定实际颜色。 `Extra Utilities 1.2.12` 的 `RenderBlockFullBright#renderWorldBlock` 提供全亮的外露面。GTNH 调色表和 Chisel 元数据按现有读取方式交给材质。全黑或关闭的变体继续使用普通材质。
 - **Tests** 按用户本轮要求只构建正式 JAR 并核对安装，单元测试和游戏画面测试暂缓。
+
+### Chisel 边框与 ProjectRed 灯罩
+
+- **Upstream Reference** NVIDIA RTX Remix for Minecraft [d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8)。原生接口延续 `v0.1.1` 与 `a00da12a` 的发行配对。
+- **Reference Files** 公共 `texture/LabPBRConverter.java#blitEmissiveMask,buildEmissiveMaskPatch` 以贴图 UV 决定发光区域，并经 `BlockTextureManager#buildAtlasOpaqueMaterialInfo` 绑定发光、粗糙度与法线贴图。
+- **Porting Strategy** B，复用本地图集通道和动画贴图上传。 `AtlasMaterials#emissionMask` 只选取 Chisel 纯色方块与 ProjectRed 亮灯贴图。Chisel 以实际像素保留黑边，ProjectRed 按原贴图比例保留一像素灰框。已识别亮灯通过几何表面发光，移除对应的球光。
+- **Required Differences** Chisel 2.17.34-GTNH 的 `SubmapManagerAntiblock#registerIcons` 注册普通和 CTM 两种布局。ProjectRed 4.12.50-GTNH 的 `BlockLamp#getIcon` 根据 `TileLamp#isOn` 切换贴图，`TileLamp#readDesc` 通知区块重建，`RenderHalo#onRenderWorldLast` 绘制外层光晕。原始灯块贴图为不透明像素，因此由原有光晕、内区发光及平滑反射表现灯罩。
+- **Tests** 核对实装模组的原始贴图像素和字节码。沿用本轮只构建、安装及核对包体的要求，实际游戏画面待确认。

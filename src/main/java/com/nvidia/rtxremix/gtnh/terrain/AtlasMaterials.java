@@ -35,6 +35,9 @@ final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
     private static final int COIL_STRENGTH = 24;
+    private static final int ANTIBLOCK_STRENGTH = 10;
+    private static final int PROJECT_RED_LAMP_STRENGTH = 32;
+    private static final Pattern PROJECT_RED_LAMP = Pattern.compile("lighting/lamp(?:on|off)/(?:[0-9]|1[0-5])");
     private static final Pattern LIT_COIL_CTM = Pattern.compile("/?mcpatcher/ctm/coils/[^/]+/1[01](?:\\.png)?");
     private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
@@ -81,8 +84,8 @@ final class AtlasMaterials implements AutoCloseable {
                 boolean hasMask = mask != EmissionMask.NONE;
                 if (normalMap == null && specular == null && relief == null && !hasMask) continue;
                 boolean animated = hasMask && sprite.getFrameCount() > 1;
-                BufferedImage indicatorImage = hasMask && !animated && mask != EmissionMask.HEATING_COIL
-                        ? read(game, id, "") : null;
+                BufferedImage indicatorImage = hasMask && !animated && !mask.isLampSurface()
+                        && mask != EmissionMask.HEATING_COIL ? read(game, id, "") : null;
                 paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, albedo, relief, mask,
                         indicatorImage);
                 if (hasMask) {
@@ -93,7 +96,7 @@ final class AtlasMaterials implements AutoCloseable {
                             animatedIndicators.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), tile);
                         }
                     }
-                    if (!animated || mask == EmissionMask.HEATING_COIL) {
+                    if (!mask.isLampSurface() && (!animated || mask == EmissionMask.HEATING_COIL)) {
                         var sources = measureLamps(sprite, albedo, indicatorImage, mask);
                         if (!sources.isEmpty() || mask == EmissionMask.HEATING_COIL) {
                             indexLamps(sprite, sources, mask);
@@ -125,17 +128,24 @@ final class AtlasMaterials implements AutoCloseable {
                 LogManager.getLogger("RTXRemixGTNH").info("RTX Remix filled RGB behind {} transparent leaf pixels.", paddedLeafPixels);
             }
             if (indicators != 0) {
-                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix prepared {} machine indicator masks ({} animated, {} static lights).",
+                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix prepared {} emissive sprite masks ({} animated, {} static lights).",
                         indicators, animatedIndicators.size(), lampSprites);
             }
         }
     }
 
-    BlockLightColor lightColor(Block block, IBlockAccess world, int x, int y, int z) {
-        return lightColor(block, world, x, y, z, false);
+    boolean hasProjectRedEmission(Block block, IBlockAccess world, int x, int y, int z) {
+        if (emission == 0) return false;
+        try {
+            var icon = block.getIcon(world, x, y, z, 1);
+            return icon != null && isLitProjectRedLamp(new ResourceLocation(icon.getIconName()));
+        } catch (RuntimeException | LinkageError unavailable) {
+            // Unknown replacement icons can keep the original light.
+            return false;
+        }
     }
 
-    BlockLightColor lightColor(Block block, IBlockAccess world, int x, int y, int z, boolean preserveBrightness) {
+    BlockLightColor lightColor(Block block, IBlockAccess world, int x, int y, int z) {
         try {
             BlockLightColor.Sample brightest = null;
             for (int side = 0; side < 6; side++) {
@@ -143,8 +153,7 @@ final class AtlasMaterials implements AutoCloseable {
                 if (sample != null && (brightest == null || sample.brightness() > brightest.brightness())) brightest = sample;
             }
             if (brightest == null) return null;
-            var color = brightest.color().tinted(block.colorMultiplier(world, x, y, z));
-            return preserveBrightness ? color.scaled(brightest.brightness()) : color;
+            return brightest.color().tinted(block.colorMultiplier(world, x, y, z));
         } catch (RuntimeException | LinkageError unavailable) {
             // Some mod renderers only provide an icon inside their own rendering callbacks.
             return null;
@@ -167,8 +176,17 @@ final class AtlasMaterials implements AutoCloseable {
     private static EmissionMask emissionMask(ResourceLocation id, boolean authoredSpecular) {
         String domain = id.getResourceDomain(), path = id.getResourcePath();
         if (isLitHeatingCoil(domain, path)) return EmissionMask.HEATING_COIL;
+        if (isLitProjectRedLamp(id)) return EmissionMask.PROJECT_RED_LAMP;
+        String name = path.toLowerCase(Locale.ROOT);
+        if (domain.equals("chisel") && name.startsWith("antiblock/") && !name.startsWith("antiblock/black-")
+                && (name.endsWith("-antiblock") || name.endsWith("-antiblock-ctm"))) return EmissionMask.ANTIBLOCK;
         if (authoredSpecular || !isMachineIndicator(domain, path)) return EmissionMask.NONE;
         return isAssemblerFront(domain, path) ? EmissionMask.ASSEMBLER : EmissionMask.INDICATOR;
+    }
+
+    private static boolean isLitProjectRedLamp(ResourceLocation sprite) {
+        return sprite.getResourceDomain().equals("projectred") && sprite.getResourcePath().startsWith("lighting/lampon/")
+                && PROJECT_RED_LAMP.matcher(sprite.getResourcePath()).matches();
     }
 
     static boolean isLitHeatingCoil(String domain, String path) {
@@ -374,21 +392,46 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     enum EmissionMask {
-        NONE, INDICATOR, ASSEMBLER, HEATING_COIL;
+        NONE, INDICATOR, ASSEMBLER, HEATING_COIL, ANTIBLOCK, PROJECT_RED_LAMP;
+
+        boolean isLampSurface() {
+            return this == ANTIBLOCK || this == PROJECT_RED_LAMP;
+        }
 
         int brightness(int red, int green, int blue, int alpha) {
             if (this == NONE) return 0;
-            if (this != HEATING_COIL) return indicatorBrightness(red, green, blue, alpha);
+            if (this == INDICATOR || this == ASSEMBLER) return indicatorBrightness(red, green, blue, alpha);
             if (alpha < 26 || (red | green | blue) == 0) return 0;
-            return COIL_STRENGTH * alpha / 255;
+            int strength = switch (this) {
+                case HEATING_COIL -> COIL_STRENGTH;
+                case ANTIBLOCK -> ANTIBLOCK_STRENGTH;
+                case PROJECT_RED_LAMP -> PROJECT_RED_LAMP_STRENGTH;
+                default -> 0;
+            };
+            return strength * alpha / 255;
+        }
+
+        int brightnessAt(int red, int green, int blue, int alpha, int x, int y, int width, int height) {
+            if (this == PROJECT_RED_LAMP) {
+                // The one-texel bezel is opaque on both stock lamp textures.
+                int column = x * 16 / width;
+                int row = y * 16 / height;
+                if (row == 0 || row == 15 || column == 0 || column == 15) return 0;
+            }
+            return brightness(red, green, blue, alpha);
         }
     }
 
     static void writeAnimatedIndicator(ByteBuffer output, int argb, EmissionMask mask) {
+        writeAnimatedIndicator(output, argb, mask, 0, 0, 1, 1);
+    }
+
+    static void writeAnimatedIndicator(ByteBuffer output, int argb, EmissionMask mask,
+            int x, int y, int width, int height) {
         int red = argb >>> 16 & 255;
         int green = argb >>> 8 & 255;
         int blue = argb & 255;
-        int brightness = mask.brightness(red, green, blue, argb >>> 24);
+        int brightness = mask.brightnessAt(red, green, blue, argb >>> 24, x, y, width, height);
         output.put(emissionChannel(red, brightness)).put(emissionChannel(green, brightness))
                 .put(emissionChannel(blue, brightness)).put(brightness == 0 ? (byte) 0 : (byte) 255);
     }
@@ -430,6 +473,7 @@ final class AtlasMaterials implements AutoCloseable {
                     && (path.startsWith("iconsets/machine_") || path.contains("casing"))
                     && !path.contains("overlay") && !path.endsWith("_glow") && !path.contains("glass")
                     ? SurfaceRelief.MACHINE : null;
+            case "projectred" -> PROJECT_RED_LAMP.matcher(path).matches() ? SurfaceRelief.LAMP_COVER : null;
             case "appliedenergistics2" -> switch (path) {
                 case "blockcontroller", "blockcontrollercolumn", "blockdrive", "blockdrivebottom", "blockdrivefront",
                         "blockdriveside", "blockenergycell" -> SurfaceRelief.MACHINE;
@@ -583,8 +627,13 @@ final class AtlasMaterials implements AutoCloseable {
                         int argb = indicatorImage != null ? sample(indicatorImage, x - left, y - top, right - left, bottom - top)
                                 : atlasArgb(albedo, atlasWidth, sourceX, sourceY);
                         int red = argb >>> 16 & 255, green = argb >>> 8 & 255, blue = argb & 255;
-                        if (indicator && (brightness == 0 || brightness == 255)) {
-                            int alpha = argb >>> 24;
+                        int alpha = argb >>> 24;
+                        if (mask.isLampSurface()) {
+                            int surfaceStrength = mask.brightnessAt(red, green, blue, alpha, sourceX - originX,
+                                    sourceY - originY, endX - originX, endY - originY);
+                            if (surfaceStrength == 0) continue;
+                            if (brightness == 0 || brightness == 255) brightness = surfaceStrength;
+                        } else if (indicator && (brightness == 0 || brightness == 255)) {
                             brightness = mask == EmissionMask.ASSEMBLER && isWhiteLamp(red, green, blue, alpha, sourceX - originX,
                                     sourceY - originY, endX - originX, endY - originY)
                                     ? INDICATOR_STRENGTH : mask.brightness(red, green, blue, alpha);

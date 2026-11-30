@@ -172,7 +172,8 @@ final class AtlasAnimations {
             int sourceRow = y * region.height() / tile.height() * region.width();
             for (int x = 0; x < tile.width(); x++) {
                 int sourceX = x * region.width() / tile.width();
-                AtlasMaterials.writeAnimatedIndicator(pixels, region.argb()[sourceRow + sourceX], tile.mask());
+                AtlasMaterials.writeAnimatedIndicator(pixels, region.argb()[sourceRow + sourceX], tile.mask(),
+                        x, y, tile.width(), tile.height());
             }
         }
         pixels.flip();
