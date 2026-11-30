@@ -1,7 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import net.minecraft.tileentity.TileEntity;
-import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -72,20 +71,6 @@ class BlockLightsTest {
         assertTrue(red.red() > red.green() && red.red() > red.blue());
         var replacement = BlockLightColor.fromSrgb(0x6677ff);
         assertEquals(replacement, ModLampColors.antiBlock(1, replacement).color());
-    }
-
-    @Test
-    void placesACeilingLightOutsideTheBlockAndKeepsItsIdentityAcrossFaceChanges() {
-        var color = BlockLightColor.fromSrgb(0x0000ff);
-        var down = new BlockLights.Source(0, 5, 0, 4, BlockLights.Emitter.DECORATIVE, ForgeDirection.DOWN.ordinal(),
-                true, null, color, 0);
-        var east = new BlockLights.Source(0, 5, 0, 4, BlockLights.Emitter.DECORATIVE, ForgeDirection.EAST.ordinal(),
-                true, null, color, 0);
-        assertEquals(down.key(), east.key());
-        var ceiling = BlockLights.describe(down, 0, 0);
-        assertEquals(4.94f, ceiling.sphereExt.position.y, 0.0001f);
-        assertEquals(100f, ceiling.radiance.z);
-        assertEquals(1.06f, BlockLights.describe(east, 0, 0).sphereExt.position.x, 0.0001f);
     }
 
     @Test

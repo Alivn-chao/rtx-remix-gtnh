@@ -7,7 +7,12 @@ import java.nio.ByteOrder;
 
 /** Vertex bytes owned by the terrain capture pipeline. Published arrays are read-only. */
 record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data, boolean prepared,
-                      TerrainMediaSnapshot media) {
+                      TerrainMediaSnapshot media, ModLampColors.Fixture emission) {
+    TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data, boolean prepared,
+            TerrainMediaSnapshot media) {
+        this(format, layer, data, prepared, media, null);
+    }
+
     TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte[] data) {
         this(format, layer, data, false, null);
     }
@@ -22,9 +27,9 @@ record TerrainSurface(TerrainVertexFormat format, TerrainScene.Layer layer, byte
     }
 
     TerrainSurface prepare() {
-        if (layer == TerrainScene.Layer.TRANSLUCENT_FALLBACK) return this;
+        if (prepared || layer == TerrainScene.Layer.TRANSLUCENT_FALLBACK) return this;
         byte[] vertices = new byte[vertexCount() * HardcodedVertex.STRIDE];
         writeRemixVertices(ByteBuffer.wrap(vertices).order(ByteOrder.nativeOrder()));
-        return new TerrainSurface(format, layer, vertices, true, media);
+        return new TerrainSurface(format, layer, vertices, true, media, emission);
     }
 }

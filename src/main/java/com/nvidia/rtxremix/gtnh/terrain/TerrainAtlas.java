@@ -41,6 +41,7 @@ final class TerrainAtlas implements AutoCloseable {
     private Material cutout;
     private Material foliage;
     private final Map<String, Material> glassMaterials = new HashMap<>();
+    private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
     private long foliageThickness;
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
@@ -110,7 +111,12 @@ final class TerrainAtlas implements AutoCloseable {
         }
     }
 
-    Material material(TerrainScene.Layer layer) {
+    Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission) {
+        if (emission != null) {
+            var key = new DecorativeMaterial(layer != TerrainScene.Layer.SOLID, emission);
+            return decorativeMaterials.computeIfAbsent(key,
+                    material -> createMaterial(material.alphaTest(), false, null, material.emission()));
+        }
         return switch (layer) {
             case SOLID -> solid;
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
@@ -158,9 +164,21 @@ final class TerrainAtlas implements AutoCloseable {
     }
 
     private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering) {
-        return materials.create(MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
-                .emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f)
-                .normalTexture(pbr.normal()).filterMode(0)
+        return createMaterial(alphaTest, useDrawAlpha, scattering, null);
+    }
+
+    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering,
+            ModLampColors.Fixture emission) {
+        var description = MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
+                .normalTexture(pbr.normal()).filterMode(0);
+        if (emission == null) {
+            description.emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f);
+        } else {
+            var color = emission.color();
+            // A uniform emitter on each captured face uses the lamp's linear color and level.
+            description.emissiveColorConstant(color.red(), color.green(), color.blue()).emissiveIntensity(emission.level());
+        }
+        return materials.create(description
                 .opaqueExt(MaterialInfoOpaqueEXT.builder().albedoConstant(1f, 1f, 1f).roughnessConstant(0.9f)
                         .roughnessTexture(pbr.roughness()).metallicTexture(pbr.metallic())
                         .useDrawCallAlphaState(useDrawAlpha)
@@ -168,6 +186,8 @@ final class TerrainAtlas implements AutoCloseable {
                         .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0)
                         .subsurfaceExt(scattering).build()).build());
     }
+
+    private record DecorativeMaterial(boolean alphaTest, ModLampColors.Fixture emission) {}
 
     private void releaseThickness() {
         if (foliageThickness != 0) { textures.destroy(foliageThickness); foliageThickness = 0; }
@@ -184,6 +204,11 @@ final class TerrainAtlas implements AutoCloseable {
                     SceneCleanup.runAll(glassMaterials.values().stream()
                             .map(material -> (Runnable) material::close).toArray(Runnable[]::new));
                     glassMaterials.clear();
+                },
+                () -> {
+                    SceneCleanup.runAll(decorativeMaterials.values().stream()
+                            .map(material -> (Runnable) material::close).toArray(Runnable[]::new));
+                    decorativeMaterials.clear();
                 });
         SceneCleanup.runAll(this::releaseThickness, pbr::close,
                 () -> { if (texture != 0) { textures.destroy(texture); texture = 0; } });

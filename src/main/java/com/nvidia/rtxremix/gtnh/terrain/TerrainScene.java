@@ -199,7 +199,9 @@ public final class TerrainScene {
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
                 TerrainSection section, List<TerrainSurface> surfaces) {
-            return upload(game, section, surfaces, BlockLights.read(game.theWorld, section, atlas.pbr));
+            var lighting = BlockLights.read(game.theWorld, section, atlas.pbr);
+            return upload(game, section, TerrainFaceLayers.splitDecorativeFaces(surfaces, lighting.decorative()),
+                    lighting.lamps());
         }
 
         @Override public void requestRebuild(Minecraft game, TerrainSection section) {
@@ -404,11 +406,12 @@ public final class TerrainScene {
             // Remix already renders both sides of the crossed planes.
             count = TerrainFaceLayers.removeMirroredBackfaces(vertices);
         }
-        if (layer == Layer.MACHINE || layer == Layer.CUTOUT) {
+        if (source.emission() == null && (layer == Layer.MACHINE || layer == Layer.CUTOUT)) {
             TerrainFaceLayers.collectLamps(vertices, count, atlas.pbr, section, meshLights);
         }
         atlas.animations.collectCells(vertices, count, atlasCells);
-        return new MeshUploader.WrittenSurface(count, atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer));
+        return new MeshUploader.WrittenSurface(count,
+                atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission()));
     }
 
     private static DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {

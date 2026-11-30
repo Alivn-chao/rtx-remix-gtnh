@@ -83,3 +83,11 @@
 - **Porting Strategy** B，最小差异移植整层所有权和无混色的输出方式。对照上一轮本地 `c87406b2d8666ce1ee5054a900479b98f8044a3f` 原分辨率试验，复用区块版本覆盖和提前提交结果，改成跳过 `RenderGlobal.renderAllRenderLists` 整个 draw。 `RendererFrameCoordinator#submitCapturedOpaque` 返回同一次帧提交是否输出，`TerrainComposite#drawDirectTerrain` 直接写共享颜色和深度，跳过宿主颜色、深度快照与逐像素所有权对照。验证过的水与日出基线 `f3bba7b`、`b8bf1c5` 一并纳入该工作分支。
 - **Required Differences** 1.7.10 的透明层、选择框、颗粒、实体和手部仍依赖早期世界帧缓冲。Forge 在不透明层入口接管颜色并写入原分辨率 RTX 深度，保留天空和更近的宿主像素。需要同帧提交的实体、TESR、第一人称模型和物理透明物继续走既有晚期路径。缩放深度采用已验证的兼容合成，待更多宿主对象进入 RTX 的帧末事务后再扩展。NVIDIA 的零 Alpha 处理继承自本项目的 #111 移植。
 - **Tests** `test :renderer-core:test reobfJar --offline --no-daemon` 通过 169 项（主项目 90，核心 79）。RTX 5070 的 [RenderOwnershipProbe](tools/fixtures/RenderOwnershipProbe.java) 证明直接路径无需宿主地形纹理或快照，可写入颜色和深度，并保护天空、较近的宿主物体和无 RTX 写入的像素。原有水面、半分辨率轮廓、透明和写掩码回归通过。GTNH 2.9.0 Forge 测试副本在 RTX 5070 上完成 DLSS → 原分辨率 → DLSS 对照。主深度等于输出尺寸（2560×1392）时实测 577 次跳过。切回 1280×696 后，仅有最后一次原分辨率帧使累计值到 578，随后继续晚期合成。检查了同机位的地形、天空、手持物和 HUD。测试使用临时 QA 注入，正式 JAR 已确认无 QA 类。
+
+### 装饰灯整面自发光
+
+- **Upstream Reference** NVIDIA RTX Remix for Minecraft [d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8)。已核对发行 `v0.1.1` 的 `rtxremix-java/native/remixbridge.cpp` 和 `MaterialInfo.Builder#emissiveColorConstant,emissiveIntensity`，沿用 `a00da12a` 与 C API `0.16.1`。
+- **Reference Files** 公共 `texture/BlockTextureManager.java#buildAtlasOpaqueMaterialInfo` 为场景网格配置 RTX 自发光。 `sky/SkyRenderer.java#createStarMaterialInfo` 在上游使用常量颜色和强度构建整片自发光材质。 `light/BlockLightInfoFactory.java#build` 单独处理点光和面光。
+- **Porting Strategy** B，使用同一个原生材质能力。 `BlockLights#read` 读取 Extra Utilities 纯色光屏、染色红石灯和 Chisel 纯色方块的调色及亮度。 `TerrainFaceLayers#splitDecorativeFaces` 按实际捕获的面分配 `TerrainAtlas#createMaterial` 创建的自发光材质。移除这三种方块原有的单面球光，复用区块网格、图集 UV 和材质场景生命周期。
+- **Required Differences** 1.7.10 同一图块可被多个世界颜色共用，使用方块与可见面确定实际颜色。 `Extra Utilities 1.2.12` 的 `RenderBlockFullBright#renderWorldBlock` 提供全亮的外露面。GTNH 调色表和 Chisel 元数据按现有读取方式交给材质。全黑或关闭的变体继续使用普通材质。
+- **Tests** 按用户本轮要求只构建正式 JAR 并核对安装，单元测试和游戏画面测试暂缓。
