@@ -46,7 +46,9 @@ public final class RemixLightStore {
         long texture = description.domeExt == null ? 0 : description.domeExt.colorTexture;
         var reference = texture == 0 ? null : textures.reference(texture);
         description.hash = hash;
-        var light = new Light(create.applyAsLong(description), reference);
+        long handle = create.applyAsLong(description);
+        if (handle == 0) throw new IllegalStateException("Remix returned an empty light handle");
+        var light = new Light(handle, reference);
         if (reference != null) reference.retain();
         live.add(light);
         return light;
@@ -72,10 +74,21 @@ public final class RemixLightStore {
             if (isAlive()) draw.accept(handle);
         }
 
+        void retireAfterReplacement(Light replacement) {
+            if (!isAlive()) return;
+            // The same handle already refers to the new native light.
+            if (handle == replacement.handle) releaseReference();
+            else close();
+        }
+
         @Override
         public void close() {
             if (!isAlive()) return;
             destroy.accept(handle);
+            releaseReference();
+        }
+
+        private void releaseReference() {
             handle = 0;
             live.remove(this);
             if (texture != null) texture.release();

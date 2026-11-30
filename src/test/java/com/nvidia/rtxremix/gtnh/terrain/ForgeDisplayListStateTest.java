@@ -8,6 +8,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ForgeDisplayListStateTest {
     @Test
+    void onlyAuditedTessellatorCustomPass1DrawsKeepTranslucentCoverage() {
+        String ore = "gregtech.common.blocks.GTBlockOre";
+        String oil = "buildcraft.core.lib.block.BlockBuildCraftFluid";
+        // GTBlockOre renders exclusively through Tessellator quads (0 GL11 calls in world pass).
+        assertTrue(ForgeTerrainBuild.coversCustomTranslucentDraw(ore, 480, 42, 0, 0, 7, true));
+        assertTrue(ForgeTerrainBuild.coversCustomTranslucentDraw(ore, 480, 42, 32, 32, 7, true));
+        assertTrue(ForgeTerrainBuild.coversCustomTranslucentDraw(ore, 480, 42, 0, 64, 7, true));
+        assertTrue(ForgeTerrainBuild.coversEmptyCustomTranslucentDraw(ore, true, 0, 0));
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw(ore, 480, 42, 0, 64, 4, true));
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw(ore, 480, 42, 0, 64, 7, false));
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw(ore, 480, 42, 0, 48, 7, true));
+
+        // Forge RenderBlockFluid (FluidRegistry.renderIdFluid) submits exclusively via Tessellator quads.
+        assertTrue(ForgeTerrainBuild.coversCustomTranslucentDraw(oil, 42, 42, 0, 0, 7, true));
+        assertTrue(ForgeTerrainBuild.coversCustomTranslucentDraw(oil, 42, 42, 32, 96, 7, true));
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw(oil, 42, 42, 32, 96, 7, false));
+
+        // Unknown custom Pass 1 renderers and GT glass still force conservative host fallback.
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw("gregtech.common.blocks.GTBlockGlass1", 480, 42, 0, 0, 7, true));
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw("unknown.BlockWithGl", 99, 42, 0, 0, 7, true));
+        assertFalse(ForgeTerrainBuild.coversCustomTranslucentDraw("unknown.BlockWithGl", 99, 42, 0, 64, 7, true));
+    }
+
+    @Test
     void uninitializedRendererReportsEmptyDisplayListsEvenWhenDirty() {
         var state = new ForgeTerrainBuild.DisplayListState();
         assertEquals(0, state.buildVersion());

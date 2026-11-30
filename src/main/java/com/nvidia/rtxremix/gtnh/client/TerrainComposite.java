@@ -117,13 +117,19 @@ final class TerrainComposite implements AutoCloseable {
                 return error <= depthTolerance(distance)
                     || (abs(traced - raster) <= 1.1 * slope && error <= 0.06 * distance);
             }
+            bool isThinDepthFeature(vec2 axis, float raster) {
+                float slope = depthSlope(axis, raster);
+                return !depthMatches(terrainAt(uv - axis), raster, slope)
+                        && !depthMatches(terrainAt(uv + axis), raster, slope);
+            }
             bool recoverEdge(vec2 rayUv, vec2 raySize, float raster, float slope, out vec2 recovered) {
                 float distance = viewDepth(raster);
                 float tolerance = depthTolerance(distance);
                 vec2 center = floor(rayUv * raySize) + 0.5;
                 float best = 1e6;
-                for (int y = -1; y <= 1; y++) {
-                    for (int x = -1; x <= 1; x++) {
+                int radius = distance >= 48.0 ? 2 : 1;
+                for (int y = -radius; y <= radius; y++) {
+                    for (int x = -radius; x <= radius; x++) {
                         if (x == 0 && y == 0) continue;
                         vec2 sampleUv = (center + vec2(x, y)) / raySize;
                         if (any(lessThan(sampleUv, vec2(0))) || any(greaterThan(sampleUv, vec2(1)))) continue;
@@ -135,6 +141,11 @@ final class TerrainComposite implements AutoCloseable {
                         if (!surface(nearby) || !depthMatches(nearby, raster, slope)
                                 || !depthMatches(candidate, nearby, slope)
                                 || !depthMatches(candidate, raster, 1.5 * slope)) continue;
+                        if (abs(x) > 1 || abs(y) > 1) {
+                            vec2 midpoint = mix(uv, rasterUv, 0.5);
+                            if (!depthMatches(terrainAt(midpoint), raster, slope)
+                                    || ((deferredWater || hasGlass) && surface(texture(waterMask, midpoint).r))) continue;
+                        }
                         // Prefer the closer depth match, using the pixel offset as a small tie-breaker.
                         float score = abs(viewDepth(candidate) - distance) / tolerance + 0.25 * float(x*x + y*y);
                         if (score < best) {
@@ -226,6 +237,20 @@ final class TerrainComposite implements AutoCloseable {
             bool validWaterRay(vec2 screenUv, float water) {
                 return hitsAtOrBeyond(texture(remixDepth, remixUv(screenUv)).r, water);
             }
+            bool adjacentWaterRay(vec2 point, float water) {
+                if (any(lessThan(point, vec2(0))) || any(greaterThanEqual(point, vec2(1)))) return false;
+                float middle = visibleWater((point + uv) * 0.5);
+                float nearby = visibleWater(point);
+                if (!surface(middle) || !surface(nearby)) return false;
+                float distance = viewDepth(water);
+                // Allow a sloped water plane, but reject a jump to a different surface.
+                float tolerance = max(depthTolerance(distance), min(0.75, 0.012 * distance));
+                float middleDepth = viewDepth(middle);
+                float nearbyDepth = viewDepth(nearby);
+                return abs(nearbyDepth - distance) <= 2.0 * tolerance
+                        && abs(middleDepth - 0.5 * (distance + nearbyDepth)) <= tolerance
+                        && validWaterRay(point, nearby);
+            }
             vec3 waterColor(float water) {
                 bool centerValid = validWaterRay(uv, water);
                 if (!repairEdges) {
@@ -240,29 +265,30 @@ final class TerrainComposite implements AutoCloseable {
                     vec2 axis = axes[index];
                     if (!surface(visibleWater(uv + axis * footprint))) inward -= axis;
                 }
-                vec2 samplePoint = uv;
-                if (dot(inward, inward) > 0.0 || !centerValid) {
-                    vec2 towardWater = clamp(inward, vec2(-1), vec2(1));
-                    vec2 candidate = uv + towardWater * footprint;
-                    float nearby = visibleWater(candidate);
-                    if (surface(nearby) && validWaterRay(candidate, nearby)) {
-                        samplePoint = candidate;
-                        centerValid = true;
+                if (dot(inward, inward) > 0.0) {
+                    vec2 candidate = uv + clamp(inward, vec2(-1), vec2(1)) * footprint;
+                    if (adjacentWaterRay(candidate, water)) return remixRgb(remixUv(candidate));
+                }
+                if (centerValid) return remixRgb(remixUv(uv));
+
+                // Visit distinct ray cells, including diagonals. A tap must have the same
+                // full-resolution water ownership as the destination, including at the midpoint.
+                vec2 raySize = vec2(textureSize(remixDepth, 0));
+                vec2 center = floor(uv * raySize) + 0.5;
+                float best = 9.0;
+                vec2 recovered = uv;
+                for (int y = -2; y <= 2; y++) {
+                    for (int x = -2; x <= 2; x++) {
+                        float score = float(x * x + y * y);
+                        if (score == 0.0 || score >= best) continue;
+                        vec2 candidate = (center + vec2(x, y)) / raySize;
+                        if (!adjacentWaterRay(candidate, water)) continue;
+                        best = score;
+                        recovered = candidate;
                     }
                 }
-                if (!centerValid) {
-                    for (int index = 0; index < 4; index++) {
-                        vec2 candidate = uv + axes[index] * footprint;
-                        float nearby = visibleWater(candidate);
-                        if (surface(nearby) && validWaterRay(candidate, nearby)) {
-                            samplePoint = candidate;
-                            centerValid = true;
-                            break;
-                        }
-                    }
-                }
-                if (!centerValid) discard;
-                return remixRgb(remixUv(samplePoint));
+                if (best == 9.0) discard;
+                return remixRgb(remixUv(recovered));
             }
             vec3 scatterWater(vec3 rayColor, float water) {
                 if (waterView.w <= 0.0) return rayColor;
@@ -350,11 +376,21 @@ final class TerrainComposite implements AutoCloseable {
                     matchesShape = surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
                 }
                 if (specialOnly && !matchesShape) discard;
+                bool exclusive = coveredTerrain || matchesShape;
+                vec2 size = vec2(textureSize(terrainDepth, 0));
+                vec2 raySize = vec2(textureSize(remixDepth, 0));
+                if (preserveLaterRaster && !exclusive && raster == rasterDepth && distance < 48.0
+                        && any(lessThan(raySize, size))) {
+                    // A 1-pixel cutout strand narrower than a low-resolution ray can flash between RTX and host
+                    // across jitter phases. Keep only thin 1-pixel strands on host; solid entity and terrain
+                    // silhouettes stay ray-traced via depth matching and edge recovery without vanilla borders.
+                    vec2 pixelStep = 1.0 / size;
+                    if (isThinDepthFeature(vec2(pixelStep.x, 0.0), raster)
+                            || isThinDepthFeature(vec2(0.0, pixelStep.y), raster)) discard;
+                }
                 float confidence = 1.0;
                 float threshold = depthTolerance(distance) * (legacyDepthCut ? 1.0 : 0.80);
                 if (!surface(traced) || abs(viewDepth(traced) - distance) > threshold) {
-                    vec2 size = vec2(textureSize(terrainDepth, 0));
-                    vec2 raySize = vec2(textureSize(remixDepth, 0));
                     vec2 rayPixel = max(vec2(1.0), size / raySize);
                     // Remix jitters its rays for denoising. On a sloped plane, a subpixel
                     // offset can move the sample further in depth than at a facing wall.
@@ -366,7 +402,7 @@ final class TerrainComposite implements AutoCloseable {
                         vec2 recovered;
                         if (recoverEdge(tracedUv, raySize, raster, slope, recovered)) {
                             tracedUv = recovered;
-                            confidence = legacyDepthCut ? 1.0 : max(confidence, 0.9);
+                            confidence = 1.0;
                         }
                     }
                     if (confidence <= 0.0) discard;
@@ -377,7 +413,6 @@ final class TerrainComposite implements AutoCloseable {
                     gl_FragDepth = raster;
                     confidence = 1.0;
                 }
-                bool exclusive = coveredTerrain || matchesShape;
                 if (exclusive && confidence < 0.5) discard;
                 vec3 result = remixRgb(tracedUv);
                 vec3 lit = applyAerialPerspective(result, distance);

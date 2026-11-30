@@ -8,6 +8,14 @@
 - 核对 Angelica 2.2.43 对颜色写掩码的迁移差异，以及 Vulkan 回拷后 Alpha 清零对原生呈现与帧生成的影响。保留 `v0.1.1` Java facade、JNI 和 Runtime 的既有配对。
 - 后续实机使用 GTNH 测试副本。分别检查 Forge 与 Angelica 的 Native Present、加载画面和 HUD、进出存档、窗口改尺寸、shader 冷启动，以及开关帧生成时的进档画面。记录 Vulkan 日志和同机位结果。
 
+## 天然池与日出光照回归
+
+使用 `codex/natural-water-sunrise-fix`，基线包含 `b2c6c9c` 的 Angelica 透明归属修复。用 `F:/prism/codex-rtx-natural-qa` 的 `Natural Water QA Repro` 和 `RTX Water Flow QA Repro`，Forge 模式下禁用 Angelica。旧版日志、CSV 和同机位预览保存在 `D:/workmainGemini/rtx-remix-gtnh-natural-qa/.local/qa-out`。
+
+1. 对照天然池首次开启与 `/rtxremix off` → `/rtxremix on`。截图确认静水已呈现 RTX 折射，同时保留测试房的玻璃、水面与真正执行 Pass 1 绘制的宿主回退。按实际顶点增量核对 GregTech 矿石的空调用与宿主回退。
+2. 保持 `cloudShadows=False`、`volumeClouds=True`，沿相同机位和画质从时间 22900 运行至 23500。分别采集沙地、树叶和草地的最终像素及 RTX 颜色，比较 40 tick 周期的逆向亮度跳变。固定游戏时间后对照 DLSS 和原生分辨率，核对四帧周期的边缘波动以及宿主轮廓的范围。关云影时，RTX 反射使用与环境光一致的晴空环境贴图。
+3. 跑 Gradle 和 `RenderOwnershipProbe`。探针新增四相位的半分辨率深度对照，要求深度边缘稳定且两侧内部仍为 RTX 颜色。验收后在 GitHub 发布供其他玩家测试的 Windows 预发行包，使用正式 Forge JAR、配对的 NVIDIA v0.1.1 Windows 运行时、发布许可及安装说明。可选官方材质包使用原版发行文件。排除本机存档、账号数据和 QA 引导类，附包体 SHA-256。
+
 ## Angelica 物理透明归属、CTM 玻璃与水体背面专项：`gemini/angelica-translucent-ownership`（基于 `29fc06c`）
 
 - **基准 Commit**：`29fc06c`（未修改 `D:/workmain`、`F:/prism/290` 或用户正式存档）

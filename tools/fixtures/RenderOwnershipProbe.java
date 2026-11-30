@@ -61,6 +61,8 @@ final class RenderOwnershipProbe {
                 var failures = new ArrayList<String>();
                 verify(false, failures);
                 verify(true, failures);
+                verifyStableLowResolutionEdge();
+                verifyWaterRayRecovery();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 verifyHostColorCopy();
@@ -71,6 +73,98 @@ final class RenderOwnershipProbe {
             verifyCompatibilityProfileAlphaTestIsolation();
         } finally {
             glfwTerminate();
+        }
+    }
+
+    private static void verifyStableLowResolutionEdge() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F, 11);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var host = new int[WIDTH];
+            var output = new int[WIDTH];
+            var depth = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(output, RTX);
+            Arrays.fill(depth, 0, 11, 0.70f);
+            Arrays.fill(depth, 11, WIDTH, OPAQUE);
+            colors(rtxColor, output);
+            depths(hostDepth, depth);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            var tiny = new float[11];
+            for (float jitteredHit : new float[]{0.70f, OPAQUE, OPAQUE, 0.70f}) {
+                Arrays.fill(tiny, 0, 5, 0.70f);
+                Arrays.fill(tiny, 5, tiny.length, OPAQUE);
+                tiny[5] = jitteredHit;
+                depths(rtxDepth, tiny);
+                colors(hostColor, host);
+                require(composite.checkpointLateRaster(target), "solid silhouette checkpoint");
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, null), "solid silhouette draw");
+                var rgba = stack.malloc(WIDTH * 4);
+                glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                require(Byte.toUnsignedInt(rgba.get(10 * 4)) == RTX >> 16,
+                        "solid foreground silhouette stays ray-traced without a vanilla border across jitter phases");
+                require(Byte.toUnsignedInt(rgba.get(11 * 4)) == RTX >> 16,
+                        "solid background silhouette stays ray-traced without a vanilla border across jitter phases");
+                require(Byte.toUnsignedInt(rgba.get(4 * 4)) == RTX >> 16,
+                        "the foreground away from the edge stays ray-traced");
+                require(Byte.toUnsignedInt(rgba.get(16 * 4)) == RTX >> 16,
+                        "the background away from the edge stays ray-traced");
+            }
+            // A 1-pixel thin cutout strand surrounded on both sides by background stays stably on host raster.
+            Arrays.fill(depth, OPAQUE);
+            depth[10] = 0.70f;
+            depths(hostDepth, depth);
+            for (float jitteredHit : new float[]{0.70f, OPAQUE, OPAQUE, 0.70f}) {
+                Arrays.fill(tiny, OPAQUE);
+                tiny[5] = jitteredHit;
+                depths(rtxDepth, tiny);
+                colors(hostColor, host);
+                require(composite.checkpointLateRaster(target), "thin cutout strand checkpoint");
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, null), "thin cutout strand draw");
+                var rgba = stack.malloc(WIDTH * 4);
+                glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                require(Byte.toUnsignedInt(rgba.get(10 * 4)) == HOST_BACKGROUND >> 16,
+                        "the 1-pixel cutout strand remains stable across the jitter cycle");
+                require(Byte.toUnsignedInt(rgba.get(4 * 4)) == RTX >> 16,
+                        "background left of the thin strand stays ray-traced");
+                require(Byte.toUnsignedInt(rgba.get(16 * 4)) == RTX >> 16,
+                        "background right of the thin strand stays ray-traced");
+            }
+            float farDepth = 256f * (1f - 0.05f / 96f) / (256f - 0.05f);
+            Arrays.fill(tiny, 1f);
+            tiny[7] = farDepth;
+            depths(rtxDepth, tiny);
+            for (boolean connected : new boolean[]{true, false}) {
+                Arrays.fill(depth, 1f);
+                Arrays.fill(depth, 10, 16, farDepth);
+                if (!connected) depth[12] = 1f;
+                depths(hostDepth, depth);
+                colors(hostColor, host);
+                require(composite.checkpointLateRaster(target), "distant terrain checkpoint");
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, null), "distant terrain draw");
+                var rgba = stack.malloc(WIDTH * 4);
+                glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                require(Byte.toUnsignedInt(rgba.get(10 * 4)) == (connected ? RTX : HOST_BACKGROUND) >> 16,
+                        "distant RTX edge recovery requires an uninterrupted host depth match");
+                require(Byte.toUnsignedInt(rgba.get(9 * 4)) == HOST_BACKGROUND >> 16,
+                        "distant recovery cannot fill an actual sky pixel");
+            }
+            require(glGetError() == GL_NO_ERROR, "cutout edge OpenGL error");
+            System.out.println("PASS low-resolution depth keeps solid silhouettes borderless and thin strands stable through four jitter phases");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth});
         }
     }
 
@@ -364,9 +458,83 @@ final class RenderOwnershipProbe {
         }
     }
 
+    private static void verifyWaterRayRecovery() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F, 11);
+        int waterMask = texture(GL_R32F);
+        int fallbackMask = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            int[] host = new int[WIDTH];
+            int[] traced = new int[WIDTH];
+            float[] opaque = new float[WIDTH];
+            float[] water = new float[WIDTH];
+            float[] fallback = new float[WIDTH];
+            float[] rays = new float[11];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(traced, RTX);
+            Arrays.fill(opaque, OPAQUE);
+            Arrays.fill(water, WATER);
+            Arrays.fill(fallback, 1f);
+            Arrays.fill(rays, GLASS);
+            // The only usable water hit is two ray cells from x=10. Its midpoint is x=12.
+            rays[7] = WATER;
+            opaque[9] = GLASS;
+            fallback[11] = GLASS;
+            depths(hostDepth, opaque);
+            depths(rtxDepth, rays);
+            depths(fallbackMask, fallback);
+            colors(rtxColor, traced);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "water edge framebuffer");
+            var state = new TerrainComposite.DeferredTranslucency(waterMask, fallbackMask, false, false, true,
+                    new CameraInfoParameterizedEXT(), 0, 0);
+            for (boolean connected : new boolean[]{true, false}) {
+                water[12] = connected ? WATER : 1f;
+                depths(waterMask, water);
+                Arrays.fill(host, HOST_BACKGROUND);
+                colors(hostColor, host);
+                composite.captureTerrainPreview(target);
+                require(composite.checkpointLateRaster(target), "water recovery checkpoint");
+                composite.captureDeferredTranslucency(target, false);
+                Arrays.fill(host, HOST_BLEND);
+                host[9] = HOST_OVERLAY;
+                colors(hostColor, host);
+                composite.captureDeferredTranslucency(target, true);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, state), "low resolution water edge draw");
+                var rgba = stack.malloc(WIDTH * 4);
+                glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                require(Byte.toUnsignedInt(rgba.get(10 * 4)) == (connected ? RTX : HOST_BLEND) >> 16,
+                        connected ? "a second-ring water ray repairs the cutout edge"
+                                  : "a tap across a gap cannot replace the host pixel");
+                require(Byte.toUnsignedInt(rgba.get(9 * 4)) == HOST_OVERLAY >> 16,
+                        "water recovery preserves foreground depth");
+                require(Byte.toUnsignedInt(rgba.get(11 * 4)) == HOST_BLEND >> 16,
+                        "water recovery preserves unresolved host transparency");
+            }
+            require(glGetError() == GL_NO_ERROR, "water recovery OpenGL error");
+            System.out.println("PASS low-resolution water recovery respects geometry and host transparency");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, waterMask, fallbackMask});
+        }
+    }
+
     private static int texture(int format) {
+        return texture(format, WIDTH);
+    }
+
+    private static int texture(int format, int width) {
         int texture = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(texture, 1, format, WIDTH, 1);
+        glTextureStorage2D(texture, 1, format, width, 1);
         glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -378,7 +546,7 @@ final class RenderOwnershipProbe {
         try (var stack = stackPush()) {
             int internal = glGetTextureLevelParameteri(texture, 0, GL_TEXTURE_INTERNAL_FORMAT);
             int format = internal == GL_DEPTH_COMPONENT32F ? GL_DEPTH_COMPONENT : GL_RED;
-            glTextureSubImage2D(texture, 0, 0, 0, WIDTH, 1, format, GL_FLOAT, stack.floats(values));
+            glTextureSubImage2D(texture, 0, 0, 0, values.length, 1, format, GL_FLOAT, stack.floats(values));
         }
     }
 
