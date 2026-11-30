@@ -31,6 +31,8 @@
 
 ## 2026-11-30
 
+- 将 Upstream First 写入根目录 [AGENTS.md](AGENTS.md)，并接入 Gemini 的项目入口。以 NVIDIA Minecraft 最新 `main`、发行 `v0.1.1`、公开 Runtime 与 Angelica 2.2.43 对照 `renderer-next`，记录 A 至 E 差异、源码方法、退役条件、测试与移植顺序。本次为文档和源码审计，后续先验证 NVIDIA #111 未写入帧保护的最小移植，再收敛区块构建归属与世界渲染所有权。 [上游源码映射](UPSTREAM_MAPPING.md)
+
 - 核对 GregTech 5.09.54.265 的加热线圈客户端状态与贴图。基于实际绘制的发光前景识别工作中的线圈，支持 14 种基础发光贴图、28 张 GTNH 自带连接纹理和动画自发光。Forge 与 Angelica 共用自发光材质和近处面光源提交，停机重建区块后退役对应光源。Gradle 构建和 162 项 JVM 测试通过。游戏内开停机和照墙待 RTX 5070 实测。 [灯具清单与验证方法](LIGHT_SOURCES.md)
 
 - 接入 Extra Utilities 的纯色光屏、染色红石灯和 Chisel 纯色方块。光屏读取实际发光等级和染色，红石灯使用方块所在位置的模组调色板，Chisel 按贴图提供较弱的 RTX 彩光，黑色纯色方块维持无光。光源放在外露面外侧。Gradle 构建和 160 项 JVM 测试通过。照墙、天花板与配色重载待 RTX 5070 实测。 [灯具清单与验证方法](LIGHT_SOURCES.md)
