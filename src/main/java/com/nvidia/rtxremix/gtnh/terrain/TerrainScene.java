@@ -197,7 +197,7 @@ public final class TerrainScene {
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
                 TerrainSection section, List<TerrainSurface> surfaces) {
-            return upload(game, section, surfaces, BlockLights.read(game.theWorld, section));
+            return upload(game, section, surfaces, BlockLights.read(game.theWorld, section, atlas.pbr));
         }
 
         @Override public void requestRebuild(Minecraft game, TerrainSection section) {

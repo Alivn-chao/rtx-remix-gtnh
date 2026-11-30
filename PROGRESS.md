@@ -29,6 +29,10 @@
 - Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
 - Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
+## 2026-11-30
+
+- 盘点 GTNH 2.9.0 已安装灯具。ProjectRed 方块灯及多部件灯、Computronics RGB 灯和 Thaumic Horizons 光点按实际颜色提交原生 RTX 光源。其他有发光值的方块按当前图集的亮面和渲染染色估色，保留火把暖色及红石火把红光。Gradle 构建及 158 项 JVM 测试通过，另抽查灵魂提灯、Chisel 提灯、青金石灯和血灯的随包贴图。Forge、Angelica 游戏内照墙和开关回归待 RTX 5070 验证。 [灯具清单与验证方法](LIGHT_SOURCES.md)
+
 ## 2026-11-28
 
 - 合入 Angelica 物理透明归属修复。无裁剪的模板测试允许主地形预览及清玻璃合成。CTM 精灵按基础渲染阶段收集，读取注册表时要求取得 Angelica 的读锁，额外的背面和覆盖层保留宿主回退。原版水体背面按水方块归属做介质分离，两侧都找不到预期介质时保留原几何。透明遮罩使用原生四分量颜色掩码查询，只改动实际使用的 0 号颜色缓冲。主分支通过 155 项 JVM 测试和 RTX 5070 离屏合成探针，两种深度策略各 21 个场景，并验证了独立颜色缓冲的写入和混合状态。Gemini 的 Compact 和 Vanilla-like 实机对照涵盖 RTX 重开、染色玻璃、工业玻璃和跨区块重建。集成版额外复跑 Compact，跨区块重建后水与工业玻璃折射正常，仍为 `0/3 translucent sections pending or host-only`。 [验收证据](GEMINI_HANDOFF.md)

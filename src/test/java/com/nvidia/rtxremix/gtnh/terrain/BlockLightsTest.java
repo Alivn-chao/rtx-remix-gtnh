@@ -1,16 +1,72 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import net.minecraft.tileentity.TileEntity;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
+    @Test
+    void usesTheLampColorInNativeRadianceAndKeepsItsIdentityAcrossColorChanges() {
+        var red = new BlockLights.Source(12, 65, 13, 15, BlockLights.Emitter.MULTIPART, 2, false,
+                null, BlockLightColor.fromRgb555(31 << 10), 1);
+        var blue = new BlockLights.Source(12, 65, 13, 15, BlockLights.Emitter.MULTIPART, 2, false,
+                null, BlockLightColor.fromRgb555(31), 1);
+        var sameCellDifferentPart = new BlockLights.Source(12, 65, 13, 15, BlockLights.Emitter.MULTIPART, 4, false,
+                null, blue.color(), 2);
+        assertEquals(red.key(), blue.key());
+        assertNotEquals(red, blue);
+        assertNotEquals(blue.key(), sameCellDifferentPart.key());
+        var nativeLight = BlockLights.describe(blue, 12, 13);
+        assertEquals(0f, nativeLight.radiance.x);
+        assertEquals(0f, nativeLight.radiance.y);
+        assertEquals(375f, nativeLight.radiance.z);
+        assertEquals(0.3f, nativeLight.sphereExt.position.z);
+    }
+
+    @Test
+    void usesTheAttestedLampColorsAndDistinguishesOffFromAnUnavailableProvider() {
+        var lamp = new ProgrammableLamp();
+        assertTrue(ModLampColors.read(ModLampColors.Kind.COMPUTRONICS, lamp, 0).isEmpty());
+        lamp.color = 31 << 5;
+        var green = ModLampColors.read(ModLampColors.Kind.COMPUTRONICS, lamp, 0).get(0);
+        assertEquals(new BlockLightColor(0f, 1f, 0f), green.color());
+        assertEquals(15, green.level());
+        lamp.invalidate();
+        assertNull(ModLampColors.read(ModLampColors.Kind.COMPUTRONICS, lamp, 0));
+        assertTrue(ModLampColors.projectRed(14).red() > ModLampColors.projectRed(14).blue());
+        assertTrue(ModLampColors.projectRed(11).blue() > ModLampColors.projectRed(11).red());
+        assertTrue(ModLampColors.projectRed(15).red() < ModLampColors.projectRed(0).red());
+        var thaumicBlue = ModLampColors.read(ModLampColors.Kind.THAUMIC_HORIZONS, null, 4).get(0);
+        assertTrue(thaumicBlue.color().blue() > thaumicBlue.color().red());
+    }
+
+    @Test
+    void samplesTheBrightLampFaceWithoutTintingItWithTheDarkFrameOrTransparentPixels() {
+        var pixels = ByteBuffer.allocate(4 * 5);
+        pixels.putInt(0x292929ff).putInt(0x2060ffff).putInt(0x2560ffff).putInt(0xffff0000).putInt(0xff0000ff);
+        var sample = BlockLightColor.sample(pixels, 5, 1, 0, 0, 4, 1);
+        assertEquals(1f, sample.color().blue());
+        assertTrue(sample.color().green() < 0.15f);
+        assertTrue(sample.color().red() < sample.color().green());
+        assertNull(BlockLightColor.sample(pixels, 5, 1, 3, 0, 1, 1));
+        assertEquals(BlockLightColor.fromSrgb(0x11ff33), BlockLightColor.fromSrgb(0xffffff).tinted(0x11ff33));
+    }
+
+    public static final class ProgrammableLamp extends TileEntity {
+        private int color;
+
+        public int getLampColor() { return color; }
+    }
+
     @Test
     void emitterIdentityIsIndependentOfLightLevelAndTorchOrientation() {
         var wallTorch = new BlockLights.Source(16, 65, 0, 14, BlockLights.Emitter.TORCH, 1, false);

@@ -7,9 +7,12 @@ import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.util.IIcon;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.IBlockAccess;
 import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryUtil;
 
@@ -19,6 +22,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,6 +38,7 @@ final class AtlasMaterials implements AutoCloseable {
     private static final int ATLAS_CELL = 32;
     private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
     private final Map<Long, List<FoliageSprite>> foliage = new HashMap<>();
+    private final Map<IIcon, BlockLightColor.Sample> lightColors = new IdentityHashMap<>();
     private int atlasWidth;
     private int atlasHeight;
     private long normal;
@@ -59,6 +64,11 @@ final class AtlasMaterials implements AutoCloseable {
             int paddedLeafPixels = 0;
             for (var sprite : accessor.remixGtnh$sprites().values()) {
                 var id = new ResourceLocation(sprite.getIconName());
+                if (!"missingno".equals(id.getResourcePath())) {
+                    var light = BlockLightColor.sample(albedo, atlasWidth, atlasHeight, sprite.getOriginX(), sprite.getOriginY(),
+                            sprite.getIconWidth(), sprite.getIconHeight());
+                    if (light != null) lightColors.put(sprite, light);
+                }
                 var layer = foliageLayer(id.getResourceDomain(), id.getResourcePath());
                 if (layer != null) indexFoliage(sprite, layer);
                 var normalMap = read(game, id, "_n");
@@ -113,6 +123,20 @@ final class AtlasMaterials implements AutoCloseable {
                 LogManager.getLogger("RTXRemixGTNH").info("RTX Remix prepared {} machine indicator masks ({} animated, {} static lights).",
                         indicators, animatedIndicators.size(), lampSprites);
             }
+        }
+    }
+
+    BlockLightColor lightColor(Block block, IBlockAccess world, int x, int y, int z) {
+        try {
+            BlockLightColor.Sample brightest = null;
+            for (int side = 0; side < 6; side++) {
+                var sample = lightColors.get(block.getIcon(world, x, y, z, side));
+                if (sample != null && (brightest == null || sample.brightness() > brightest.brightness())) brightest = sample;
+            }
+            return brightest == null ? null : brightest.color().tinted(block.colorMultiplier(world, x, y, z));
+        } catch (RuntimeException | LinkageError unavailable) {
+            // Some mod renderers only provide an icon inside their own rendering callbacks.
+            return null;
         }
     }
 
@@ -441,6 +465,7 @@ final class AtlasMaterials implements AutoCloseable {
         animatedIndicators.clear();
         lamps.clear();
         foliage.clear();
+        lightColors.clear();
         SceneCleanup.runAll(
                 () -> { if (emission != 0) { textures.destroy(emission); emission = 0; } },
                 () -> { if (normal != 0) { textures.destroy(normal); normal = 0; } },

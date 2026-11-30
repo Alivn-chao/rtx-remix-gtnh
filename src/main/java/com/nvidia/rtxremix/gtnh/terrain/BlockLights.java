@@ -8,6 +8,7 @@ import com.nvidia.rtxremix.core.RemixLightStore;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
+import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import org.joml.Vector3f;
 
@@ -37,10 +38,10 @@ final class BlockLights {
     private boolean dirty = true;
     private int indicatorCount;
     BlockLights(RemixLightStore lights) {
-        active = lights.registry(BlockLights::describe);
+        active = lights.registry(placement -> describe(placement.source(), placement.originX(), placement.originZ()));
     }
 
-    static List<Source> read(World world, TerrainSection section) {
+    static List<Source> read(World world, TerrainSection section, AtlasMaterials atlas) {
         int cx = section.x() >> 4;
         int cy = section.y() >> 4;
         int cz = section.z() >> 4;
@@ -53,20 +54,37 @@ final class BlockLights {
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    if (storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
+                    var block = storage[cy].getBlockByExtId(x, y, z);
+                    if (block == Blocks.air) continue;
+                    var lampKind = ModLampColors.kind(block);
+                    if (lampKind == ModLampColors.Kind.OTHER && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
-                    var block = world.getBlock(wx, wy, wz);
+                    if (lampKind != ModLampColors.Kind.OTHER) {
+                        var fixtures = ModLampColors.read(lampKind, world.getTileEntity(wx, wy, wz),
+                                storage[cy].getExtBlockMetadata(x, y, z));
+                        if (fixtures != null) {
+                            for (var fixture : fixtures) lights.add(fromFixture(wx, wy, wz, block.isOpaqueCube(), fixture));
+                            continue;
+                        }
+                    }
                     int level = Math.min(15, block.getLightValue(world, wx, wy, wz));
                     if (level <= 0) continue;
                     var type = block instanceof BlockTorch ? Emitter.TORCH
                             : block.getMaterial() == Material.lava ? Emitter.LAVA : Emitter.GENERIC;
                     if (type == Emitter.LAVA && world.getBlock(wx, wy + 1, wz).getMaterial() == Material.lava) continue;
                     int orientation = type == Emitter.TORCH ? world.getBlockMetadata(wx, wy, wz) : 0;
-                    lights.add(new Source(wx, wy, wz, level, type, orientation, block.isOpaqueCube()));
+                    var color = block == Blocks.redstone_torch ? BlockLightColor.REDSTONE
+                            : block == Blocks.torch || type == Emitter.LAVA ? null : atlas.lightColor(block, world, wx, wy, wz);
+                    lights.add(new Source(wx, wy, wz, level, type, orientation, block.isOpaqueCube(), null, color, 0));
                 }
             }
         }
         return lights;
+    }
+
+    private static Source fromFixture(int x, int y, int z, boolean opaque, ModLampColors.Fixture fixture) {
+        var type = fixture.slot() == 0 ? Emitter.GENERIC : Emitter.MULTIPART;
+        return new Source(x, y, z, fixture.level(), type, fixture.side(), opaque, null, fixture.color(), fixture.slot());
     }
 
     void invalidate() { dirty = true; }
@@ -141,10 +159,7 @@ final class BlockLights {
         }
     }
 
-    private static LightInfo describe(Placement placement) {
-        var source = placement.source();
-        int originX = placement.originX();
-        int originZ = placement.originZ();
+    static LightInfo describe(Source source, int originX, int originZ) {
         var lamp = source.lamp();
         if (lamp != null) {
             var u = lamp.directionU();
@@ -173,15 +188,26 @@ final class BlockLights {
                 case 4 -> z += 0.27f;
             }
         }
+        if (source.type() == Emitter.MULTIPART) {
+            y = source.y() + 0.5f;
+            switch (source.orientation()) {
+                case 0 -> y -= 0.20f;
+                case 1 -> y += 0.20f;
+                case 2 -> z -= 0.20f;
+                case 3 -> z += 0.20f;
+                case 4 -> x -= 0.20f;
+                case 5 -> x += 0.20f;
+            }
+        }
         float intensity = source.level() * (torch ? 5f * 7.5f * 3f : 5f * 5f);
-        boolean warm = source.type() != Emitter.GENERIC;
+        var color = source.color() != null ? source.color()
+                : torch || source.type() == Emitter.LAVA ? BlockLightColor.WARM : BlockLightColor.NEUTRAL;
         var shape = LightInfoSphereEXT.builder()
                 .position(x, y, z)
-                .radius(torch ? 0.08f : 0.18f)
+                .radius(torch ? 0.08f : source.type() == Emitter.MULTIPART ? 0.11f : 0.18f)
                 .build();
         return LightInfo.builder()
-                .radiance(intensity, intensity * (warm ? 0.35f : 0.94f),
-                        intensity * (warm ? 0.1f : 0.88f))
+                .radiance(intensity * color.red(), intensity * color.green(), intensity * color.blue())
                 .sphereExt(shape).build();
     }
 
@@ -196,23 +222,24 @@ final class BlockLights {
         invalidate();
     }
 
-    enum Emitter { TORCH, LAVA, GENERIC }
-    record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp) {
+    enum Emitter { TORCH, LAVA, GENERIC, MULTIPART }
+    record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
+                  BlockLightColor color, int slot) {
         Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {
-            this(x, y, z, level, type, orientation, opaque, null);
+            this(x, y, z, level, type, orientation, opaque, null, null, 0);
         }
 
-        EmitterKey key() { return new EmitterKey(x, y, z, type, lamp); }
+        EmitterKey key() { return new EmitterKey(x, y, z, type, lamp, slot); }
     }
     record Lamp(double x, double y, double z, float width, float height, Vector3f directionU, Vector3f directionV,
                 Vector3f outward, float red, float green, float blue) {
         Source source() {
             return new Source((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z),
-                    0, Emitter.GENERIC, 0, false, this);
+                    0, Emitter.GENERIC, 0, false, this, null, 0);
         }
     }
     record Candidate(Source source, double distance) {}
-    record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp) {}
+    record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp, int slot) {}
     private record Placement(Source source, int originX, int originZ) {}
     private record Cell(int x, int y, int z) {}
 }

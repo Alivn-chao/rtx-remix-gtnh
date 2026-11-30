@@ -1,0 +1,117 @@
+package com.nvidia.rtxremix.gtnh.terrain;
+
+import net.minecraft.block.Block;
+import net.minecraft.item.ItemDye;
+import net.minecraft.tileentity.TileEntity;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Reads the installed ProjectRed and Computronics light state without requiring either mod. */
+final class ModLampColors {
+    // Dye order and RGB values from the pack's MrTJPCore color table.
+    private static final int[] PROJECT_RED = {
+            0xffffff, 0xc06300, 0xb51ab5, 0x6f84f1, 0xbfbf00, 0x6bf100, 0xf14675, 0x535353,
+            0x939393, 0x008787, 0x5e00c0, 0x1313c0, 0x4f2700, 0x088700, 0xa20f06, 0x1f1f1f
+    };
+
+    private static final ClassValue<Kind> KINDS = new ClassValue<>() {
+        @Override protected Kind computeValue(Class<?> type) {
+            for (Class<?> parent = type; parent != null; parent = parent.getSuperclass()) {
+                switch (parent.getName()) {
+                    case "mrtjp.projectred.illumination.BlockLamp": return Kind.PROJECT_RED;
+                    case "pl.asie.computronics.block.BlockColorfulLamp": return Kind.COMPUTRONICS;
+                    case "codechicken.multipart.BlockMultipart": return Kind.MULTIPART;
+                    case "com.kentington.thaumichorizons.common.blocks.BlockLight": return Kind.THAUMIC_HORIZONS;
+                    default: break;
+                }
+            }
+            return Kind.OTHER;
+        }
+    };
+
+    private static final ClassValue<Methods> METHODS = new ClassValue<>() {
+        @Override protected Methods computeValue(Class<?> type) {
+            return new Methods(method(type, "getColor"), method(type, "isOn"), method(type, "getLightValue"),
+                    method(type, "side"), method(type, "getLampColor"), method(type, "jPartList"));
+        }
+    };
+
+    private ModLampColors() {}
+
+    static Kind kind(Block block) { return KINDS.get(block.getClass()); }
+
+    static BlockLightColor projectRed(int dye) {
+        return dye >= 0 && dye < PROJECT_RED.length ? BlockLightColor.fromSrgb(PROJECT_RED[dye]) : null;
+    }
+
+    /** A null result leaves ordinary block lighting in charge. An empty result means the lamp is off. */
+    static List<Fixture> read(Kind kind, TileEntity tile, int meta) {
+        if (kind == Kind.THAUMIC_HORIZONS) {
+            // Illumination and its solar variant use the vanilla dye RGB table in item order.
+            return List.of(new Fixture(BlockLightColor.fromSrgb(ItemDye.field_150922_c[meta & 15]), 14, -1, 0));
+        }
+        if (tile == null || tile.isInvalid()) return null;
+        try {
+            var methods = METHODS.get(tile.getClass());
+            return switch (kind) {
+                case PROJECT_RED -> projectRedTile(tile, methods);
+                case COMPUTRONICS -> computronicsTile(tile, methods);
+                case MULTIPART -> multipart(tile, methods);
+                case OTHER, THAUMIC_HORIZONS -> null;
+            };
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static List<Fixture> projectRedTile(TileEntity tile, Methods methods) throws ReflectiveOperationException {
+        if (methods.color() == null || methods.on() == null) return null;
+        if (!Boolean.TRUE.equals(methods.on().invoke(tile))) return List.of();
+        var color = projectRed(((Number) methods.color().invoke(tile)).intValue());
+        return color == null ? null : List.of(new Fixture(color, 15, -1, 0));
+    }
+
+    private static List<Fixture> computronicsTile(TileEntity tile, Methods methods) throws ReflectiveOperationException {
+        if (methods.rgb555() == null) return null;
+        int value = ((Number) methods.rgb555().invoke(tile)).intValue() & 32767;
+        return value == 0 ? List.of() : List.of(new Fixture(BlockLightColor.fromRgb555(value), 15, -1, 0));
+    }
+
+    private static List<Fixture> multipart(TileEntity tile, Methods methods) throws ReflectiveOperationException {
+        if (methods.parts() == null || !(methods.parts().invoke(tile) instanceof List<?> parts)) return null;
+        var lights = new ArrayList<Fixture>();
+        boolean foundProjectRed = false;
+        for (int index = 0; index < parts.size(); index++) {
+            var part = parts.get(index);
+            if (part == null) continue;
+            var api = METHODS.get(part.getClass());
+            boolean projectRed = part.getClass().getName().startsWith("mrtjp.projectred.illumination.")
+                    && api.color() != null && api.on() != null;
+            foundProjectRed |= projectRed;
+            if (projectRed && !Boolean.TRUE.equals(api.on().invoke(part))) continue;
+            if (api.level() == null) continue;
+            int level = Math.min(15, ((Number) api.level().invoke(part)).intValue());
+            if (level <= 0) continue;
+            var color = projectRed ? projectRed(((Number) api.color().invoke(part)).intValue()) : BlockLightColor.NEUTRAL;
+            int side = api.side() == null ? -1 : ((Number) api.side().invoke(part)).intValue();
+            lights.add(new Fixture(color == null ? BlockLightColor.NEUTRAL : color, level, side, index + 1));
+        }
+        return foundProjectRed ? lights : null;
+    }
+
+    private static Method method(Class<?> type, String name) {
+        try {
+            return type.getMethod(name);
+        } catch (NoSuchMethodException unavailable) {
+            return null;
+        }
+    }
+
+    enum Kind { PROJECT_RED, COMPUTRONICS, MULTIPART, THAUMIC_HORIZONS, OTHER }
+
+    record Fixture(BlockLightColor color, int level, int side, int slot) {}
+
+    private record Methods(Method color, Method on, Method level, Method side, Method rgb555, Method parts) {}
+}
