@@ -3,19 +3,27 @@
 ## Forge 实体同帧整层 RTX 所有权：`gemini/forge-entity-ownership`（基于 `5c189d4`）
 
 - **基准 Commit**：`5c189d4`（`codex/forge-dlss-terrain`，已完成交叉审查：确认 DLSS 无颜色附件深度 FBO 及 resize 释放安全、`RendererFrameCoordinator` 每帧至多一次 RTX 提交约束，以及 `TerrainScene#prepareSurface` 保留 Forge 高草双面几何与 `doubleSided=0` 剔除匹配）
-- **独立分支 / Worktree**：`gemini/forge-entity-ownership`（`D:/workmainGemini/rtx-remix-gtnh-forge-entities`），生产提交 `2b1adf6`
-- **上游源码依据**：见 [UPSTREAM_MAPPING.md#forge-实体同帧整层所有权](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)（参照 NVIDIA `rtx-remix-minecraft` `c19ad3c`：`WorldRendererMixin.java`、`RemixEntityPass.java`、`GameRendererMixin.java`、`MinecraftClientRuntime.java`、`RemixRenderer.java`、`MinecraftOpenGlGraphicsIntegration.java`、`TextureOverlay.java`）。
+- **独立分支 / Worktree**：`gemini/forge-entity-ownership`（`D:/workmainGemini/rtx-remix-gtnh-forge-entities`），首轮代码 `2b1adf6` + 本轮稳健性修复（当帧回退、原子整实体发布、视锥外 GL 状态恢复、上游映射与绕行记录修正）
+- **上游源码依据**：见 [UPSTREAM_MAPPING.md#forge-实体同帧整层所有权](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)（参照 NVIDIA `rtx-remix-minecraft` `c19ad3c327498eac74ad6802d613142f237a05de`：`WorldRendererMixin.java`、`RemixEntityPass.java`、`GameRendererMixin.java`、`MinecraftClientRuntime.java`、`RemixRenderer.java`、`MinecraftOpenGlGraphicsIntegration.java`、`TextureOverlay.java`）。
 - **核心改动**：
-  - 将 Forge 整层直出的唯一一次 RTX 提交从 Pass 0 推迟到 Pass 0 `renderEntities` 后的 `RemixSession#afterEntities`，让不透明地形与普通生物（`EntityLiving`）/掉落物（`EntityItem`）进入同一次 RTX 提交。
-  - DLSS 下由 `TerrainComposite#recordForgeDepth`（无颜色附件全尺寸深度缓冲）先后记录不透明地形与已接管实体的 Alpha 裁剪深度，再由 `drawRecordedScaledTerrain` 直出全尺寸 RTX 颜色；原分辨率下 Pass 0 跳过地形、实体采集期启用 `GL_RASTERIZER_DISCARD`，直接输出 RTX 颜色与深度。
-  - `RenderManagerMixin` 就地单次求值实体并抑制已接管实体的原版黑圆阴影；`RenderGlobalMixin#remixGtnh$captureOffFrustumEntities` 在 Pass 0 `disableLightmap` 前补采 7 区块内视锥外实体维持阴影与反射；`ForgeDirectEntityPolicy` 与 `RemixEntitySubmitter#discardOwner,publish(..., onDropped)` 对未支持模型（矿车、附魔、自定义 `ModelBox`、受伤闪红、拴绳、铭牌、Pass 1 实体及方块实体）保留既有兼容路径。
+  - 将 Forge 整层直出的唯一一次 RTX 提交从 Pass 0 推迟到 Pass 0 `renderEntities` 后的 `RemixSession#afterEntities`，让不透明地形与普通生物（`EntityLiving`）/掉落物（`EntityItem`）进入同一次 RTX 提交，并由 `RendererFrameCoordinator#nativeSubmitsThisWorldFrame` 约束每个宿主帧至多提交一次 RTX。
+  - **当帧回退（`RemixSession#submitForgeDirectWorld` / `replayForgeDirectHostWorld`）**：Pass 0 保存地形重放回调及 Alpha/着色状态；任一阶段失败（RTX 输出不可用、实体部件贴图绑定失败、捕获不完整、窗口尺寸/画质变化导致无宿主深度下的缩放深度或目标失配）均在**当帧**按原版顺序重放完整宿主地形与 `renderEntities`，避免闪空或缺失实体，且不二次提交 RTX；`graphicsTransitionFrames` 在画质/窗口切换过渡期内保底记录全分辨率 Forge 深度。
+  - **消除实体缺件与瞬时恢复（`RemixEntitySubmitter#publish` / `ForgeDirectEntityPolicy`）**：`RemixEntitySubmitter#publish` 改为两阶段按 owner 原子发布，任一部件贴图/表面绑定失败时整实体放弃提交（不出现缺头/缺腿残片）；`ForgeDirectEntityPolicy` 区分瞬时表面失败与结构性未支持模型，瞬时失败在后续兼容帧探测到完整捕获且零丢弃后自动恢复 RTX 直出。
+  - **视锥外扫描完整 GL 状态恢复（`ForgeGlStateScope`）**：`captureOffFrustumEntities` 完整保存/重置/恢复 FBO、viewport、着色器程序、活动纹理单元及 0/1 绑定、`GL_RASTERIZER_DISCARD`、混合、深度、剔除、裁剪、模板、颜色写掩码、兼容属性栈、矩阵栈深度与光照图坐标，改调 `RenderManager.renderEntityStatic(..., true)` 并按单实体隔离异常。
 - **验证与证据**：
-  - Gradle 离线测试：`173/173` 通过（root `93` + `:renderer-core` `80`）。
-  - `RenderOwnershipProbe`（RTX 5070 / OpenGL 4.5，直连无 QA 正式 JAR）：全部 `12/12` 通过，含新增 `verifyDeferredEntityDepthAndDiscard`。
-  - GTNH 2.9.0 Forge 实机验收（`codex-rtx-natural-qa`，禁用 Angelica，RTX 5070）：同机位空场 vs 1 只猪 + 3 组掉落物在 DLSS（`1485×807 → 2560×1392`）与原分辨率（`2560×1392`）均保持 `Forge opaque layer skips` 持续增长（累计 `1,643` 次）且 `dLate=0`、`60 world entity parts submitted`；同机位草地 ROI 平均差值 DLSS `0.78 / 255`、原分辨率 `0.40 / 255`；360° 绕圈、高草双面、遮挡墙无穿墙、视锥外阴影、手持物与 HUD、矿车回退/恢复及水玻璃（`237` 帧水面/染色玻璃、`235` 帧清玻璃、`0/2` 未覆盖）均通过。截图与日志归档于 `.local/acceptance-forge-entities/`。
+  - Gradle 离线测试：`176/176` 通过（root `94` + `:renderer-core` `82`，0 失败）。
+  - `RenderOwnershipProbe`（RTX 5070 / OpenGL `4.5.0 NVIDIA 621.24`，直连无 QA 正式 JAR）：全部 `14/14` 通过，含 `verifyDeferredEntityDepthAndDiscard` 与 Core/Compatibility 双上下文 `verifyOffFrustumStateScopeRestoration`。
+  - GTNH 2.9.0 Forge 实机验收（`codex-rtx-natural-qa`，禁用 Angelica，RTX 5070）：
+    - 修正首轮记录：首轮 `2b1adf6` 在原分辨率东向绕行（`entities-native-orbit-east`）因刚入视野区块仍在构建曾有 `dLate=2`（`ok=false`）。
+    - 本轮全套 22 项检查 + 4 项故障帧注入全绿通过（`FORGE_ENTITY_QA RESULT PASS`，累计 `8,207` 提交帧、`6,426` 次跳过、`maxNativeSubmitsPerWorldFrame=1`、`totalSameFrameFallbacks=4`）：
+      - 同机位草地 ROI 差值：DLSS 空场 vs 实体 `0.63/255`（故障恢复后 `0.62–0.63/255`），原分辨率空场 vs 实体 `0.48/255`（故障恢复后 `0.40–0.44/255`）。
+      - DLSS 与原分辨率各故意注入 1 帧 RTX 输出不可用（`submitsThisFrame=1`）和 1 帧猪部件贴图绑定失败（`submitsThisFrame=0`，整猪 6 部件原子丢弃 `entityParts=54`），4 张故障当帧截图确认地形、整猪、掉落物、手持剑与 HUD 全部完整，随后全部恢复 RTX 直出（`dLate=0`, `entityParts=60`）。
+      - 绕行中画质与窗口尺寸切换（DLSS Balanced `1485×789` → DLSS Quality `1707×907` → Native `1600×900` → DLSS Balanced `928×522` → 恢复 `2560×1361`）及 360° 东/南/遮挡墙/视锥外阴影（DLSS 与原分辨率）全部 `ok=true, dLate=0, dFallbacks=0, entityParts=60`。
+      - 矿车进出回退 `(unsupported entity)` 与恢复直出（`dSkips=135, dLate=0`）、高草双面、手持钻石剑/HUD，以及水+红/蓝染色玻璃+清玻璃回归（`229` 水面/染色玻璃、`227` 清玻璃、`0/2` 未覆盖）全部通过。
+    - 证据归档于 `.local/acceptance-forge-entities-r2/`（日志 `forge-entity-qa-r2.log`、25 张原图与 3 张拼接预览图）。
 - **正式无 QA 成品 JAR**：
-  - `D:/workmainGemini/rtx-remix-gtnh-forge-entities/build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`（716,409 bytes，已确认无 QA 类，并已同步替换回 QA 实例 mods）
-  - SHA-256：`D0ABE6C3E42C778E41E48FB6ED2E0A9C42AF769FB2FFCAA926F57159E5BFFA21`
+  - `D:/workmainGemini/rtx-remix-gtnh-forge-entities/build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`（725,853 bytes，351 条目，0 QA 类，已同步替换回 QA 实例 mods）
+  - SHA-256：`26A314878DEBE6E676D8ACE991D2C0210E3E82D17A5D68E7F406332E11999FC0`
 
 ## Forge DLSS 不透明地形接管
 

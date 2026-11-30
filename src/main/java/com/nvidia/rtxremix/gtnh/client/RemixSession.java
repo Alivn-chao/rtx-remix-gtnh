@@ -32,8 +32,11 @@ import me.eigenraven.lwjgl3ify.core.Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelChest;
 import net.minecraft.client.model.ModelRenderer;
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.shader.Framebuffer;
 import net.minecraft.block.material.Material;
 import net.minecraft.entity.Entity;
@@ -133,12 +136,22 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean forgeDirectEntitiesPassEnabled;
     private boolean forgeDirectWorldActive;
     private boolean forgeDirectHasHostDepth;
+    private boolean forgeDirectAborted;
+    private String forgeDirectAbortReason;
     private boolean submittingForgeDirectWorld;
     private CompositeDepthFrame.Target forgeDirectTarget;
+    private Runnable forgeDirectTerrainReplay;
+    private float forgeDirectTerrainPartialTicks;
+    private int forgeDirectTerrainAlphaFunc = GL11.GL_GREATER;
+    private float forgeDirectTerrainAlphaRef = 0.1f;
+    private int forgeDirectTerrainShadeModel = GL11.GL_FLAT;
     private Entity activeDirectEntity;
     private int activeDirectEntityCapturedParts;
     private int activeDirectEntityUncapturedDraws;
     private boolean capturingOffFrustumEntity;
+    private int graphicsTransitionFrames;
+    private long forgeDirectSameFrameFallbacks;
+    private int maxNativeSubmitsPerWorldFrame;
     private boolean forgeOpaqueColorDrawn;
     private boolean forgeOpaqueColorFailed;
     private long forgeOpaqueColorFrames;
@@ -304,6 +317,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         composite.discardTerrainPreview();
         forgeDirectEntities.beginFrame();
         resetForgeDirectWorld();
+        if (pendingGraphics.isEmpty() && graphicsTransitionFrames > 0) graphicsTransitionFrames--;
         primaryTerrainCovered = false;
         waterComposited = false;
         deferredTranslucencyAttempted = false;
@@ -320,12 +334,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         forgeDirectEntitiesPassEnabled = false;
         forgeDirectWorldActive = false;
         forgeDirectHasHostDepth = false;
+        forgeDirectAborted = false;
+        forgeDirectAbortReason = null;
         submittingForgeDirectWorld = false;
         forgeDirectTarget = null;
+        forgeDirectTerrainReplay = null;
+        forgeDirectTerrainPartialTicks = 0f;
+        forgeDirectTerrainAlphaFunc = GL11.GL_GREATER;
+        forgeDirectTerrainAlphaRef = 0.1f;
+        forgeDirectTerrainShadeModel = GL11.GL_FLAT;
         activeDirectEntity = null;
         activeDirectEntityCapturedParts = 0;
         activeDirectEntityUncapturedDraws = 0;
         capturingOffFrustumEntity = false;
+    }
+
+    private void abortForgeDirectWorld(String reason) {
+        forgeDirectAborted = true;
+        if (forgeDirectAbortReason == null) forgeDirectAbortReason = reason;
     }
 
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
@@ -358,7 +384,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     boolean replaceForgeOpaqueLayer(Minecraft game, boolean entitiesPassReady, Runnable hostOpaqueDraw) {
-        if (!FORGE_OPAQUE_COLOR || forgeOpaqueColorFailed) return false;
+        if (!FORGE_OPAQUE_COLOR || forgeOpaqueColorFailed || forgeDirectWorldActive) return false;
         if (nativePresent) return keepForgeOpaqueLayer("native presentation");
         if (CAPTURE_FIRST_PERSON) return keepForgeOpaqueLayer("first-person capture");
         if (!primaryTerrainCovered) return keepForgeOpaqueLayer("terrain coverage pending");
@@ -369,6 +395,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!forgeDirectEntitiesPassEnabled || !entitiesPassReady) return keepForgeOpaqueLayer("entity pass inactive");
         var target = currentCompositeTarget(game.getFramebuffer());
         if (!worldFrame.hasOpaqueCapture(target)) return keepForgeOpaqueLayer("framebuffer changed");
+        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return keepForgeOpaqueLayer("RTX output unavailable");
         if (!hasFullSizeTerrainColor(target)) return keepForgeOpaqueLayer("RTX output size");
         var rejection = composite.directTerrainRejection(target);
         if (rejection != null) return keepForgeOpaqueLayer(rejection);
@@ -381,7 +408,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return keepForgeOpaqueLayer("unsupported entity");
         }
         boolean needsHostDepth = traceWidth != target.width() || traceHeight != target.height()
-                || !pendingGraphics.isEmpty();
+                || !pendingGraphics.isEmpty() || graphicsTransitionFrames > 0;
+        int alphaFunc = GL11.glGetInteger(GL11.GL_ALPHA_TEST_FUNC);
+        float alphaRef = GL11.glGetFloat(GL11.GL_ALPHA_TEST_REF);
+        int shadeModel = GL11.glGetInteger(GL11.GL_SHADE_MODEL);
         if (needsHostDepth) {
             try {
                 if (!composite.recordForgeDepth(target, hostOpaqueDraw, true)) {
@@ -397,7 +427,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         // Defer the single RTX submission until after renderEntities so terrain and entities share one scene.
         forgeDirectWorldActive = true;
         forgeDirectHasHostDepth = needsHostDepth;
+        forgeDirectAborted = false;
+        forgeDirectAbortReason = null;
         forgeDirectTarget = target;
+        forgeDirectTerrainReplay = hostOpaqueDraw;
+        forgeDirectTerrainPartialTicks = Float.isFinite(primaryTerrainTicks) ? primaryTerrainTicks : 0f;
+        forgeDirectTerrainAlphaFunc = alphaFunc;
+        forgeDirectTerrainAlphaRef = alphaRef;
+        forgeDirectTerrainShadeModel = shadeModel;
         return true;
     }
 
@@ -506,14 +543,26 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (worldEntities != null) {
             if (entityCaptureReady) {
                 try {
-                    entityParts = worldEntities.publish(frame.minecraft().theWorld, camera,
-                            submittingForgeDirectWorld ? forgeDirectEntities::markUnsupported : null);
+                    entityParts = worldEntities.publish(frame.minecraft().theWorld, camera, dropped -> {
+                        forgeDirectEntities.markSurfaceBindFailed(dropped);
+                        if (submittingForgeDirectWorld) {
+                            abortForgeDirectWorld("entity texture unavailable");
+                        }
+                    });
                     if (worldEntities.viewModelParts() > 0) api.setupCamera(camera.viewModelInfo());
                 } catch (RuntimeException | LinkageError error) {
+                    if (submittingForgeDirectWorld) abortForgeDirectWorld("entity capture failed");
                     disableWorldEntityCapture(error);
                 }
             }
             if (entityCaptureFailed) worldEntities.clearWorld();
+        }
+        if (submittingForgeDirectWorld && (forgeDirectAborted || entityCaptureFailed)) {
+            worldFrame.invalidate();
+            return 0;
+        }
+        if (!submittingForgeDirectWorld && entityCaptureReady) {
+            forgeDirectEntities.finishRecoveryFrame();
         }
         return chestParts + entityParts;
     }
@@ -539,15 +588,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
             boolean keepHostDepth, boolean preserveLaterRaster) {
-        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
+        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) {
+            if (submittingForgeDirectWorld) abortForgeDirectWorld("RTX output unavailable");
+            return false;
+        }
         if (submittingForgeDirectWorld) {
+            if (forgeDirectAborted) return false;
             // The submitted frame can change resolution after the initial eligibility check.
             if (!hasFullSizeTerrainColor(target) || !target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))) {
+                abortForgeDirectWorld("RTX output size");
                 return false;
             }
             var params = camera.parameters();
             boolean scaledDepth = traceWidth != target.width() || traceHeight != target.height();
-            boolean useHostDepth = scaledDepth && forgeDirectHasHostDepth;
+            if (scaledDepth && !forgeDirectHasHostDepth) {
+                abortForgeDirectWorld("scaled depth unavailable");
+                return false;
+            }
+            boolean useHostDepth = scaledDepth;
             forgeOpaqueColorDrawn = useHostDepth
                     ? composite.drawRecordedScaledTerrain(target, interop.getTexture(), params.nearPlane, params.farPlane)
                     : composite.drawDirectTerrain(target, interop.getTexture(), interop.getDepthTexture(),
@@ -557,6 +615,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 forgeOpaqueColorStatus = useHostDepth ? "active, RTX color with host depth" : "active";
                 primaryTerrainFrames++;
                 compositedFrames++;
+            } else {
+                abortForgeDirectWorld("RTX composite rejected");
             }
             return forgeOpaqueColorDrawn;
         }
@@ -675,7 +735,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private void recordDirectEntityBatch(Object owner, WorldEntityCapture.BatchCapture result) {
         if (activeDirectEntity == null || owner != activeDirectEntity) return;
-        if (!ForgeDirectEntityPolicy.acceptsDirectBatch(result, forgeDirectHasHostDepth)) {
+        boolean requireDepthWrite = forgeDirectWorldActive && forgeDirectHasHostDepth && !capturingOffFrustumEntity;
+        if (!ForgeDirectEntityPolicy.acceptsDirectBatch(result, requireDepthWrite)) {
             activeDirectEntityUncapturedDraws++;
         } else if (result.emittedGeometry()) {
             activeDirectEntityCapturedParts++;
@@ -688,14 +749,39 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return;
         }
         forgeDirectEntities.recordInPlace(entity.getEntityId());
-        if (!forgeDirectWorldActive || activeDirectEntity != null) {
+        if (!forgeDirectWorldActive) {
+            if (entityCaptureReady && worldEntities != null && activeDirectEntity == null
+                    && forgeDirectEntities.isPendingRecovery(entity)) {
+                activeDirectEntity = entity;
+                activeDirectEntityCapturedParts = 0;
+                activeDirectEntityUncapturedDraws = 0;
+                boolean drawOk = false;
+                try {
+                    draw.run();
+                    drawOk = true;
+                } finally {
+                    boolean complete = ForgeDirectEntityPolicy.isCompleteCapture(drawOk, activeDirectEntityCapturedParts,
+                            activeDirectEntityUncapturedDraws);
+                    activeDirectEntity = null;
+                    forgeDirectEntities.recordRecoveryCapture(entity, complete);
+                }
+                return;
+            }
             draw.run();
+            return;
+        }
+        if (activeDirectEntity != null) {
+            draw.run();
+            return;
+        }
+        if (forgeDirectAborted) {
+            // Same-frame fallback will replay complete host terrain and renderEntities in order at afterEntities.
             return;
         }
         if (!entityCaptureReady || worldEntities == null
                 || !forgeDirectEntities.supportsDirectEntity(entity, RenderManager.instance.getEntityRenderObject(entity))) {
             forgeDirectEntities.markUnsupported(entity);
-            draw.run();
+            abortForgeDirectWorld("unsupported entity");
             return;
         }
         activeDirectEntity = entity;
@@ -723,30 +809,27 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             forgeDirectEntities.markDirectOwned(entity.getEntityId());
             return;
         }
-        // Keep the existing host renderer for unsupported models and fall back cleanly on subsequent frames.
+        // Abort direct ownership cleanly so afterEntities replays complete host terrain and entities on this frame.
         worldEntities.discardOwner(entity);
         forgeDirectEntities.markUnsupported(entity);
-        boolean previousCapture = entityCaptureReady;
-        entityCaptureReady = false;
-        try {
-            draw.run();
-        } finally {
-            entityCaptureReady = previousCapture;
-        }
+        abortForgeDirectWorld("incomplete entity capture");
     }
 
     boolean suppressEntityShadowAndFire(Entity entity) {
-        return capturingOffFrustumEntity || (forgeDirectWorldActive && forgeDirectEntities.isDirectOwned(entity.getEntityId()));
+        return capturingOffFrustumEntity
+                || (forgeDirectWorldActive && (forgeDirectAborted || forgeDirectEntities.isDirectOwned(entity.getEntityId())));
     }
 
     void captureOffFrustumEntities(Minecraft game, World world, EntityLivingBase viewer, float partialTicks) {
         if (!SAME_FRAME_SCENE || world == null || worldEntities == null || !entityCaptureReady
                 || capturingOffFrustumEntity || activeDirectEntity != null) return;
+        if (forgeDirectWorldActive && forgeDirectAborted) return;
+        boolean allowRecoveryProbe = !forgeDirectWorldActive;
         var candidates = new ArrayList<Entity>();
         for (Object entry : world.loadedEntityList) {
             if (!(entry instanceof Entity entity) || entity == game.thePlayer) continue;
             if (!forgeDirectEntities.supportsOffFrustumEntity(entity, viewer,
-                    RenderManager.instance.getEntityRenderObject(entity))) continue;
+                    RenderManager.instance.getEntityRenderObject(entity), allowRecoveryProbe)) continue;
             if (!world.blockExists(MathHelper.floor_double(entity.posX), 0, MathHelper.floor_double(entity.posZ))) continue;
             candidates.add(entity);
         }
@@ -761,17 +844,46 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return dx * dx + dy * dy + dz * dz;
         }, ForgeDirectEntityPolicy.OFF_FRUSTUM_CULL_DIST_SQ, ForgeDirectEntityPolicy.MAX_OFF_FRUSTUM_ENTITIES);
         if (selected.isEmpty()) return;
-        boolean wasDiscarded = glIsEnabled(GL_RASTERIZER_DISCARD);
+        float previousBrightnessX = OpenGlHelper.lastBrightnessX;
+        float previousBrightnessY = OpenGlHelper.lastBrightnessY;
         capturingOffFrustumEntity = true;
-        glEnable(GL_RASTERIZER_DISCARD);
-        try {
+        try (var scope = ForgeGlStateScope.openForOffFrustumSweep()) {
             for (Entity entity : selected) {
-                RenderManager.instance.renderEntitySimple(entity, partialTicks);
+                if (!entityCaptureReady || (forgeDirectWorldActive && forgeDirectAborted)) break;
+                scope.prepareEntityState();
+                activeDirectEntity = entity;
+                activeDirectEntityCapturedParts = 0;
+                activeDirectEntityUncapturedDraws = 0;
+                boolean drawOk = false;
+                try {
+                    RenderManager.instance.renderEntityStatic(entity, partialTicks, true);
+                    drawOk = true;
+                } catch (RuntimeException | LinkageError error) {
+                    RemixClient.LOG.warn("RTX Remix off-frustum capture failed for {}.", entity.getClass().getName(), error);
+                } finally {
+                    activeDirectEntity = null;
+                    scope.restoreMatrixStacks();
+                }
+                boolean complete = ForgeDirectEntityPolicy.isCompleteCapture(drawOk, activeDirectEntityCapturedParts,
+                        activeDirectEntityUncapturedDraws);
+                if (!complete) {
+                    worldEntities.discardOwner(entity);
+                    if (forgeDirectEntities.isPendingRecovery(entity)) {
+                        forgeDirectEntities.recordRecoveryCapture(entity, false);
+                    } else {
+                        forgeDirectEntities.markUnsupported(entity);
+                    }
+                    if (forgeDirectWorldActive) {
+                        abortForgeDirectWorld("off-frustum entity capture incomplete");
+                    }
+                } else if (forgeDirectEntities.isPendingRecovery(entity)) {
+                    forgeDirectEntities.recordRecoveryCapture(entity, true);
+                }
             }
         } finally {
-            if (!wasDiscarded) glDisable(GL_RASTERIZER_DISCARD);
-            GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+            OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, previousBrightnessX, previousBrightnessY);
             capturingOffFrustumEntity = false;
+            activeDirectEntity = null;
         }
     }
 
@@ -792,7 +904,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             draw.run();
             drawn = true;
             try {
-                afterEntities(game);
+                afterEntities(game, null);
             } catch (RuntimeException | LinkageError error) {
                 submissionFailure = error;
             }
@@ -854,9 +966,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RemixClient.LOG.warn("RTX Remix chest capture unavailable. Using the game's chest renderer.", error);
     }
 
-    void afterEntities(Minecraft game) {
+    void afterEntities(Minecraft game, Runnable entitiesReplay) {
         if (forgeDirectWorldActive) {
-            submitForgeDirectWorld();
+            submitForgeDirectWorld(game, entitiesReplay);
             return;
         }
         if (SAME_FRAME_SCENE) {
@@ -886,22 +998,87 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    private void submitForgeDirectWorld() {
+    private void submitForgeDirectWorld(Minecraft game, Runnable entitiesReplay) {
+        var terrainReplay = forgeDirectTerrainReplay;
+        float terrainTicks = forgeDirectTerrainPartialTicks;
+        int terrainAlphaFunc = forgeDirectTerrainAlphaFunc;
+        float terrainAlphaRef = forgeDirectTerrainAlphaRef;
+        int terrainShadeModel = forgeDirectTerrainShadeModel;
+        boolean compositeSucceeded = false;
+        String failureReason = forgeDirectAbortReason;
         submittingForgeDirectWorld = true;
         forgeOpaqueColorDrawn = false;
         try {
-            if (!worldFrame.submitCapturedOpaque()) {
-                forgeOpaqueColorStatus = "RTX output unavailable";
+            if (forgeDirectAborted) {
+                worldFrame.invalidate();
+                failureReason = forgeDirectAbortReason != null ? forgeDirectAbortReason : "entity capture incomplete";
+            } else if (worldFrame.submitCapturedOpaque()) {
+                compositeSucceeded = true;
+            } else {
+                failureReason = forgeDirectAbortReason != null ? forgeDirectAbortReason : "RTX output unavailable";
             }
         } catch (RuntimeException | LinkageError error) {
             forgeOpaqueColorFailed = true;
-            forgeOpaqueColorStatus = "takeover error";
+            failureReason = "takeover error";
             RemixClient.LOG.warn("RTX Remix could not replace the Forge opaque layer.", error);
         } finally {
             resetForgeDirectWorld();
             primaryTerrainCovered = false;
             chestCaptureReady = false;
             entityCaptureReady = false;
+            if (!compositeSucceeded && worldEntities != null) worldEntities.discardCapture();
+        }
+        if (!compositeSucceeded) {
+            forgeOpaqueColorStatus = failureReason;
+            forgeDirectSameFrameFallbacks++;
+            replayForgeDirectHostWorld(game, terrainReplay, terrainTicks, terrainAlphaFunc, terrainAlphaRef,
+                    terrainShadeModel, entitiesReplay);
+        }
+    }
+
+    private void replayForgeDirectHostWorld(Minecraft game, Runnable terrainReplay, float terrainTicks,
+            int terrainAlphaFunc, float terrainAlphaRef, int terrainShadeModel, Runnable entitiesReplay) {
+        if (terrainReplay != null) {
+            float previousBrightnessX = OpenGlHelper.lastBrightnessX;
+            float previousBrightnessY = OpenGlHelper.lastBrightnessY;
+            try (var scope = ForgeGlStateScope.openForOffFrustumSweep()) {
+                glUseProgram(0);
+                glDisable(GL_RASTERIZER_DISCARD);
+                glActiveTexture(GL_TEXTURE0);
+                GL11.glMatrixMode(GL11.GL_MODELVIEW);
+                GL11.glPushMatrix();
+                try {
+                    RenderHelper.disableStandardItemLighting();
+                    GL11.glEnable(GL11.GL_FOG);
+                    GL11.glEnable(GL11.GL_TEXTURE_2D);
+                    GL11.glDisable(GL11.GL_BLEND);
+                    GL11.glEnable(GL11.GL_DEPTH_TEST);
+                    GL11.glDepthMask(true);
+                    GL11.glDepthFunc(GL11.GL_LEQUAL);
+                    GL11.glEnable(GL11.GL_CULL_FACE);
+                    GL11.glCullFace(GL11.GL_BACK);
+                    GL11.glEnable(GL11.GL_ALPHA_TEST);
+                    GL11.glAlphaFunc(terrainAlphaFunc, terrainAlphaRef);
+                    GL11.glShadeModel(terrainShadeModel);
+                    GL11.glColorMask(true, true, true, true);
+                    GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+                    game.getTextureManager().bindTexture(TextureMap.locationBlocksTexture);
+                    renderHorizonFog(game, terrainTicks, () -> {
+                        terrainReplay.run();
+                        return 0;
+                    });
+                } finally {
+                    scope.restoreMatrixStacks();
+                }
+            } finally {
+                OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, previousBrightnessX, previousBrightnessY);
+            }
+        }
+        if (entitiesReplay != null) {
+            RenderHelper.enableStandardItemLighting();
+            GL11.glShadeModel(GL11.GL_FLAT);
+            GL11.glAlphaFunc(GL11.GL_GREATER, 0.1F);
+            entitiesReplay.run();
         }
     }
 
@@ -1192,6 +1369,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             if (completed && hasHandBackground()) submitCapturedScene(true);
         } finally {
+            maxNativeSubmitsPerWorldFrame = Math.max(maxNativeSubmitsPerWorldFrame, worldFrame.nativeSubmitsThisWorldFrame());
             resetForgeDirectWorld();
             chestCaptureReady = false;
             if (SAME_FRAME_SCENE) {
@@ -1206,7 +1384,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void beforeWindowChange() {
-        resetForgeDirectWorld();
+        if (forgeDirectWorldActive) {
+            abortForgeDirectWorld("window changed");
+        } else {
+            resetForgeDirectWorld();
+        }
+        graphicsTransitionFrames = Math.max(graphicsTransitionFrames, 6);
         composite.discardTerrainPreview();
         if (SAME_FRAME_SCENE) {
             worldFrame.invalidate();
@@ -1587,6 +1770,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         compositedFrames = 0;
         primaryTerrainFrames = 0;
         forgeOpaqueColorFrames = 0;
+        forgeDirectSameFrameFallbacks = 0;
+        maxNativeSubmitsPerWorldFrame = 0;
         forgeOpaqueColorStatus = "waiting for opaque pass";
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
@@ -1619,6 +1804,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void setGraphicsPreset(int preset) {
+        graphicsTransitionFrames = Math.max(graphicsTransitionFrames, 6);
         api.setConfigVariable("rtx.graphicsPreset", Integer.toString(preset));
     }
 
@@ -1642,6 +1828,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         if (pendingGraphics.equals(updated)) return;
         pendingGraphics = Map.copyOf(updated);
+        graphicsTransitionFrames = Math.max(graphicsTransitionFrames, 6);
         framesWaitingForPreset = 0;
         framesWaitingForFrameGeneration = 0;
         framesWaitingForBounceLimit = 0;

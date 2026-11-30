@@ -445,7 +445,7 @@ public final class RemixClient {
         try {
             session.captureOffFrustumEntities(Minecraft.getMinecraft(), currentWorld, viewer, partialTicks);
         } catch (RuntimeException | LinkageError error) {
-            fail(error);
+            LOG.warn("RTX Remix off-frustum entity sweep failed.", error);
         }
     }
 
@@ -482,13 +482,13 @@ public final class RemixClient {
             return;
         }
         draw.run();
-        afterEntities();
+        afterEntities(draw);
     }
 
-    private static void afterEntities() {
+    private static void afterEntities(Runnable entitiesReplay) {
         if (!wantsTerrain() || worldRenderDepth != 1) return;
         try {
-            session.afterEntities(Minecraft.getMinecraft());
+            session.afterEntities(Minecraft.getMinecraft(), entitiesReplay);
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }

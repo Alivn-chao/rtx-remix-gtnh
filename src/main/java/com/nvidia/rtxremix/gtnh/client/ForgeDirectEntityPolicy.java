@@ -24,17 +24,33 @@ final class ForgeDirectEntityPolicy {
 
     private final Set<Class<?>> unsupportedClasses = new HashSet<>();
     private final Set<Item> unsupportedItems = new HashSet<>();
+    private final Set<Class<?>> transientUnsupportedClasses = new HashSet<>();
+    private final Set<Item> transientUnsupportedItems = new HashSet<>();
+    private final Set<Class<?>> recoverySucceededClasses = new HashSet<>();
+    private final Set<Class<?>> recoveryFailedClasses = new HashSet<>();
+    private final Set<Item> recoverySucceededItems = new HashSet<>();
+    private final Set<Item> recoveryFailedItems = new HashSet<>();
     private final Set<Integer> inPlaceEntityIds = new HashSet<>();
     private final Set<Integer> directOwnedEntityIds = new HashSet<>();
 
     void beginFrame() {
         inPlaceEntityIds.clear();
         directOwnedEntityIds.clear();
+        recoverySucceededClasses.clear();
+        recoveryFailedClasses.clear();
+        recoverySucceededItems.clear();
+        recoveryFailedItems.clear();
     }
 
     void resetUnsupported() {
         unsupportedClasses.clear();
         unsupportedItems.clear();
+        transientUnsupportedClasses.clear();
+        transientUnsupportedItems.clear();
+        recoverySucceededClasses.clear();
+        recoveryFailedClasses.clear();
+        recoverySucceededItems.clear();
+        recoveryFailedItems.clear();
     }
 
     void recordInPlace(int entityId) {
@@ -58,36 +74,125 @@ final class ForgeDirectEntityPolicy {
             ItemStack stack = item.getEntityItem();
             if (stack != null && stack.getItem() != null) {
                 unsupportedItems.add(stack.getItem());
+                transientUnsupportedItems.remove(stack.getItem());
+                recoveryFailedItems.add(stack.getItem());
             }
             return;
         }
         if (owner instanceof Entity entity) {
             unsupportedClasses.add(entity.getClass());
+            transientUnsupportedClasses.remove(entity.getClass());
+            recoveryFailedClasses.add(entity.getClass());
         }
     }
 
+    void markSurfaceBindFailed(Object owner) {
+        if (owner instanceof EntityItem item) {
+            ItemStack stack = item.getEntityItem();
+            if (stack != null && stack.getItem() != null) {
+                markSurfaceBindFailedItem(stack.getItem());
+            }
+            return;
+        }
+        if (owner instanceof Entity entity) {
+            markSurfaceBindFailedClass(entity.getClass());
+        }
+    }
+
+    void markSurfaceBindFailedClass(Class<?> type) {
+        if (type == null || unsupportedClasses.contains(type)) return;
+        transientUnsupportedClasses.add(type);
+        recoveryFailedClasses.add(type);
+    }
+
+    void markSurfaceBindFailedItem(Item item) {
+        if (item == null || unsupportedItems.contains(item)) return;
+        transientUnsupportedItems.add(item);
+        recoveryFailedItems.add(item);
+    }
+
+    boolean isPendingRecovery(Entity entity) {
+        if (entity instanceof EntityItem item) {
+            ItemStack stack = item.getEntityItem();
+            return stack != null && stack.getItem() != null
+                    && transientUnsupportedItems.contains(stack.getItem());
+        }
+        return entity != null && transientUnsupportedClasses.contains(entity.getClass());
+    }
+
+    void recordRecoveryCapture(Entity entity, boolean complete) {
+        if (entity instanceof EntityItem item) {
+            ItemStack stack = item.getEntityItem();
+            if (stack != null && stack.getItem() != null) {
+                recordRecoveryItem(stack.getItem(), complete);
+            }
+            return;
+        }
+        if (entity != null) {
+            recordRecoveryClass(entity.getClass(), complete);
+        }
+    }
+
+    void recordRecoveryClass(Class<?> type, boolean complete) {
+        if (type == null || !transientUnsupportedClasses.contains(type)) return;
+        if (complete) recoverySucceededClasses.add(type);
+        else recoveryFailedClasses.add(type);
+    }
+
+    void recordRecoveryItem(Item item, boolean complete) {
+        if (item == null || !transientUnsupportedItems.contains(item)) return;
+        if (complete) recoverySucceededItems.add(item);
+        else recoveryFailedItems.add(item);
+    }
+
+    void finishRecoveryFrame() {
+        for (Class<?> type : recoverySucceededClasses) {
+            if (!recoveryFailedClasses.contains(type)) {
+                transientUnsupportedClasses.remove(type);
+            }
+        }
+        for (Item item : recoverySucceededItems) {
+            if (!recoveryFailedItems.contains(item)) {
+                transientUnsupportedItems.remove(item);
+            }
+        }
+        recoverySucceededClasses.clear();
+        recoveryFailedClasses.clear();
+        recoverySucceededItems.clear();
+        recoveryFailedItems.clear();
+    }
+
     boolean isClassUnsupported(Class<?> type) {
-        return unsupportedClasses.contains(type);
+        return unsupportedClasses.contains(type) || transientUnsupportedClasses.contains(type);
     }
 
     boolean isItemUnsupported(Item item) {
-        return unsupportedItems.contains(item);
+        return unsupportedItems.contains(item) || transientUnsupportedItems.contains(item);
     }
 
     boolean supportsDirectEntity(Entity entity, Render renderer) {
+        return supportsEntityShape(entity, renderer, true);
+    }
+
+    private boolean supportsEntityShape(Entity entity, Render renderer, boolean checkTransient) {
         if (entity == null || entity.isDead || renderer == null || renderer.isStaticEntity()) return false;
         if (entity.shouldRenderInPass(1) || entity.canRenderOnFire() || entity.isInvisible()) return false;
         if (entity instanceof EntityLiving living) {
             if (unsupportedClasses.contains(living.getClass())) return false;
+            if (checkTransient && transientUnsupportedClasses.contains(living.getClass())) return false;
             if (living.hurtTime > 0 || living.deathTime > 0 || living.getLeashed()
                     || living.hasCustomNameTag() || living.getAlwaysRenderNameTagForRender()) {
                 return false;
             }
             for (int slot = 0; slot < 5; slot++) {
                 ItemStack equipped = living.getEquipmentInSlot(slot);
-                if (equipped != null && equipped.getItem() != null
-                        && (unsupportedItems.contains(equipped.getItem()) || hasEnchantmentEffect(equipped))) {
-                    return false;
+                if (equipped != null && equipped.getItem() != null) {
+                    Item item = equipped.getItem();
+                    if (unsupportedItems.contains(item)
+                            || (checkTransient && transientUnsupportedItems.contains(item))
+                            || hasEnchantmentEffect(equipped)) {
+                        return false;
+                    }
                 }
             }
             return true;
@@ -95,7 +200,10 @@ final class ForgeDirectEntityPolicy {
         if (entity instanceof EntityItem item) {
             ItemStack stack = item.getEntityItem();
             if (stack == null || stack.getItem() == null) return false;
-            return !unsupportedItems.contains(stack.getItem()) && !hasEnchantmentEffect(stack);
+            Item stackItem = stack.getItem();
+            if (unsupportedItems.contains(stackItem)) return false;
+            if (checkTransient && transientUnsupportedItems.contains(stackItem)) return false;
+            return !hasEnchantmentEffect(stack);
         }
         return false;
     }
@@ -108,9 +216,10 @@ final class ForgeDirectEntityPolicy {
         return true;
     }
 
-    boolean supportsOffFrustumEntity(Entity entity, Entity viewer, Render renderer) {
+    boolean supportsOffFrustumEntity(Entity entity, Entity viewer, Render renderer, boolean allowRecoveryProbe) {
         return entity != null && entity != viewer && !inPlaceEntityIds.contains(entity.getEntityId())
-                && entity.shouldRenderInPass(0) && supportsDirectEntity(entity, renderer);
+                && entity.shouldRenderInPass(0)
+                && supportsEntityShape(entity, renderer, !allowRecoveryProbe);
     }
 
     static boolean isCompleteCapture(boolean drawOk, int capturedParts, int uncapturedDraws) {

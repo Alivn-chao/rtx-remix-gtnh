@@ -136,6 +136,45 @@ class RemixEntitySubmitterTest {
         }
     }
 
+    @Test
+    void dropsAllPartsOfOwnerAtomicallyWhenOnePartFailsSurfaceBinding() {
+        var backend = new RecordingBackend();
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        try (var material = materialStore.create(new MaterialInfo());
+                var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+            var surface = new RemixEntitySubmitter.SurfaceBinding(material, 23);
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            var partialPig = new Object();
+            var validItem = new Object();
+            var pose = new Matrix4f();
+
+            assertTrue(submitter.capture(partialPig, "ok-head", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(partialPig, "ok-body", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(partialPig, "missing-leg", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(validItem, "ok-item", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(validItem, "ok-item", geometry, pose, 0, 0));
+
+            var dropped = new ArrayList<Object>();
+            assertEquals(2, submitter.publish(owner -> true,
+                    key -> "missing-leg".equals(key) ? null : surface, 0, 0, dropped::add));
+            assertEquals(List.of(partialPig), dropped);
+            assertEquals(2, backend.calls.stream().filter(call -> call.startsWith("add ")).count());
+
+            // Once the missing texture recovers, all three parts of the pig publish cleanly.
+            dropped.clear();
+            assertTrue(submitter.capture(partialPig, "ok-head", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(partialPig, "ok-body", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(partialPig, "missing-leg", geometry, pose, 0, 0));
+            assertEquals(3, submitter.publish(owner -> true, key -> surface, 0, 0, dropped::add));
+            assertTrue(dropped.isEmpty());
+            submitter.clearWorld();
+            meshes.clear();
+        }
+    }
+
     private static final class RecordingBackend implements RemixMeshStore.Backend {
         private final List<String> calls = new ArrayList<>();
         private final List<Integer> categories = new ArrayList<>();

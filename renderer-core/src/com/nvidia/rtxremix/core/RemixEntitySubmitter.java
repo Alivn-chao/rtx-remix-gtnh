@@ -73,13 +73,26 @@ public final class RemixEntitySubmitter<T> {
         instances.beginFrame();
         int submitted = 0;
         try {
+            var resolved = new ArrayList<ResolvedPart<T>>(captured.size());
+            IdentityHashMap<Object, Boolean> failedOwners = null;
             for (var part : captured) {
-                if (!isPresent.test(part.owner())) continue;
+                var owner = part.owner();
+                if (!isPresent.test(owner)) continue;
+                if (failedOwners != null && failedOwners.containsKey(owner)) continue;
                 var resident = mesh(part.key(), resolveSurface);
                 if (resident == null) {
-                    if (onDropped != null) onDropped.accept(part.owner());
+                    if (failedOwners == null) failedOwners = new IdentityHashMap<>();
+                    if (failedOwners.put(owner, Boolean.TRUE) == null && onDropped != null) {
+                        onDropped.accept(owner);
+                    }
                     continue;
                 }
+                resolved.add(new ResolvedPart<>(part, resident));
+            }
+            for (var entry : resolved) {
+                var part = entry.part();
+                if (failedOwners != null && failedOwners.containsKey(part.owner())) continue;
+                var resident = entry.resident();
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner(), part.slot(), store::newInstance)
                         .show(resident.mesh, nativePose, part.category(), resident.blend);
@@ -177,6 +190,7 @@ public final class RemixEntitySubmitter<T> {
     private record MeshKey<T>(T material, CapturedEntityGeometry geometry) {}
     private record Part<T>(Object owner, int slot, MeshKey<T> key, Matrix4f pose, int originX, int originZ, int category,
                            Runnable onPublished) {}
+    private record ResolvedPart<T>(Part<T> part, Resident resident) {}
 
     private static final class Resident {
         final Mesh mesh;

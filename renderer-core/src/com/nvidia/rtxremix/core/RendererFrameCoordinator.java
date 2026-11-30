@@ -54,6 +54,7 @@ public final class RendererFrameCoordinator<T> {
     private boolean entities;
     private boolean translucent;
     private boolean reading;
+    private int nativeSubmitsThisWorldFrame;
 
     public RendererFrameCoordinator(RemixAPI api, boolean windowOwnsPresentation, Consumer<InteropInfo> acquireInterop,
             Presenter presenter, CompositeDepthFrame<T> hostDepth, RemixMeshStore terrain) {
@@ -77,6 +78,7 @@ public final class RendererFrameCoordinator<T> {
         capturedOpaque = null;
         captureTarget = null;
         phase = Phase.OPEN;
+        nativeSubmitsThisWorldFrame = 0;
         hostDepth.reset();
     }
 
@@ -226,8 +228,11 @@ public final class RendererFrameCoordinator<T> {
 
     InteropInfo submitOpaqueFrame() {
         if (phase != Phase.OPAQUE) throw new IllegalStateException("Opaque frame is not open");
+        nativeSubmitsThisWorldFrame++;
         return nativeFrame.submitAndAcquire();
     }
+
+    public int nativeSubmitsThisWorldFrame() { return nativeSubmitsThisWorldFrame; }
 
     /** Detached meshes still need to advance the native frame when the offscreen scene is empty. */
     private void submitRetirementFrame() {

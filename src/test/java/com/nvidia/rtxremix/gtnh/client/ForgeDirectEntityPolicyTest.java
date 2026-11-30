@@ -61,4 +61,30 @@ class ForgeDirectEntityPolicyTest {
         assertFalse(policy.wasCapturedInPlace(42));
         assertFalse(policy.isDirectOwned(42));
     }
+
+    @Test
+    void transientSurfaceFailureRecoversAfterCleanHybridFrame() {
+        var policy = new ForgeDirectEntityPolicy();
+        policy.markSurfaceBindFailedClass(String.class);
+        assertTrue(policy.isClassUnsupported(String.class));
+
+        // Failed recovery capture keeps class blocked.
+        policy.beginFrame();
+        policy.recordRecoveryClass(String.class, false);
+        policy.finishRecoveryFrame();
+        assertTrue(policy.isClassUnsupported(String.class));
+
+        // Mixed capture success + publish drop keeps class blocked.
+        policy.beginFrame();
+        policy.recordRecoveryClass(String.class, true);
+        policy.markSurfaceBindFailedClass(String.class);
+        policy.finishRecoveryFrame();
+        assertTrue(policy.isClassUnsupported(String.class));
+
+        // Clean hybrid frame with complete capture and zero drops restores direct eligibility.
+        policy.beginFrame();
+        policy.recordRecoveryClass(String.class, true);
+        policy.finishRecoveryFrame();
+        assertFalse(policy.isClassUnsupported(String.class));
+    }
 }

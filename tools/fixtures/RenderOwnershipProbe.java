@@ -66,6 +66,7 @@ final class RenderOwnershipProbe {
                 verifyDirectTerrain();
                 verifyScaledTerrain();
                 verifyDeferredEntityDepthAndDiscard();
+                verifyOffFrustumStateScopeRestoration(false);
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 verifyHostColorCopy();
@@ -286,6 +287,126 @@ final class RenderOwnershipProbe {
         }
     }
 
+    private static void verifyOffFrustumStateScopeRestoration(boolean compat) {
+        int tex0 = texture(GL_RGBA8, 2, 2);
+        int tex1 = texture(GL_RGBA8, 2, 2);
+        try (var stack = stackPush()) {
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, GL_ONE);
+            glBlendEquationSeparate(GL_FUNC_SUBTRACT, GL_MAX);
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(false);
+            glDepthFunc(GL_GREATER);
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_FRONT);
+            glEnable(GL_SCISSOR_TEST);
+            glColorMask(false, true, false, true);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tex0);
+            if (compat) GL11.glDisable(GL11.GL_TEXTURE_2D);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, tex1);
+            if (compat) {
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
+                GL11.glEnable(GL11.GL_ALPHA_TEST);
+                GL11.glAlphaFunc(GL11.GL_NOTEQUAL, 0.25f);
+                GL11.glColor4f(0.25f, 0.5f, 0.75f, 0.5f);
+                GL11.glMatrixMode(GL11.GL_MODELVIEW);
+                GL11.glPushMatrix();
+            }
+            int savedMvDepth = compat ? GL11.glGetInteger(GL11.GL_MODELVIEW_STACK_DEPTH) : 0;
+
+            boolean caught = false;
+            try (var scope = ForgeGlStateScope.openForOffFrustumSweep()) {
+                scope.prepareEntityState();
+                require(glIsEnabled(GL_RASTERIZER_DISCARD), "off-frustum sweep enables rasterizer discard");
+                require(!glIsEnabled(GL_BLEND), "off-frustum sweep disables blend for entity capture");
+                require(glGetBoolean(GL_DEPTH_WRITEMASK), "off-frustum sweep enables depth write");
+                require(glGetInteger(GL_ACTIVE_TEXTURE) == GL_TEXTURE0, "off-frustum sweep binds texture unit 0");
+
+                // Simulate a misbehaving entity renderer dirtying GL state and throwing before cleanup.
+                glDisable(GL_RASTERIZER_DISCARD);
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ZERO);
+                glDisable(GL_DEPTH_TEST);
+                glDepthMask(false);
+                glDepthFunc(GL_ALWAYS);
+                glDisable(GL_CULL_FACE);
+                glColorMask(true, false, true, false);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                if (compat) {
+                    GL11.glDisable(GL11.GL_ALPHA_TEST);
+                    GL11.glColor4f(0.9f, 0.1f, 0.2f, 0.3f);
+                    GL11.glMatrixMode(GL11.GL_MODELVIEW);
+                    GL11.glPushMatrix();
+                    GL11.glPushMatrix();
+                }
+                throw new RuntimeException("simulated entity renderer failure");
+            } catch (RuntimeException expected) {
+                caught = "simulated entity renderer failure".equals(expected.getMessage());
+            }
+            require(caught, "off-frustum scope preserves exception while restoring GL state");
+            require(!glIsEnabled(GL_RASTERIZER_DISCARD), "rasterizer discard restored");
+            require(glIsEnabled(GL_BLEND), "blend enable restored");
+            require(glGetInteger(GL_BLEND_SRC_RGB) == GL_ONE
+                    && glGetInteger(GL_BLEND_DST_RGB) == GL_ONE_MINUS_SRC_ALPHA
+                    && glGetInteger(GL_BLEND_SRC_ALPHA) == GL_SRC_ALPHA
+                    && glGetInteger(GL_BLEND_DST_ALPHA) == GL_ONE
+                    && glGetInteger(GL_BLEND_EQUATION_RGB) == GL_FUNC_SUBTRACT
+                    && glGetInteger(GL_BLEND_EQUATION_ALPHA) == GL_MAX, "blend func and equation restored");
+            require(glIsEnabled(GL_DEPTH_TEST) && !glGetBoolean(GL_DEPTH_WRITEMASK)
+                    && glGetInteger(GL_DEPTH_FUNC) == GL_GREATER, "depth state restored");
+            require(glIsEnabled(GL_CULL_FACE) && glGetInteger(GL_CULL_FACE_MODE) == GL_FRONT, "cull state restored");
+            require(glIsEnabled(GL_SCISSOR_TEST), "scissor state restored");
+            var mask = stack.malloc(4);
+            glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+            require(mask.get(0) == 0 && mask.get(1) != 0 && mask.get(2) == 0 && mask.get(3) != 0,
+                    "color write mask restored");
+            require(glGetInteger(GL_ACTIVE_TEXTURE) == GL_TEXTURE1, "active texture unit restored");
+            glActiveTexture(GL_TEXTURE0);
+            require(glGetInteger(GL_TEXTURE_BINDING_2D) == tex0, "texture unit 0 binding restored");
+            if (compat) require(!GL11.glIsEnabled(GL11.GL_TEXTURE_2D), "texture unit 0 enable restored");
+            glActiveTexture(GL_TEXTURE1);
+            require(glGetInteger(GL_TEXTURE_BINDING_2D) == tex1, "texture unit 1 binding restored");
+            if (compat) {
+                require(GL11.glIsEnabled(GL11.GL_TEXTURE_2D), "texture unit 1 enable restored");
+                require(GL11.glIsEnabled(GL11.GL_ALPHA_TEST)
+                        && GL11.glGetInteger(GL11.GL_ALPHA_TEST_FUNC) == GL11.GL_NOTEQUAL
+                        && Math.abs(GL11.glGetFloat(GL11.GL_ALPHA_TEST_REF) - 0.25f) < 0.001f,
+                        "compatibility alpha test restored");
+                var restoredColor = stack.mallocFloat(4);
+                GL11.glGetFloatv(GL11.GL_CURRENT_COLOR, restoredColor);
+                require(Math.abs(restoredColor.get(0) - 0.25f) < 0.001f
+                        && Math.abs(restoredColor.get(1) - 0.5f) < 0.001f
+                        && Math.abs(restoredColor.get(2) - 0.75f) < 0.001f
+                        && Math.abs(restoredColor.get(3) - 0.5f) < 0.001f, "current color restored");
+                require(GL11.glGetInteger(GL11.GL_MODELVIEW_STACK_DEPTH) == savedMvDepth,
+                        "modelview matrix stack depth restored after exception");
+                GL11.glPopMatrix();
+            }
+            require(glGetError() == GL_NO_ERROR, "off-frustum state scope OpenGL error");
+            System.out.println("PASS off-frustum GL state scope restoration (" + (compat ? "compat" : "core") + ")");
+        } finally {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE0);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(true);
+            glDepthFunc(GL_LESS);
+            glDisable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(true, true, true, true);
+            glDeleteTextures(new int[] {tex0, tex1});
+        }
+    }
+
     private static void verifyStableLowResolutionEdge() {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
@@ -444,6 +565,7 @@ final class RenderOwnershipProbe {
                 require(glGetError() == GL_NO_ERROR, "compatibility-profile mask OpenGL error");
                 System.out.println("PASS compatibility-profile alpha test and per-draw-buffer state isolation");
                 verifyHostColorCopy();
+                verifyOffFrustumStateScopeRestoration(true);
             } finally {
                 glDeleteBuffers(waterBuffer);
                 glDeleteBuffers(glassBuffer);

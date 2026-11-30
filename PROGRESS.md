@@ -29,6 +29,10 @@
 - Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
 - Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
+## 2026-12-01
+
+- 在 `gemini/forge-entity-ownership` 补齐 Forge 实体整层所有权的当帧回退（`replayForgeDirectHostWorld` 与 `graphicsTransitionFrames`）、按 owner 原子发布消除实体缺件（`RemixEntitySubmitter#publish` 与 `ForgeDirectEntityPolicy` 瞬时贴图恢复）以及视锥外扫描完整 GL 状态保存/恢复（`ForgeGlStateScope`）。176 项 JVM 测试与 14 项 RTX 5070 `RenderOwnershipProbe`（含 Core/Compat 状态恢复）全部通过；Forge 实机在 DLSS 与原分辨率下故意触发 RTX 输出不可用与实体部件贴图绑定失败（4 帧失败当帧地形与实体均完整，`maxNativeSubmitsPerWorldFrame=1`，恢复后继续直出），并完成绕行中画质与窗口尺寸切换（`2560×1361 → 1600×900 → 2560×1361`）、360° 全绿绕行、矿车进出、高草、手持物、HUD 与水玻璃复测，同时修正上游映射与绕行验收记录。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)
+
 ## 2026-11-30
 
 - 按 NVIDIA 上游 `WorldRendererMixin` / `RemixEntityPass` / `GameRendererMixin` 顺序改造 Forge 整层 RTX 接管：将当帧唯一一次 RTX 提交延后至 Pass 0 `renderEntities` 结束后，让普通生物与掉落物在 DLSS（全分辨率仅写深度）与原分辨率（`GL_RASTERIZER_DISCARD`）下进入同一次 RTX 提交，抑制原版假影并补采 7 区块内视锥外实体；未支持模型自动保留兼容路径。173 项 JVM 测试与 RTX 5070 离屏探针全部通过；Forge 实机空场/猪+掉落物同机位与 360° 绕圈（DLSS 与原分辨率）、矿车回退恢复、高草/手持物/HUD 及水玻璃回归全部通过。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)

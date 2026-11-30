@@ -350,8 +350,51 @@ class RendererFrameCoordinatorTest {
             frame.submitLateCapturedOpaque();
             assertEquals(List.of("camera", "prepare coverage", "terrain", "entities 0", "environment", "composite"),
                     host.calls);
+            assertEquals(1, frame.nativeSubmitsThisWorldFrame());
         }
         assertEquals(2, releases.get());
+    }
+
+    @Test
+    void abortedEntityPublishUsesZeroNativeSubmitsAndRecoveryUsesAtMostOne() {
+        var host = new OpaqueHost();
+        var submits = new AtomicInteger();
+        var releases = new AtomicInteger();
+        var nativeFrame = new RemixFrameState(submits::incrementAndGet, InteropInfo::new, frame -> {},
+                (acquired, show) -> releases.incrementAndGet());
+        var frame = new RendererFrameCoordinator<>(false, nativeFrame, new CompositeDepthFrame<String>(),
+                () -> false, camera -> {});
+        host.onPublishEntities = frame::invalidate;
+
+        frame.beginWorld();
+        assertTrue(frame.beginPrimaryTerrainCapture(host, "world", () -> true));
+        assertFalse(frame.submitCapturedOpaque());
+        assertFalse(frame.submitCapturedOpaque());
+        frame.submitLateCapturedOpaque();
+        assertEquals(0, frame.nativeSubmitsThisWorldFrame());
+        assertEquals(0, submits.get());
+        assertEquals(0, releases.get());
+        frame.endWorld();
+
+        host.onPublishEntities = null;
+        host.compositeSucceeds = false;
+        frame.beginWorld();
+        assertTrue(frame.beginPrimaryTerrainCapture(host, "world", () -> true));
+        assertFalse(frame.submitCapturedOpaque());
+        assertFalse(frame.submitCapturedOpaque());
+        assertEquals(1, frame.nativeSubmitsThisWorldFrame());
+        assertEquals(1, submits.get());
+        assertEquals(1, releases.get());
+        frame.endWorld();
+
+        host.compositeSucceeds = true;
+        frame.beginWorld();
+        assertTrue(frame.beginPrimaryTerrainCapture(host, "world", () -> true));
+        assertTrue(frame.submitCapturedOpaque());
+        assertEquals(1, frame.nativeSubmitsThisWorldFrame());
+        assertEquals(2, submits.get());
+        assertEquals(2, releases.get());
+        frame.endWorld();
     }
 
     private static final class OpaqueHost implements RendererFrameCoordinator.PrimaryTerrainHost<String, String> {
@@ -361,6 +404,7 @@ class RendererFrameCoordinatorTest {
         int capturedParts;
         boolean translucent;
         boolean compositeSucceeds = true;
+        Runnable onPublishEntities;
 
         @Override public String prepareTarget(String frame) { return target; }
         @Override public CameraInfo captureCamera(String frame) {
@@ -373,6 +417,7 @@ class RendererFrameCoordinatorTest {
         }
         @Override public int publishEntities(String frame) {
             calls.add("entities " + capturedParts);
+            if (onPublishEntities != null) onPublishEntities.run();
             return capturedParts;
         }
         @Override public void prepareEnvironment(String frame, String target) { calls.add("environment"); }
