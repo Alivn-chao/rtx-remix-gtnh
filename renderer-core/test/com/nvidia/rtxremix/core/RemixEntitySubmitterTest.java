@@ -104,6 +104,38 @@ class RemixEntitySubmitterTest {
         }
     }
 
+    @Test
+    void discardsSingleOwnerAndReportsUnboundSurfaces() {
+        var backend = new RecordingBackend();
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        try (var material = materialStore.create(new MaterialInfo());
+                var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+            var surface = new RemixEntitySubmitter.SurfaceBinding(material, 23);
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var submitter = new RemixEntitySubmitter<String>(uploader, meshes);
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            var supported = new Object();
+            var partial = new Object();
+            var missingTexture = new Object();
+            var pose = new Matrix4f();
+
+            assertTrue(submitter.capture(supported, "pig", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(partial, "pig", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(partial, "pig", geometry, pose, 0, 0));
+            assertTrue(submitter.capture(missingTexture, "missing", geometry, pose, 0, 0));
+            submitter.discardOwner(partial);
+
+            var dropped = new ArrayList<Object>();
+            assertEquals(1, submitter.publish(owner -> true,
+                    key -> "missing".equals(key) ? null : surface, 0, 0, dropped::add));
+            assertEquals(List.of(missingTexture), dropped);
+            assertEquals(List.of("mesh", "add 100 at 0.0"), backend.calls);
+            submitter.clearWorld();
+            meshes.clear();
+        }
+    }
+
     private static final class RecordingBackend implements RemixMeshStore.Backend {
         private final List<String> calls = new ArrayList<>();
         private final List<Integer> categories = new ArrayList<>();

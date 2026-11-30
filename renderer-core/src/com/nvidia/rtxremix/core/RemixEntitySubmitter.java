@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -63,6 +64,11 @@ public final class RemixEntitySubmitter<T> {
     }
 
     public int publish(Predicate<Object> isPresent, Function<T, SurfaceBinding> resolveSurface, int originX, int originZ) {
+        return publish(isPresent, resolveSurface, originX, originZ, null);
+    }
+
+    public int publish(Predicate<Object> isPresent, Function<T, SurfaceBinding> resolveSurface, int originX, int originZ,
+            Consumer<Object> onDropped) {
         frame++;
         instances.beginFrame();
         int submitted = 0;
@@ -70,7 +76,10 @@ public final class RemixEntitySubmitter<T> {
             for (var part : captured) {
                 if (!isPresent.test(part.owner())) continue;
                 var resident = mesh(part.key(), resolveSurface);
-                if (resident == null) continue;
+                if (resident == null) {
+                    if (onDropped != null) onDropped.accept(part.owner());
+                    continue;
+                }
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner(), part.slot(), store::newInstance)
                         .show(resident.mesh, nativePose, part.category(), resident.blend);
@@ -130,6 +139,22 @@ public final class RemixEntitySubmitter<T> {
         matrix[9] = pose.m12();
         matrix[10] = pose.m22();
         matrix[11] = pose.m32() + (part.originZ() - originZ);
+    }
+
+    public void discardOwner(Object owner) {
+        if (owner == null || !slots.containsKey(owner)) return;
+        slots.remove(owner);
+        int write = 0;
+        for (int read = 0; read < captured.size(); read++) {
+            var part = captured.get(read);
+            if (part.owner() == owner) {
+                capturedVertices -= part.key().geometry().vertexCount();
+            } else {
+                if (write != read) captured.set(write, part);
+                write++;
+            }
+        }
+        if (write < captured.size()) captured.subList(write, captured.size()).clear();
     }
 
     public void discardCapture() {

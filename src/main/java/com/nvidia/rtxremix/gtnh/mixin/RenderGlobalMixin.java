@@ -12,11 +12,16 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.WorldRenderer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.client.renderer.culling.ICamera;
 import net.minecraft.util.Vec3;
+import net.minecraftforge.client.MinecraftForgeClient;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +30,7 @@ import java.util.List;
 public abstract class RenderGlobalMixin implements ForgeTerrainDraw {
     @Shadow private WorldClient theWorld;
     @Shadow private List<WorldRenderer> glRenderLists;
+    @Shadow private int renderEntitiesStartupCounter;
 
     @WrapOperation(method = "renderSortedRenderers", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/RenderGlobal;renderAllRenderLists(ID)V"), require = 0)
@@ -32,10 +38,19 @@ public abstract class RenderGlobalMixin implements ForgeTerrainDraw {
             Operation<Void> original) {
         if (pass == 0 && !RemixClient.angelicaLoaded() && !Minecraft.getMinecraft().gameSettings.advancedOpengl
                 && !glRenderLists.isEmpty() && RemixClient.replaceForgeOpaqueLayer(this::remixGtnh$coversOpaqueLayer,
-                        () -> original.call(renderer, pass, partialTicks))) {
+                        renderEntitiesStartupCounter <= 0, () -> original.call(renderer, pass, partialTicks))) {
             return;
         }
         original.call(renderer, pass, partialTicks);
+    }
+
+    @Inject(method = "renderEntities", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/EntityRenderer;disableLightmap(D)V"), require = 0)
+    private void remixGtnh$captureOffFrustumEntities(EntityLivingBase viewer, ICamera camera, float partialTicks,
+            CallbackInfo ci) {
+        if (MinecraftForgeClient.getRenderPass() == 0 && !RemixClient.angelicaLoaded()) {
+            RemixClient.captureOffFrustumEntities(theWorld, viewer, partialTicks);
+        }
     }
 
     @Unique

@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.IntToLongFunction;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
@@ -53,7 +54,27 @@ import static org.lwjgl.opengl.GL45C.*;
 /** Adapts ordinary Minecraft model draws to the shared entity scene. */
 @Lwjgl3Aware
 final class WorldEntityCapture {
-    enum BatchCapture { NONE, DEPTH_WRITING, BLENDED }
+    enum BatchCapture {
+        NONE(false, false, false),
+        EMPTY(true, true, false),
+        DEPTH_WRITING(true, true, true),
+        BLENDED_DEPTH_WRITING(true, true, true),
+        BLENDED(true, false, true);
+
+        private final boolean handled;
+        private final boolean writesDepth;
+        private final boolean emittedGeometry;
+
+        BatchCapture(boolean handled, boolean writesDepth, boolean emittedGeometry) {
+            this.handled = handled;
+            this.writesDepth = writesDepth;
+            this.emittedGeometry = emittedGeometry;
+        }
+
+        boolean handled() { return handled; }
+        boolean writesDepth() { return writesDepth; }
+        boolean emittedGeometry() { return emittedGeometry; }
+    }
 
     private static final int MAX_TEXTURES = 128;
     private static final int MAX_MATERIALS = 256;
@@ -86,43 +107,50 @@ final class WorldEntityCapture {
         submitter = scene.attachEntities(uploader);
     }
 
-    void captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera) {
-        if (model.cubeList.isEmpty() || !submitter.hasCaptureRoom()) return;
+    BatchCapture captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera) {
+        if (model.cubeList.isEmpty()) return BatchCapture.EMPTY;
+        if (!submitter.hasCaptureRoom()) return BatchCapture.NONE;
         var surface = currentSurface();
-        if (surface == null) return;
+        if (surface == null) return BatchCapture.NONE;
         var geometry = models.get(model);
         if (geometry == null || geometry.scale() != scale) {
             geometry = new ModelGeometry(scale, readModel(model, scale));
             models.put(model, geometry);
         }
         var vertices = geometry.geometry();
-        if (vertices == null) return;
+        if (vertices == null) return BatchCapture.NONE;
         int color = currentColor(RemixClient.angelicaLoaded());
         if (color != -1) vertices = vertices.withUniformColor(color);
-        capturePart(owner, surface, vertices, source, camera, null);
+        if (!capturePart(owner, surface.surface(), vertices, source, camera, null)) return BatchCapture.NONE;
+        return captureKind(surface);
     }
 
     BatchCapture captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
             Runnable onPublished) {
-        if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing() || !batch.remixGtnh$hasTexture()
-                || batch.remixGtnh$usedInts() == 0) return BatchCapture.NONE;
-        var topology = topology(batch.remixGtnh$primitive());
-        if (topology == null) return BatchCapture.NONE;
+        if (!batch.remixGtnh$isDrawing() || batch.remixGtnh$usedInts() == 0) return BatchCapture.EMPTY;
         // Building a display list or GTNHLib template can call draw without emitting a host draw.
         boolean angelica = RemixClient.angelicaLoaded();
         boolean recording = angelica ? GLStateManager.isRecordingDisplayList()
                 || TessellatorManager.shouldInterceptDraw((Tessellator) batch) : glGetInteger(GL_LIST_INDEX) != 0;
-        if (recording) return BatchCapture.NONE;
+        if (recording) return BatchCapture.EMPTY;
+        if (!submitter.hasCaptureRoom() || !batch.remixGtnh$hasTexture()) return BatchCapture.NONE;
+        var topology = topology(batch.remixGtnh$primitive());
+        if (topology == null) return BatchCapture.NONE;
         var surface = currentSurface();
         if (surface == null) return BatchCapture.NONE;
-        boolean blended = surface.state().blended();
+        boolean blended = surface.surface().state().blended();
         boolean hasColor = batch.remixGtnh$hasColor();
         int currentColor = hasColor ? -1 : currentColor(angelica);
         var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
-        if (vertices == null || !capturePart(owner, surface, new CapturedEntityGeometry(vertices, topology), source, camera,
-                blended ? null : onPublished)) return BatchCapture.NONE;
-        return blended ? BatchCapture.BLENDED : BatchCapture.DEPTH_WRITING;
+        if (vertices == null || !capturePart(owner, surface.surface(), new CapturedEntityGeometry(vertices, topology),
+                source, camera, blended ? null : onPublished)) return BatchCapture.NONE;
+        return captureKind(surface);
+    }
+
+    private static BatchCapture captureKind(CapturedSurface surface) {
+        if (!surface.surface().state().blended()) return BatchCapture.DEPTH_WRITING;
+        return surface.writesDepth() ? BatchCapture.BLENDED_DEPTH_WRITING : BatchCapture.BLENDED;
     }
 
     private boolean capturePart(Object owner, Surface surface, CapturedEntityGeometry geometry, WorldCamera source,
@@ -157,7 +185,7 @@ final class WorldEntityCapture {
         };
     }
 
-    private Surface currentSurface() {
+    private CapturedSurface currentSurface() {
         boolean angelica = RemixClient.angelicaLoaded();
         int activeTexture = integerState(angelica, GL_ACTIVE_TEXTURE);
         if (activeTexture != GL_TEXTURE0) return null;
@@ -179,10 +207,10 @@ final class WorldEntityCapture {
         }
         boolean alphaTest = angelica ? GLSMEnable.glIsEnabled(GL_ALPHA_TEST) : glIsEnabled(GL_ALPHA_TEST);
         int function = alphaTest ? integerState(angelica, GL_ALPHA_TEST_FUNC) : GL_ALWAYS;
-        if (function == GL_ALWAYS) return new Surface(texture, null, new EntitySurface(-1, blended));
+        if (function == GL_ALWAYS) return new CapturedSurface(new Surface(texture, null, new EntitySurface(-1, blended)), writesDepth);
         if (function != GL_GREATER) return null;
         float reference = angelica ? GLSMQueries.glGetFloat(GL_ALPHA_TEST_REF) : glGetFloat(GL_ALPHA_TEST_REF);
-        return new Surface(texture, null, new EntitySurface(Math.round(reference * 255), blended));
+        return new CapturedSurface(new Surface(texture, null, new EntitySurface(Math.round(reference * 255), blended)), writesDepth);
     }
 
     static boolean supportsAlphaBlend(int srcRgb, int dstRgb, int rgbEquation,
@@ -235,9 +263,13 @@ final class WorldEntityCapture {
     }
 
     int publish(World world, SceneCamera camera) {
+        return publish(world, camera, null);
+    }
+
+    int publish(World world, SceneCamera camera, Consumer<Object> onDropped) {
         resetPartCounts();
         return submitter.publish(owner -> owner == viewModelOwner || isPresent(owner, world), this::bindSurface,
-                camera.originX(), camera.originZ());
+                camera.originX(), camera.originZ(), onDropped);
     }
 
     int blendedParts() { return blendedParts; }
@@ -356,6 +388,7 @@ final class WorldEntityCapture {
         }
     }
 
+    void discardOwner(Object owner) { submitter.discardOwner(owner); }
     void discardCapture() { submitter.discardCapture(); }
     void clearWorld() {
         resetPartCounts();
@@ -387,6 +420,7 @@ final class WorldEntityCapture {
         });
     }
 
+    private record CapturedSurface(Surface surface, boolean writesDepth) {}
     private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
     private record Texture(long handle, int bytes) {}
     private record ModelGeometry(float scale, CapturedEntityGeometry geometry) {}

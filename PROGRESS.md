@@ -31,6 +31,8 @@
 
 ## 2026-11-30
 
+- 按 NVIDIA 上游 `WorldRendererMixin` / `RemixEntityPass` / `GameRendererMixin` 顺序改造 Forge 整层 RTX 接管：将当帧唯一一次 RTX 提交延后至 Pass 0 `renderEntities` 结束后，让普通生物与掉落物在 DLSS（全分辨率仅写深度）与原分辨率（`GL_RASTERIZER_DISCARD`）下进入同一次 RTX 提交，抑制原版假影并补采 7 区块内视锥外实体；未支持模型自动保留兼容路径。173 项 JVM 测试与 RTX 5070 离屏探针全部通过；Forge 实机空场/猪+掉落物同机位与 360° 绕圈（DLSS 与原分辨率）、矿车回退恢复、高草/手持物/HUD 及水玻璃回归全部通过。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)
+
 - Forge 不透明地形的直接 RTX 颜色输出支持 DLSS。缩放时原版只提供全分辨率遮挡深度。保留高草两侧原始几何，修复整层接管时高草消失。168 项 JVM 测试和 RTX 5070 离屏探针通过。Forge 测试存档的 DLSS 往返、手持物和 HUD，以及水和玻璃晚期合成均通过。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
 
 - 调整 Chisel 与 ProjectRed 灯芯的发光强度，为外露面补上朝外的矩形直接照明。黑边、灯框和原模组灯罩光晕继续由上一轮的贴图和模型处理。按用户要求构建并替换 Remix Test 的模组包，用户确认本轮灯光效果正常。

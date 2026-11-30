@@ -32,7 +32,7 @@
 
 `-Drtxremix.gtnh.primaryScene=true` 启用 RTX 主场景实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 每个宿主世界帧至多提交一次 RTX 场景。宿主提供地形深度和兼容底图，RTX 输出确认覆盖的地形颜色，并继续提交同帧实体、TESR 和水面。旧参数 `primaryTerrain` 和 `sameFrameScene` 兼容同一模式。用 `/rtxremix status` 查看 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。移除主场景参数并重启可恢复原有混合路径。 [架构记录](ARCHITECTURE.md#rtx-主场景)
 
-Forge OpenGL 可在主场景下额外启用 `-Drtxremix.gtnh.forgeOpaqueColor=true`。RTX 资产完整覆盖且绘制状态兼容时，直接使用 RTX 的不透明地形颜色。原分辨率使用 RTX 深度，DLSS 缩放时由 Forge 提供用于遮挡的全分辨率深度。用 `/rtxremix status` 查看 `Forge opaque layer skips`。有水、玻璃、实体、TESR 或第一人称模型依赖晚期同帧渲染时，继续使用兼容路径。 [整层绘制说明](ARCHITECTURE.md#forge-不透明层直接输出)
+Forge OpenGL 可在主场景下额外启用 `-Drtxremix.gtnh.forgeOpaqueColor=true`。RTX 资产完整覆盖、绘制状态兼容且场景为纯陆地（空场或仅含可完整采集的普通生物和掉落物）时，在首轮实体采集完成后单次提交包含地形与实体的 RTX 场景并直接输出整层颜色。原分辨率使用 RTX 深度，DLSS 缩放时由 Forge 提供地形与实体的全分辨率遮挡深度，并抑制已接管实体的原版黑圆阴影。用 `/rtxremix status` 查看 `Forge opaque layer skips` 与 `world entity parts submitted`。有水、玻璃、TESR、第一人称捕获或未支持实体模型时，继续使用兼容路径。 [整层绘制说明](ARCHITECTURE.md#forge-不透明层直接输出)
 
 主场景加上 `-Drtxremix.gtnh.physicalGlass=true` 可试用原版玻璃、玻璃板、冰、IC2 强化玻璃以及 BartWorks 硼硅玻璃的物理透射。首轮地形保留无色玻璃的镂空深度，冰、玻璃和水进入同一最终场景。可在 `config/rtxremixgtnh-translucent.properties` 设置 `enableIndustrialGlass=false`，资源重载后恢复工业玻璃的宿主绘制。BartWorks 同一系列会跨档位剔除内侧面，任一档位退出物理采集时，该系列整体交给宿主绘制。游戏内光学效果待 RTX 5070 验证。 [透明材质说明](ARCHITECTURE.md#物理透明材质)
 

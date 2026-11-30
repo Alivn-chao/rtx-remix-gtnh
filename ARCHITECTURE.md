@@ -70,9 +70,9 @@ Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块�
 
 ### Forge 不透明层直接输出
 
-在主场景模式下添加 `-Drtxremix.gtnh.forgeOpaqueColor=true`。Forge 的 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer` 在调用 `renderAllRenderLists` 前，使用即将绘制的区块段清单验证 RTX 资产和构建版本。覆盖完整时，核心用已经捕获的相机和目标提交一次 RTX 场景。合成器直接写入该帧的 RTX 地形颜色。RTX 主深度与输出同尺寸时，也直接写入 RTX 深度，跳过整个原版不透明层。有 DLSS 缩放时，Forge 使用原有显示列表和 Alpha 裁剪向无颜色附件的全尺寸帧缓冲绘制深度。合成器按这份稳定的深度保护天空和前景，不用缩放后的 RTX 深度决定地形颜色。两种路径的被接管帧均计入 `/rtxremix status` 的 `Forge opaque layer skips`。 [移植依据](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
+在主场景模式下添加 `-Drtxremix.gtnh.forgeOpaqueColor=true`。Forge 的 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer` 在调用 `renderAllRenderLists` 前，使用即将绘制的区块段清单验证 RTX 资产和构建版本，并核对当前场景的实体资格（空场或全部为可完整采集的普通生物 `EntityLiving` 与掉落物 `EntityItem`）。覆盖完整时，Pass 0 不再提前提交 RTX：原分辨率直接跳过整个原版不透明层，DLSS 缩放时仅通过无颜色附件的全尺寸帧缓冲记录地形遮挡深度。随后在 Pass 0 `renderEntities` 中就地单次求值实体（DLSS 追加全分辨率 Alpha 裁剪深度，原分辨率启用 `GL_RASTERIZER_DISCARD`，并抑制已接管实体的原版黑圆阴影），并在 `disableLightmap` 前补采 7 区块内视锥外实体以维持阴影与反射。`RemixSession#afterEntities` 统一提交当帧唯一一次 RTX 场景（包含地形与全部实体），由合成器直接写入全尺寸 RTX 颜色与世界深度，后续选择框、粒子、天气、手持物与 `updateCameraAndRender` 中的 HUD 自然绘制其上。两种深度路径的被接管帧均计入 `/rtxremix status` 的 `Forge opaque layer skips`。 [移植依据](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)
 
-当前交接要求 RTX 已完成预热、共享颜色与宿主目标同尺寸，并且场景符合 Forge OpenGL 第一人称路径。后续原版叠层使用写入的世界深度。有物理透明介质、实体、TESR 或第一人称模型需要同帧提交，或区块覆盖不全、RTX 输出不可用时，继续现有宿主和晚期同帧路径。切换画质后按实际提交帧的尺寸选择深度来源。
+当前交接要求 RTX 已完成预热、共享颜色与宿主目标同尺寸，并且场景符合 Forge OpenGL 第一人称路径。有物理透明介质、TESR、第一人称捕获、未支持实体模型（或首帧采集缺件/未绑定贴图）、区块覆盖不全或 RTX 输出不可用时，保留现有宿主和晚期同帧兼容路径。切换画质后按实际提交帧的尺寸选择深度来源。
 
 ### 完整场景提交与宿主回退
 

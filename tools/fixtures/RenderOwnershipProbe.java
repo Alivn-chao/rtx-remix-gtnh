@@ -65,6 +65,7 @@ final class RenderOwnershipProbe {
                 verifyWaterRayRecovery();
                 verifyDirectTerrain();
                 verifyScaledTerrain();
+                verifyDeferredEntityDepthAndDiscard();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 verifyHostColorCopy();
@@ -192,6 +193,91 @@ final class RenderOwnershipProbe {
             require(pixels.getInt(12) == 0xFF0000FF && depth.get(3) == 1.0f, "host sky remains visible");
             require(glGetError() == GL_NO_ERROR, "scaled direct terrain OpenGL error");
             System.out.println("PASS full-size DLSS terrain color with depth-only Forge draw");
+        } finally {
+            glDisable(GL_DEPTH_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor});
+        }
+    }
+
+    private static void verifyDeferredEntityDepthAndDiscard() {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8, 2, 2);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F, 2, 2);
+        int rtxColor = texture(GL_RGBA8, 2, 2);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, 2, 2);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(true);
+        glDepthFunc(GL_LEQUAL);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            glClearBufferfv(GL_COLOR, 0, stack.floats(1, 0, 0, 1));
+            glTextureSubImage2D(hostDepth, 0, 0, 0, 2, 2, GL_DEPTH_COMPONENT, GL_FLOAT,
+                    stack.floats(1.0f, 1.0f, 1.0f, 1.0f));
+            // Shared RTX color is vertically flipped: top row in host = bottom row in rtxColor.
+            // (0,0) terrain green, (1,0) pig magenta, (0,1) sky untouched, (1,1) nearer host overlay survives.
+            glTextureSubImage2D(rtxColor, 0, 0, 0, 2, 2, GL_RGBA, GL_FLOAT,
+                    stack.floats(0, 0, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 1));
+            glTextureSubImage2D(hostDepth, 0, 1, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(0.4f));
+
+            var target = TerrainComposite.currentTarget(framebuffer, 2, 2);
+            // Pass 0 opaque terrain writes depth only into the shared Forge depth buffer.
+            require(composite.recordForgeDepth(target, () -> {
+                require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer
+                        && glGetInteger(GL_DRAW_BUFFER0) == GL_NONE, "terrain depth pass writes depth only");
+                glEnable(GL_SCISSOR_TEST);
+                try {
+                    glScissor(0, 0, 2, 1);
+                    glClearBufferfv(GL_DEPTH, 0, stack.floats(OPAQUE));
+                } finally {
+                    glDisable(GL_SCISSOR_TEST);
+                }
+            }, true), "record Forge terrain depth");
+
+            // Pass 0 entity appends closer pig depth at (1,0) without clearing terrain depth at (0,0).
+            float entityDepth = 0.75f;
+            require(composite.recordForgeDepth(target, () -> {
+                require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer
+                        && glGetInteger(GL_DRAW_BUFFER0) == GL_NONE, "entity depth pass writes depth only");
+                glEnable(GL_SCISSOR_TEST);
+                try {
+                    glScissor(1, 0, 1, 1);
+                    glClearBufferfv(GL_DEPTH, 0, stack.floats(entityDepth));
+                } finally {
+                    glDisable(GL_SCISSOR_TEST);
+                }
+            }, false), "append Forge entity depth");
+
+            // Verify GL_RASTERIZER_DISCARD rejects direct composite while active and leaves host pixels untouched.
+            glEnable(GL_RASTERIZER_DISCARD);
+            try {
+                require(!composite.drawRecordedScaledTerrain(target, rtxColor, 0.05f, 256f),
+                        "direct terrain rejects rasterizer discard");
+                int vao = glCreateVertexArrays();
+                glBindVertexArray(vao);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindVertexArray(0);
+                glDeleteVertexArrays(vao);
+            } finally {
+                glDisable(GL_RASTERIZER_DISCARD);
+            }
+
+            // Submit & composite after entities using the recorded terrain+entity depth.
+            require(composite.drawRecordedScaledTerrain(target, rtxColor, 0.05f, 256f),
+                    "composite deferred terrain + entity RTX color");
+            var pixels = stack.malloc(16);
+            var depth = stack.mallocFloat(4);
+            glReadPixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glReadPixels(0, 0, 2, 2, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            require(pixels.getInt(0) == 0xFF00FF00 && depth.get(0) == OPAQUE, "terrain pixel uses RTX green");
+            require(pixels.getInt(4) == 0xFFFF00FF && depth.get(1) == entityDepth, "entity pixel uses RTX magenta and closer depth");
+            require(pixels.getInt(8) == 0xFF0000FF && depth.get(2) == 1.0f, "sky survives");
+            require(pixels.getInt(12) == 0xFF0000FF && depth.get(3) == 0.4f, "nearer host overlay survives");
+            require(glGetError() == GL_NO_ERROR, "deferred entity depth OpenGL error");
+            System.out.println("PASS deferred Forge terrain + entity depth and GL_RASTERIZER_DISCARD");
         } finally {
             glDisable(GL_DEPTH_TEST);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);

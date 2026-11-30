@@ -758,23 +758,39 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     boolean drawScaledTerrain(CompositeDepthFrame.Target target, int color, float near, float far, Runnable hostOpaqueDraw) {
-        if (color == 0 || directTerrainRejection(target) != null) return false;
-        resizeDepth(target.width(), target.height(), lateDepthCopyFormat(target));
-        if (forgeDepthFramebuffer == 0) forgeDepthFramebuffer = depthFramebuffer(depthCopy);
+        return color != 0 && recordForgeDepth(target, hostOpaqueDraw, true)
+                && drawRecordedScaledTerrain(target, color, near, far);
+    }
 
-        try (var stack = MemoryStack.stackPush()) {
-            glClearNamedFramebufferfv(forgeDepthFramebuffer, GL_DEPTH, 0, stack.floats(1.0f));
+    boolean recordForgeDepth(CompositeDepthFrame.Target target, Runnable hostDraw, boolean clear) {
+        if (clear) {
+            if (directTerrainRejection(target) != null) return false;
+            resizeDepth(target.width(), target.height(), lateDepthCopyFormat(target));
+            if (forgeDepthFramebuffer == 0) forgeDepthFramebuffer = depthFramebuffer(depthCopy);
+            try (var stack = MemoryStack.stackPush()) {
+                glClearNamedFramebufferfv(forgeDepthFramebuffer, GL_DEPTH, 0, stack.floats(1.0f));
+            }
+        } else if (target == null || forgeDepthFramebuffer == 0 || depthCopy == 0
+                || depthWidth != target.width() || depthHeight != target.height()
+                || glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != target.framebuffer()) {
+            return false;
         }
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         try {
             // Replay the normal Forge alpha test with only a depth attachment.
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, forgeDepthFramebuffer);
-            hostOpaqueDraw.run();
-            if (glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != forgeDepthFramebuffer) return false;
+            hostDraw.run();
+            return glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == forgeDepthFramebuffer;
         } finally {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.framebuffer());
             glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
         }
+    }
+
+    boolean drawRecordedScaledTerrain(CompositeDepthFrame.Target target, int color, float near, float far) {
+        if (color == 0 || forgeDepthFramebuffer == 0 || depthCopy == 0
+                || depthWidth != target.width() || depthHeight != target.height()
+                || directTerrainRejection(target) != null) return false;
         return draw(target, color, depthCopy, near, far, 0, false, false, 0, 0, null, false, null, TerrainOutput.FORGE_DEPTH);
     }
 

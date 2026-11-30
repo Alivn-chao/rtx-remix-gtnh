@@ -37,7 +37,7 @@ public abstract class EntityRendererMixin {
             require = 0)
     private int remixGtnh$renderTerrainPass(RenderGlobal renderer, EntityLivingBase viewer, int pass,
             double partialTicks, Operation<Integer> original) {
-        if (pass == 0) return RemixClient.renderOpaqueTerrain((float) partialTicks,
+        if (pass == 0) return RemixClient.renderOpaqueTerrain((float) partialTicks, debugViewDirection == 0,
                 () -> original.call(renderer, viewer, pass, partialTicks));
         if (pass != 1) return original.call(renderer, viewer, pass, partialTicks);
         return RemixClient.renderTranslucent(renderer, () -> original.call(renderer, viewer, pass, partialTicks));

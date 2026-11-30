@@ -21,9 +21,9 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-### Forge DLSS 不透明层
+### Forge DLSS 不透明层与实体同帧直出
 
-在独立 GTNH 2.9.0 测试实例禁用 Angelica，同一机位对照 RTX 关闭、DLSS、原分辨率和切回 DLSS。使用含高草、树叶和方块边缘的样板，检查手持物与 HUD。确认 `Forge opaque layer skips` 在三种 RTX 阶段均增长，DLSS 阶段显示 `RTX color with host depth`。加入水及玻璃后，确认状态切换为 `physical transparency`，并检查水面折射和玻璃可见性。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
+在独立 GTNH 2.9.0 测试实例禁用 Angelica，同一机位对照空场与放入普通生物（猪）和一组掉落物（3D 方块与 2D 物品）后的 RTX 关闭、DLSS 和原分辨率画面，并 360° 绕圈检查高草双面、遮挡墙、视锥外阴影、手持物与 HUD。确认 `Forge opaque layer skips` 在空场与实体场景的 DLSS / 原分辨率下均持续增长且 `late raster composites` 不增长，DLSS 显示 `RTX color with host depth`，`world entity parts submitted` 持续反映实体与视锥外采集。加入未支持实体（如矿车）确认回退为 `unsupported entity` 且移除后恢复；加入水及玻璃后确认切换为 `physical transparency`，并检查水面折射、倒影和玻璃可见性。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)
 
 ### 游戏内测试矩阵
 

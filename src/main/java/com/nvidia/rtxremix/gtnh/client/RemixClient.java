@@ -25,6 +25,8 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.I18n;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
@@ -352,11 +354,11 @@ public final class RemixClient {
         }
     }
 
-    public static int renderOpaqueTerrain(float partialTicks, IntSupplier draw) {
+    public static int renderOpaqueTerrain(float partialTicks, boolean entitiesPassEnabled, IntSupplier draw) {
         var game = Minecraft.getMinecraft();
         if (wantsTerrain() && worldRenderDepth == 1 && game.theWorld != null && game.theWorld == world
                 && game.renderViewEntity != null && !game.gameSettings.anaglyph) {
-            return session.renderHostOpaqueTerrain(game, partialTicks, draw);
+            return session.renderHostOpaqueTerrain(game, partialTicks, entitiesPassEnabled, draw);
         }
         return draw.getAsInt();
     }
@@ -370,10 +372,11 @@ public final class RemixClient {
         }
     }
 
-    public static boolean replaceForgeOpaqueLayer(Predicate<TerrainSection.OpaqueCoverage> covered, Runnable hostOpaqueDraw) {
+    public static boolean replaceForgeOpaqueLayer(Predicate<TerrainSection.OpaqueCoverage> covered,
+            boolean entitiesPassReady, Runnable hostOpaqueDraw) {
         assessPrimaryTerrain(covered);
         return wantsTerrainCapture() && worldRenderDepth == 1
-                && session.replaceForgeOpaqueLayer(Minecraft.getMinecraft(), hostOpaqueDraw);
+                && session.replaceForgeOpaqueLayer(Minecraft.getMinecraft(), entitiesPassReady, hostOpaqueDraw);
     }
 
     public static TileEntity beginChestRender(TileEntity tile) {
@@ -421,6 +424,29 @@ public final class RemixClient {
     public static void endWorldEntityRender(Object previous) {
         if (previous != null) renderingWorldEntity.set(previous);
         else renderingWorldEntity.remove();
+    }
+
+    public static void renderWorldEntity(Entity entity, Runnable draw) {
+        if (worldRenderDepth == 1 && wantsTerrain() && !angelicaLoaded()
+                && Minecraft.getMinecraft().func_152345_ab()) {
+            session.renderWorldEntity(entity, draw);
+            return;
+        }
+        draw.run();
+    }
+
+    public static boolean suppressEntityShadowAndFire(Entity entity) {
+        return worldRenderDepth == 1 && wantsTerrain() && !angelicaLoaded()
+                && Minecraft.getMinecraft().func_152345_ab() && session.suppressEntityShadowAndFire(entity);
+    }
+
+    public static void captureOffFrustumEntities(WorldClient currentWorld, EntityLivingBase viewer, float partialTicks) {
+        if (worldRenderDepth != 1 || !wantsTerrain() || angelicaLoaded() || currentWorld != world || viewer == null) return;
+        try {
+            session.captureOffFrustumEntities(Minecraft.getMinecraft(), currentWorld, viewer, partialTicks);
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
     }
 
     public static void captureWorldModel(ModelRenderer model, float scale) {
