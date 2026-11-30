@@ -96,6 +96,14 @@
 
 - **Upstream Reference** NVIDIA RTX Remix for Minecraft [d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8)。原生接口延续 `v0.1.1` 与 `a00da12a` 的发行配对。
 - **Reference Files** 公共 `texture/LabPBRConverter.java#blitEmissiveMask,buildEmissiveMaskPatch` 以贴图 UV 决定发光区域，并经 `BlockTextureManager#buildAtlasOpaqueMaterialInfo` 绑定发光、粗糙度与法线贴图。
-- **Porting Strategy** B，复用本地图集通道和动画贴图上传。 `AtlasMaterials#emissionMask` 只选取 Chisel 纯色方块与 ProjectRed 亮灯贴图。Chisel 以实际像素保留黑边，ProjectRed 按原贴图比例保留一像素灰框。已识别亮灯通过几何表面发光，移除对应的球光。
+- **Porting Strategy** B，复用本地图集通道和动画贴图上传。 `AtlasMaterials#emissionMask` 只选取 Chisel 纯色方块与 ProjectRed 亮灯贴图。Chisel 以实际像素保留黑边，ProjectRed 按原贴图比例保留一像素灰框。已识别亮灯通过几何表面发光，使用朝外的矩形面光提供直接照明。
 - **Required Differences** Chisel 2.17.34-GTNH 的 `SubmapManagerAntiblock#registerIcons` 注册普通和 CTM 两种布局。ProjectRed 4.12.50-GTNH 的 `BlockLamp#getIcon` 根据 `TileLamp#isOn` 切换贴图，`TileLamp#readDesc` 通知区块重建，`RenderHalo#onRenderWorldLast` 绘制外层光晕。原始灯块贴图为不透明像素，因此由原有光晕、内区发光及平滑反射表现灯罩。
 - **Tests** 核对实装模组的原始贴图像素和字节码。沿用本轮只构建、安装及核对包体的要求，实际游戏画面待确认。
+
+### Chisel 与 ProjectRed 近景照明回归
+
+- **Upstream Reference** NVIDIA RTX Remix for Minecraft [d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8)，原生材质和矩形光源接口沿用 `v0.1.1` 与 `a00da12a`。
+- **Reference Files** `light/BlockLightInfoFactory.java#build` 提交原生矩形光源的中心、正交基、尺寸、朝向及色彩。 `texture/BlockTextureManager.java#buildAtlasOpaqueMaterialInfo` 将材质发光贴图绑定到实际表面。
+- **Porting Strategy** B，沿用 `BlockLights#describe` 的矩形光源及留驻机制。 `BlockLights#addLampFaces` 按外露面提供直接照明，`AtlasMaterials.EmissionMask` 提升两种灯的灯芯亮度，保留原 UV 遮罩。矩形光源朝外，继续使用局部光源选择，预留独立的面光源额度以保留机器指示灯。
+- **Required Differences** GTNH 旧版模组原资产分别使用普通或 CTM 色块和亮灯纹理。沿用区块发布读取实际染色、灯开关和邻块状态。ProjectRed 的灯罩表现和宿主光晕继续由原资产及材质负责。
+- **Tests** 用户报告回归时的日志从 234 增至 280 个发光遮罩，新增 46 个，静态光源条目数相同。正式包仅构建及核对安装，游戏照明对比待用户验证。

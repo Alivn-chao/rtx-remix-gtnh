@@ -82,6 +82,13 @@ final class ModLampColors {
                 : new Fixture(BlockLightColor.fromSrgb(tint), Math.min(level, 15), -1, 0);
     }
 
+    static Fixture antiBlockPanel(int meta, BlockLightColor sprite) {
+        int dye = meta & 15;
+        if (dye == 0) return null;
+        var color = sprite == null ? BlockLightColor.fromSrgb(ItemDye.field_150922_c[dye]) : sprite;
+        return new Fixture(color, 4, -1, 0);
+    }
+
     static BlockLightColor projectRed(int dye) {
         return dye >= 0 && dye < PROJECT_RED.length ? BlockLightColor.fromSrgb(PROJECT_RED[dye]) : null;
     }

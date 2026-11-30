@@ -35,8 +35,8 @@ final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
     private static final int COIL_STRENGTH = 24;
-    private static final int ANTIBLOCK_STRENGTH = 10;
-    private static final int PROJECT_RED_LAMP_STRENGTH = 32;
+    private static final int ANTIBLOCK_STRENGTH = 40;
+    private static final int PROJECT_RED_LAMP_STRENGTH = 56;
     private static final Pattern PROJECT_RED_LAMP = Pattern.compile("lighting/lamp(?:on|off)/(?:[0-9]|1[0-5])");
     private static final Pattern LIT_COIL_CTM = Pattern.compile("/?mcpatcher/ctm/coils/[^/]+/1[01](?:\\.png)?");
     private final RemixTextureStore textures;

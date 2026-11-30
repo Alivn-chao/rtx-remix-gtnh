@@ -31,6 +31,8 @@
 
 ## 2026-11-30
 
+- 调整 Chisel 与 ProjectRed 灯芯的发光强度，为外露面补上朝外的矩形直接照明。黑边、灯框和原模组灯罩光晕继续由上一轮的贴图和模型处理。按用户要求构建并替换 Remix Test 的模组包，游戏效果待复核。
+
 - Chisel 纯色方块改按普通和连接贴图限定发光范围，保留黑边。ProjectRed 方块灯按亮灯贴图让灯芯发光，保留灰框、光滑罩面和模组原有光晕。正式包已更新至 GTNH RTX Remix Test，游戏画面待复核。 [上游与原贴图依据](UPSTREAM_MAPPING.md#chisel-边框与-projectred-灯罩)
 
 - 纯色光屏、染色红石灯和 Chisel 纯色方块改用整面自发光材质，移除共享的单面球形光源。正式 JAR 已构建并安装到 Prism 的 GTNH RTX Remix Test。已备份原 JAR 并核对安装文件。按本轮要求，游戏画面和照墙效果留待后续验证。 [材质依据](UPSTREAM_MAPPING.md#装饰灯整面自发光)
