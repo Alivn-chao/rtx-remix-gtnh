@@ -192,7 +192,7 @@ public final class TerrainScene {
         }
 
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
-            return splitCeleritasFoliage(surfaces);
+            return splitCeleritasAtlasLayers(surfaces);
         }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
@@ -310,17 +310,18 @@ public final class TerrainScene {
         }
     }
 
-    private List<TerrainSurface> splitCeleritasFoliage(List<TerrainSurface> sources) {
+    private List<TerrainSurface> splitCeleritasAtlasLayers(List<TerrainSurface> sources) {
         var surfaces = new ArrayList<TerrainSurface>(sources.size());
         for (var source : sources) {
-            if (source.format() == TerrainVertexFormat.FORGE || source.layer() != Layer.CUTOUT) {
+            boolean cutout = source.layer() == Layer.CUTOUT;
+            if (source.format() == TerrainVertexFormat.FORGE || (!cutout && source.layer() != Layer.SOLID)) {
                 surfaces.add(source);
                 continue;
             }
             var format = source.format();
             int quadBytes = format.stride * 4;
             var input = ByteBuffer.wrap(source.data()).order(ByteOrder.LITTLE_ENDIAN);
-            var layers = new Layer[]{Layer.CUTOUT, Layer.TALL_GRASS, Layer.LEAVES};
+            var layers = new Layer[]{source.layer(), Layer.TALL_GRASS, Layer.LEAVES, Layer.MACHINE};
             int[] counts = new int[layers.length];
             byte[] groups = new byte[input.limit() / quadBytes];
             for (int quad = 0; quad < groups.length; quad++) {
@@ -328,8 +329,11 @@ public final class TerrainScene {
                 int opposite = first + 2 * format.stride;
                 float u = (format.readUv(input, first, 0) + format.readUv(input, opposite, 0)) * 0.5f;
                 float v = (format.readUv(input, first, 1) + format.readUv(input, opposite, 1)) * 0.5f;
-                Layer layer = atlas.pbr.foliageAt(u, v);
-                int group = layer == Layer.TALL_GRASS ? 1 : layer == Layer.LEAVES ? 2 : 0;
+                Layer layer = cutout ? atlas.pbr.foliageAt(u, v) : null;
+                var lampSprite = atlas.pbr.lampSpriteAt(u, v);
+                // Celeritas can bake the coil foreground into the solid pass. Its transparent pixels need alpha testing.
+                int group = lampSprite != null && lampSprite.heatingCoil() ? 3
+                        : layer == Layer.TALL_GRASS ? 1 : layer == Layer.LEAVES ? 2 : 0;
                 groups[quad] = (byte) group;
                 counts[group]++;
             }

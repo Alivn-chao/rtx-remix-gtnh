@@ -27,12 +27,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 
 /** Maps LabPBR sidecars to the same UV space as Minecraft's block atlas. */
 @Lwjgl3Aware
 final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
+    private static final int COIL_STRENGTH = 24;
+    private static final Pattern LIT_COIL_CTM = Pattern.compile("/?mcpatcher/ctm/coils/[^/]+/1[01](?:\\.png)?");
     private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
     private static final int ATLAS_CELL = 32;
@@ -74,27 +77,29 @@ final class AtlasMaterials implements AutoCloseable {
                 var normalMap = read(game, id, "_n");
                 var specular = read(game, id, "_s");
                 var relief = fallback(id);
-                boolean indicator = specular == null && isMachineIndicator(id.getResourceDomain(), id.getResourcePath());
-                boolean whiteIndicator = indicator && isAssemblerFront(id.getResourceDomain(), id.getResourcePath());
-                if (normalMap == null && specular == null && relief == null && !indicator) continue;
-                boolean animated = indicator && sprite.getFrameCount() > 1;
-                BufferedImage indicatorImage = indicator && !animated ? read(game, id, "") : null;
-                paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, albedo, relief, indicator,
-                        whiteIndicator, indicatorImage);
-                if (indicator) {
+                var mask = emissionMask(id, specular != null);
+                boolean hasMask = mask != EmissionMask.NONE;
+                if (normalMap == null && specular == null && relief == null && !hasMask) continue;
+                boolean animated = hasMask && sprite.getFrameCount() > 1;
+                BufferedImage indicatorImage = hasMask && !animated && mask != EmissionMask.HEATING_COIL
+                        ? read(game, id, "") : null;
+                paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, albedo, relief, mask,
+                        indicatorImage);
+                if (hasMask) {
                     indicators++;
                     if (animated) {
-                        var tile = IndicatorTile.of(sprite, atlasWidth, atlasHeight, width, height);
+                        var tile = IndicatorTile.of(sprite, atlasWidth, atlasHeight, width, height, mask);
                         if (tile.width() > 0 && tile.height() > 0) {
                             animatedIndicators.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), tile);
                         }
-                    } else {
-                        var sources = measureLamps(sprite, albedo, indicatorImage, whiteIndicator);
-                        if (!sources.isEmpty()) {
-                            indexLamps(sprite, sources);
+                    }
+                    if (!animated || mask == EmissionMask.HEATING_COIL) {
+                        var sources = measureLamps(sprite, albedo, indicatorImage, mask);
+                        if (!sources.isEmpty() || mask == EmissionMask.HEATING_COIL) {
+                            indexLamps(sprite, sources, mask);
                             lampSprites++;
                         }
-                        if (whiteIndicator) {
+                        if (mask == EmissionMask.ASSEMBLER) {
                             LogManager.getLogger("RTXRemixGTNH").info("RTX Remix measured {} luminous regions on {}.",
                                     sources.size(), id);
                         }
@@ -159,6 +164,21 @@ final class AtlasMaterials implements AutoCloseable {
         };
     }
 
+    private static EmissionMask emissionMask(ResourceLocation id, boolean authoredSpecular) {
+        String domain = id.getResourceDomain(), path = id.getResourcePath();
+        if (isLitHeatingCoil(domain, path)) return EmissionMask.HEATING_COIL;
+        if (authoredSpecular || !isMachineIndicator(domain, path)) return EmissionMask.NONE;
+        return isAssemblerFront(domain, path) ? EmissionMask.ASSEMBLER : EmissionMask.INDICATOR;
+    }
+
+    static boolean isLitHeatingCoil(String domain, String path) {
+        if (!domain.equals("gregtech")) return false;
+        String name = path.toLowerCase(Locale.ROOT);
+        // GregTech adds the foreground only for active coils. Its compact CTM uses tiles 10 and 11 for it.
+        return (name.startsWith("iconsets/machine_coil_") && name.endsWith("_foreground"))
+                || LIT_COIL_CTM.matcher(name).matches();
+    }
+
     static int indicatorBrightness(int red, int green, int blue, int alpha) {
         int highest = Math.max(red, Math.max(green, blue));
         int lowest = Math.min(red, Math.min(green, blue));
@@ -180,24 +200,24 @@ final class AtlasMaterials implements AutoCloseable {
                 && red >= 110 && Math.abs(red - green) <= 24 && Math.abs(red - blue) <= 24;
     }
 
-    List<IndicatorLamp> lampsAt(float u, float v) {
+    LampSprite lampSpriteAt(float u, float v) {
         float x = u * atlasWidth;
         float y = v * atlasHeight;
         var cell = lamps.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
         if (cell != null) {
             for (var sprite : cell) {
                 if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
-                    return sprite.lamps();
+                    return sprite;
                 }
             }
         }
-        return List.of();
+        return null;
     }
 
-    private void indexLamps(TextureAtlasSprite sprite, List<IndicatorLamp> sources) {
+    private void indexLamps(TextureAtlasSprite sprite, List<IndicatorLamp> sources, EmissionMask mask) {
         int left = sprite.getOriginX(), top = sprite.getOriginY();
         int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
-        var entry = new LampSprite(left, top, right, bottom, sources);
+        var entry = new LampSprite(left, top, right, bottom, sources, mask);
         for (int y = top / ATLAS_CELL; y <= (bottom - 1) / ATLAS_CELL; y++) {
             for (int x = left / ATLAS_CELL; x <= (right - 1) / ATLAS_CELL; x++) {
                 lamps.computeIfAbsent(tileKey(x, y), key -> new ArrayList<>()).add(entry);
@@ -247,7 +267,7 @@ final class AtlasMaterials implements AutoCloseable {
     private record FoliageSprite(int left, int top, int right, int bottom, TerrainScene.Layer layer) {}
 
     private List<IndicatorLamp> measureLamps(TextureAtlasSprite sprite, ByteBuffer albedo, BufferedImage indicatorImage,
-            boolean whiteIndicator) {
+            EmissionMask emission) {
         int left = Math.round(sprite.getMinU() * atlasWidth);
         int top = Math.round(sprite.getMinV() * atlasHeight);
         int width = Math.round(sprite.getMaxU() * atlasWidth) - left;
@@ -264,9 +284,9 @@ final class AtlasMaterials implements AutoCloseable {
                         ? sample(indicatorImage, x, y, 16, 16) : atlasArgb(albedo, atlasWidth, sourceX, sourceY);
                 int red = argb >>> 16 & 255, green = argb >>> 8 & 255, blue = argb & 255, alpha = argb >>> 24;
                 int pixel = y * 16 + x;
-                if (whiteIndicator && isWhiteLamp(red, green, blue, alpha, x, y, 16, 16)) {
+                if (emission == EmissionMask.ASSEMBLER && isWhiteLamp(red, green, blue, alpha, x, y, 16, 16)) {
                     mask[pixel] = 2;
-                } else if (indicatorBrightness(red, green, blue, alpha) != 0) {
+                } else if (emission.brightness(red, green, blue, alpha) != 0) {
                     mask[pixel] = 1;
                 }
                 colors[pixel] = red << 16 | green << 8 | blue;
@@ -288,7 +308,7 @@ final class AtlasMaterials implements AutoCloseable {
                 if (y > 0) size = enqueue(mask, queue, size, pixel - 16, kind);
                 if (y < 15) size = enqueue(mask, queue, size, pixel + 16, kind);
             }
-            if (lamp.count >= 2) sources.add(toLamp(lamp, sprite));
+            if (lamp.count >= 2) sources.add(toLamp(lamp, sprite, emission == EmissionMask.HEATING_COIL ? 18f : 54f));
         }
         return sources;
     }
@@ -300,10 +320,10 @@ final class AtlasMaterials implements AutoCloseable {
         return size + 1;
     }
 
-    private static IndicatorLamp toLamp(LampPixels lamp, TextureAtlasSprite sprite) {
+    private static IndicatorLamp toLamp(LampPixels lamp, TextureAtlasSprite sprite, float radiance) {
         int lampWidth = lamp.right - lamp.left + 1;
         int lampHeight = lamp.bottom - lamp.top + 1;
-        float scale = 54f / (lampWidth * lampHeight);
+        float scale = radiance / (lampWidth * lampHeight);
         float u = sprite.getMinU(), v = sprite.getMinV();
         float du = sprite.getMaxU() - u, dv = sprite.getMaxV() - v;
         return new IndicatorLamp(u + du * (lamp.left + 0.5f * lampWidth) / 16f,
@@ -313,7 +333,9 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     record IndicatorLamp(float u, float v, float width, float height, float red, float green, float blue) {}
-    private record LampSprite(int left, int top, int right, int bottom, List<IndicatorLamp> lamps) {}
+    record LampSprite(int left, int top, int right, int bottom, List<IndicatorLamp> lamps, EmissionMask mask) {
+        boolean heatingCoil() { return mask == EmissionMask.HEATING_COIL; }
+    }
 
     private static final class LampPixels {
         private int count;
@@ -351,11 +373,22 @@ final class AtlasMaterials implements AutoCloseable {
         return LINEAR_EMISSION_TO_SRGB[(brightness << 8) | input];
     }
 
-    static void writeAnimatedIndicator(ByteBuffer output, int argb) {
+    enum EmissionMask {
+        NONE, INDICATOR, ASSEMBLER, HEATING_COIL;
+
+        int brightness(int red, int green, int blue, int alpha) {
+            if (this == NONE) return 0;
+            if (this != HEATING_COIL) return indicatorBrightness(red, green, blue, alpha);
+            if (alpha < 26 || (red | green | blue) == 0) return 0;
+            return COIL_STRENGTH * alpha / 255;
+        }
+    }
+
+    static void writeAnimatedIndicator(ByteBuffer output, int argb, EmissionMask mask) {
         int red = argb >>> 16 & 255;
         int green = argb >>> 8 & 255;
         int blue = argb & 255;
-        int brightness = indicatorBrightness(red, green, blue, argb >>> 24);
+        int brightness = mask.brightness(red, green, blue, argb >>> 24);
         output.put(emissionChannel(red, brightness)).put(emissionChannel(green, brightness))
                 .put(emissionChannel(blue, brightness)).put(brightness == 0 ? (byte) 0 : (byte) 255);
     }
@@ -364,15 +397,16 @@ final class AtlasMaterials implements AutoCloseable {
 
     Map<Long, IndicatorTile> animatedIndicators() { return animatedIndicators; }
 
-    record IndicatorTile(int x, int y, int width, int height, int sourceWidth, int sourceHeight) {
-        private static IndicatorTile of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, int width, int height) {
+    record IndicatorTile(int x, int y, int width, int height, int sourceWidth, int sourceHeight, EmissionMask mask) {
+        private static IndicatorTile of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, int width, int height,
+                EmissionMask mask) {
             int sourceX = sprite.getOriginX();
             int sourceY = sprite.getOriginY();
             int left = sourceX * width / atlasWidth;
             int top = sourceY * height / atlasHeight;
             int right = Math.min(atlasWidth, sourceX + sprite.getIconWidth()) * width / atlasWidth;
             int bottom = Math.min(atlasHeight, sourceY + sprite.getIconHeight()) * height / atlasHeight;
-            return new IndicatorTile(left, top, right - left, bottom - top, sprite.getIconWidth(), sprite.getIconHeight());
+            return new IndicatorTile(left, top, right - left, bottom - top, sprite.getIconWidth(), sprite.getIconHeight(), mask);
         }
     }
 
@@ -494,8 +528,9 @@ final class AtlasMaterials implements AutoCloseable {
         }
 
         int blit(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
-                ByteBuffer albedo, SurfaceRelief relief, boolean indicator, boolean whiteIndicator,
+                ByteBuffer albedo, SurfaceRelief relief, EmissionMask mask,
                 BufferedImage indicatorImage) {
+            boolean indicator = mask != EmissionMask.NONE;
             // Minecraft can add eight texels around each sprite for anisotropic filtering.
             int originX = Math.round(sprite.getMinU() * atlasWidth);
             int originY = Math.round(sprite.getMinV() * atlasHeight);
@@ -548,11 +583,11 @@ final class AtlasMaterials implements AutoCloseable {
                         int argb = indicatorImage != null ? sample(indicatorImage, x - left, y - top, right - left, bottom - top)
                                 : atlasArgb(albedo, atlasWidth, sourceX, sourceY);
                         int red = argb >>> 16 & 255, green = argb >>> 8 & 255, blue = argb & 255;
-                        if (indicator) {
+                        if (indicator && (brightness == 0 || brightness == 255)) {
                             int alpha = argb >>> 24;
-                            brightness = whiteIndicator && isWhiteLamp(red, green, blue, alpha, sourceX - originX,
+                            brightness = mask == EmissionMask.ASSEMBLER && isWhiteLamp(red, green, blue, alpha, sourceX - originX,
                                     sourceY - originY, endX - originX, endY - originY)
-                                    ? INDICATOR_STRENGTH : indicatorBrightness(red, green, blue, alpha);
+                                    ? INDICATOR_STRENGTH : mask.brightness(red, green, blue, alpha);
                         }
                         if (brightness == 0) continue;
                         if (emission == null) emission = MemoryUtil.memCalloc(width * height * 4);

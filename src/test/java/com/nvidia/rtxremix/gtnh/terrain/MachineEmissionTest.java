@@ -1,11 +1,13 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.HardcodedVertex;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MachineEmissionTest {
@@ -20,10 +22,11 @@ class MachineEmissionTest {
     @Test
     void retainsTheLampColorAndClearsNeutralAndTransparentTexels() {
         var frame = ByteBuffer.allocate(16);
-        AtlasMaterials.writeAnimatedIndicator(frame, 0xffff0000);
-        AtlasMaterials.writeAnimatedIndicator(frame, 0xff00ff00);
-        AtlasMaterials.writeAnimatedIndicator(frame, 0xffc0c0c0);
-        AtlasMaterials.writeAnimatedIndicator(frame, 0x00ff0000);
+        var indicator = AtlasMaterials.EmissionMask.INDICATOR;
+        AtlasMaterials.writeAnimatedIndicator(frame, 0xffff0000, indicator);
+        AtlasMaterials.writeAnimatedIndicator(frame, 0xff00ff00, indicator);
+        AtlasMaterials.writeAnimatedIndicator(frame, 0xffc0c0c0, indicator);
+        AtlasMaterials.writeAnimatedIndicator(frame, 0x00ff0000, indicator);
 
         assertTrue(Byte.toUnsignedInt(frame.get(0)) > 0);
         assertEquals(0, frame.get(1));
@@ -32,6 +35,44 @@ class MachineEmissionTest {
         assertTrue(Byte.toUnsignedInt(frame.get(5)) > 0);
         assertEquals(0, frame.get(6));
         assertEquals(0L, frame.getLong(8));
+    }
+
+    @Test
+    void heatingCoilOnlyEmitsFromActiveForegroundIncludingConnectedTextures() {
+        assertTrue(AtlasMaterials.isLitHeatingCoil("gregtech", "iconsets/MACHINE_COIL_CUPRONICKEL_FOREGROUND"));
+        assertTrue(AtlasMaterials.isLitHeatingCoil("gregtech", "mcpatcher/ctm/coils/trinium/10.png"));
+        assertTrue(AtlasMaterials.isLitHeatingCoil("gregtech", "/mcpatcher/ctm/coils/infinity/11.png"));
+        assertFalse(AtlasMaterials.isLitHeatingCoil("gregtech", "iconsets/MACHINE_COIL_CUPRONICKEL_BACKGROUND"));
+        assertFalse(AtlasMaterials.isLitHeatingCoil("gregtech", "iconsets/MACHINE_COIL_CUPRONICKEL"));
+        assertFalse(AtlasMaterials.isLitHeatingCoil("gregtech", "mcpatcher/ctm/coils/trinium/1.png"));
+        assertFalse(AtlasMaterials.isLitHeatingCoil("othermod", "iconsets/MACHINE_COIL_CUPRONICKEL_FOREGROUND"));
+
+        var frame = ByteBuffer.allocate(16);
+        var coil = AtlasMaterials.EmissionMask.HEATING_COIL;
+        AtlasMaterials.writeAnimatedIndicator(frame, 0xffc0c0c0, coil);
+        AtlasMaterials.writeAnimatedIndicator(frame, 0xff287fff, coil);
+        AtlasMaterials.writeAnimatedIndicator(frame, 0x00287fff, coil);
+        AtlasMaterials.writeAnimatedIndicator(frame, 0xff000000, coil);
+        assertTrue(Byte.toUnsignedInt(frame.get(0)) > 0);
+        assertEquals(frame.get(0), frame.get(1));
+        assertTrue(Byte.toUnsignedInt(frame.get(6)) > Byte.toUnsignedInt(frame.get(5)));
+        assertEquals(0L, frame.getLong(8));
+    }
+
+    @Test
+    void clipsCoilAreaLightToTheCapturedConnectedTextureQuad() {
+        var vertices = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE);
+        float[][] uvs = {{0.25f, 0.25f}, {0.25f, 0f}, {0.5f, 0f}, {0.5f, 0.25f}};
+        for (int vertex = 0; vertex < uvs.length; vertex++) {
+            int offset = vertex * HardcodedVertex.STRIDE;
+            vertices.putFloat(offset + 24, uvs[vertex][0]);
+            vertices.putFloat(offset + 28, uvs[vertex][1]);
+        }
+        var full = new AtlasMaterials.IndicatorLamp(0.25f, 0.25f, 0.5f, 0.5f, 2f, 3f, 4f);
+        assertEquals(new AtlasMaterials.IndicatorLamp(0.375f, 0.125f, 0.25f, 0.25f, 2f, 3f, 4f),
+                TerrainFaceLayers.clipCoilLamp(vertices, 0, full));
+        var outside = new AtlasMaterials.IndicatorLamp(0.125f, 0.125f, 0.25f, 0.25f, 2f, 3f, 4f);
+        assertNull(TerrainFaceLayers.clipCoilLamp(vertices, 0, outside));
     }
 
     @Test

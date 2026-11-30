@@ -108,9 +108,11 @@ final class TerrainFaceLayers {
             TerrainSection section, List<BlockLights.Source> sources) {
         for (int first = 0; first < count * STRIDE; first += 4 * STRIDE) {
             int opposite = first + 2 * STRIDE;
-            var lamps = atlas.lampsAt(0.5f * (vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24)),
+            var sprite = atlas.lampSpriteAt(0.5f * (vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24)),
                     0.5f * (vertices.getFloat(first + 28) + vertices.getFloat(opposite + 28)));
-            if (lamps.isEmpty()) continue;
+            if (sprite == null) continue;
+            if (sprite.heatingCoil()) offsetCoilForeground(vertices, first);
+            if (sprite.lamps().isEmpty()) continue;
             int second = first + STRIDE, fourth = first + 3 * STRIDE;
             float u = vertices.getFloat(first + 24), v = vertices.getFloat(first + 28);
             float du = vertices.getFloat(second + 24) - u, dv = vertices.getFloat(second + 28) - v;
@@ -129,7 +131,9 @@ final class TerrainFaceLayers {
             directionU.normalize();
             // Build an orthonormal basis in the panel plane. The face normal controls which side emits.
             outward.cross(directionU, directionV).normalize();
-            for (var lamp : lamps) {
+            for (var measured : sprite.lamps()) {
+                var lamp = sprite.heatingCoil() ? clipCoilLamp(vertices, first, measured) : measured;
+                if (lamp == null) continue;
                 float a = ((lamp.u() - u) * ev - (lamp.v() - v) * eu) / determinant;
                 float b = (du * (lamp.v() - v) - dv * (lamp.u() - u)) / determinant;
                 if (a < 0 || a > 1 || b < 0 || b > 1) continue;
@@ -141,6 +145,33 @@ final class TerrainFaceLayers {
                 if (!sources.contains(source)) sources.add(source);
             }
         }
+    }
+
+    private static void offsetCoilForeground(ByteBuffer vertices, int first) {
+        // The foreground may be in a different terrain buffer from its coplanar casing.
+        for (int axis = 0; axis < 3 * Float.BYTES; axis += Float.BYTES) {
+            float bias = 0.001f * vertices.getFloat(first + 12 + axis);
+            for (int vertex = first; vertex < first + 4 * STRIDE; vertex += STRIDE) {
+                vertices.putFloat(vertex + axis, vertices.getFloat(vertex + axis) + bias);
+            }
+        }
+    }
+
+    static AtlasMaterials.IndicatorLamp clipCoilLamp(ByteBuffer vertices, int first, AtlasMaterials.IndicatorLamp lamp) {
+        float minU = Float.POSITIVE_INFINITY, minV = Float.POSITIVE_INFINITY;
+        float maxU = Float.NEGATIVE_INFINITY, maxV = Float.NEGATIVE_INFINITY;
+        for (int vertex = first; vertex < first + 4 * STRIDE; vertex += STRIDE) {
+            float u = vertices.getFloat(vertex + 24), v = vertices.getFloat(vertex + 28);
+            minU = Math.min(minU, u);
+            minV = Math.min(minV, v);
+            maxU = Math.max(maxU, u);
+            maxV = Math.max(maxV, v);
+        }
+        float left = Math.max(minU, lamp.u() - lamp.width() / 2), right = Math.min(maxU, lamp.u() + lamp.width() / 2);
+        float top = Math.max(minV, lamp.v() - lamp.height() / 2), bottom = Math.min(maxV, lamp.v() + lamp.height() / 2);
+        if (left >= right || top >= bottom) return null;
+        return new AtlasMaterials.IndicatorLamp((left + right) / 2, (top + bottom) / 2, right - left, bottom - top,
+                lamp.red(), lamp.green(), lamp.blue());
     }
 
     private static Vector3f position(ByteBuffer vertices, int offset) {
