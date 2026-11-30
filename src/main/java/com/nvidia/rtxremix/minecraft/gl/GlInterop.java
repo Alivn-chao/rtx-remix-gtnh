@@ -9,6 +9,7 @@ import com.nvidia.rtxremix.RemixBridge;
 import com.nvidia.rtxremix.TextureFormat;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.opengl.GL11C;
+import org.lwjgl.system.MemoryStack;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
@@ -18,6 +19,7 @@ import static org.lwjgl.opengl.EXTMemoryObjectWin32.glImportMemoryWin32HandleEXT
 import static org.lwjgl.opengl.EXTSemaphore.*;
 import static org.lwjgl.opengl.EXTSemaphoreWin32.glImportSemaphoreWin32HandleEXT;
 import static org.lwjgl.opengl.GL45C.*;
+import static org.lwjgl.system.MemoryUtil.memAddress;
 
 /**
  * Imports Remix color and primary-depth images into OpenGL under one semaphore pair.
@@ -150,21 +152,39 @@ public final class GlInterop {
     public boolean copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight) {
         if (!colorImage.available()) return false;
         drainStaleGlErrors();
-        int destinationFbo = colorImage.framebuffer();
+        copyHostColorFramebuffer(sourceFbo, sourceWidth, sourceHeight,
+                colorImage.framebuffer(), colorImage.width, colorImage.height);
+        checkGlError("copy host framebuffer and mark shared color");
+        return true;
+    }
+
+    private static void copyHostColorFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight,
+            int destinationFbo, int width, int height) {
         boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         boolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_FRAMEBUFFER_SRGB);
-        try {
+        try (var stack = MemoryStack.stackPush()) {
             glBlitNamedFramebuffer(sourceFbo, destinationFbo,
                     0, 0, sourceWidth, sourceHeight,
-                    0, 0, colorImage.width, colorImage.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                    0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+            // Upstream #111 marks the host copy by clearing alpha. The next opaque
+            // Remix frame replaces it, while the native swapchain presents its RGB.
+            var writeMask = stack.malloc(4);
+            // Angelica 2.2.43 redirects the buffer overload through a scalar query.
+            nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(writeMask));
+            glColorMaski(0, false, false, false, true);
+            try {
+                glClearNamedFramebufferfv(destinationFbo, GL_COLOR, 0, stack.callocFloat(4));
+            } finally {
+                glColorMaski(0, writeMask.get(0) != 0, writeMask.get(1) != 0,
+                        writeMask.get(2) != 0, writeMask.get(3) != 0);
+            }
         } finally {
             if (scissor) glEnable(GL_SCISSOR_TEST);
             if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
         }
-        checkGlError("glBlitNamedFramebuffer");
-        return true;
     }
 
     public int getTexture() {

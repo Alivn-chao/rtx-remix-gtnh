@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.core.CompositeDepthFrame;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
+import com.nvidia.rtxremix.minecraft.gl.GlInterop;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
@@ -62,6 +63,7 @@ final class RenderOwnershipProbe {
                 verify(true, failures);
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
+                verifyHostColorCopy();
                 require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
             } finally {
                 glfwDestroyWindow(window);
@@ -72,7 +74,7 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verifyCompatibilityProfileAlphaTestIsolation() {
+    private static void verifyCompatibilityProfileAlphaTestIsolation() throws ReflectiveOperationException {
         glfwDefaultWindowHints();
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -137,12 +139,63 @@ final class RenderOwnershipProbe {
                 glDisable(GL_BLEND);
                 require(glGetError() == GL_NO_ERROR, "compatibility-profile mask OpenGL error");
                 System.out.println("PASS compatibility-profile alpha test and per-draw-buffer state isolation");
+                verifyHostColorCopy();
             } finally {
                 glDeleteBuffers(waterBuffer);
                 glDeleteBuffers(glassBuffer);
             }
         } finally {
             glfwDestroyWindow(compatWindow);
+        }
+    }
+
+    private static void verifyHostColorCopy() throws ReflectiveOperationException {
+        var copy = GlInterop.class.getDeclaredMethod("copyHostColorFramebuffer",
+                int.class, int.class, int.class, int.class, int.class, int.class);
+        copy.setAccessible(true);
+        int source = glCreateFramebuffers();
+        int destination = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int sharedColor = texture(GL_RGBA8);
+        try (var stack = stackPush()) {
+            glNamedFramebufferTexture(source, GL_COLOR_ATTACHMENT0, hostColor, 0);
+            glNamedFramebufferTexture(destination, GL_COLOR_ATTACHMENT0, sharedColor, 0);
+            glClearTexImage(hostColor, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 0.5f, 0f, 1f));
+            glScissor(0, 0, 1, 1);
+            glEnable(GL_SCISSOR_TEST);
+            glEnable(GL_FRAMEBUFFER_SRGB);
+            glColorMaski(0, true, false, true, false);
+            glColorMaski(1, false, true, false, true);
+            copy.invoke(null, source, WIDTH, 1, destination, WIDTH, 1);
+            require(glIsEnabled(GL_SCISSOR_TEST) && glIsEnabled(GL_FRAMEBUFFER_SRGB),
+                    "host framebuffer copy restores sRGB and scissor");
+            var mask = stack.malloc(4);
+            glGetBooleani_v(GL_COLOR_WRITEMASK, 0, mask);
+            require(mask.get(0) != 0 && mask.get(1) == 0 && mask.get(2) != 0 && mask.get(3) == 0,
+                    "host framebuffer copy restores draw buffer zero color mask");
+            glGetBooleani_v(GL_COLOR_WRITEMASK, 1, mask);
+            require(mask.get(0) == 0 && mask.get(1) != 0 && mask.get(2) == 0 && mask.get(3) != 0,
+                    "host framebuffer copy leaves other draw buffer color masks intact");
+            var host = stack.malloc(WIDTH * 4);
+            var shared = stack.malloc(WIDTH * 4);
+            glGetTextureImage(hostColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, host);
+            glGetTextureImage(sharedColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, shared);
+            for (int offset = 0; offset < WIDTH * 4; offset += 4) {
+                require(shared.get(offset) == (byte) 255 && shared.get(offset + 1) == (byte) 128
+                        && shared.get(offset + 2) == 0 && shared.get(offset + 3) == 0,
+                        "host copy preserves RGB and marks the whole shared image");
+                require(host.get(offset) == (byte) 255 && host.get(offset + 1) == (byte) 128
+                        && host.get(offset + 2) == 0 && host.get(offset + 3) == (byte) 255,
+                        "host source remains intact");
+            }
+            require(glGetError() == GL_NO_ERROR, "host copy OpenGL error");
+            System.out.println("PASS native present host copy preserves RGB and clears shared alpha");
+        } finally {
+            glColorMask(true, true, true, true);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_FRAMEBUFFER_SRGB);
+            glDeleteFramebuffers(new int[] {source, destination});
+            glDeleteTextures(new int[] {hostColor, sharedColor});
         }
     }
 
@@ -286,8 +339,24 @@ final class RenderOwnershipProbe {
                             .formatted(mode, CASES[x], expected[x], after[x], rgb, depth.get(x)));
                 }
             }
+            // Keep the previous RTX depths and put recognizable host color in the unwritten shared image.
+            colors(hostColor, mixedHost);
+            depths(hostDepth, after);
+            glClearTexImage(rtxColor, 0, GL_RGBA, GL_FLOAT, stack.floats(0f, 1f, 0f, 0f));
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    machines, 0, null, true, state), "world composite draw with unwritten RTX output");
+            glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glReadPixels(0, 0, WIDTH, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            for (int x = 0; x < WIDTH; x++) {
+                int offset = x * 4;
+                int rgb = Byte.toUnsignedInt(rgba.get(offset)) << 16
+                        | Byte.toUnsignedInt(rgba.get(offset + 1)) << 8 | Byte.toUnsignedInt(rgba.get(offset + 2));
+                require(rgb == mixedHost[x] && Math.abs(depth.get(x) - after[x]) < 0.000001f,
+                        mode + ": unwritten RTX output leaves host color and depth for " + CASES[x]);
+            }
             require(glGetError() == GL_NO_ERROR, "OpenGL error");
             System.out.println(mode + ": " + Arrays.toString(CASES));
+            System.out.println("PASS " + mode + ": host color and depth survive unwritten RTX output");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

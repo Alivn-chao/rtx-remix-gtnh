@@ -16,7 +16,7 @@
 
 ### 独立源码目录
 
-在 Windows 仓库同级使用 `rtx-remix-minecraft-upstream`、`dxvk-remix-upstream`、`angelica-upstream` 和 `gt5-upstream`。分别以原仓库的 `origin/main`、`origin/main`、`2.2.43` 和 `5.09.54.265` 为检索入口。需要同时对照 NVIDIA 发行版时，可从同一个 Git 对象库用 `git show v0.1.1:<path>`，或创建分离的工作树。换任务时更新上游 refs，并将实际所读 SHA 记录进本文件或对应开发记录。上游工作树、依赖 JAR 与运行时二进制保存在项目仓库之外。
+本机可复用主检出目录下 `.local/nvidia-minecraft`、`.local/dxvk-remix` 和 `.local/Angelica` 三个独立 Git 仓库。新环境可在项目版本控制范围外，以表中各官方仓库地址用 `git clone --filter=blob:none` 重建，省略 `--depth` 以便检索历史。分别以 `origin/main`、`origin/main` 和 `2.2.43` 为检索入口。GregTech 源码审计可独立检出 `5.09.54.265`。对照 NVIDIA 发行版时，使用同一个 Git 对象库的 `git show v0.1.1:<path>` 或分离工作树。换任务时更新上游 refs，将实际所读 SHA 记入开发记录。
 
 ## 模块映射
 
@@ -48,7 +48,7 @@
 
 ### D · 世界渲染架构存在明显差异
 
-**渲染所有权、RemixSession 与 RendererFrameCoordinator。** 版本层 `mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer` 按 RTX 世界状态取消宿主地形 draw。该 Mixin 标识帧就绪；`mixin/GameRendererMixin.java#rtxremix$submitBeforeScreenOverlays,rtxremix$submitAtRenderWorldTail` 进入 `MinecraftClientRuntime.java#submitRemixFrameIfReady`。核心 `RendererFrameCoordinator.java#render` 顺序更新相机、灯、地形、实体、环境和图集，再提交一次场景。GTNH 的 `client/RemixSession.java#renderHostOpaqueTerrain,renderOpaqueEntities,beforeRenderLast,captureDeferredTranslucency,renderTranslucent` 和本地核心 `RendererFrameCoordinator.java#beginPrimaryTerrainCapture,beginOpaqueCapture,submitLateCapturedOpaque` 在宿主帧跨多个入口管理图像。主模式已有按层地形接管，后续仍用宿主颜色及深度保护实体、透明层与叠层。保持宿主钩子并将核心迁向一个场景事务。先将已证明覆盖的阶段变成整层所有权，在缺失或过期时运行原宿主层。待覆盖证明建立，再替换同层像素裁决。对照上游 `CanonicalArchitectureTest`、`RendererFrameCoordinatorTest`，本地 `RendererFrameCoordinatorTest`、`CompositeDepthFrameTest` 和 `RenderOwnershipProbe`。 [官方世界所有权入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java)
+**渲染所有权、RemixSession 与 RendererFrameCoordinator。** 版本层 `mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer` 按 RTX 世界状态取消宿主地形 draw。该 Mixin 标识帧就绪；`mixin/GameRendererMixin.java#rtxremix$submitBeforeScreenOverlays,rtxremix$submitAtRenderWorldTail` 进入 `MinecraftClientRuntime.java#submitRemixFrameIfReady`。核心 `RendererFrameCoordinator.java#render` 顺序更新相机、灯、地形、实体、环境和图集，再提交一次场景。GTNH 的 `client/RemixSession.java#renderHostOpaqueTerrain,renderOpaqueEntities,beforeRenderLast,captureDeferredTranslucency,renderTranslucent` 和本地核心 `RendererFrameCoordinator.java#beginPrimaryTerrainCapture,beginOpaqueCapture,submitLateCapturedOpaque` 在宿主帧跨多个入口管理图像。主模式已有按层覆盖判断。Forge `RenderGlobalMixin#remixGtnh$submitOpaqueLayer` 对有覆盖的阶段仍调用宿主地形绘制，Angelica `CeleritasTerrainDrawMixin#remixGtnh$drawTerrain` 也保留绘制，最终颜色仍经 RTX 合成。宿主颜色及深度同时用于保护实体、透明层与叠层。保持宿主钩子并将核心迁向一个场景事务。先将已证明覆盖的阶段变成整层所有权，在缺失或过期时运行原宿主层。待覆盖证明建立，再替换同层像素裁决。对照上游 `CanonicalArchitectureTest`、`RendererFrameCoordinatorTest`，本地 `RendererFrameCoordinatorTest`、`CompositeDepthFrameTest` 和 `RenderOwnershipProbe`。 [官方世界所有权入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java)
 
 **TerrainComposite、GeometryDepthMask 与批次回放。** 上游 `MinecraftOpenGlGraphicsIntegration#compositeOutput` 通过 `gl/TextureOverlay.java#render` 输出已选定的 RTX 世界颜色，接着执行专用宿主效果。结合当帧选择及 [9fc4800b14898bbd926cceb323b0901eb3df15e0](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/9fc4800b14898bbd926cceb323b0901eb3df15e0) 的未写入帧保护，正常世界颜色路径无 GTNH 式逐批次颜色核对。GTNH `client/TerrainComposite.java#draw,drawWater`、`GeometryDepthMask.java#renderPhysicalTranslucency,renderTranslucentFallback`、`TranslucentDepthReplay.java` 仍需要处理未知透明层、宿主深度、合成覆盖和视模型叠层。现有 `TessellatorColorHandoff.java` 实验还涉及同步读取与回放。待整层地形、实体及透明覆盖证实后，那些已完整接管的层应删除额外快照和重放。缺少全覆盖时保留必要的宿主兼容路径及回归，避免单独替换合成着色器导致漏画面。对照 [离屏所有权探针](tools/fixtures/RenderOwnershipProbe.java)、`TranslucentDepthReplayTest`、[透明实机记录](GEMINI_HANDOFF.md) 与[兼容矩阵](COMPATIBILITY.md)。
 
@@ -62,8 +62,16 @@
 
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
-- **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。
+- **就绪帧与宿主输出。** 官方 #111 的最小移植见下方记录。移植为整层交接提供了可复用的帧就绪信号。
 - **构建期的透明和不透明归属。** NVIDIA `SectionBuildCapture` 的数据流可用于评估 Forge 与 Angelica 如何保留材料语义和版本。对照水、清玻璃、染色玻璃、工业玻璃、未知透明和实体遮挡，并比较清玻璃漫反射表层的边框行为。
 - **世界场景提交。** 上游帧末入口可用于评估已确认覆盖的地形、实体、TESR 和第一人称如何交出颜色所有权。验收参考 Forge 与 Angelica Compact、Vanilla-like 矩阵，包括宿主 HUD 和特殊效果、资源重载、区块及维度切换、Native Present 及 DLSS/RR/FG。
 
-审计以基线的 162 项 JVM 测试和既有 [RTX 5070 及离屏记录](COMPATIBILITY.md) 为验证参考。文档中的替换机会尚未作为代码提交，须按 [AGENTS.md](AGENTS.md) 重新核对变更、由另一方交叉审查并记录测试。
+审计以基线的 162 项 JVM 测试和既有 [RTX 5070 及离屏记录](COMPATIBILITY.md) 为验证参考。其余替换机会须按 [AGENTS.md](AGENTS.md) 重新核对变更、由另一方交叉审查并记录测试。
+
+### Native Present 共享帧就绪标记
+
+- **Upstream Reference** NVIDIA RTX Remix for Minecraft [9fc4800b14898bbd926cceb323b0901eb3df15e0](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/9fc4800b14898bbd926cceb323b0901eb3df15e0)（#111）。上游使用 Runtime `a00da12a` 验证，与本项目发行配对一致。该修复在 `v0.1.1` 之后实现，使用现有 OpenGL 接口。
+- **Reference Files** 版本层 `gl/GlInterop.java#copyFromFramebuffer` 回拷宿主帧后仅清零共享图像的 Alpha，`gl/TextureOverlay.java#render` 使用会丢弃零 Alpha 的 `position_tex`。共享版本资源 `assets/rtx-remix-renderer/shaders/core/rain_refraction.fsh#main` 也拒绝这类像素。上游测试位于 `versions/1.21.1/minecraft/test/java/com/nvidia/rtxremix/minecraft/`，对应 `gl/TextureOverlayShaderTest.java#positionTexDiscardsTexelsWithZeroAlpha` 和 `weather/RainRefractionShaderTest.java#rainIsNotDrawnFromAFrameRemixHasNotWritten`。
+- **Porting Strategy** B，最小差异移植。本地 [GlInterop.java](src/main/java/com/nvidia/rtxremix/minecraft/gl/GlInterop.java) 的 `copyFromFramebuffer` 在回拷后标记共享颜色。`RemixSession#presentFrame` 仍从同一个窗口呈现入口调用它。未写入的新一帧即使伴随上次的有效深度，也由 [TerrainComposite.java](src/main/java/com/nvidia/rtxremix/gtnh/client/TerrainComposite.java) 的 `remixRgb` 拒绝，保留宿主颜色和深度。
+- **Required Differences** 1.7.10 现阶段通过 `TerrainComposite` 使用 RTX 图像，因此地形、水、玻璃、实体及批次的颜色读取统一检查 Alpha。旧版没有 Mojang 的 `RenderSystem.colorMask`，沿用本地 `GeometryDepthMask` 的原生索引查询绕过 Angelica 2.2.43 对缓冲区重载的标量转发，仅保存和修改 0 号颜色写掩码。保持现有信号量及发行 facade、JNI、Runtime 配对。
+- **Tests** `test :renderer-core:test reobfJar --offline --no-daemon` 通过，86 项主项目测试与 76 项核心测试。RTX 5070 驱动 621.24 上的 [RenderOwnershipProbe](tools/fixtures/RenderOwnershipProbe.java) 使用正式 JAR，现有两种宿主深度模式各 21 项通过。相同 42 个检查点在共享颜色 Alpha 为零时保留宿主颜色和深度。Core 和 Compatibility Profile 均确认回拷保留 RGB、清零共享 Alpha 并恢复颜色写掩码、裁剪和 sRGB 状态。GTNH 内的真实 Vulkan 呈现、shader 冷启动和帧生成待实机回归。

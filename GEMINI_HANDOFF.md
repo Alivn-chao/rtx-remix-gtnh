@@ -1,5 +1,13 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Native Present 共享帧就绪标记
+
+审查分支 `codex/upstream-frame-validity`，从 `codex/renderer-next` 的 `55bbd4e3e64ce14f21fbce40a4e414da7b45da7e` 建立。上游实现、移植文件、兼容差异和离屏证据见 [源码映射](UPSTREAM_MAPPING.md#native-present-共享帧就绪标记)。
+
+- 核对 `GlInterop#copyFromFramebuffer` 与 NVIDIA #111 的回拷顺序，并检查 `TerrainComposite` 所有共享颜色采样，包括水面的邻像素和正常的天空反射。
+- 核对 Angelica 2.2.43 对颜色写掩码的迁移差异，以及 Vulkan 回拷后 Alpha 清零对原生呈现与帧生成的影响。保留 `v0.1.1` Java facade、JNI 和 Runtime 的既有配对。
+- 后续实机使用 GTNH 测试副本。分别检查 Forge 与 Angelica 的 Native Present、加载画面和 HUD、进出存档、窗口改尺寸、shader 冷启动，以及开关帧生成时的进档画面。记录 Vulkan 日志和同机位结果。
+
 ## Angelica 物理透明归属、CTM 玻璃与水体背面专项：`gemini/angelica-translucent-ownership`（基于 `29fc06c`）
 
 - **基准 Commit**：`29fc06c`（未修改 `D:/workmain`、`F:/prism/290` 或用户正式存档）
