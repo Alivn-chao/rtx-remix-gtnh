@@ -68,6 +68,12 @@ Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块�
 
 覆盖检查通过后，核心在宿主地形入口记录相机和目标。宿主仍绘制一次地形，向早期叠层提供原始颜色和全分辨率深度，也为 RTX 未命中或输出失败提供完整回退。地形阶段结束时记录该目标的颜色和深度。晚期合成以此保护首轮实体的颜色叠层，并将匹配的地形像素直接写为 RTX 颜色。`/rtxremix status` 的 `RTX primary terrain frames` 记录保有地形快照并完成 RTX 合成的帧。关闭宿主整层颜色前，需要验证失败时的回退以及依赖底图的叠层。
 
+### Forge 不透明层直接输出
+
+在主场景模式下添加 `-Drtxremix.gtnh.forgeOpaqueColor=true`。Forge 的 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer` 在调用 `renderAllRenderLists` 前，使用即将绘制的区块段清单验证 RTX 资产和构建版本。覆盖完整时，核心用已经捕获的相机和目标提交一次 RTX 场景。合成器直接写入该帧的 RTX 地形颜色及深度。结果可用时跳过整个原版不透明地形调用，包括它的深度绘制。`/rtxremix status` 的 `Forge opaque layer skips` 计数对应实际跳过的调用。 [移植依据](UPSTREAM_MAPPING.md#forge-不透明地形整层所有权)
+
+当前交接要求 RTX 已完成预热、原分辨率主深度及兼容的 Forge OpenGL 第一人称场景。天空与较近的宿主物体保留原来的颜色及深度，后续叠层使用已写入的世界深度。有物理透明介质、实体、TESR 或第一人称模型需要同帧提交、启用缩放深度、区块覆盖不全或 RTX 输出不可用时，继续现有宿主和晚期同帧路径。运行时从原分辨率切到缩放分辨率，第一次识别到新尺寸时当帧执行宿主地形绘制。
+
 ### 完整场景提交与宿主回退
 
 同一宿主帧继续采集两轮实体、TESR 和透明层，默认在 `RenderWorldLastEvent` 前提交完整场景。普通 Forge 和未启用 Iris 光影包的 Angelica OpenGL 在首轮实体之后保存宿主颜色和深度，逐像素保护透明地形、第二轮实体及其他宿主绘制造成的变化。Forge 的深度渲染缓冲和 Angelica 的深度纹理使用同一套合成，快照按附件实际精度选择 24 位或 32 位浮点深度。Angelica SDL_GPU、单独启用的批次颜色实验及无法保存快照的帧缓冲沿用首轮后提交。目标变化或错过提交钩子时取消待提交捕获。HUD、手持物和特殊后续绘制仍走宿主入口，Vulkan 窗口只呈现完成宿主合成的图像。

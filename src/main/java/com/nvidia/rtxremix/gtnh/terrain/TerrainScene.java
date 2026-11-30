@@ -145,6 +145,8 @@ public final class TerrainScene {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }
 
+    public boolean hasPhysicalTerrain() { return chunks.hasPhysicalTerrain(); }
+
     public long blockAtlasAlbedo(int hostTexture) {
         return atlas == null ? 0 : atlas.albedoFor(hostTexture);
     }

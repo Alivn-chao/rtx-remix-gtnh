@@ -334,6 +334,26 @@ class RendererFrameCoordinatorTest {
         assertEquals(1, releases.get());
     }
 
+    @Test
+    void coveredOpaqueLayerCanSkipHostDrawOnlyWhenItsOneSubmissionComposites() {
+        var host = new OpaqueHost();
+        var releases = new AtomicInteger();
+        var frame = coordinator(false, releases::incrementAndGet);
+        for (boolean outputReady : List.of(false, true)) {
+            host.calls.clear();
+            host.compositeSucceeds = outputReady;
+            frame.beginWorld();
+            assertTrue(frame.beginPrimaryTerrainCapture(host, "world", () -> true));
+            assertEquals(outputReady, frame.submitCapturedOpaque());
+            assertFalse(frame.submitCapturedOpaque());
+            frame.beginOpaqueCapture(host, "world");
+            frame.submitLateCapturedOpaque();
+            assertEquals(List.of("camera", "prepare coverage", "terrain", "entities 0", "environment", "composite"),
+                    host.calls);
+        }
+        assertEquals(2, releases.get());
+    }
+
     private static final class OpaqueHost implements RendererFrameCoordinator.PrimaryTerrainHost<String, String> {
         final List<String> calls = new ArrayList<>();
         final CameraInfo camera = new CameraInfo();

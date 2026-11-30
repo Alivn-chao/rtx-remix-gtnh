@@ -74,6 +74,15 @@ public final class ChunkManager<F, S, D, M> {
                 && (assets.clearGlass == null || available(assets.clearGlass.cutout()));
     }
 
+    /** Physical surfaces need the late scene, including surfaces outside the opaque draw list. */
+    public boolean hasPhysicalTerrain() {
+        for (var resident : sections.residents()) {
+            var assets = resident.assets();
+            if (assets.water != null || assets.glass != null || assets.clearGlass != null) return true;
+        }
+        return false;
+    }
+
     public boolean coversTranslucent(TerrainSection.Build build) {
         var resident = sections.resident(TerrainSection.key(build.x(), build.y(), build.z()));
         if (resident == null || resident.buildTime() != build.version()) return false;

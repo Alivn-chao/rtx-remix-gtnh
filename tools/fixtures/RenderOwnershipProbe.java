@@ -63,6 +63,7 @@ final class RenderOwnershipProbe {
                 verify(true, failures);
                 verifyStableLowResolutionEdge();
                 verifyWaterRayRecovery();
+                verifyDirectTerrain();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 verifyHostColorCopy();
@@ -73,6 +74,70 @@ final class RenderOwnershipProbe {
             verifyCompatibilityProfileAlphaTestIsolation();
         } finally {
             glfwTerminate();
+        }
+    }
+
+    private static void verifyDirectTerrain() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(true);
+        glDepthFunc(GL_LESS);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var host = new int[WIDTH];
+            var output = new int[WIDTH];
+            var before = new float[WIDTH];
+            var traced = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(output, RTX);
+            Arrays.fill(before, 1.0f);
+            Arrays.fill(traced, OPAQUE);
+            host[2] = HOST_OVERLAY;
+            before[2] = 0.50f;
+            traced[1] = 1.0f;
+            traced[3] = 0.0f;
+            colors(hostColor, host);
+            colors(rtxColor, output);
+            glTextureSubImage2D(rtxColor, 0, 4, 0, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0f, 1f, 0f, 0f));
+            depths(hostDepth, before);
+            depths(rtxDepth, traced);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(!composite.drawDirectTerrain(target, 0, rtxDepth, 0.05f, 256f),
+                    "unavailable shared color cannot replace a layer");
+            glEnable(GL_BLEND);
+            require(!composite.drawDirectTerrain(target, rtxColor, rtxDepth, 0.05f, 256f),
+                    "unsupported raster state keeps the host layer");
+            glDisable(GL_BLEND);
+            require(composite.drawDirectTerrain(target, rtxColor, rtxDepth, 0.05f, 256f),
+                    "draw the RTX layer without any host terrain draw or snapshot");
+            var rgba = stack.malloc(WIDTH * 4);
+            var depth = stack.mallocFloat(WIDTH);
+            glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glReadPixels(0, 0, WIDTH, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            for (int x = 0; x < WIDTH; x++) {
+                boolean drawn = x == 0 || x >= 5;
+                int offset = x * 4;
+                int rgb = Byte.toUnsignedInt(rgba.get(offset)) << 16
+                        | Byte.toUnsignedInt(rgba.get(offset + 1)) << 8 | Byte.toUnsignedInt(rgba.get(offset + 2));
+                require(rgb == (drawn ? RTX : host[x]) && depth.get(x) == (drawn ? OPAQUE : before[x]),
+                        "direct terrain preserves sky, nearer host depth and unwritten texels at pixel " + x);
+            }
+            require(glIsEnabled(GL_DEPTH_TEST) && glGetBoolean(GL_DEPTH_WRITEMASK)
+                    && glGetInteger(GL_DEPTH_FUNC) == GL_LESS, "restore depth state for later host passes");
+            require(glGetError() == GL_NO_ERROR, "direct terrain OpenGL error");
+            System.out.println("PASS direct RTX terrain color and depth without host terrain drawing");
+        } finally {
+            glDisable(GL_DEPTH_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth});
         }
     }
 

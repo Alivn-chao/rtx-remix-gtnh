@@ -7,6 +7,7 @@ import com.nvidia.rtxremix.RemixAPI;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Orders the host's world hooks and bounds which passes may read the acquired Remix images. */
 public final class RendererFrameCoordinator<T> {
@@ -48,7 +49,7 @@ public final class RendererFrameCoordinator<T> {
     private final PassScope opaqueScope = () -> finishOpaque(false, false);
     private final PassScope reader = this::closeReader;
     private Phase phase = Phase.IDLE;
-    private Consumer<Boolean> capturedOpaque;
+    private Predicate<Boolean> capturedOpaque;
     private T captureTarget;
     private boolean entities;
     private boolean translucent;
@@ -134,11 +135,8 @@ public final class RendererFrameCoordinator<T> {
 
     private <F> void stageOpaqueCapture(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera) {
         captureTarget = target;
-        capturedOpaque = preserveLaterRaster -> {
-            if (Objects.equals(target, host.prepareTarget(frame)) && phase == Phase.OPAQUE) {
-                renderScene(host, frame, target, camera, false, preserveLaterRaster);
-            }
-        };
+        capturedOpaque = preserveLaterRaster -> Objects.equals(target, host.prepareTarget(frame))
+                && phase == Phase.OPAQUE && renderScene(host, frame, target, camera, false, preserveLaterRaster);
         phase = Phase.CAPTURING;
     }
 
@@ -155,8 +153,8 @@ public final class RendererFrameCoordinator<T> {
         return true;
     }
 
-    public void submitCapturedOpaque() {
-        if (hasOpaqueCapture()) submitCapture(false);
+    public boolean submitCapturedOpaque() {
+        return hasOpaqueCapture() && submitCapture(false);
     }
 
     public boolean hasLateOpaqueCapture() { return phase == Phase.CAPTURING_LATE; }
@@ -180,32 +178,32 @@ public final class RendererFrameCoordinator<T> {
         if (hasLateOpaqueCapture()) submitCapture(true);
     }
 
-    private void submitCapture(boolean preserveLaterRaster) {
+    private boolean submitCapture(boolean preserveLaterRaster) {
         var submit = capturedOpaque;
         capturedOpaque = null;
         captureTarget = null;
         phase = Phase.OPAQUE;
         try (var pass = opaqueScope) {
-            submit.accept(preserveLaterRaster);
+            return submit.test(preserveLaterRaster);
         }
     }
 
-    private <F> void renderScene(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera,
+    private <F> boolean renderScene(OpaqueHost<F, T> host, F frame, T target, CameraInfo camera,
             boolean entitiesDrawLater, boolean preserveLaterRaster) {
         setupCamera.accept(camera);
-        if (phase != Phase.OPAQUE) return;
+        if (phase != Phase.OPAQUE) return false;
         int terrainSections = host.publishTerrain(frame, preserveLaterRaster && hostDepth.hasTranslucent(target));
-        if (phase != Phase.OPAQUE) return;
+        if (phase != Phase.OPAQUE) return false;
         int entityParts = host.publishEntities(frame);
-        if (phase != Phase.OPAQUE) return;
+        if (phase != Phase.OPAQUE) return false;
         if (terrainSections == 0 && entityParts == 0) {
             submitRetirementFrame();
-            return;
+            return false;
         }
         host.prepareEnvironment(frame, target);
-        if (phase != Phase.OPAQUE) return;
+        if (phase != Phase.OPAQUE) return false;
         var images = submitOpaqueFrame();
-        if (phase != Phase.OPAQUE) return;
+        if (phase != Phase.OPAQUE) return false;
         boolean lateEntities = entitiesDrawLater && entityParts != 0;
         boolean hasTranslucency = !preserveLaterRaster && host.hasTranslucentGeometry();
         boolean keepHostDepth = lateEntities || hasTranslucency;
@@ -213,7 +211,9 @@ public final class RendererFrameCoordinator<T> {
                 && phase == Phase.OPAQUE) {
             if (keepHostDepth) hostDepth.opaqueCaptured(target);
             finishOpaque(lateEntities, hasTranslucency);
+            return true;
         }
+        return false;
     }
 
     public boolean hasHostDepth(T target) { return hostDepth.hasOpaque(target); }

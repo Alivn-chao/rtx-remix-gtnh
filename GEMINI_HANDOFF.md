@@ -1,5 +1,11 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Forge 不透明地形整层所有权
+
+审查分支 `codex/forge-terrain-layer-ownership`，工作树 `D:/workmain/rtx-remix-gtnh-upstream-audit`。参照上游 #105 的世界层取消和无混色输出。涉及 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer`、`RemixSession#replaceForgeOpaqueLayer`、`RendererFrameCoordinator#submitCapturedOpaque` 与 `TerrainComposite#drawDirectTerrain`。 [源码映射与验证](UPSTREAM_MAPPING.md#forge-不透明地形整层所有权)
+
+核对整层覆盖、目标或分辨率变化、一次提交约束及宿主绘制回退。RTX 5070 Forge 证据位于该工作树的 `.local/forge-opaque-qa/forge-client.log` 和 `.local/forge-opaque-qa/out/screenshots/`。后续关注原分辨率下区块刷新、画面缩放和模组叠层的回退，按上游帧末提交方式核对 DLSS 与 Angelica 的接管条件。
+
 ## Native Present 共享帧就绪标记
 
 审查分支 `codex/upstream-frame-validity`，从 `codex/renderer-next` 的 `55bbd4e3e64ce14f21fbce40a4e414da7b45da7e` 建立。上游实现、移植文件、兼容差异和离屏证据见 [源码映射](UPSTREAM_MAPPING.md#native-present-共享帧就绪标记)。

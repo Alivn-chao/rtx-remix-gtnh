@@ -15,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.util.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
 import java.util.ArrayList;
@@ -30,21 +31,24 @@ public abstract class RenderGlobalMixin implements ForgeTerrainDraw {
     private void remixGtnh$submitOpaqueLayer(RenderGlobal renderer, int pass, double partialTicks,
             Operation<Void> original) {
         if (pass == 0 && !RemixClient.angelicaLoaded() && !Minecraft.getMinecraft().gameSettings.advancedOpengl
-                && !glRenderLists.isEmpty()) {
-            RemixClient.assessPrimaryTerrain(covered -> {
-                boolean hasCompiledSection = false;
-                for (WorldRenderer section : glRenderLists) {
-                    if (!(section instanceof ForgeTerrainBuild build)) return false;
-                    int version = build.remixGtnh$opaqueDisplayListVersion();
-                    if (version == ForgeTerrainBuild.EMPTY_DISPLAY_LIST) continue;
-                    hasCompiledSection = true;
-                    if (section.needsUpdate || version < 0
-                            || !covered.covers(section.posX, section.posY, section.posZ, section, version)) return false;
-                }
-                return hasCompiledSection;
-            });
+                && !glRenderLists.isEmpty() && RemixClient.replaceForgeOpaqueLayer(this::remixGtnh$coversOpaqueLayer)) {
+            return;
         }
         original.call(renderer, pass, partialTicks);
+    }
+
+    @Unique
+    private boolean remixGtnh$coversOpaqueLayer(TerrainSection.OpaqueCoverage covered) {
+        boolean hasCompiledSection = false;
+        for (WorldRenderer section : glRenderLists) {
+            if (!(section instanceof ForgeTerrainBuild build)) return false;
+            int version = build.remixGtnh$opaqueDisplayListVersion();
+            if (version == ForgeTerrainBuild.EMPTY_DISPLAY_LIST) continue;
+            hasCompiledSection = true;
+            if (section.needsUpdate || version < 0
+                    || !covered.covers(section.posX, section.posY, section.posZ, section, version)) return false;
+        }
+        return hasCompiledSection;
     }
 
     @Override

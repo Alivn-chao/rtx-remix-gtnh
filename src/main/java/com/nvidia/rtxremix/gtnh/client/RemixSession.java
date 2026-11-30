@@ -124,6 +124,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
+    private boolean submittingForgeOpaqueColor;
+    private boolean forgeOpaqueColorDrawn;
+    private boolean forgeOpaqueColorFailed;
+    private long forgeOpaqueColorFrames;
+    private String forgeOpaqueColorStatus = "waiting for opaque pass";
     private int outputWidth;
     private int outputHeight;
     private int traceWidth;
@@ -178,6 +183,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
     private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
     private static final boolean PRIMARY_SCENE = RemixClient.primarySceneEnabled();
+    private static final boolean FORGE_OPAQUE_COLOR = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.forgeOpaqueColor");
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -322,6 +328,53 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainCovered = worldFrame.beginPrimaryTerrainCapture(this, input, () -> covered.test(terrain::coversOpaque));
     }
 
+    boolean replaceForgeOpaqueLayer(Minecraft game) {
+        if (!FORGE_OPAQUE_COLOR || forgeOpaqueColorFailed) return false;
+        if (nativePresent) return keepForgeOpaqueLayer("native presentation");
+        if (CAPTURE_FIRST_PERSON) return keepForgeOpaqueLayer("first-person capture");
+        if (!primaryTerrainCovered) return keepForgeOpaqueLayer("terrain coverage pending");
+        if (!composite.matchedTerrain()) return keepForgeOpaqueLayer("RTX output warming up");
+        if (game.gameSettings.thirdPersonView != 0 || game.renderViewEntity != game.thePlayer) {
+            return keepForgeOpaqueLayer("third-person camera");
+        }
+        var target = currentCompositeTarget(game.getFramebuffer());
+        if (!worldFrame.hasOpaqueCapture(target)) return keepForgeOpaqueLayer("framebuffer changed");
+        if (!hasFullResolutionTerrain(target)) return keepForgeOpaqueLayer("scaled RTX depth");
+        var rejection = composite.directTerrainRejection(target);
+        if (rejection != null) return keepForgeOpaqueLayer(rejection);
+        if (terrain.hasPhysicalTerrain()) return keepForgeOpaqueLayer("physical transparency");
+        if (!game.renderGlobal.tileEntities.isEmpty()) return keepForgeOpaqueLayer("block entities");
+        for (Object entity : game.theWorld.loadedEntityList) {
+            if (entity != game.thePlayer) return keepForgeOpaqueLayer("world entities");
+        }
+        submittingForgeOpaqueColor = true;
+        forgeOpaqueColorDrawn = false;
+        try {
+            if (worldFrame.submitCapturedOpaque()) return true;
+            return keepForgeOpaqueLayer("RTX output unavailable");
+        } catch (RuntimeException | LinkageError error) {
+            forgeOpaqueColorFailed = true;
+            forgeOpaqueColorStatus = "takeover error";
+            RemixClient.LOG.warn("RTX Remix could not replace the Forge opaque layer.", error);
+            return forgeOpaqueColorDrawn;
+        } finally {
+            submittingForgeOpaqueColor = false;
+            primaryTerrainCovered = false;
+            chestCaptureReady = false;
+            entityCaptureReady = false;
+        }
+    }
+
+    private boolean keepForgeOpaqueLayer(String reason) {
+        forgeOpaqueColorStatus = reason;
+        return false;
+    }
+
+    private boolean hasFullResolutionTerrain(CompositeDepthFrame.Target target) {
+        return target != null && traceWidth == target.width() && traceHeight == target.height()
+                && outputWidth == target.width() && outputHeight == target.height();
+    }
+
     private void checkpointPrimaryTerrain(Minecraft game) {
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
@@ -391,7 +444,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
-                enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
+                enabled(Option.SOLID_LEAVES) && !submittingForgeOpaqueColor
+                        && !RemixClient.angelicaLoaded() && !leafMaskFailed);
     }
 
     private boolean waterAllowed(Minecraft game) {
@@ -450,6 +504,22 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
             boolean keepHostDepth, boolean preserveLaterRaster) {
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
+        if (submittingForgeOpaqueColor) {
+            // The submitted frame can change resolution after the initial eligibility check.
+            if (!hasFullResolutionTerrain(target) || !target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))) {
+                return false;
+            }
+            var params = camera.parameters();
+            forgeOpaqueColorDrawn = composite.drawDirectTerrain(target, interop.getTexture(), interop.getDepthTexture(),
+                    params.nearPlane, params.farPlane);
+            if (forgeOpaqueColorDrawn) {
+                forgeOpaqueColorFrames++;
+                forgeOpaqueColorStatus = "active";
+                primaryTerrainFrames++;
+                compositedFrames++;
+            }
+            return forgeOpaqueColorDrawn;
+        }
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         int machineDepth = 0;
         if (!terrain.visibleMachines().isEmpty()) {
@@ -1345,6 +1415,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public void resetWorldCoverage() {
         compositedFrames = 0;
         primaryTerrainFrames = 0;
+        forgeOpaqueColorFrames = 0;
+        forgeOpaqueColorStatus = "waiting for opaque pass";
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         deferredGlassFrames = 0;
@@ -1541,6 +1613,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     String status() {
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
                 + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
+                + (FORGE_OPAQUE_COLOR ? forgeOpaqueColorFrames + " Forge opaque layer skips (" + forgeOpaqueColorStatus + "), " : "")
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")
