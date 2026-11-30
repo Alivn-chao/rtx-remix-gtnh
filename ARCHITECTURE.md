@@ -70,9 +70,9 @@ Angelica 的 `ModelPartBatcher.queueTemplate` 成功接收物品图标和方块�
 
 ### Forge 不透明层直接输出
 
-在主场景模式下添加 `-Drtxremix.gtnh.forgeOpaqueColor=true`。Forge 的 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer` 在调用 `renderAllRenderLists` 前，使用即将绘制的区块段清单验证 RTX 资产和构建版本。覆盖完整时，核心用已经捕获的相机和目标提交一次 RTX 场景。合成器直接写入该帧的 RTX 地形颜色及深度。结果可用时跳过整个原版不透明地形调用，包括它的深度绘制。`/rtxremix status` 的 `Forge opaque layer skips` 计数对应实际跳过的调用。 [移植依据](UPSTREAM_MAPPING.md#forge-不透明地形整层所有权)
+在主场景模式下添加 `-Drtxremix.gtnh.forgeOpaqueColor=true`。Forge 的 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer` 在调用 `renderAllRenderLists` 前，使用即将绘制的区块段清单验证 RTX 资产和构建版本。覆盖完整时，核心用已经捕获的相机和目标提交一次 RTX 场景。合成器直接写入该帧的 RTX 地形颜色。RTX 主深度与输出同尺寸时，也直接写入 RTX 深度，跳过整个原版不透明层。有 DLSS 缩放时，Forge 使用原有显示列表和 Alpha 裁剪向无颜色附件的全尺寸帧缓冲绘制深度。合成器按这份稳定的深度保护天空和前景，不用缩放后的 RTX 深度决定地形颜色。两种路径的被接管帧均计入 `/rtxremix status` 的 `Forge opaque layer skips`。 [移植依据](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
 
-当前交接要求 RTX 已完成预热、原分辨率主深度及兼容的 Forge OpenGL 第一人称场景。天空与较近的宿主物体保留原来的颜色及深度，后续叠层使用已写入的世界深度。有物理透明介质、实体、TESR 或第一人称模型需要同帧提交、启用缩放深度、区块覆盖不全或 RTX 输出不可用时，继续现有宿主和晚期同帧路径。运行时从原分辨率切到缩放分辨率，第一次识别到新尺寸时当帧执行宿主地形绘制。
+当前交接要求 RTX 已完成预热、共享颜色与宿主目标同尺寸，并且场景符合 Forge OpenGL 第一人称路径。后续原版叠层使用写入的世界深度。有物理透明介质、实体、TESR 或第一人称模型需要同帧提交，或区块覆盖不全、RTX 输出不可用时，继续现有宿主和晚期同帧路径。切换画质后按实际提交帧的尺寸选择深度来源。
 
 ### 完整场景提交与宿主回退
 

@@ -1,10 +1,14 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Forge DLSS 不透明地形接管
+
+审查分支 `codex/forge-dlss-terrain`。核对 `RemixSession#compositeOpaque` 和 `TerrainComposite#drawScaledTerrain` 是否只写入 RTX 颜色、单次提交且保持宿主深度状态。用 `RenderOwnershipProbe#verifyScaledTerrain` 检查深度朝向、天空和前景遮挡，再复核同一机位切换 DLSS 和原分辨率的游戏证据。保持水和玻璃所在场景的既有晚期合成。 [上游源码和验收](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
+
 ## Forge 不透明地形整层所有权
 
 审查分支 `codex/forge-terrain-layer-ownership`，工作树 `D:/workmain/rtx-remix-gtnh-upstream-audit`。参照上游 #105 的世界层取消和无混色输出。涉及 `RenderGlobalMixin#remixGtnh$submitOpaqueLayer`、`RemixSession#replaceForgeOpaqueLayer`、`RendererFrameCoordinator#submitCapturedOpaque` 与 `TerrainComposite#drawDirectTerrain`。 [源码映射与验证](UPSTREAM_MAPPING.md#forge-不透明地形整层所有权)
 
-核对整层覆盖、目标或分辨率变化、一次提交约束及宿主绘制回退。RTX 5070 Forge 证据位于该工作树的 `.local/forge-opaque-qa/forge-client.log` 和 `.local/forge-opaque-qa/out/screenshots/`。后续关注原分辨率下区块刷新、画面缩放和模组叠层的回退，按上游帧末提交方式核对 DLSS 与 Angelica 的接管条件。
+核对整层覆盖、目标或分辨率变化、一次提交约束及宿主绘制回退。RTX 5070 Forge 证据位于该工作树的 `.local/forge-opaque-qa/native-only-baseline/`。后续关注原分辨率下区块刷新、画面缩放和模组叠层的回退，按上游帧末提交方式核对 DLSS 与 Angelica 的接管条件。
 
 ## Native Present 共享帧就绪标记
 

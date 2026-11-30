@@ -21,6 +21,10 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
+### Forge DLSS 不透明层
+
+在独立 GTNH 2.9.0 测试实例禁用 Angelica，同一机位对照 RTX 关闭、DLSS、原分辨率和切回 DLSS。使用含高草、树叶和方块边缘的样板，检查手持物与 HUD。确认 `Forge opaque layer skips` 在三种 RTX 阶段均增长，DLSS 阶段显示 `RTX color with host depth`。加入水及玻璃后，确认状态切换为 `physical transparency`，并检查水面折射和玻璃可见性。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
+
 ### 游戏内测试矩阵
 
 | 路径 | 旧版已知范围 | 新架构需要验证 |

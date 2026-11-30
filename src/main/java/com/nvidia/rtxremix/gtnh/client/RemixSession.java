@@ -124,7 +124,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
-    private boolean submittingForgeOpaqueColor;
+    private Runnable forgeOpaqueDepthDraw;
     private boolean forgeOpaqueColorDrawn;
     private boolean forgeOpaqueColorFailed;
     private long forgeOpaqueColorFrames;
@@ -328,7 +328,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainCovered = worldFrame.beginPrimaryTerrainCapture(this, input, () -> covered.test(terrain::coversOpaque));
     }
 
-    boolean replaceForgeOpaqueLayer(Minecraft game) {
+    boolean replaceForgeOpaqueLayer(Minecraft game, Runnable hostOpaqueDraw) {
         if (!FORGE_OPAQUE_COLOR || forgeOpaqueColorFailed) return false;
         if (nativePresent) return keepForgeOpaqueLayer("native presentation");
         if (CAPTURE_FIRST_PERSON) return keepForgeOpaqueLayer("first-person capture");
@@ -339,7 +339,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         var target = currentCompositeTarget(game.getFramebuffer());
         if (!worldFrame.hasOpaqueCapture(target)) return keepForgeOpaqueLayer("framebuffer changed");
-        if (!hasFullResolutionTerrain(target)) return keepForgeOpaqueLayer("scaled RTX depth");
+        if (!hasFullSizeTerrainColor(target)) return keepForgeOpaqueLayer("RTX output size");
         var rejection = composite.directTerrainRejection(target);
         if (rejection != null) return keepForgeOpaqueLayer(rejection);
         if (terrain.hasPhysicalTerrain()) return keepForgeOpaqueLayer("physical transparency");
@@ -347,7 +347,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         for (Object entity : game.theWorld.loadedEntityList) {
             if (entity != game.thePlayer) return keepForgeOpaqueLayer("world entities");
         }
-        submittingForgeOpaqueColor = true;
+        forgeOpaqueDepthDraw = hostOpaqueDraw;
         forgeOpaqueColorDrawn = false;
         try {
             if (worldFrame.submitCapturedOpaque()) return true;
@@ -358,7 +358,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             RemixClient.LOG.warn("RTX Remix could not replace the Forge opaque layer.", error);
             return forgeOpaqueColorDrawn;
         } finally {
-            submittingForgeOpaqueColor = false;
+            forgeOpaqueDepthDraw = null;
             primaryTerrainCovered = false;
             chestCaptureReady = false;
             entityCaptureReady = false;
@@ -370,9 +370,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return false;
     }
 
-    private boolean hasFullResolutionTerrain(CompositeDepthFrame.Target target) {
-        return target != null && traceWidth == target.width() && traceHeight == target.height()
-                && outputWidth == target.width() && outputHeight == target.height();
+    private boolean hasFullSizeTerrainColor(CompositeDepthFrame.Target target) {
+        return target != null && outputWidth == target.width() && outputHeight == target.height();
     }
 
     private void checkpointPrimaryTerrain(Minecraft game) {
@@ -444,7 +443,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
-                enabled(Option.SOLID_LEAVES) && !submittingForgeOpaqueColor
+                enabled(Option.SOLID_LEAVES) && forgeOpaqueDepthDraw == null
                         && !RemixClient.angelicaLoaded() && !leafMaskFailed);
     }
 
@@ -504,17 +503,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
             boolean keepHostDepth, boolean preserveLaterRaster) {
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
-        if (submittingForgeOpaqueColor) {
+        if (forgeOpaqueDepthDraw != null) {
             // The submitted frame can change resolution after the initial eligibility check.
-            if (!hasFullResolutionTerrain(target) || !target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))) {
+            if (!hasFullSizeTerrainColor(target) || !target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))) {
                 return false;
             }
             var params = camera.parameters();
-            forgeOpaqueColorDrawn = composite.drawDirectTerrain(target, interop.getTexture(), interop.getDepthTexture(),
-                    params.nearPlane, params.farPlane);
+            boolean scaledDepth = traceWidth != target.width() || traceHeight != target.height();
+            forgeOpaqueColorDrawn = scaledDepth
+                    ? composite.drawScaledTerrain(target, interop.getTexture(), params.nearPlane, params.farPlane,
+                            forgeOpaqueDepthDraw)
+                    : composite.drawDirectTerrain(target, interop.getTexture(), interop.getDepthTexture(),
+                            params.nearPlane, params.farPlane);
             if (forgeOpaqueColorDrawn) {
                 forgeOpaqueColorFrames++;
-                forgeOpaqueColorStatus = "active";
+                forgeOpaqueColorStatus = scaledDepth ? "active, RTX color with host depth" : "active";
                 primaryTerrainFrames++;
                 compositedFrames++;
             }

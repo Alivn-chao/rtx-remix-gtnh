@@ -64,6 +64,7 @@ final class RenderOwnershipProbe {
                 verifyStableLowResolutionEdge();
                 verifyWaterRayRecovery();
                 verifyDirectTerrain();
+                verifyScaledTerrain();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 verifyHostColorCopy();
@@ -138,6 +139,64 @@ final class RenderOwnershipProbe {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth});
+        }
+    }
+
+    private static void verifyScaledTerrain() {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8, 2, 2);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F, 2, 2);
+        int rtxColor = texture(GL_RGBA8, 2, 2);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, 2, 2);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(true);
+        glDepthFunc(GL_LEQUAL);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            glClearBufferfv(GL_COLOR, 0, stack.floats(1, 0, 0, 1));
+            glTextureSubImage2D(hostDepth, 0, 0, 0, 2, 2, GL_DEPTH_COMPONENT, GL_FLOAT,
+                    stack.floats(1.0f, 0.5f, 1.0f, 1.0f));
+            // Shared RTX color is vertically flipped relative to the host framebuffer.
+            glTextureSubImage2D(rtxColor, 0, 0, 0, 2, 2, GL_RGBA, GL_FLOAT,
+                    stack.floats(0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1));
+
+            var target = TerrainComposite.currentTarget(framebuffer, 2, 2);
+            require(!composite.drawScaledTerrain(target, 0, 0.05f, 256f, () -> {
+                throw new AssertionError("Missing RTX color must keep Forge's original draw");
+            }), "missing RTX color");
+            require(composite.drawScaledTerrain(target, rtxColor, 0.05f, 256f, () -> {
+                require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != framebuffer
+                        && glGetInteger(GL_DRAW_BUFFER0) == GL_NONE, "Forge draw writes depth only");
+                glEnable(GL_SCISSOR_TEST);
+                try {
+                    glScissor(0, 0, 2, 1);
+                    glClearBufferfv(GL_DEPTH, 0, stack.floats(OPAQUE));
+                    glScissor(0, 1, 1, 1);
+                    glClearBufferfv(GL_DEPTH, 0, stack.floats(WATER));
+                } finally {
+                    glDisable(GL_SCISSOR_TEST);
+                }
+            }), "publish full-size DLSS color with the exact Forge mask");
+            require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer
+                    && glGetInteger(GL_READ_FRAMEBUFFER_BINDING) == framebuffer
+                    && glGetInteger(GL_DEPTH_FUNC) == GL_LEQUAL, "restore host framebuffer and depth state");
+            var pixels = stack.malloc(16);
+            var depth = stack.mallocFloat(4);
+            glReadPixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glReadPixels(0, 0, 2, 2, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            require(pixels.getInt(0) == 0xFF00FF00 && depth.get(0) == OPAQUE, "bottom row uses RTX green");
+            require(pixels.getInt(4) == 0xFF0000FF && depth.get(1) == 0.5f, "nearer host overlay survives");
+            require(pixels.getInt(8) == 0xFFFF0000 && depth.get(2) == WATER, "top row uses RTX blue");
+            require(pixels.getInt(12) == 0xFF0000FF && depth.get(3) == 1.0f, "host sky remains visible");
+            require(glGetError() == GL_NO_ERROR, "scaled direct terrain OpenGL error");
+            System.out.println("PASS full-size DLSS terrain color with depth-only Forge draw");
+        } finally {
+            glDisable(GL_DEPTH_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor});
         }
     }
 
@@ -598,8 +657,12 @@ final class RenderOwnershipProbe {
     }
 
     private static int texture(int format, int width) {
+        return texture(format, width, 1);
+    }
+
+    private static int texture(int format, int width, int height) {
         int texture = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(texture, 1, format, width, 1);
+        glTextureStorage2D(texture, 1, format, width, height);
         glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

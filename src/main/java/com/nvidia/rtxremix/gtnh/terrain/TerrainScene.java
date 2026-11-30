@@ -399,11 +399,9 @@ public final class TerrainScene {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
             TerrainFaceLayers.separate(vertices, count);
         }
-        if (layer == Layer.TALL_GRASS) {
-            if (source.format() != TerrainVertexFormat.FORGE) {
-                TerrainFaceLayers.restoreGrassTint(vertices, count, section, game.theWorld);
-            }
-            // Remix already renders both sides of the crossed planes.
+        // Keep Forge's mirrored UVs on the reverse face of each crossed plane.
+        if (layer == Layer.TALL_GRASS && source.format() != TerrainVertexFormat.FORGE) {
+            TerrainFaceLayers.restoreGrassTint(vertices, count, section, game.theWorld);
             count = TerrainFaceLayers.removeMirroredBackfaces(vertices);
         }
         if (source.emission() == null && (layer == Layer.MACHINE || layer == Layer.CUTOUT)) {

@@ -52,7 +52,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool preserveColor;
             uniform bool repairEdges;
             uniform bool legacyDepthCut;
-            uniform bool directTerrain;
+            uniform int directTerrain;
             uniform bool solidLeaves;
             uniform bool tessellatorColor;
             in vec2 uv;
@@ -305,14 +305,16 @@ final class TerrainComposite implements AutoCloseable {
             }
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
-                float traced = texture(remixDepth, tracedUv).r;
-                if (directTerrain) {
-                    // Keep the host sky and occlude its later passes with the RTX surface depth.
-                    if (!surface(traced)) discard;
-                    color = vec4(applyAerialPerspective(remixRgb(tracedUv), viewDepth(traced)), 1.0);
-                    gl_FragDepth = traced;
+                if (directTerrain != 0) {
+                    // Forge's depth is full resolution and has the host framebuffer's orientation.
+                    float depth = directTerrain == 2 ? texelFetch(remixDepth, ivec2(gl_FragCoord.xy), 0).r
+                        : texture(remixDepth, tracedUv).r;
+                    if (!surface(depth)) discard;
+                    color = vec4(applyAerialPerspective(remixRgb(tracedUv), viewDepth(depth)), 1.0);
+                    gl_FragDepth = depth;
                     return;
                 }
+                float traced = texture(remixDepth, tracedUv).r;
                 if (preserveHand) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     // The leaf-depth sampler is free while the hand framebuffer is active.
@@ -465,7 +467,11 @@ final class TerrainComposite implements AutoCloseable {
     private final int deferredWaterWritesDepth;
     private final int hasGlass;
     private final int hasTranslucentFallback;
+    // Values shared with the directTerrain shader uniform.
+    private enum TerrainOutput { COMPOSITE, RTX_DEPTH, FORGE_DEPTH }
+
     private int depthCopy;
+    private int forgeDepthFramebuffer;
     private int depthWidth;
     private int depthHeight;
     private int depthCopyFormat;
@@ -748,7 +754,28 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean drawDirectTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far) {
         if (color == 0 || depth == 0 || directTerrainRejection(target) != null) return false;
-        return draw(target, color, depth, near, far, 0, false, false, 0, 0, null, false, null, true);
+        return draw(target, color, depth, near, far, 0, false, false, 0, 0, null, false, null, TerrainOutput.RTX_DEPTH);
+    }
+
+    boolean drawScaledTerrain(CompositeDepthFrame.Target target, int color, float near, float far, Runnable hostOpaqueDraw) {
+        if (color == 0 || directTerrainRejection(target) != null) return false;
+        resizeDepth(target.width(), target.height(), lateDepthCopyFormat(target));
+        if (forgeDepthFramebuffer == 0) forgeDepthFramebuffer = depthFramebuffer(depthCopy);
+
+        try (var stack = MemoryStack.stackPush()) {
+            glClearNamedFramebufferfv(forgeDepthFramebuffer, GL_DEPTH, 0, stack.floats(1.0f));
+        }
+        int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        try {
+            // Replay the normal Forge alpha test with only a depth attachment.
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, forgeDepthFramebuffer);
+            hostOpaqueDraw.run();
+            if (glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != forgeDepthFramebuffer) return false;
+        } finally {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.framebuffer());
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+        }
+        return draw(target, color, depthCopy, near, far, 0, false, false, 0, 0, null, false, null, TerrainOutput.FORGE_DEPTH);
     }
 
     void captureTerrainPreview(CompositeDepthFrame.Target target) {
@@ -790,7 +817,7 @@ final class TerrainComposite implements AutoCloseable {
             resizeDepth(target.width(), target.height(), GL_DEPTH_COMPONENT24);
         }
         return draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves, handoff,
-                preserveRaster, lateTranslucency, false);
+                preserveRaster, lateTranslucency, TerrainOutput.COMPOSITE);
     }
 
     boolean drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
@@ -798,7 +825,7 @@ final class TerrainComposite implements AutoCloseable {
         try {
             if (mask == 0 || color == 0 || depth == 0 || !frameDepth.hasTranslucent(target)) return false;
             setWaterView(camera, daylight, scattering);
-            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0, null, false, null, false);
+            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0, null, false, null, TerrainOutput.COMPOSITE);
             return true;
         } finally {
             frameDepth.discardTranslucent();
@@ -812,13 +839,14 @@ final class TerrainComposite implements AutoCloseable {
 
     void drawChest(CompositeDepthFrame.Target target, int color, int depth, float near, float far, int chest) {
         if (chest != 0 && color != 0 && depth != 0 && frameDepth.hasOpaque(target)) {
-            draw(target, color, depth, near, far, 0, false, true, chest, 0, null, false, null, false);
+            draw(target, color, depth, near, far, 0, false, true, chest, 0, null, false, null, TerrainOutput.COMPOSITE);
         }
     }
 
     private boolean draw(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             int mask, boolean keepTerrainDepth, boolean special, int shape, int leaves, TessellatorColorHandoff handoff,
-            boolean preserveRaster, DeferredTranslucency lateTranslucency, boolean direct) {
+            boolean preserveRaster, DeferredTranslucency lateTranslucency, TerrainOutput output) {
+        boolean direct = output != TerrainOutput.COMPOSITE;
         int framebuffer = target.framebuffer();
         int width = target.width(), height = target.height();
         boolean water = mask != 0;
@@ -881,13 +909,13 @@ final class TerrainComposite implements AutoCloseable {
             if (compatibilityProfile) glDisable(GL_ALPHA_TEST);
             if (writeDepth) {
                 glEnable(GL_DEPTH_TEST);
-                glDepthFunc(direct ? GL_LEQUAL : GL_ALWAYS);
+                glDepthFunc(output == TerrainOutput.FORGE_DEPTH ? GL_LESS : direct ? GL_LEQUAL : GL_ALWAYS);
                 glDepthMask(true);
             }
             glUseProgram(program);
             glProgramUniform2f(program, clipPlanes, near, far);
             glProgramUniform2f(program, projectionSpread, horizontalSpread, verticalSpread);
-            glProgramUniform1i(program, directTerrain, direct ? 1 : 0);
+            glProgramUniform1i(program, directTerrain, output.ordinal());
             boolean strictDepth = DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugLegacyComposite");
             glProgramUniform1i(program, legacyDepthCut, strictDepth ? 1 : 0);
             glProgramUniform1i(program, translucent, water ? 1 : 0);
@@ -1040,18 +1068,22 @@ final class TerrainComposite implements AutoCloseable {
     private void ensureTranslucentDepth(int width, int height) {
         if (waterFramebuffer != 0) return;
         ensureWaterDepth(width, height);
-        int framebuffer = 0;
+        waterFramebuffer = depthFramebuffer(waterDepth);
+    }
+
+    private static int depthFramebuffer(int texture) {
+        int framebuffer = glCreateFramebuffers();
         try {
-            framebuffer = glCreateFramebuffers();
-            glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, waterDepth, 0);
+            glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, texture, 0);
             glNamedFramebufferDrawBuffer(framebuffer, GL_NONE);
             glNamedFramebufferReadBuffer(framebuffer, GL_NONE);
             if (glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                throw new IllegalStateException("Translucent depth framebuffer is incomplete");
+                throw new IllegalStateException("Depth framebuffer is incomplete");
             }
-            waterFramebuffer = framebuffer;
-        } finally {
-            if (waterFramebuffer == 0 && framebuffer != 0) glDeleteFramebuffers(framebuffer);
+            return framebuffer;
+        } catch (RuntimeException | LinkageError error) {
+            glDeleteFramebuffers(framebuffer);
+            throw error;
         }
     }
 
@@ -1302,6 +1334,8 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     private void releaseCopies() {
+        if (forgeDepthFramebuffer != 0) glDeleteFramebuffers(forgeDepthFramebuffer);
+        forgeDepthFramebuffer = 0;
         if (waterFramebuffer != 0) glDeleteFramebuffers(waterFramebuffer);
         if (waterDepth != 0) glDeleteTextures(waterDepth);
         if (terrainBeforeEntities != 0) glDeleteTextures(terrainBeforeEntities);

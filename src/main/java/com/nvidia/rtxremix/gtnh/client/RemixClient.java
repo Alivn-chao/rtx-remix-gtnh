@@ -370,9 +370,10 @@ public final class RemixClient {
         }
     }
 
-    public static boolean replaceForgeOpaqueLayer(Predicate<TerrainSection.OpaqueCoverage> covered) {
+    public static boolean replaceForgeOpaqueLayer(Predicate<TerrainSection.OpaqueCoverage> covered, Runnable hostOpaqueDraw) {
         assessPrimaryTerrain(covered);
-        return wantsTerrainCapture() && worldRenderDepth == 1 && session.replaceForgeOpaqueLayer(Minecraft.getMinecraft());
+        return wantsTerrainCapture() && worldRenderDepth == 1
+                && session.replaceForgeOpaqueLayer(Minecraft.getMinecraft(), hostOpaqueDraw);
     }
 
     public static TileEntity beginChestRender(TileEntity tile) {

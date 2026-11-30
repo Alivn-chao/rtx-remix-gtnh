@@ -31,7 +31,8 @@ public abstract class RenderGlobalMixin implements ForgeTerrainDraw {
     private void remixGtnh$submitOpaqueLayer(RenderGlobal renderer, int pass, double partialTicks,
             Operation<Void> original) {
         if (pass == 0 && !RemixClient.angelicaLoaded() && !Minecraft.getMinecraft().gameSettings.advancedOpengl
-                && !glRenderLists.isEmpty() && RemixClient.replaceForgeOpaqueLayer(this::remixGtnh$coversOpaqueLayer)) {
+                && !glRenderLists.isEmpty() && RemixClient.replaceForgeOpaqueLayer(this::remixGtnh$coversOpaqueLayer,
+                        () -> original.call(renderer, pass, partialTicks))) {
             return;
         }
         original.call(renderer, pass, partialTicks);
