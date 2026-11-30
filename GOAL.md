@@ -2,7 +2,7 @@
 
 将 NVIDIA RTX Remix 公共渲染策略接入 Minecraft 1.7.10 和 GTNH 2.9.0，逐步迁移场景、帧调度、区块构建及运行时资源管理。以 `codex/gtnh-rtx-remix` 为基准，在 `codex/renderer-next` 分批实现和验证。
 
-开发和审查遵循 [Upstream First 规范](AGENTS.md)。以 [上游源码映射和差异审计](UPSTREAM_MAPPING.md) 确定可复用的实现、各阶段的最小适配和回归标准，再按本目标推进。
+开发和审查遵循 [Upstream First 规范](AGENTS.md)。[上游源码映射和差异审计](UPSTREAM_MAPPING.md) 提供复用依据、适配边界和回归参考。
 
 核心模块、场景生命周期、帧调度、区块驻留、资源管理和相机已完成初步迁移。Forge 和 Angelica 共享主地形与同帧世界提交，按已发布场景和宿主状态接管颜色与深度。当前优先完成原生物理透明材质、原版玻璃及玻璃板、染色透射和玻璃与水的同帧输出。之后扩展工业玻璃、模组流体和通用材质配置，再继续推进实体整类接管与复杂模型覆盖。保留 GUI、HUD、特殊效果及未支持场景的宿主绘制，并继续支持 Vulkan Native Present、DLSS、Ray Reconstruction 和 Frame Generation。画质对照和专项性能分析排在主要覆盖及主渲染路径稳定之后。
 

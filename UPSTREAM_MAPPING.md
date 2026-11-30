@@ -58,10 +58,12 @@
 
 **工业玻璃、AE2 和状态发光。** 上游通用材质及提交作为基础。GTNH `terrain/TranslucentMaterialRegistry.java`、`Ae2ModelCapture.java`、`ModLampColors.java` 和 `AtlasMaterials.java#isLitHeatingCoil` 提供实际旧版模组的材质、叠层与颜色语义。例如 GregTech `gregtech/common/blocks/BlockCasings5.java#getTextures,getClientMeta` 按运行状态选择发光前景，`gregtech/api/net/GTCoilStatus.java#process` 同步活动元数据。上游有通用发光材质和留驻光源，无法从 Minecraft 1.21.1 方块状态推断这些 GTNH 专属规则。维持小范围的宿主选材，逐步共用公共的光源集成和材质生成。验证见 `Ae2ModelCaptureTest`、`IndustrialGlassOwnershipTest`、`BlockLightsTest`、`MachineEmissionTest` 与[灯具记录](LIGHT_SOURCES.md)。
 
-## 替换顺序与验收
+## 复用候选与验收参考
 
-1. **就绪帧与宿主输出。** 从官方 #111 移植共享图像写入标识。上游在交回 GL 帧后清零 Alpha，未写入的共享图像在合成时跳过。`GlInterop.copyFromFramebuffer` 目前只有 blit。要核对本地 `TerrainComposite` 的所有颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。新增离屏用例对照旧颜色、未写入、透明效果及原有已覆盖场景，再在配对 Runtime 上验证首次编译、资源重载与窗口切换。对照官方 `TextureOverlayShaderTest` 与 `RainRefractionShaderTest`。同版本差异的兼容性证据可查 `v0.1.1` 下 `forge-1.12.2/bridge/src/main/java/com/nvidia/rtxremix/forge/interop/LegacyGlInterop.java` 和 `forge-1.12.2/src/main/java/com/nvidia/rtxremix/forge/client/ForgeRenderer.java#presentFrame`，该实验提供旧窗口与 JNI 交界。
-2. **以构建期数据确立透明和不透明所有权。** 先走 NVIDIA `SectionBuildCapture` 数据流，在 Forge 与 Angelica 分别记录材料语义和版本，复用现有构建快照与发布验证。验证水、清玻璃、染色玻璃、工业玻璃、未知透明及实体遮挡，再移除已拥有层的重复颜色和对应深度重放。对清玻璃优先比较 NVIDIA 漫反射表层的边框行为，按实际覆盖选择替换点。
-3. **收敛成一次世界场景提交。** 把已验证的地形层、实体与 TESR、第一人称的颜色所有权逐步对齐上游帧末入口。保留宿主 HUD、特殊效果和缺失捕获的回退。按兼容矩阵完成 Forge 与 Angelica Compact、Vanilla-like 对照，覆盖资源重载、跨区块和维度、Native Present 及 DLSS/RR/FG。达到对应行为等价后再缩减混合合成，专项性能调优继续排在覆盖与正确性之后。
+以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
+
+- **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。
+- **构建期的透明和不透明归属。** NVIDIA `SectionBuildCapture` 的数据流可用于评估 Forge 与 Angelica 如何保留材料语义和版本。对照水、清玻璃、染色玻璃、工业玻璃、未知透明和实体遮挡，并比较清玻璃漫反射表层的边框行为。
+- **世界场景提交。** 上游帧末入口可用于评估已确认覆盖的地形、实体、TESR 和第一人称如何交出颜色所有权。验收参考 Forge 与 Angelica Compact、Vanilla-like 矩阵，包括宿主 HUD 和特殊效果、资源重载、区块及维度切换、Native Present 及 DLSS/RR/FG。
 
 审计以基线的 162 项 JVM 测试和既有 [RTX 5070 及离屏记录](COMPATIBILITY.md) 为验证参考。文档中的替换机会尚未作为代码提交，须按 [AGENTS.md](AGENTS.md) 重新核对变更、由另一方交叉审查并记录测试。
