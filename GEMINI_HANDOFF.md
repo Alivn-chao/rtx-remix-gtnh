@@ -1,5 +1,22 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## Forge 实体同帧整层 RTX 所有权：`gemini/forge-entity-ownership`（基于 `5c189d4`）
+
+- **基准 Commit**：`5c189d4`（`codex/forge-dlss-terrain`，已完成交叉审查：确认 DLSS 无颜色附件深度 FBO 及 resize 释放安全、`RendererFrameCoordinator` 每帧至多一次 RTX 提交约束，以及 `TerrainScene#prepareSurface` 保留 Forge 高草双面几何与 `doubleSided=0` 剔除匹配）
+- **独立分支 / Worktree**：`gemini/forge-entity-ownership`（`D:/workmainGemini/rtx-remix-gtnh-forge-entities`），生产提交 `2b1adf6`
+- **上游源码依据**：见 [UPSTREAM_MAPPING.md#forge-实体同帧整层所有权](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)（参照 NVIDIA `rtx-remix-minecraft` `c19ad3c`：`WorldRendererMixin.java`、`RemixEntityPass.java`、`GameRendererMixin.java`、`MinecraftClientRuntime.java`、`RemixRenderer.java`、`MinecraftOpenGlGraphicsIntegration.java`、`TextureOverlay.java`）。
+- **核心改动**：
+  - 将 Forge 整层直出的唯一一次 RTX 提交从 Pass 0 推迟到 Pass 0 `renderEntities` 后的 `RemixSession#afterEntities`，让不透明地形与普通生物（`EntityLiving`）/掉落物（`EntityItem`）进入同一次 RTX 提交。
+  - DLSS 下由 `TerrainComposite#recordForgeDepth`（无颜色附件全尺寸深度缓冲）先后记录不透明地形与已接管实体的 Alpha 裁剪深度，再由 `drawRecordedScaledTerrain` 直出全尺寸 RTX 颜色；原分辨率下 Pass 0 跳过地形、实体采集期启用 `GL_RASTERIZER_DISCARD`，直接输出 RTX 颜色与深度。
+  - `RenderManagerMixin` 就地单次求值实体并抑制已接管实体的原版黑圆阴影；`RenderGlobalMixin#remixGtnh$captureOffFrustumEntities` 在 Pass 0 `disableLightmap` 前补采 7 区块内视锥外实体维持阴影与反射；`ForgeDirectEntityPolicy` 与 `RemixEntitySubmitter#discardOwner,publish(..., onDropped)` 对未支持模型（矿车、附魔、自定义 `ModelBox`、受伤闪红、拴绳、铭牌、Pass 1 实体及方块实体）保留既有兼容路径。
+- **验证与证据**：
+  - Gradle 离线测试：`173/173` 通过（root `93` + `:renderer-core` `80`）。
+  - `RenderOwnershipProbe`（RTX 5070 / OpenGL 4.5，直连无 QA 正式 JAR）：全部 `12/12` 通过，含新增 `verifyDeferredEntityDepthAndDiscard`。
+  - GTNH 2.9.0 Forge 实机验收（`codex-rtx-natural-qa`，禁用 Angelica，RTX 5070）：同机位空场 vs 1 只猪 + 3 组掉落物在 DLSS（`1485×807 → 2560×1392`）与原分辨率（`2560×1392`）均保持 `Forge opaque layer skips` 持续增长（累计 `1,643` 次）且 `dLate=0`、`60 world entity parts submitted`；同机位草地 ROI 平均差值 DLSS `0.78 / 255`、原分辨率 `0.40 / 255`；360° 绕圈、高草双面、遮挡墙无穿墙、视锥外阴影、手持物与 HUD、矿车回退/恢复及水玻璃（`237` 帧水面/染色玻璃、`235` 帧清玻璃、`0/2` 未覆盖）均通过。截图与日志归档于 `.local/acceptance-forge-entities/`。
+- **正式无 QA 成品 JAR**：
+  - `D:/workmainGemini/rtx-remix-gtnh-forge-entities/build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`（716,409 bytes，已确认无 QA 类，并已同步替换回 QA 实例 mods）
+  - SHA-256：`D0ABE6C3E42C778E41E48FB6ED2E0A9C42AF769FB2FFCAA926F57159E5BFFA21`
+
 ## Forge DLSS 不透明地形接管
 
 审查分支 `codex/forge-dlss-terrain`。核对 `RemixSession#compositeOpaque` 和 `TerrainComposite#drawScaledTerrain` 是否只写入 RTX 颜色、单次提交且保持宿主深度状态。用 `RenderOwnershipProbe#verifyScaledTerrain` 检查深度朝向、天空和前景遮挡，再复核同一机位切换 DLSS 和原分辨率的游戏证据。保持水和玻璃所在场景的既有晚期合成。 [上游源码和验收](UPSTREAM_MAPPING.md#forge-dlss-地形颜色所有权)
