@@ -142,3 +142,11 @@
 - **世界场景提交。** 上游帧末入口可用于评估已确认覆盖的地形、实体、TESR 和第一人称如何交出颜色所有权。验收参考 Forge 与 Angelica Compact、Vanilla-like 矩阵，包括宿主 HUD 和特殊效果、资源重载、区块及维度切换、Native Present 及 DLSS/RR/FG。
 
 审计以基线的 162 项 JVM 测试和既有 [RTX 5070 及离屏记录](COMPATIBILITY.md) 为验证参考。文档中的替换机会尚未作为代码提交，须按 [AGENTS.md](AGENTS.md) 重新核对变更、由另一方交叉审查并记录测试。
+
+### Angelica / Celeritas 视锥外与遮挡区块补采
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`（`ColumnPublicationOrchestrator#submitDirtyBuilds` 的已加载脏区与距离优先策略）；Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）；Celeritas `2.5.14-GTNH`（`6b4f28a7b71a2048cd59c609b32b0131470d9329`）。
+- **Reference Files** Celeritas `RenderSectionManager#updateChunks,submitRebuildTasks,rebuildListHasUpdates,isSectionVisible`、`VisibleChunkCollector#visit`、`ChunkJobCollector#canOffer`、`ChunkBuilder#scheduleTask`、`ChunkJobQueue` 的优先级队列；GTNH `CeleritasOffFrustumScheduler.java`、`CeleritasOffFrustumMixin.java`、`RemixClient#wantsOffFrustumTerrainCapture`、`RemixAngelicaLoader.java`。
+- **Porting Strategy** B（最小差异移植）。仅在 `-Drtxremix.gtnh.celeritasOffFrustumTerrain=true` 时由 `RemixAngelicaLoader` 挂载 `CeleritasOffFrustumMixin`，并在主场景（`PRIMARY_SCENE`）、有效 RTX 采集、非 reload pending、非 shadow pass、非 `updateImmediately` 及 `canCheckpointWorldRaster()` 成立时启用。仅查询 `sectionByPosition` 已加载且 `!isSectionVisible(x,y,z)` 的近处区块，按共享 `maxQueuePerFrame` 与旋转 cursor 补进 stock `REBUILD`/`INITIAL_BUILD` 队列，复用同一 `deferredRebuilds` collector 与 stock `submitRebuildTasks`（含空队列跳过 `rebuildListHasUpdates` 提前返回的场景），输出继续走 stock `filterChunkBuildResults`、`uploadMeshes` 与 `RemixClient#capture`。
+- **Required Differences** NVIDIA 直接发布 RTX 区块几何。GTNH 复用 Celeritas 的 GPU 上传入口采集结果，区块加载、版本、取消、透明排序和宿主绘制仍走 Celeritas。补采任务进入同一工作队列，按低于宿主任务的优先级分区，各分区内保留距离顺序。实验开关默认关闭。
+- **Tests** GTNH 2.9.0 依赖离线构建和 169 项 JVM 测试通过，包含 `CeleritasOffFrustumSchedulerTest` 的 7 项调度回归。以 Angelica 2.2.43 发行 JAR 核对调度入口及队列优先级。Mixin 游戏内加载、镜后及墙后反射、阴影、Compact/Vanilla-like、转头、资源重载、维度切换与帧时间留待 RTX 5070 验收。
