@@ -6,7 +6,9 @@ import com.nvidia.rtxremix.gtnh.terrain.Ae2ModelCapture;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasAe2Build;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainBuild;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainCoverage;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentBuild;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentProvenance;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 import org.embeddedt.embeddium.impl.gl.device.CommandList;
@@ -34,11 +36,14 @@ public abstract class RenderRegionManagerMixin {
         RemixClient.markTerrainHook();
         if (!RemixClient.wantsTerrainCapture()) return;
         boolean captureAe2 = Ae2ModelCapture.enabled();
+        boolean translucentProvenance = CeleritasTranslucentProvenance.enabled();
         for (var result : results) {
             if (result.output() instanceof ChunkBuildOutput build && !build.render.isDisposed()) {
                 var buffers = new ArrayList<TerrainScene.RawSurface>(2);
                 CeleritasTranslucentCapture.Input translucent = null;
                 var ae2Snapshot = captureAe2 && build instanceof CeleritasAe2Build ae2 ? ae2.remixGtnh$ae2Snapshot() : null;
+                var translucentSnapshot = translucentProvenance && build instanceof CeleritasTranslucentBuild carrier
+                        ? carrier.remixGtnh$translucentProvenance() : null;
                 boolean opaqueComplete = !captureAe2 || (ae2Snapshot != null && ae2Snapshot.coversOpaque(build.buildTime));
                 for (var entry : build.meshes.entrySet()) {
                     var pass = entry.getKey();
@@ -59,7 +64,10 @@ public abstract class RenderRegionManagerMixin {
                         continue;
                     }
                     if (transparent) {
-                        translucent = new CeleritasTranslucentCapture.Input(format, vertices.getDirectBuffer());
+                        translucent = translucentProvenance
+                                ? new CeleritasTranslucentCapture.Input(format, vertices.getDirectBuffer(),
+                                        build.buildTime, translucentSnapshot, true)
+                                : new CeleritasTranslucentCapture.Input(format, vertices.getDirectBuffer());
                         continue;
                     }
                     var layer = pass.supportsFragmentDiscard() ? TerrainScene.Layer.CUTOUT : TerrainScene.Layer.SOLID;
