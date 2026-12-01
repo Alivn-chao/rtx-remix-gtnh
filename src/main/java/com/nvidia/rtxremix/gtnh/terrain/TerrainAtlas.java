@@ -12,6 +12,7 @@ import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
+import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import org.apache.logging.log4j.LogManager;
@@ -71,7 +72,7 @@ final class TerrainAtlas implements AutoCloseable {
         try {
             readPixels(atlas, pixels);
             long atlasHash = nextHash.getAsLong();
-            resource.pbr.load(game, width, height, nextHash, pixels);
+            resource.pbr.load(game, width, height, nextHash, pixels, !RemixClient.angelicaLoaded());
             resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
                     .size(width, height).pixelData(pixels).build());
             resource.solid = resource.createMaterial(false, false, null);

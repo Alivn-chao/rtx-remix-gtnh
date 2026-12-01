@@ -5,7 +5,7 @@
 ## 安装和使用
 
 1. 关闭目标实例，将 `build/libs/rtxremixgtnh-0.1.0-alpha.1.jar` 放进客户端的 `mods` 目录。
-2. 从 NVIDIA v0.1.1 发行页取得 Windows 原生运行时所在的发行 JAR，以及可选的 `RTX-Remix-Materials-0.61.0.zip`。在仓库目录运行以下脚本，把路径换成实际位置。脚本校验官方文件的 SHA-256，并将材质安装到实例的 `.minecraft/rtx-materials.zip`。[NVIDIA 发行文件](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/releases/tag/v0.1.1)
+2. 从 NVIDIA v0.1.1 发行页取得 Windows 原生运行时所在的发行 JAR。在仓库目录运行脚本，把路径换成实际位置。`-MaterialsZip` 是独立 Forge 路径的可选参数。Angelica 路径从游戏当前资源包读取方块图集。[NVIDIA 发行文件](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/releases/tag/v0.1.1)
 
 ```powershell
 .\tools\Stage-RemixRuntime.ps1 -GameDirectory "路径\到\.minecraft" `
@@ -32,6 +32,8 @@
 
 `-Drtxremix.gtnh.primaryScene=true` 启用 RTX 主场景实验。Forge 普通模式和无 Iris 光影包的 Angelica/Celeritas OpenGL 每个宿主世界帧至多提交一次 RTX 场景。宿主提供地形深度和兼容底图，RTX 输出确认覆盖的地形颜色，并继续提交同帧实体、TESR 和水面。旧参数 `primaryTerrain` 和 `sameFrameScene` 兼容同一模式。用 `/rtxremix status` 查看 `RTX primary terrain frames`、`late raster composites` 和 `deferred water composites`。移除主场景参数并重启可恢复原有混合路径。 [架构记录](ARCHITECTURE.md#rtx-主场景)
 
+使用 Angelica 时，当前方块图集和 Celeritas 网格上的 UV 决定连接纹理。基础材质验证阶段停用旧 RTX 材质档案和附加表面细节。开启主场景后，有完整覆盖且深度一致的地形像素使用 RTX 颜色。覆盖不足、晚画叠层或深度不匹配的像素沿用宿主画面。 [Angelica 验收记录](COMPATIBILITY.md#angelica-2243-连接纹理和颜色归属)
+
 主场景加上 `-Drtxremix.gtnh.physicalGlass=true` 可试用原版玻璃、玻璃板、冰、IC2 强化玻璃以及 BartWorks 硼硅玻璃的物理透射。首轮地形保留无色玻璃的镂空深度，冰、玻璃和水进入同一最终场景。可在 `config/rtxremixgtnh-translucent.properties` 设置 `enableIndustrialGlass=false`，资源重载后恢复工业玻璃的宿主绘制。BartWorks 同一系列会跨档位剔除内侧面，任一档位退出物理采集时，该系列整体交给宿主绘制。游戏内光学效果待 RTX 5070 验证。 [透明材质说明](ARCHITECTURE.md#物理透明材质)
 
 在主场景模式中加上 `-Drtxremix.gtnh.captureFirstPerson=true`，可将标准第一人称手臂及手持物中可采集的模型和 Tessellator 几何同帧提交给 RTX。`/rtxremix status` 中的 `first-person parts` 统计已提交部件。游戏画面继续保留原版手持物与第一人称叠层，RTX 5070 游戏验证待完成。
@@ -49,16 +51,16 @@ RTX 5070 实机验证和后续开发要求见 [接手清单](PROGRESS.md#接手�
 ## 当前渲染范围
 
 - 关闭 Angelica 时，从 Forge 的区块网格采集不透明与镂空地形。Angelica 路径读取 Celeritas 的 Compact 和 Vanilla-like 格式。光追覆盖客户端已经建立网格的区块，近处优先上传。网格上传完成前用游戏画面补齐，合成时按深度验证对应的光追像素。
-- 地形使用游戏当前的方块颜色图集。草和树叶的生物群系颜色来自区块顶点，提交时与贴图颜色相乘，并保留旧版镂空贴图的透明裁切。可选材质包提供 LabPBR 法线、粗糙度、金属度和自发光。安装官方材质后，适配器为有对应贴图的旧版方块载入 64× 配色和附加贴图，玩家选择的资源包仍具优先级。RTX Remix Materials 的作者为 NVIDIA，按 CC BY 4.0 提供。移植在内存中为旧版贴图名和图集布局做映射。[上游材质文档](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/docs/RESOURCE_PACKS.md)
+- 地形使用游戏当前的方块颜色图集。草和树叶的生物群系颜色来自区块顶点，提交时与贴图颜色相乘，并保留旧版镂空贴图的透明裁切。独立 Forge 路径的可选材质包提供 LabPBR 法线、粗糙度、金属度和自发光。该路径为有对应贴图的旧版方块载入 64× 配色和附加贴图，玩家选择的资源包仍具优先级。RTX Remix Materials 的作者为 NVIDIA，按 CC BY 4.0 提供。[上游材质文档](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/docs/RESOURCE_PACKS.md)
 - Forge 的树叶、薄植被和藤蔓会使用单独的散射材质。树叶区块段离相机至少 72 格时使用实心轮廓，靠近至 64 格时恢复镂空。草和藤蔓采用镂空纹理。已在 GTNH Continents 生成的神圣之泉、北方森林和雨林检查过群系着色与镂空渲染。[上游地形散射](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java)
 - 主世界使用 NVIDIA 的大气散射模型绘制昼夜天空。太阳轨迹倾斜 35°，天空、直射光与反射使用同一方向。白天的天空散射光参与场景照明，并受方块遮挡。开启 Minecraft 的「云」选项后，主世界会将社区版体积积云、卷云和雨云合成到 512×256 的天空贴图，并将同一张贴图异步传给 RTX Remix，用于环境光和水面反射。云层遮住背景中的太阳、月亮和星点。专用维度天空、云渲染器和原版降水保留原有兼容路径。[社区版云层](https://github.com/CuteEthanLeo/rtx-remix-minecraft-ce/blob/main/COMMUNITY.md)
 - 太阳高度超过约 8° 时，主世界按体积云密度生成随风移动的遮挡网格，附近加载地形的云影由 RTX 光线计算。关闭 Minecraft 的「云」选项会同时关闭云层和云影。
 - 已上传的区块最多提交 256 个方块光源，优先保留玩家附近的光源，其余名额分散到不同区域。火把与熔岩使用暖光。
 - 主世界露天视角下，远处的光追地形和水面随距离向对应方向的天空颜色过渡。雨雾更浓，近处表面和没有天空光的洞穴保留原有照明。
 - Forge 路径支持水面上方的原版静水和流水的 RTX 反射、折射。寒冷与沼泽群系采用各自的透光材质，地形深度保留前景玻璃和水中实体。Angelica 2.2.43 可用 `-Drtxremix.gtnh.celeritasWater=true` 单独试用该功能，仍待 GPU 验证。潜水和其他模组流体沿用游戏渲染。可用 `-Drtxremix.gtnh.disableWater=true` 关闭 RTX 水面。
-- 采集区域所用的动画颜色贴图会随方块图集更新。LabPBR 附加贴图仍使用图集载入时的版本。部分原版石材和木材、GT 机器外壳及 AE2 面板缺少附加贴图时，使用从当前方块贴图生成的浅表面法线和相应的粗糙度。普通箱、末影箱和不透明 Iron Chests 按其表面材质设置粗糙度。
+- 采集区域所用的动画颜色贴图会随方块图集更新。独立 Forge 路径的 LabPBR 附加贴图使用图集载入时的版本。该路径也可为部分原版石材和木材、GT 机器外壳及 AE2 面板生成浅表面法线和粗糙度，并按箱子类型设置粗糙度。
 - Forge 路径下的 GT 和 AE2 机器参与光追表面照明，重叠的面板贴图保留原有叠层顺序。普通箱子、末影箱和 Iron Chests 不透明箱子的盖子、箱体和锁扣也使用光追表面照明。测试房用前后火把对照验证了 LV 磨粉机、组装机、卷板机、AE2 控制器、普通箱子、末影箱、铁箱和金箱的受光，同时检查了机器图标和铁箱开盖。水晶箱及其陈列物品、玻璃、通用实体、手持物、粒子和界面继续使用游戏渲染。
-- GregTech 机器的彩色发光叠图和 AE2 控制器的指示灯贴图提供自发光，颜色来自当前贴图的发光像素。内置遮罩随动画帧更新。材质包提供镜面附加贴图时按其 LabPBR 自发光通道处理。[LabPBR 材质标准](https://shaderlabs.org/wiki/LabPBR_Material_Standard)
+- GregTech 机器的彩色发光叠图和 AE2 控制器的指示灯贴图提供自发光，颜色来自当前贴图的发光像素。内置遮罩随动画帧更新。独立 Forge 路径会读取材质包镜面附加贴图中的 LabPBR 自发光通道。[LabPBR 材质标准](https://shaderlabs.org/wiki/LabPBR_Material_Standard)
 - 已放置的 ProjectRed、Computronics 和 Thaumic Horizons 灯具向 RTX 提交各自的灯光颜色。其他有发光值的方块从当前图集的亮面估色。 [GTNH 灯具清单与测试范围](LIGHT_SOURCES.md)
 
 ## 构建

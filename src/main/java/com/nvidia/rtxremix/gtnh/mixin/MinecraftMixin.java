@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IResourcePack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -15,12 +16,17 @@ import java.util.List;
 @Mixin(Minecraft.class)
 public abstract class MinecraftMixin {
     @Shadow private List<IResourcePack> defaultResourcePacks;
+    @Unique private boolean remixGtnh$checkedMaterialPack;
 
-    @Inject(method = "addDefaultResourcePack", at = @At("RETURN"))
+    @Inject(method = "refreshResources", at = @At("HEAD"))
     private void remixGtnh$addMaterialPack(CallbackInfo ci) {
+        if (remixGtnh$checkedMaterialPack) return;
+        remixGtnh$checkedMaterialPack = true;
+        // FML has discovered the mods before the first resource refresh.
+        if (RemixClient.angelicaLoaded()) return;
         var game = (Minecraft) (Object) this;
         var archive = new File(game.mcDataDir, "rtx-materials.zip");
-        if (archive.isFile()) defaultResourcePacks.add(new LegacyMaterialsPack(archive));
+        if (archive.isFile()) defaultResourcePacks.add(1, new LegacyMaterialsPack(archive));
     }
 
     @Inject(method = "shutdownMinecraftApplet", at = @At("HEAD"), require = 0)

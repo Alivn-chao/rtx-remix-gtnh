@@ -53,7 +53,8 @@ final class AtlasMaterials implements AutoCloseable {
         this.textures = textures;
     }
 
-    void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo) {
+    void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo,
+            boolean loadSurfaceDetails) {
         this.atlasWidth = atlasWidth;
         this.atlasHeight = atlasHeight;
         var accessor = (TextureMapAccessor) game.getTextureMapBlocks();
@@ -74,9 +75,9 @@ final class AtlasMaterials implements AutoCloseable {
                 }
                 var layer = foliageLayer(id.getResourceDomain(), id.getResourcePath());
                 if (layer != null) indexFoliage(sprite, layer);
-                var normalMap = read(game, id, "_n");
-                var specular = read(game, id, "_s");
-                var relief = fallback(id);
+                var normalMap = loadSurfaceDetails ? read(game, id, "_n") : null;
+                var specular = loadSurfaceDetails ? read(game, id, "_s") : null;
+                var relief = loadSurfaceDetails ? fallback(id) : null;
                 var mask = emissionMask(id, specular != null);
                 boolean hasMask = mask != EmissionMask.NONE;
                 if (normalMap == null && specular == null && relief == null && !hasMask) continue;

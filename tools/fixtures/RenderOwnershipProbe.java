@@ -58,8 +58,11 @@ final class RenderOwnershipProbe {
                 GL.createCapabilities();
                 System.out.println(glGetString(GL_RENDERER) + " / " + glGetString(GL_VERSION));
                 var failures = new ArrayList<String>();
-                verify(false, failures);
-                verify(true, failures);
+                verify(false, false, failures);
+                verify(true, false, failures);
+                verify(false, true, failures);
+                verify(true, true, failures);
+                verifyTerrainColorOwnership();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
@@ -194,7 +197,7 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verify(boolean writesDepth, List<String> failures) {
+    private static void verify(boolean writesDepth, boolean requireTerrainCoverage, List<String> failures) {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
         int hostDepth = texture(GL_DEPTH_COMPONENT32F);
@@ -268,7 +271,7 @@ final class RenderOwnershipProbe {
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    machines, 0, null, true, state), "world composite draw");
+                    machines, 0, null, true, requireTerrainCoverage, state), "world composite draw");
             var rgba = stack.malloc(WIDTH * 4);
             var depth = stack.mallocFloat(WIDTH);
             glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -277,6 +280,7 @@ final class RenderOwnershipProbe {
                     RTX_SHADOW, HOST_OVERLAY, HOST_BLEND, HOST_OVERLAY, RTX, RTX, RTX, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
                     RTX, RTX, HOST_BLEND};
             String mode = writesDepth ? "depth-writing host" : "depth-write-disabled host";
+            if (requireTerrainCoverage) mode += ", verified terrain only";
             for (int x = 0; x < WIDTH; x++) {
                 int offset = x * 4;
                 int rgb = Byte.toUnsignedInt(rgba.get(offset)) << 16
@@ -292,6 +296,78 @@ final class RenderOwnershipProbe {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback, machines});
+        }
+    }
+
+    private static void verifyTerrainColorOwnership() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            int[] host = new int[WIDTH];
+            int[] rtx = new int[WIDTH];
+            float[] rasterDepth = new float[WIDTH];
+            float[] tracedDepth = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
+            Arrays.fill(rasterDepth, OPAQUE);
+            Arrays.fill(tracedDepth, 0.907f); // Valid correspondence with a fractional legacy confidence.
+            colors(hostColor, host);
+            colors(rtxColor, rtx);
+            depths(hostDepth, rasterDepth);
+            depths(rtxDepth, tracedDepth);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "terrain ownership framebuffer");
+
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, false, null), "legacy compatibility draw");
+            int legacyColor = readColor(0);
+            require(legacyColor != HOST_BACKGROUND && legacyColor != RTX, "fixture exercises legacy color mixing");
+
+            colors(hostColor, host);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "uncovered terrain draw");
+            require(readColor(0) == HOST_BACKGROUND, "compatible depth alone keeps host color without terrain coverage");
+
+            composite.captureTerrainPreview(target);
+            host[1] = HOST_OVERLAY;
+            host[2] = HOST_OVERLAY;
+            rasterDepth[2] = GLASS;
+            colors(hostColor, host);
+            depths(hostDepth, rasterDepth);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "covered terrain draw");
+            require(readColor(0) == RTX, "covered terrain uses only RTX color with fractional confidence");
+            require(readColor(1) == HOST_OVERLAY, "same-depth host overlays stay visible");
+            require(readColor(2) == HOST_OVERLAY, "host depth changes stay visible");
+
+            colors(hostColor, host);
+            Arrays.fill(tracedDepth, 1f);
+            depths(rtxDepth, tracedDepth);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "covered terrain with missing RTX depth");
+            require(readColor(0) == HOST_BACKGROUND, "missing RTX depth preserves the host frame");
+            require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
+            System.out.println("Verified terrain only: exact RTX color, uncovered terrain, host overlays and missing RTX depth");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth});
+        }
+    }
+
+    private static int readColor(int x) {
+        try (var stack = stackPush()) {
+            var rgba = stack.malloc(4);
+            glReadPixels(x, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            return Byte.toUnsignedInt(rgba.get(0)) << 16 | Byte.toUnsignedInt(rgba.get(1)) << 8
+                    | Byte.toUnsignedInt(rgba.get(2));
         }
     }
 

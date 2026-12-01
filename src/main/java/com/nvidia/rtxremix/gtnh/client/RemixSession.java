@@ -446,8 +446,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             boolean keepHostDepth, boolean preserveLaterRaster) {
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
+        boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
         int machineDepth = 0;
-        if (!terrain.visibleMachines().isEmpty()) {
+        if (!requireTerrainCoverage && !terrain.visibleMachines().isEmpty()) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
             machineDepth = machineMask.render(target.width(), target.height(), camera, terrain.visibleMachines(),
                     !RemixClient.angelicaLoaded());
@@ -467,7 +468,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target) : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff, preserveLaterRaster,
-                deferred)) return false;
+                requireTerrainCoverage, deferred)) return false;
         if (deferred != null) {
             if (!deferredWaterGeometry.isEmpty()) deferredWaterFrames++;
             if (!deferredGlassGeometry.isEmpty()) deferredGlassFrames++;

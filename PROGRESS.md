@@ -31,6 +31,8 @@
 
 ## 2026-12-01
 
+- 在 GTNH 2.9.0 / Angelica 2.2.43 上采用当前方块图集和 Celeritas 选片 UV。停用旧 RTX 材质档案、地形 LabPBR 旁路、自动表面细节和箱子补充法线。主场景依照已验证的地形覆盖和深度交接颜色，保留物理透明和状态发光路径。Gradle 构建、162 项 JVM 测试和 OpenGL 4.5 离屏探针通过。CTM 直视、反射及游戏内叠层回归待 RTX 5070 验收。 [源码与验证](UPSTREAM_MAPPING.md#angelica-2243-基础材质和地形颜色归属)
+
 - 完成 [Angelica 与 RTX Remix 职责和性能审计](ANGELICA_FUNCTION_AUDIT.md)。核对 Angelica 2.2.43、内嵌 Celeritas 2.5.14-GTNH、NVIDIA `main` 与本地 GTNH 2.9.0 发行 JAR。优先复用 CPU 区块构建和模型模板，将 RTX 驻留范围与光栅可见列表分开，再验证整层颜色接管和回退。显存及帧时间收益待 RTX 5070 对照。
 
 ## 2026-11-30

@@ -64,7 +64,8 @@ final class ChestScene {
 
     void capture(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene, int originX, int originZ) {
         if (chest.isInvalid() || captured.size() > MAX_PARTS - 3) return;
-        var texture = textures.computeIfAbsent(textureId, id -> uploadTexture(id, relief(chest)));
+        var texture = textures.computeIfAbsent(textureId,
+                id -> uploadTexture(id, RemixClient.angelicaLoaded() ? null : relief(chest)));
         if (texture == null) return;
         addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
         addPart(chest, 1, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
@@ -171,23 +172,25 @@ final class ChestScene {
             glGetTextureImage(textureId, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             texture = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
                     .size(width, height).pixelData(pixels).build());
-            var normals = MemoryUtil.memAlloc(pixels.capacity());
-            try {
-                for (int y = 0; y < height; y++) {
-                    for (int x = 0; x < width; x++) {
-                        relief.writeNormal(normals, (y * width + x) * 4, pixels, width, x, y, 0, 0, width, height);
+            var opaque = MaterialInfoOpaqueEXT.builder().alphaTestType(4).alphaReferenceValue(26);
+            if (relief != null) {
+                var normals = MemoryUtil.memAlloc(pixels.capacity());
+                try {
+                    for (int y = 0; y < height; y++) {
+                        for (int x = 0; x < width; x++) {
+                            relief.writeNormal(normals, (y * width + x) * 4, pixels, width, x, y, 0, 0, width, height);
+                        }
                     }
+                    normal = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
+                            .size(width, height).format(TextureFormat.RGBA8_UNORM).purpose(TexturePurpose.NORMAL_DX)
+                            .pixelData(normals).build());
+                } finally {
+                    MemoryUtil.memFree(normals);
                 }
-                normal = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
-                        .size(width, height).format(TextureFormat.RGBA8_UNORM).purpose(TexturePurpose.NORMAL_DX)
-                        .pixelData(normals).build());
-            } finally {
-                MemoryUtil.memFree(normals);
+                opaque.roughnessConstant(relief.roughness());
             }
             var material = scene.entityMaterials().create(MaterialInfo.builder().hash(nextHash++).albedoTexture(texture)
-                    .normalTexture(normal).filterMode(0)
-                    .opaqueExt(MaterialInfoOpaqueEXT.builder().roughnessConstant(relief.roughness())
-                            .alphaTestType(4).alphaReferenceValue(26).build()).build());
+                    .normalTexture(normal).filterMode(0).opaqueExt(opaque.build()).build());
             return new ChestTexture(texture, normal, material);
         } catch (RuntimeException | LinkageError error) {
             long failedNormal = normal;

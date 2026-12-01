@@ -35,6 +35,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool preserveHand;
             uniform bool hasHandDepth;
             uniform bool hasTerrainPreview;
+            uniform bool requireTerrainCoverage;
             uniform bool deferredWater;
             uniform bool deferredWaterWritesDepth;
             uniform bool hasGlass;
@@ -314,11 +315,12 @@ final class TerrainComposite implements AutoCloseable {
                         discard;
                     }
                 }
-                float rasterDepth = texture(terrainDepth, uv).r;
-                gl_FragDepth = rasterDepth;
                 ivec2 pixel = ivec2(gl_FragCoord.xy);
+                float rasterDepth = texelFetch(terrainDepth, pixel, 0).r;
+                gl_FragDepth = rasterDepth;
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
                 if (changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
+                if (requireTerrainCoverage && !coveredTerrain) discard;
                 if (tessellatorColor) {
                     // The opaque handoff uses the otherwise unused water mask sampler.
                     if (texelFetch(waterMask, pixel, 0).r > 0.0) {
@@ -410,6 +412,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int preserveHand;
     private final int hasHandDepth;
     private final int hasTerrainPreview;
+    private final int requireTerrainCoverage;
     private final int deferredWater;
     private final int deferredWaterWritesDepth;
     private final int hasGlass;
@@ -484,6 +487,7 @@ final class TerrainComposite implements AutoCloseable {
         preserveHand = glGetUniformLocation(program, "preserveHand");
         hasHandDepth = glGetUniformLocation(program, "hasHandDepth");
         hasTerrainPreview = glGetUniformLocation(program, "hasTerrainPreview");
+        requireTerrainCoverage = glGetUniformLocation(program, "requireTerrainCoverage");
         deferredWater = glGetUniformLocation(program, "deferredWater");
         deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
         hasGlass = glGetUniformLocation(program, "hasGlass");
@@ -710,17 +714,19 @@ final class TerrainComposite implements AutoCloseable {
 
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster,
-            DeferredTranslucency lateTranslucency) {
+            boolean requireTerrainCoverage, DeferredTranslucency lateTranslucency) {
         if (color == 0 || depth == 0 || (handoff != null && (leaves != 0 || preserveRaster))) return false;
         if (preserveRaster) {
             if (lateRaster == null || !lateRaster.target().equals(target)
                     || lateRaster.colorAttachment() != rasterColorAttachment(target)
                     || depthCopyFormat != lateDepthCopyFormat(target)) return false;
         } else {
-            resizeDepth(target.width(), target.height(), GL_DEPTH_COMPONENT24);
+            int depthFormat = requireTerrainCoverage ? lateDepthCopyFormat(target) : GL_DEPTH_COMPONENT24;
+            if (depthFormat == 0) return false;
+            resizeDepth(target.width(), target.height(), depthFormat);
         }
         return draw(target, color, depth, near, far, 0, keepTerrainDepth, false, machines, leaves, handoff,
-                preserveRaster, lateTranslucency);
+                preserveRaster, requireTerrainCoverage, lateTranslucency);
     }
 
     boolean drawWater(CompositeDepthFrame.Target target, int color, int depth, int mask,
@@ -728,7 +734,7 @@ final class TerrainComposite implements AutoCloseable {
         try {
             if (mask == 0 || color == 0 || depth == 0 || !frameDepth.hasTranslucent(target)) return false;
             setWaterView(camera, daylight, scattering);
-            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0, null, false, null);
+            draw(target, color, depth, camera.nearPlane, camera.farPlane, mask, false, false, 0, 0, null, false, false, null);
             return true;
         } finally {
             frameDepth.discardTranslucent();
@@ -742,13 +748,13 @@ final class TerrainComposite implements AutoCloseable {
 
     void drawChest(CompositeDepthFrame.Target target, int color, int depth, float near, float far, int chest) {
         if (chest != 0 && color != 0 && depth != 0 && frameDepth.hasOpaque(target)) {
-            draw(target, color, depth, near, far, 0, false, true, chest, 0, null, false, null);
+            draw(target, color, depth, near, far, 0, false, true, chest, 0, null, false, false, null);
         }
     }
 
     private boolean draw(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             int mask, boolean keepTerrainDepth, boolean special, int shape, int leaves, TessellatorColorHandoff handoff,
-            boolean preserveRaster, DeferredTranslucency lateTranslucency) {
+            boolean preserveRaster, boolean requireTerrainCoverage, DeferredTranslucency lateTranslucency) {
         int framebuffer = target.framebuffer();
         int width = target.width(), height = target.height();
         boolean water = mask != 0;
@@ -826,6 +832,7 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, preserveHand, hand ? 1 : 0);
             glProgramUniform1i(program, hasHandDepth, hand && handDrawn ? 1 : 0);
             glProgramUniform1i(program, hasTerrainPreview, ownedTerrain ? 1 : 0);
+            glProgramUniform1i(program, this.requireTerrainCoverage, requireTerrainCoverage ? 1 : 0);
             glProgramUniform1i(program, deferredWater,
                     lateTranslucency != null && lateTranslucency.hostDrawCaptured() ? 1 : 0);
             glProgramUniform1i(program, hasGlass, lateTranslucency != null && lateTranslucency.glass() ? 1 : 0);

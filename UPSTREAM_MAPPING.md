@@ -62,6 +62,14 @@
 
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
+### Angelica 2.2.43 基础材质和地形颜色归属
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行 ABI 仍用 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / `a00da12a`。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 与 Celeritas `6b4f28a7b71a2048cd59c609b32b0131470d9329`。
+- **Reference Files** NVIDIA `gl/TextureOverlay.java#renderTextureOverlay` 和 `gl/MinecraftOpenGlGraphicsIntegration.java#compositeOutput` 直接替换已由 RTX 绘制的颜色，再处理宿主叠层。Angelica `CTMUtils#getBlockIcon`、`TileLoader#registerOneIcon`、`AngelicaChunkBuildContext#copyRawBuffer` 提供实际图块及 UV。Celeritas `RenderRegionManager#uploadMeshes` 提供相同建造结果。 [NVIDIA 颜色输出](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/TextureOverlay.java)
+- **Porting Strategy** B。Angelica 使用 `TerrainAtlas` 和 `TerrainVertexFormat` 现有图集、UV 及动画输入。`MinecraftMixin` 在 FML 已发现模组的首次资源刷新决定是否提供旧材质档案。Angelica 路径停用附加法线、粗糙度、金属度及其 LabPBR 读入。`RemixSession#compositeOpaque` 和 `TerrainComposite#drawTerrain` 对 Angelica 主场景要求已覆盖的地形快照，匹配后显示 RTX 颜色，失败时保留宿主像素。水面、物理玻璃和机器运行发光使用既有提交路径。
+- **Required Differences** 1.7.10 的未知叠层仍共享世界帧缓冲，暂用现有地形颜色及深度快照识别宿主覆盖。深度复制保持宿主实际格式，避免 D32F 目标进入早期合成时把已取得的覆盖快照切换成 D24 并失效。只改主场景颜色决定，当前仍绘制宿主以支持深度及回退。CTM 专用 LabPBR 以后从同一资源包查找并映射至 RTX 通道。
+- **Tests** GTNH 2.9.0 依赖离线构建及 162 项 JVM 测试通过。发布 JAR 在 OpenGL 4.5 离屏验证两种覆盖策略与两种透明深度策略，以及缺覆盖、部分深度置信度、同深度叠层和缺 RTX 深度的表现。Compact、Vanilla-like、资源重载、CTM 直视及镜面反射待 RTX 5070 验收。 [回归场景](COMPATIBILITY.md#angelica-2243-连接纹理和颜色归属)
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。
