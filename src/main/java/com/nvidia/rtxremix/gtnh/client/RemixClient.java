@@ -71,6 +71,8 @@ public final class RemixClient {
     private static final boolean PRIMARY_SCENE = Boolean.getBoolean("rtxremix.gtnh.primaryScene")
             || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
     private static final boolean PHYSICAL_GLASS = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.physicalGlass");
+    private static final boolean CELERITAS_OFF_FRUSTUM_TERRAIN =
+            Boolean.getBoolean("rtxremix.gtnh.celeritasOffFrustumTerrain");
 
     private RemixClient() {}
 
@@ -252,6 +254,15 @@ public final class RemixClient {
     public static boolean wantsTerrain() { return requested && session != null; }
 
     public static boolean wantsTerrainCapture() { return wantsTerrain() && !terrainReload.pending(); }
+
+    public static boolean wantsOffFrustumTerrainCapture() {
+        if (!CELERITAS_OFF_FRUSTUM_TERRAIN || !PRIMARY_SCENE || !wantsTerrainCapture() || worldRenderDepth != 1) {
+            return false;
+        }
+        var mc = Minecraft.getMinecraft();
+        return mc != null && mc.theWorld != null && mc.theWorld == world && mc.renderViewEntity != null
+                && !mc.gameSettings.anaglyph && canCheckpointWorldRaster();
+    }
 
     public static boolean wantsWater() { return WATER_ENABLED; }
 
