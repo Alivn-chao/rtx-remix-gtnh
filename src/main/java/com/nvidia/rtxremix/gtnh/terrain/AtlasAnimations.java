@@ -30,6 +30,7 @@ final class AtlasAnimations {
     private final Map<Long, Region> pending = new LinkedHashMap<>();
     private final BitSet inUse = new BitSet();
     private long texture;
+    private int albedoFormat;
     private long emission;
     private Map<Long, AtlasMaterials.IndicatorTile> indicators = Map.of();
     private int atlas;
@@ -44,10 +45,11 @@ final class AtlasAnimations {
         this.api = api;
     }
 
-    void bind(int atlas, long texture, int width, int height, AtlasMaterials materials) {
+    void bind(int atlas, long texture, int width, int height, int albedoFormat, AtlasMaterials materials) {
         invalidate();
         this.atlas = atlas;
         this.texture = texture;
+        this.albedoFormat = albedoFormat;
         emission = materials.emission();
         indicators = materials.animatedIndicators();
         this.width = width;
@@ -115,7 +117,7 @@ final class AtlasAnimations {
                 patch.dstY = region.y();
                 patch.width = region.width();
                 patch.height = region.height();
-                patch.format = TextureFormat.RGBA8_SRGB;
+                patch.format = albedoFormat;
                 patch.rowPitch = region.width() * Integer.BYTES;
                 patch.pixelData = pixels.slice(offset, bytes).order(ByteOrder.LITTLE_ENDIAN);
                 for (int argb : region.argb()) {

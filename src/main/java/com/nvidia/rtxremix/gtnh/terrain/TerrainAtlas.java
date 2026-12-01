@@ -72,12 +72,15 @@ final class TerrainAtlas implements AutoCloseable {
         try {
             readPixels(atlas, pixels);
             long atlasHash = nextHash.getAsLong();
-            resource.pbr.load(game, width, height, nextHash, pixels, !RemixClient.angelicaLoaded());
+            boolean angelica = RemixClient.angelicaLoaded();
+            resource.pbr.load(game, width, height, nextHash, pixels, !angelica);
+            // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
+            int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
-                    .size(width, height).pixelData(pixels).build());
+                    .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
             resource.solid = resource.createMaterial(false, false, null);
             resource.cutout = resource.createMaterial(true, false, null);
-            resource.animations.bind(atlas, resource.texture, width, height, resource.pbr);
+            resource.animations.bind(atlas, resource.texture, width, height, albedoFormat, resource.pbr);
             return resource;
         } catch (RuntimeException | LinkageError error) {
             try {

@@ -70,6 +70,14 @@
 - **Required Differences** 1.7.10 的未知叠层仍共享世界帧缓冲，暂用现有地形颜色及深度快照识别宿主覆盖。深度复制保持宿主实际格式，避免 D32F 目标进入早期合成时把已取得的覆盖快照切换成 D24 并失效。只改主场景颜色决定，当前仍绘制宿主以支持深度及回退。CTM 专用 LabPBR 以后从同一资源包查找并映射至 RTX 通道。
 - **Tests** GTNH 2.9.0 依赖离线构建及 162 项 JVM 测试通过。发布 JAR 在 OpenGL 4.5 离屏验证两种覆盖策略与两种透明深度策略，以及缺覆盖、部分深度置信度、同深度叠层和缺 RTX 深度的表现。Compact、Vanilla-like、资源重载、CTM 直视及镜面反射待 RTX 5070 验收。 [回归场景](COMPATIBILITY.md#angelica-2243-连接纹理和颜色归属)
 
+### Angelica 的 Chisel 连接纹理
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`、发行 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`），保持 C API 0.16.1 和 Windows Runtime `a00da12a` 配对。宿主为 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）和 GTNH 的 Chisel 2.17.34。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#initialize,upload` 用 `RGBA8_UNORM` 和 `COLOR` 上传底色图集，`AtlasAnimationForwarder.java#flush,createPatch` 用同一底色格式更新。发行版对应代码位于 `src/main/java` 下同包。Chisel `SubmapManagerCTM#registerIcons` 注册基础及连接子图，`RenderBlocksCTM#side` 以四个四边形提交选片 UV。 [上游底色图集](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#L205) [上游动画更新](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/AtlasAnimationForwarder.java#L184)
+- **Porting Strategy** B。GTNH 的 `TerrainAtlas#acquire` 复用 Angelica 已拼接的底色像素。基线 `169bce4` 的诊断确认基础及连接子图的像素和 UV 正确。增加图集 UV 边界或用独立图块上传仍无法恢复网格。更换上传格式后，同机位恢复原有纹理。通过 `AtlasAnimations#bind,flush` 将同代底色格式用于动画上传。
+- **Required Differences** GTNH 从宿主 OpenGL 图集读取底色，通过宿主的动画上传回调取得更新区域。此次接入范围是 Angelica 的方块底色图集。Forge 底色继续采用 `RGBA8_SRGB`，发光纹理保留自己的格式。
+- **Tests** `test :renderer-core:test reobfJar --offline --no-daemon` 通过，86 项宿主测试和 76 项核心测试全部通过。GTNH 2.9.0、RTX 5070、Angelica Compact、OpenGL、1280×720、DLSS Auto、`primaryScene=true`。核对了单块、相连、跨区块、邻块移除、资源重载、RTX 开关、前景遮挡、手持物及水中倒影。原始截图与游戏日志存于 `.local/chisel-ctm-work/fix-compact/`。此次聚焦该场景，Vanilla-like、其他材质和底色动画效果未做实机复测。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

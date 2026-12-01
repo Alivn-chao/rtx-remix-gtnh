@@ -29,6 +29,10 @@
 - Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
 - Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
+## 2026-12-02
+
+- 修复 Angelica 下 Chisel 工厂块 `chisel:factoryblock:4` 开启 RTX 后变成单色的问题。方块底色图集和动画更新采用 NVIDIA 上游的上传格式。在 RTX 5070 的 GTNH 2.9.0 独立实例上，Compact 同机位对照确认单块、拼接和跨区块的网格与边框恢复，水中倒影可见。拆除邻块、`F3+T` 和关闭 RTX 均通过。离线构建及 162 项 JVM 测试通过。 [源码与验证](UPSTREAM_MAPPING.md#angelica-的-chisel-连接纹理)
+
 ## 2026-12-01
 
 - 在 GTNH 2.9.0 / Angelica 2.2.43 上采用当前方块图集和 Celeritas 选片 UV。停用旧 RTX 材质档案、地形 LabPBR 旁路、自动表面细节和箱子补充法线。主场景依照已验证的地形覆盖和深度交接颜色，保留物理透明和状态发光路径。Gradle 构建、162 项 JVM 测试和 OpenGL 4.5 离屏探针通过。CTM 直视、反射及游戏内叠层回归待 RTX 5070 验收。 [源码与验证](UPSTREAM_MAPPING.md#angelica-2243-基础材质和地形颜色归属)
