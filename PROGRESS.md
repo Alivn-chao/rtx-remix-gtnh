@@ -29,6 +29,10 @@
 - Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
 - Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
 
+## 2026-12-01
+
+- 完成 [Angelica 与 RTX Remix 职责和性能审计](ANGELICA_FUNCTION_AUDIT.md)。核对 Angelica 2.2.43、内嵌 Celeritas 2.5.14-GTNH、NVIDIA `main` 与本地 GTNH 2.9.0 发行 JAR。优先复用 CPU 区块构建和模型模板，将 RTX 驻留范围与光栅可见列表分开，再验证整层颜色接管和回退。显存及帧时间收益待 RTX 5070 对照。
+
 ## 2026-11-30
 
 - 将 Upstream First 写入根目录 [AGENTS.md](AGENTS.md)，并接入 Gemini 的项目入口。以 NVIDIA Minecraft 最新 `main`、发行 `v0.1.1`、公开 Runtime 与 Angelica 2.2.43 对照 `renderer-next`，记录 A 至 E 差异、源码方法、退役条件和回归参考。重复光照已在 RTX 5070 电脑的本地分支推进，相关记录以修复同步后的代码为准。 [上游源码映射](UPSTREAM_MAPPING.md)

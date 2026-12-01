@@ -22,6 +22,8 @@
 
 表中的 B 保持 Celeritas 水面实验关闭，以便与 A 对照。单独验证 Celeritas 水面时，记录 `-Drtxremix.gtnh.celeritasWater=true` 及覆盖差异，并在同一视角包含前景玻璃或其他模组流体。
 
+Angelica 所有权迁移的专项对照见 [职责与性能审计的测量方案](ANGELICA_FUNCTION_AUDIT.md#迁移验收与测量)。在覆盖相同的前提下分开测量移除光栅 draw 和进一步移除上传/排序的收益，分别记录 Celeritas arenas 的占用及分配量。
+
 通用实体采集是单独的覆盖实验。记录 `-Drtxremix.gtnh.captureEntities=true`、场景内实体及 TESR、`world entity parts submitted` 和开关前后的阴影与反射，关注移动、卸载、重载和跨原点时的变化。该实验的 RTX 5070 数据待采集。
 
 主场景实验在同一构建上对比原有混合路径与 `primaryScene`。同时记录 `RTX primary terrain frames`、`late raster composites`、`deferred water composites`、呈现后端和场景覆盖。成功接管的宿主帧包含一次地形底图和一次完整场景的 RTX 提交，均计入同一宿主帧的开销。水面与透明场景单独记录差异，待绘制范围一致后再比较帧时间。
