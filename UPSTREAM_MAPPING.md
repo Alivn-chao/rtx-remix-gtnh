@@ -70,6 +70,14 @@
 - **Required Differences** 1.7.10 的未知叠层仍共享世界帧缓冲，暂用现有地形颜色及深度快照识别宿主覆盖。深度复制保持宿主实际格式，避免 D32F 目标进入早期合成时把已取得的覆盖快照切换成 D24 并失效。只改主场景颜色决定，当前仍绘制宿主以支持深度及回退。CTM 专用 LabPBR 以后从同一资源包查找并映射至 RTX 通道。
 - **Tests** GTNH 2.9.0 依赖离线构建及 162 项 JVM 测试通过。发布 JAR 在 OpenGL 4.5 离屏验证两种覆盖策略与两种透明深度策略，以及缺覆盖、部分深度置信度、同深度叠层和缺 RTX 深度的表现。Compact、Vanilla-like、资源重载、CTM 直视及镜面反射待 RTX 5070 验收。 [回归场景](COMPATIBILITY.md#angelica-2243-连接纹理和颜色归属)
 
+### Angelica 2.2.43 Celeritas Pass-1 透明网格版本归属（实验性）
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`、GTNH Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）、Celeritas `2.5.14-GTNH`（`6b4f28a7b71a2048cd59c609b32b0131470d9329`）。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/terrain/capture/SectionBuildCapture.java#captureBlock,renderFluid,end`、`BlockQuadEmitter.java#emitBlock,emitFluid,finishSection`、`renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/capture/BlockDataQueue.java#beginCapture,enqueue,drain,isCurrent`。Angelica `com/gtnewhorizons/angelica/rendering/celeritas/AngelicaChunkBuilderMeshingTask.java#drawBlock,finalizeSection`、`ChunkBuildOutput`。GTNH 实现位于 `terrain/CeleritasTranslucentProvenance.java`、`terrain/CeleritasTranslucentBuild.java`、`mixin/CeleritasTranslucentBuildMixin.java`、`mixin/CeleritasTranslucentMeshingMixin.java`、`loading/RemixAngelicaLoader.java`、`mixin/RenderRegionManagerMixin.java`、`terrain/CeleritasTranslucentCapture.java`。
+- **Porting Strategy** B。沿用 AE2 的不可变构建元数据通道。`CeleritasTranslucentMeshingMixin` 在普通和延迟 `drawBlock` 的 Pass 1 中读取 `RenderBlocks.blockAccess`，通过现有 `TessellatorAccessor` 确认实际写入顶点。贴图覆写、取样来源变化、无效元数据和同格矛盾记录均判为不可信。`finalizeSection` 将快照附到对应 `ChunkBuildOutput`，上传时核对 `buildTime`、方块身份及元数据后，再运行既有水、染色玻璃和冰的分类。缺少可信记录时沿用宿主回退。实验默认关闭，通过 `-Drtxremix.gtnh.celeritasTranslucentProvenance=true` 启用。
+- **Required Differences** NVIDIA 在发射几何时直接保留现代方块或流体状态。1.7.10 的 Angelica 在 Pass 1 绘制时能取得方块级状态，上传时仍用现有的 UV、位置和面完整性规则查找几何归属。此处只验证候选方块状态，精确逐面来源、同方块状态下的邻接变化和特殊叠层仍需单独处理。
+- **Tests** GTNH 2.9.0 离线发布构建及 165 项 JVM 测试通过。新用例覆盖快照不可变、方块替换和元数据变化、缺失及错误版本、有效水面和玻璃，几何验证同时使用 Compact 与 Vanilla-like。发布 JAR 通过现有 OpenGL 离屏合成回归。实际 Mixin 加载及区块更新画面见 [RTX 5070 待验收场景](COMPATIBILITY.md#angelica-2243-透明网格版本校验)。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

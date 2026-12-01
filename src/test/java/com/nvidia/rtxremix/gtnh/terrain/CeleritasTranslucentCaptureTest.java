@@ -1,5 +1,8 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.util.IIcon;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -306,6 +309,173 @@ class CeleritasTranslucentCaptureTest {
                     null, true);
             assertEquals(List.of(TerrainScene.Layer.TRANSLUCENT_FALLBACK),
                     surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+        }
+    }
+
+    @Test
+    void provenanceSnapshotIsImmutableAndDowngradesOverridesTornAndContradictoryDraws() {
+        var glass = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var other = new ProvenanceTestBlock(Material.glass, STILL);
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(2, 0, 4, glass, 3, false, glass, 3, false);
+        builder.recordPass1Draw(3, 0, 4, glass, 0, true, glass, 0, false);
+        builder.recordPass1Draw(4, 0, 4, glass, 0, false, glass, 1, false);
+        builder.recordPass1Draw(5, 0, 4, glass, 0, false, other, 0, false);
+        builder.recordPass1Draw(7, 0, 4, glass, -1, false, glass, -1, false);
+
+        var snapshot10 = builder.build(10);
+
+        // Mutating the builder after build() must not affect the previously built snapshot.
+        builder.recordPass1Draw(2, 0, 4, other, 3, false, other, 3, false);
+        builder.recordPass1Draw(6, 0, 4, glass, 0, false, glass, 0, false);
+        var snapshot11 = builder.build(11);
+
+        assertTrue(snapshot10.matches(10, 2, 0, 4, glass, 3));
+        assertFalse(snapshot10.matches(11, 2, 0, 4, glass, 3));
+        assertFalse(snapshot10.matches(10, 2, 0, 4, glass, 4));
+        assertFalse(snapshot10.matches(10, 2, 0, 4, glass, 19));
+        assertFalse(snapshot10.matches(10, 2, 0, 4, other, 3));
+        assertNull(snapshot10.at(6, 0, 4));
+        assertNull(snapshot10.at(-1, 0, 4));
+        assertNull(snapshot10.at(16, 0, 4));
+
+        // Override, torn meta, and torn block identity must downgrade to AMBIGUOUS.
+        assertEquals(CeleritasTranslucentProvenance.Entry.AMBIGUOUS, snapshot10.at(3, 0, 4));
+        assertEquals(CeleritasTranslucentProvenance.Entry.AMBIGUOUS, snapshot10.at(4, 0, 4));
+        assertEquals(CeleritasTranslucentProvenance.Entry.AMBIGUOUS, snapshot10.at(5, 0, 4));
+        assertEquals(CeleritasTranslucentProvenance.Entry.AMBIGUOUS, snapshot10.at(7, 0, 4));
+        assertFalse(snapshot10.matches(10, 3, 0, 4, glass, 0));
+        assertFalse(snapshot10.matches(10, 4, 0, 4, glass, 0));
+        assertFalse(snapshot10.matches(10, 5, 0, 4, glass, 0));
+
+        // Contradictory repeated observation at (2, 0, 4) in snapshot11 downgrades to AMBIGUOUS.
+        assertEquals(CeleritasTranslucentProvenance.Entry.AMBIGUOUS, snapshot11.at(2, 0, 4));
+        assertFalse(snapshot11.matches(11, 2, 0, 4, glass, 3));
+        assertFalse(snapshot11.matches(11, 2, 0, 4, other, 3));
+        assertTrue(snapshot11.matches(11, 6, 0, 4, glass, 0));
+    }
+
+    @Test
+    void provenancePreservesStableWaterAndGlassWhileRejectingStaleReplacementAndMetaMismatch() {
+        var waterBlock = new ProvenanceTestBlock(Material.water, STILL);
+        var glassBlock = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var otherBlock = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glassBlock, null);
+
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(2, 0, 4, waterBlock, 0, false, waterBlock, 0, false);
+        builder.recordPass1Draw(3, 0, 4, glassBlock, 0, false, glassBlock, 0, false);
+        // x=4 was otherBlock at mesh time, replaced by glassBlock in live world before upload.
+        builder.recordPass1Draw(4, 0, 4, otherBlock, 0, false, otherBlock, 0, false);
+        // x=5 was glassBlock meta 1 at mesh time, replaced by glassBlock meta 0 in live world before upload.
+        builder.recordPass1Draw(5, 0, 4, glassBlock, 1, false, glassBlock, 1, false);
+        var snapshot = builder.build(7);
+
+        CeleritasTranslucentCapture.BlockAt liveBlockAt = (x, y, z) -> {
+            if (y != 0 || z != 4) return null;
+            if (x == 2) return waterBlock;
+            if (x == 3 || x == 4 || x == 5) return glassBlock;
+            return null;
+        };
+        CeleritasTranslucentCapture.MetaAt liveMetaAt = (x, y, z) -> 0;
+        CeleritasTranslucentCapture.WaterAt liveWaterAt = (x, y, z) ->
+                x == 2 && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null;
+
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(4 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 2, 0.25f, 0.25f); // stable water
+            quad(vertices, format, 3, 0.50f, 0.50f); // stable glass
+            quad(vertices, format, 4, 0.50f, 0.50f); // stale block replacement
+            quad(vertices, format, 5, 0.50f, 0.50f); // stale meta replacement
+            vertices.flip();
+
+            var input = new CeleritasTranslucentCapture.Input(format, vertices, 7, snapshot, true);
+            var surfaces = CeleritasTranslucentCapture.capture(input, true, true, true, optics,
+                    STILL, FLOWING, liveBlockAt, liveMetaAt, liveWaterAt);
+
+            assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.BW_BOROSILICATE_GLASS,
+                            TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(quadBytes, surfaces.get(0).vertices().remaining());
+            assertEquals(quadBytes, surfaces.get(1).vertices().remaining());
+            assertEquals(2 * quadBytes, surfaces.get(2).vertices().remaining());
+
+            var noFallback = CeleritasTranslucentCapture.capture(input, true, true, false, optics,
+                    STILL, FLOWING, liveBlockAt, liveMetaAt, liveWaterAt);
+            assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.BW_BOROSILICATE_GLASS),
+                    noFallback.stream().map(TerrainScene.RawSurface::layer).toList());
+        }
+    }
+
+    @Test
+    void provenanceMissingOrWrongVersionFailsClosedAndPreservesFallbackWhenRequested() {
+        var waterBlock = new ProvenanceTestBlock(Material.water, STILL);
+        var glassBlock = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glassBlock, null);
+
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(2, 0, 4, waterBlock, 0, false, waterBlock, 0, false);
+        builder.recordPass1Draw(3, 0, 4, glassBlock, 0, false, glassBlock, 0, false);
+        var wrongVersion = builder.build(8);
+
+        CeleritasTranslucentCapture.BlockAt liveBlockAt = (x, y, z) ->
+                y == 0 && z == 4 ? (x == 2 ? waterBlock : x == 3 ? glassBlock : null) : null;
+        CeleritasTranslucentCapture.MetaAt liveMetaAt = (x, y, z) -> 0;
+        CeleritasTranslucentCapture.WaterAt liveWaterAt = (x, y, z) ->
+                x == 2 && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null;
+
+        for (var format : new TerrainVertexFormat[]{TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE}) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(2 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 2, 0.25f, 0.25f);
+            quad(vertices, format, 3, 0.50f, 0.50f);
+            vertices.flip();
+
+            for (var snapshot : new CeleritasTranslucentProvenance.SectionSnapshot[]{null, wrongVersion}) {
+                var input = new CeleritasTranslucentCapture.Input(format, vertices, 7, snapshot, true);
+                var withFallback = CeleritasTranslucentCapture.capture(input, true, true, true, optics,
+                        STILL, FLOWING, liveBlockAt, liveMetaAt, liveWaterAt);
+                assertEquals(List.of(TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                        withFallback.stream().map(TerrainScene.RawSurface::layer).toList());
+                assertEquals(2 * quadBytes, withFallback.get(0).vertices().remaining());
+
+                var withoutFallback = CeleritasTranslucentCapture.capture(input, true, true, false, optics,
+                        STILL, FLOWING, liveBlockAt, liveMetaAt, liveWaterAt);
+                assertTrue(withoutFallback.isEmpty());
+            }
+        }
+    }
+
+    private static final class ProvenanceTestIcon implements IIcon {
+        private final CeleritasTranslucentCapture.SpriteBounds bounds;
+
+        ProvenanceTestIcon(CeleritasTranslucentCapture.SpriteBounds bounds) {
+            this.bounds = bounds;
+        }
+
+        @Override public int getIconWidth() { return 16; }
+        @Override public int getIconHeight() { return 16; }
+        @Override public float getMinU() { return bounds.minU(); }
+        @Override public float getMaxU() { return bounds.maxU(); }
+        @Override public float getInterpolatedU(double d) { return bounds.minU() + (bounds.maxU() - bounds.minU()) * (float) (d / 16.0); }
+        @Override public float getMinV() { return bounds.minV(); }
+        @Override public float getMaxV() { return bounds.maxV(); }
+        @Override public float getInterpolatedV(double d) { return bounds.minV() + (bounds.maxV() - bounds.minV()) * (float) (d / 16.0); }
+        @Override public String getIconName() { return "provenance_test"; }
+    }
+
+    private static final class ProvenanceTestBlock extends Block {
+        private final IIcon icon;
+
+        ProvenanceTestBlock(Material material, CeleritasTranslucentCapture.SpriteBounds bounds) {
+            super(material);
+            this.icon = new ProvenanceTestIcon(bounds);
+        }
+
+        @Override
+        public IIcon getIcon(int side, int meta) {
+            return icon;
         }
     }
 

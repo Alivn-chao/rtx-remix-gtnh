@@ -33,7 +33,12 @@ public final class CeleritasTranslucentCapture {
     };
     private static final int HOST_CUTOUT = Arrays.asList(PROFILES).indexOf(TerrainScene.Layer.HOST_CUTOUT);
 
-    public record Input(TerrainVertexFormat format, ByteBuffer vertices) {}
+    public record Input(TerrainVertexFormat format, ByteBuffer vertices, int buildTime,
+            CeleritasTranslucentProvenance.SectionSnapshot provenance, boolean requireProvenance) {
+        public Input(TerrainVertexFormat format, ByteBuffer vertices) {
+            this(format, vertices, 0, null, false);
+        }
+    }
 
     private CeleritasTranslucentCapture() {}
 
@@ -93,6 +98,24 @@ public final class CeleritasTranslucentCapture {
     static List<TerrainScene.RawSurface> capture(Input input, boolean water, boolean glass, boolean keepFallback,
             TerrainOptics optics, SpriteBounds still, SpriteBounds flowing, BlockAt blockAt, MetaAt metaAt,
             WaterAt waterAt) {
+        if (input.requireProvenance()) {
+            var provenance = input.provenance();
+            if (provenance == null || !provenance.matchesBuild(input.buildTime())) {
+                return capture(input, null, null, (x, y, z) -> null, null, keepFallback);
+            }
+            BlockAt gatedBlockAt = (x, y, z) -> {
+                var liveBlock = blockAt.at(x, y, z);
+                return liveBlock != null && provenance.matches(input.buildTime(), x, y, z, liveBlock, metaAt.at(x, y, z))
+                        ? liveBlock : null;
+            };
+            WaterAt gatedWaterAt = (x, y, z) -> {
+                var liveBlock = blockAt.at(x, y, z);
+                return liveBlock != null && provenance.matches(input.buildTime(), x, y, z, liveBlock, metaAt.at(x, y, z))
+                        ? waterAt.profile(x, y, z) : null;
+            };
+            var glassAt = glass ? glassSprites(gatedBlockAt, metaAt, optics) : null;
+            return capture(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt, keepFallback);
+        }
         var glassAt = glass ? glassSprites(blockAt, metaAt, optics) : null;
         return capture(input, water ? still : null, water ? flowing : null, waterAt, glassAt, keepFallback);
     }

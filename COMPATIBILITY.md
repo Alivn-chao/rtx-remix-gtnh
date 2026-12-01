@@ -16,6 +16,10 @@ GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpa
 
 已用发布 JAR 的实际 OpenGL 合成着色器验证地形覆盖不足时保留宿主颜色、部分深度置信度仍输出纯 RTX 颜色、同深度叠层不被覆盖，以及 RTX 深度缺失时的回退。现有透明回归在两种合成模式和两种宿主深度策略下均通过。
 
+### Angelica 2.2.43 透明网格版本校验
+
+待 RTX 5070 记录 Compact 和 Vanilla-like 的开关对照。在同一存档用 `-Drtxremix.gtnh.primaryScene=true` 验证基线，再加 `-Drtxremix.gtnh.celeritasTranslucentProvenance=true`。跨区块放置染色玻璃、玻璃板、冰、水及一个宿主透明方块，观察反射和透射。快速更换玻璃颜色、放水及收回水源，让区块连续重建，核对过渡期间的宿主回退与更新完成后的 RTX 材质。再验证资源重载，并在 AE2 采集开关同时启用时确认两组 Mixin 正常加载。
+
 ### 渲染所有权离屏回归
 
 用 Java 17 或以上版本，在仓库根目录对 `build` 生成的发布 JAR 执行。脚本使用 Prism 缓存的 LWJGL 3.3.1，在隐藏的 OpenGL 4.5 窗口运行实际合成着色器。用例输入使用预置的颜色和深度纹理，游戏内原生追踪、DLSS 和 Vulkan 呈现另行验收。
