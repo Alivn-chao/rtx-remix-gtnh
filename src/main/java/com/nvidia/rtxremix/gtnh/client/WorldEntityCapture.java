@@ -56,6 +56,7 @@ import static org.lwjgl.opengl.GL45C.*;
 final class WorldEntityCapture {
     enum BatchCapture {
         NONE(false, false, false),
+        OVER_BUDGET(false, false, false),
         EMPTY(true, true, false),
         DEPTH_WRITING(true, true, true),
         BLENDED_DEPTH_WRITING(true, true, true),
@@ -109,7 +110,7 @@ final class WorldEntityCapture {
 
     BatchCapture captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera) {
         if (model.cubeList.isEmpty()) return BatchCapture.EMPTY;
-        if (!submitter.hasCaptureRoom()) return BatchCapture.NONE;
+        if (!submitter.hasCaptureRoom()) return BatchCapture.OVER_BUDGET;
         var surface = currentSurface();
         if (surface == null) return BatchCapture.NONE;
         var geometry = models.get(model);
@@ -121,7 +122,7 @@ final class WorldEntityCapture {
         if (vertices == null) return BatchCapture.NONE;
         int color = currentColor(RemixClient.angelicaLoaded());
         if (color != -1) vertices = vertices.withUniformColor(color);
-        if (!capturePart(owner, surface.surface(), vertices, source, camera, null)) return BatchCapture.NONE;
+        if (!capturePart(owner, surface.surface(), vertices, source, camera, null)) return BatchCapture.OVER_BUDGET;
         return captureKind(surface);
     }
 
@@ -133,7 +134,8 @@ final class WorldEntityCapture {
         boolean recording = angelica ? GLStateManager.isRecordingDisplayList()
                 || TessellatorManager.shouldInterceptDraw((Tessellator) batch) : glGetInteger(GL_LIST_INDEX) != 0;
         if (recording) return BatchCapture.EMPTY;
-        if (!submitter.hasCaptureRoom() || !batch.remixGtnh$hasTexture()) return BatchCapture.NONE;
+        if (!batch.remixGtnh$hasTexture()) return BatchCapture.NONE;
+        if (!submitter.hasCaptureRoom()) return BatchCapture.OVER_BUDGET;
         var topology = topology(batch.remixGtnh$primitive());
         if (topology == null) return BatchCapture.NONE;
         var surface = currentSurface();
@@ -143,8 +145,9 @@ final class WorldEntityCapture {
         int currentColor = hasColor ? -1 : currentColor(angelica);
         var vertices = LegacyEntityVertices.decode(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
                 hasColor, batch.remixGtnh$hasNormals(), topology, currentColor);
-        if (vertices == null || !capturePart(owner, surface.surface(), new CapturedEntityGeometry(vertices, topology),
-                source, camera, blended ? null : onPublished)) return BatchCapture.NONE;
+        if (vertices == null) return BatchCapture.NONE;
+        if (!capturePart(owner, surface.surface(), new CapturedEntityGeometry(vertices, topology),
+                source, camera, blended ? null : onPublished)) return BatchCapture.OVER_BUDGET;
         return captureKind(surface);
     }
 

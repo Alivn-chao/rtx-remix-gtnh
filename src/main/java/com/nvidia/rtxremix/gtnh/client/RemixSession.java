@@ -148,6 +148,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private Entity activeDirectEntity;
     private int activeDirectEntityCapturedParts;
     private int activeDirectEntityUncapturedDraws;
+    private boolean activeDirectEntityOverBudget;
     private boolean capturingOffFrustumEntity;
     private int graphicsTransitionFrames;
     private long forgeDirectSameFrameFallbacks;
@@ -346,6 +347,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         activeDirectEntity = null;
         activeDirectEntityCapturedParts = 0;
         activeDirectEntityUncapturedDraws = 0;
+        activeDirectEntityOverBudget = false;
         capturingOffFrustumEntity = false;
     }
 
@@ -736,11 +738,25 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private void recordDirectEntityBatch(Object owner, WorldEntityCapture.BatchCapture result) {
         if (activeDirectEntity == null || owner != activeDirectEntity) return;
         boolean requireDepthWrite = forgeDirectWorldActive && forgeDirectHasHostDepth && !capturingOffFrustumEntity;
-        if (!ForgeDirectEntityPolicy.acceptsDirectBatch(result, requireDepthWrite)) {
+        if (result == WorldEntityCapture.BatchCapture.OVER_BUDGET) {
+            activeDirectEntityOverBudget = true;
+        } else if (!ForgeDirectEntityPolicy.acceptsDirectBatch(result, requireDepthWrite)) {
             activeDirectEntityUncapturedDraws++;
         } else if (result.emittedGeometry()) {
             activeDirectEntityCapturedParts++;
         }
+    }
+
+    private void beginDirectEntityCapture(Entity entity) {
+        activeDirectEntity = entity;
+        activeDirectEntityCapturedParts = 0;
+        activeDirectEntityUncapturedDraws = 0;
+        activeDirectEntityOverBudget = false;
+    }
+
+    private ForgeDirectEntityPolicy.CaptureOutcome directEntityCaptureOutcome(boolean drawOk) {
+        return ForgeDirectEntityPolicy.captureOutcome(drawOk, activeDirectEntityCapturedParts,
+                activeDirectEntityUncapturedDraws, activeDirectEntityOverBudget);
     }
 
     void renderWorldEntity(Entity entity, Runnable draw) {
@@ -752,16 +768,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!forgeDirectWorldActive) {
             if (entityCaptureReady && worldEntities != null && activeDirectEntity == null
                     && forgeDirectEntities.isPendingRecovery(entity)) {
-                activeDirectEntity = entity;
-                activeDirectEntityCapturedParts = 0;
-                activeDirectEntityUncapturedDraws = 0;
+                beginDirectEntityCapture(entity);
                 boolean drawOk = false;
                 try {
                     draw.run();
                     drawOk = true;
                 } finally {
-                    boolean complete = ForgeDirectEntityPolicy.isCompleteCapture(drawOk, activeDirectEntityCapturedParts,
-                            activeDirectEntityUncapturedDraws);
+                    boolean complete = directEntityCaptureOutcome(drawOk) == ForgeDirectEntityPolicy.CaptureOutcome.COMPLETE;
                     activeDirectEntity = null;
                     forgeDirectEntities.recordRecoveryCapture(entity, complete);
                 }
@@ -784,9 +797,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             abortForgeDirectWorld("unsupported entity");
             return;
         }
-        activeDirectEntity = entity;
-        activeDirectEntityCapturedParts = 0;
-        activeDirectEntityUncapturedDraws = 0;
+        beginDirectEntityCapture(entity);
         boolean drawOk = false;
         try {
             if (forgeDirectHasHostDepth) {
@@ -804,15 +815,18 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         } finally {
             activeDirectEntity = null;
         }
-        if (ForgeDirectEntityPolicy.isCompleteCapture(drawOk, activeDirectEntityCapturedParts,
-                activeDirectEntityUncapturedDraws)) {
+        var outcome = directEntityCaptureOutcome(drawOk);
+        if (outcome == ForgeDirectEntityPolicy.CaptureOutcome.COMPLETE) {
             forgeDirectEntities.markDirectOwned(entity.getEntityId());
             return;
         }
         // Abort direct ownership cleanly so afterEntities replays complete host terrain and entities on this frame.
         worldEntities.discardOwner(entity);
-        forgeDirectEntities.markUnsupported(entity);
-        abortForgeDirectWorld("incomplete entity capture");
+        if (outcome == ForgeDirectEntityPolicy.CaptureOutcome.INCOMPLETE) {
+            forgeDirectEntities.markUnsupported(entity);
+        }
+        abortForgeDirectWorld(outcome == ForgeDirectEntityPolicy.CaptureOutcome.OVER_BUDGET
+                ? "entity capture budget exceeded" : "incomplete entity capture");
     }
 
     boolean suppressEntityShadowAndFire(Entity entity) {
@@ -851,9 +865,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             for (Entity entity : selected) {
                 if (!entityCaptureReady || (forgeDirectWorldActive && forgeDirectAborted)) break;
                 scope.prepareEntityState();
-                activeDirectEntity = entity;
-                activeDirectEntityCapturedParts = 0;
-                activeDirectEntityUncapturedDraws = 0;
+                beginDirectEntityCapture(entity);
                 boolean drawOk = false;
                 try {
                     RenderManager.instance.renderEntityStatic(entity, partialTicks, true);
@@ -864,17 +876,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     activeDirectEntity = null;
                     scope.restoreMatrixStacks();
                 }
-                boolean complete = ForgeDirectEntityPolicy.isCompleteCapture(drawOk, activeDirectEntityCapturedParts,
-                        activeDirectEntityUncapturedDraws);
-                if (!complete) {
+                var outcome = directEntityCaptureOutcome(drawOk);
+                if (outcome != ForgeDirectEntityPolicy.CaptureOutcome.COMPLETE) {
                     worldEntities.discardOwner(entity);
                     if (forgeDirectEntities.isPendingRecovery(entity)) {
                         forgeDirectEntities.recordRecoveryCapture(entity, false);
-                    } else {
+                    } else if (outcome == ForgeDirectEntityPolicy.CaptureOutcome.INCOMPLETE) {
                         forgeDirectEntities.markUnsupported(entity);
                     }
                     if (forgeDirectWorldActive) {
-                        abortForgeDirectWorld("off-frustum entity capture incomplete");
+                        abortForgeDirectWorld(outcome == ForgeDirectEntityPolicy.CaptureOutcome.OVER_BUDGET
+                                ? "entity capture budget exceeded" : "off-frustum entity capture incomplete");
                     }
                 } else if (forgeDirectEntities.isPendingRecovery(entity)) {
                     forgeDirectEntities.recordRecoveryCapture(entity, true);
@@ -1409,7 +1421,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
-        if (interopAcquired) interop.signalDone();
+        if (interopAcquired) {
+            if (FORGE_OPAQUE_COLOR && !nativePresent && !forgeOpaqueColorFailed && !RemixClient.angelicaLoaded()) {
+                try {
+                    interop.markColorUnwritten();
+                } catch (RuntimeException | LinkageError error) {
+                    forgeOpaqueColorFailed = true;
+                    RemixClient.LOG.warn("RTX Remix could not mark Forge's previous shared frame. Keeping the host terrain.", error);
+                }
+            }
+            interop.signalDone();
+        }
         boolean swapchain = interopAcquired && (showWindow || offscreenResizePending);
         present.skipVulkanSwapchain = swapchain ? 0 : 1;
         present.interopFlipY = showWindow ? 1 : 0;

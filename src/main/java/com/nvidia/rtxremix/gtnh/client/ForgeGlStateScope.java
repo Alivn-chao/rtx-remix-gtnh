@@ -10,10 +10,13 @@ import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_REF;
 import static org.lwjgl.opengl.GL11.GL_CURRENT_COLOR;
 import static org.lwjgl.opengl.GL11.GL_MATRIX_MODE;
 import static org.lwjgl.opengl.GL11.GL_MODELVIEW;
+import static org.lwjgl.opengl.GL11.GL_MODELVIEW_MATRIX;
 import static org.lwjgl.opengl.GL11.GL_MODELVIEW_STACK_DEPTH;
 import static org.lwjgl.opengl.GL11.GL_PROJECTION;
+import static org.lwjgl.opengl.GL11.GL_PROJECTION_MATRIX;
 import static org.lwjgl.opengl.GL11.GL_PROJECTION_STACK_DEPTH;
 import static org.lwjgl.opengl.GL11.GL_TEXTURE;
+import static org.lwjgl.opengl.GL11.GL_TEXTURE_MATRIX;
 import static org.lwjgl.opengl.GL11.GL_TEXTURE_STACK_DEPTH;
 import static org.lwjgl.opengl.GL45C.*;
 
@@ -55,9 +58,11 @@ final class ForgeGlStateScope implements AutoCloseable {
     private final boolean colorMaskA;
 
     private final int matrixMode;
-    private final int modelviewDepth;
-    private final int projectionDepth;
-    private final int textureDepth;
+    private final MatrixStack modelviewMatrix;
+    private final MatrixStack projectionMatrix;
+    private final MatrixStack texture0Matrix;
+    private final MatrixStack texture1Matrix;
+    private final MatrixStack activeTextureMatrix;
     private final boolean alphaTest;
     private final int alphaFunc;
     private final float alphaRef;
@@ -83,10 +88,14 @@ final class ForgeGlStateScope implements AutoCloseable {
         glActiveTexture(GL_TEXTURE0);
         texture0 = glGetInteger(GL_TEXTURE_BINDING_2D);
         tex2d0 = compatibilityProfile && GL11.glIsEnabled(GL11.GL_TEXTURE_2D);
+        texture0Matrix = compatibilityProfile ? saveTextureMatrix() : null;
         glActiveTexture(GL_TEXTURE1);
         texture1 = glGetInteger(GL_TEXTURE_BINDING_2D);
         tex2d1 = compatibilityProfile && GL11.glIsEnabled(GL11.GL_TEXTURE_2D);
+        texture1Matrix = compatibilityProfile ? saveTextureMatrix() : null;
         glActiveTexture(activeTexture);
+        activeTextureMatrix = compatibilityProfile && activeTexture != GL_TEXTURE0 && activeTexture != GL_TEXTURE1
+                ? saveTextureMatrix() : null;
 
         rasterizerDiscard = glIsEnabled(GL_RASTERIZER_DISCARD);
         blend = glIsEnabled(GL_BLEND);
@@ -128,18 +137,16 @@ final class ForgeGlStateScope implements AutoCloseable {
 
         if (compatibilityProfile) {
             matrixMode = GL11.glGetInteger(GL_MATRIX_MODE);
-            modelviewDepth = GL11.glGetInteger(GL_MODELVIEW_STACK_DEPTH);
-            projectionDepth = GL11.glGetInteger(GL_PROJECTION_STACK_DEPTH);
-            textureDepth = GL11.glGetInteger(GL_TEXTURE_STACK_DEPTH);
+            modelviewMatrix = MatrixStack.save(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, GL_MODELVIEW_MATRIX);
+            projectionMatrix = MatrixStack.save(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, GL_PROJECTION_MATRIX);
             alphaTest = GL11.glIsEnabled(GL_ALPHA_TEST);
             alphaFunc = GL11.glGetInteger(GL_ALPHA_TEST_FUNC);
             alphaRef = GL11.glGetFloat(GL_ALPHA_TEST_REF);
             GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         } else {
             matrixMode = 0;
-            modelviewDepth = 0;
-            projectionDepth = 0;
-            textureDepth = 0;
+            modelviewMatrix = null;
+            projectionMatrix = null;
             alphaTest = false;
             alphaFunc = GL_ALWAYS;
             alphaRef = 0.0f;
@@ -176,19 +183,40 @@ final class ForgeGlStateScope implements AutoCloseable {
 
     void restoreMatrixStacks() {
         if (!compatibilityProfile) return;
-        popToDepth(GL_MODELVIEW, GL_MODELVIEW_STACK_DEPTH, modelviewDepth);
-        popToDepth(GL_PROJECTION, GL_PROJECTION_STACK_DEPTH, projectionDepth);
-        popToDepth(GL_TEXTURE, GL_TEXTURE_STACK_DEPTH, textureDepth);
+        modelviewMatrix.restore();
+        projectionMatrix.restore();
+        glActiveTexture(GL_TEXTURE0);
+        texture0Matrix.restore();
+        glActiveTexture(GL_TEXTURE1);
+        texture1Matrix.restore();
+        glActiveTexture(activeTexture);
+        if (activeTextureMatrix != null) activeTextureMatrix.restore();
         GL11.glMatrixMode(matrixMode);
     }
 
-    private static void popToDepth(int mode, int depthQuery, int targetDepth) {
-        int current = GL11.glGetInteger(depthQuery);
-        if (current <= targetDepth) return;
-        GL11.glMatrixMode(mode);
-        while (current > targetDepth) {
-            GL11.glPopMatrix();
-            current--;
+    private static MatrixStack saveTextureMatrix() {
+        return MatrixStack.save(GL_TEXTURE, GL_TEXTURE_STACK_DEPTH, GL_TEXTURE_MATRIX);
+    }
+
+    private record MatrixStack(int mode, int depthQuery, int depth, double[] top) {
+        private static MatrixStack save(int mode, int depthQuery, int matrixQuery) {
+            var top = new double[16];
+            GL11.glGetDoublev(matrixQuery, top);
+            return new MatrixStack(mode, depthQuery, GL11.glGetInteger(depthQuery), top);
+        }
+
+        private void restore() {
+            GL11.glMatrixMode(mode);
+            int current = GL11.glGetInteger(depthQuery);
+            while (current > depth) {
+                GL11.glPopMatrix();
+                current--;
+            }
+            while (current < depth) {
+                GL11.glPushMatrix();
+                current++;
+            }
+            GL11.glLoadMatrixd(top);
         }
     }
 

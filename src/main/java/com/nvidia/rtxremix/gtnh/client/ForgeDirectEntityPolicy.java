@@ -222,8 +222,11 @@ final class ForgeDirectEntityPolicy {
                 && supportsEntityShape(entity, renderer, !allowRecoveryProbe);
     }
 
-    static boolean isCompleteCapture(boolean drawOk, int capturedParts, int uncapturedDraws) {
-        return drawOk && uncapturedDraws == 0 && capturedParts > 0;
+    enum CaptureOutcome { COMPLETE, INCOMPLETE, OVER_BUDGET }
+
+    static CaptureOutcome captureOutcome(boolean drawOk, int capturedParts, int uncapturedDraws, boolean overBudget) {
+        if (overBudget) return CaptureOutcome.OVER_BUDGET;
+        return drawOk && uncapturedDraws == 0 && capturedParts > 0 ? CaptureOutcome.COMPLETE : CaptureOutcome.INCOMPLETE;
     }
 
     static boolean acceptsDirectBatch(WorldEntityCapture.BatchCapture capture, boolean requireDepthWrite) {

@@ -31,6 +31,8 @@
 
 ## 2026-12-01
 
+- 在独立的 Forge 审核修复分支修复零像素直出成功、视锥外固定管线矩阵污染、单帧容量不足导致实体类型持续回退。Gradle 构建、177 项 JVM 测试和 OpenGL 离屏探针通过。RTX 5070 需复核真实 Runtime 冷启动、当帧回退以及直出的同步查询开销。 [源码和验证](UPSTREAM_MAPPING.md#forge-直出回退和实体状态隔离)
+
 - 在 `gemini/forge-entity-ownership` 补齐 Forge 实体整层所有权的当帧回退（`replayForgeDirectHostWorld` 与 `graphicsTransitionFrames`）、按 owner 原子发布消除实体缺件（`RemixEntitySubmitter#publish` 与 `ForgeDirectEntityPolicy` 瞬时贴图恢复）以及视锥外扫描完整 GL 状态保存/恢复（`ForgeGlStateScope`）。176 项 JVM 测试与 14 项 RTX 5070 `RenderOwnershipProbe`（含 Core/Compat 状态恢复）全部通过；Forge 实机在 DLSS 与原分辨率下故意触发 RTX 输出不可用与实体部件贴图绑定失败（4 帧失败当帧地形与实体均完整，`maxNativeSubmitsPerWorldFrame=1`，恢复后继续直出），并完成绕行中画质与窗口尺寸切换（`2560×1361 → 1600×900 → 2560×1361`）、360° 全绿绕行、矿车进出、高草、手持物、HUD 与水玻璃复测，同时修正上游映射与绕行验收记录。 [源码与实测记录](UPSTREAM_MAPPING.md#forge-实体同帧整层所有权)
 
 ## 2026-11-30

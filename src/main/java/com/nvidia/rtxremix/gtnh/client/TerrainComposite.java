@@ -495,6 +495,7 @@ final class TerrainComposite implements AutoCloseable {
     private boolean handDrawn;
     private RasterCheckpoint lateRaster;
     private int coverageQuery;
+    private int directCoverageQuery;
     private boolean coveragePending;
     private boolean matchedTerrain;
     private int sampleCountdown;
@@ -873,6 +874,11 @@ final class TerrainComposite implements AutoCloseable {
         boolean checkCoverage = !direct && (special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage());
         boolean writeDepth = direct || leaves != 0;
 
+        // Direct ownership has already skipped the host color draw. A query owned by
+        // another pass cannot be interrupted to check whether this frame needs replay.
+        if (direct && (glGetQueryi(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY) != 0
+                || glGetQueryi(GL_ANY_SAMPLES_PASSED_CONSERVATIVE, GL_CURRENT_QUERY) != 0
+                || glGetQueryi(GL_SAMPLES_PASSED, GL_CURRENT_QUERY) != 0)) return false;
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
@@ -995,12 +1001,16 @@ final class TerrainComposite implements AutoCloseable {
             if (shape != 0) {
                 glBindTextureUnit(7, shape);
             }
-            if (checkCoverage) glBeginQuery(GL_ANY_SAMPLES_PASSED, special ? chestQuery : water ? waterQuery : coverageQuery);
+            if (direct && directCoverageQuery == 0) directCoverageQuery = glGenQueries();
+            int query = direct ? directCoverageQuery
+                    : checkCoverage ? (special ? chestQuery : water ? waterQuery : coverageQuery) : 0;
+            if (direct && query == 0) return false;
+            if (query != 0) glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
             try {
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             } finally {
+                if (query != 0) glEndQuery(GL_ANY_SAMPLES_PASSED);
                 if (checkCoverage) {
-                    glEndQuery(GL_ANY_SAMPLES_PASSED);
                     if (special) chestPending = true;
                     else if (water) waterPending = true;
                     else coveragePending = true;
@@ -1009,7 +1019,9 @@ final class TerrainComposite implements AutoCloseable {
             if (leaves != 0 && keepTerrainDepth) {
                 glCopyTextureSubImage2D(terrainBeforeEntities, 0, 0, 0, 0, 0, width, height);
             }
-            return true;
+            // The shader discards an unwritten shared image. A completed draw call
+            // with zero passing samples must still trigger Forge's same-frame replay.
+            return !direct || glGetQueryObjecti(directCoverageQuery, GL_QUERY_RESULT) != GL_FALSE;
         } finally {
             for (int i = 0; i < units; i++) {
                 glActiveTexture(GL_TEXTURE0 + i);
@@ -1302,6 +1314,8 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void resetCoverage() {
+        if (directCoverageQuery != 0) glDeleteQueries(directCoverageQuery);
+        directCoverageQuery = 0;
         if (coverageQuery != 0) glDeleteQueries(coverageQuery);
         coverageQuery = 0;
         coveragePending = false;

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static com.nvidia.rtxremix.gtnh.client.ForgeDirectEntityPolicy.CaptureOutcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ForgeDirectEntityPolicyTest {
@@ -16,15 +17,23 @@ class ForgeDirectEntityPolicyTest {
         assertTrue(ForgeDirectEntityPolicy.acceptsDirectBatch(WorldEntityCapture.BatchCapture.BLENDED, false));
         assertFalse(ForgeDirectEntityPolicy.acceptsDirectBatch(WorldEntityCapture.BatchCapture.NONE, false));
         assertFalse(ForgeDirectEntityPolicy.acceptsDirectBatch(WorldEntityCapture.BatchCapture.NONE, true));
+        assertFalse(ForgeDirectEntityPolicy.acceptsDirectBatch(WorldEntityCapture.BatchCapture.OVER_BUDGET, false));
     }
 
     @Test
     void requiresAtLeastOneCapturedPartAndZeroUncapturedDraws() {
-        assertTrue(ForgeDirectEntityPolicy.isCompleteCapture(true, 1, 0));
-        assertTrue(ForgeDirectEntityPolicy.isCompleteCapture(true, 6, 0));
-        assertFalse(ForgeDirectEntityPolicy.isCompleteCapture(true, 0, 0));
-        assertFalse(ForgeDirectEntityPolicy.isCompleteCapture(true, 3, 1));
-        assertFalse(ForgeDirectEntityPolicy.isCompleteCapture(false, 6, 0));
+        assertEquals(COMPLETE, ForgeDirectEntityPolicy.captureOutcome(true, 1, 0, false));
+        assertEquals(COMPLETE, ForgeDirectEntityPolicy.captureOutcome(true, 6, 0, false));
+        assertEquals(INCOMPLETE, ForgeDirectEntityPolicy.captureOutcome(true, 0, 0, false));
+        assertEquals(INCOMPLETE, ForgeDirectEntityPolicy.captureOutcome(true, 3, 1, false));
+        assertEquals(INCOMPLETE, ForgeDirectEntityPolicy.captureOutcome(false, 6, 0, false));
+    }
+
+    @Test
+    void exhaustedFrameBudgetIsRetryableEvenAfterSomePartsWereCaptured() {
+        assertEquals(OVER_BUDGET, ForgeDirectEntityPolicy.captureOutcome(true, 0, 0, true));
+        assertEquals(OVER_BUDGET, ForgeDirectEntityPolicy.captureOutcome(true, 3, 0, true));
+        assertEquals(COMPLETE, ForgeDirectEntityPolicy.captureOutcome(true, 6, 0, false));
     }
 
     @Test

@@ -132,6 +132,20 @@ final class RenderOwnershipProbe {
                 require(rgb == (drawn ? RTX : host[x]) && depth.get(x) == (drawn ? OPAQUE : before[x]),
                         "direct terrain preserves sky, nearer host depth and unwritten texels at pixel " + x);
             }
+            colors(hostColor, host);
+            depths(hostDepth, before);
+            glClearTexImage(rtxColor, 0, GL_RGBA, GL_FLOAT, stack.floats(0f, 1f, 0f, 0f));
+            require(!composite.drawDirectTerrain(target, rtxColor, rtxDepth, 0.05f, 256f),
+                    "an entirely unwritten shared color image requests same-frame host replay");
+            glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glReadPixels(0, 0, WIDTH, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            int returnedColor = Byte.toUnsignedInt(rgba.get(0)) << 16
+                    | Byte.toUnsignedInt(rgba.get(1)) << 8 | Byte.toUnsignedInt(rgba.get(2));
+            require(returnedColor == host[0] && depth.get(0) == before[0],
+                    "rejected direct frame preserves host color and depth");
+            colors(rtxColor, output);
+            require(composite.drawDirectTerrain(target, rtxColor, rtxDepth, 0.05f, 256f),
+                    "direct compositing can resume on a written frame");
             require(glIsEnabled(GL_DEPTH_TEST) && glGetBoolean(GL_DEPTH_WRITEMASK)
                     && glGetInteger(GL_DEPTH_FUNC) == GL_LESS, "restore depth state for later host passes");
             require(glGetError() == GL_NO_ERROR, "direct terrain OpenGL error");
@@ -192,6 +206,11 @@ final class RenderOwnershipProbe {
             require(pixels.getInt(4) == 0xFF0000FF && depth.get(1) == 0.5f, "nearer host overlay survives");
             require(pixels.getInt(8) == 0xFFFF0000 && depth.get(2) == WATER, "top row uses RTX blue");
             require(pixels.getInt(12) == 0xFF0000FF && depth.get(3) == 1.0f, "host sky remains visible");
+            glTextureSubImage2D(hostDepth, 0, 0, 0, 2, 2, GL_DEPTH_COMPONENT, GL_FLOAT,
+                    stack.floats(1.0f, 0.5f, 1.0f, 1.0f));
+            glClearTexImage(rtxColor, 0, GL_RGBA, GL_FLOAT, stack.floats(0f, 1f, 0f, 0f));
+            require(!composite.drawRecordedScaledTerrain(target, rtxColor, 0.05f, 256f),
+                    "recorded DLSS depth cannot make an unwritten color image ready");
             require(glGetError() == GL_NO_ERROR, "scaled direct terrain OpenGL error");
             System.out.println("PASS full-size DLSS terrain color with depth-only Forge draw");
         } finally {
@@ -303,7 +322,10 @@ final class RenderOwnershipProbe {
             glColorMask(false, true, false, true);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, tex0);
-            if (compat) GL11.glDisable(GL11.GL_TEXTURE_2D);
+            if (compat) {
+                GL11.glDisable(GL11.GL_TEXTURE_2D);
+                pushTranslatedMatrix(GL11.GL_TEXTURE, 0.25f);
+            }
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, tex1);
             if (compat) {
@@ -311,8 +333,9 @@ final class RenderOwnershipProbe {
                 GL11.glEnable(GL11.GL_ALPHA_TEST);
                 GL11.glAlphaFunc(GL11.GL_NOTEQUAL, 0.25f);
                 GL11.glColor4f(0.25f, 0.5f, 0.75f, 0.5f);
-                GL11.glMatrixMode(GL11.GL_MODELVIEW);
-                GL11.glPushMatrix();
+                pushTranslatedMatrix(GL11.GL_TEXTURE, 0.75f);
+                pushTranslatedMatrix(GL11.GL_PROJECTION, 0.5f);
+                pushTranslatedMatrix(GL11.GL_MODELVIEW, 3.0f);
             }
             int savedMvDepth = compat ? GL11.glGetInteger(GL11.GL_MODELVIEW_STACK_DEPTH) : 0;
 
@@ -323,6 +346,12 @@ final class RenderOwnershipProbe {
                 require(!glIsEnabled(GL_BLEND), "off-frustum sweep disables blend for entity capture");
                 require(glGetBoolean(GL_DEPTH_WRITEMASK), "off-frustum sweep enables depth write");
                 require(glGetInteger(GL_ACTIVE_TEXTURE) == GL_TEXTURE0, "off-frustum sweep binds texture unit 0");
+                if (compat) {
+                    GL11.glLoadIdentity();
+                    scope.restoreMatrixStacks();
+                    requireMatrixTranslation(GL11.GL_MODELVIEW_MATRIX, 3f);
+                    scope.prepareEntityState();
+                }
 
                 // Simulate a misbehaving entity renderer dirtying GL state and throwing before cleanup.
                 glDisable(GL_RASTERIZER_DISCARD);
@@ -335,12 +364,21 @@ final class RenderOwnershipProbe {
                 glColorMask(true, false, true, false);
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, 0);
+                if (compat) {
+                    GL11.glMatrixMode(GL11.GL_TEXTURE);
+                    GL11.glLoadIdentity();
+                }
                 glActiveTexture(GL_TEXTURE1);
                 glBindTexture(GL_TEXTURE_2D, 0);
                 if (compat) {
                     GL11.glDisable(GL11.GL_ALPHA_TEST);
                     GL11.glColor4f(0.9f, 0.1f, 0.2f, 0.3f);
+                    GL11.glMatrixMode(GL11.GL_TEXTURE);
+                    GL11.glLoadIdentity();
+                    GL11.glMatrixMode(GL11.GL_PROJECTION);
+                    GL11.glLoadIdentity();
                     GL11.glMatrixMode(GL11.GL_MODELVIEW);
+                    GL11.glLoadIdentity();
                     GL11.glPushMatrix();
                     GL11.glPushMatrix();
                 }
@@ -368,11 +406,19 @@ final class RenderOwnershipProbe {
             require(glGetInteger(GL_ACTIVE_TEXTURE) == GL_TEXTURE1, "active texture unit restored");
             glActiveTexture(GL_TEXTURE0);
             require(glGetInteger(GL_TEXTURE_BINDING_2D) == tex0, "texture unit 0 binding restored");
-            if (compat) require(!GL11.glIsEnabled(GL11.GL_TEXTURE_2D), "texture unit 0 enable restored");
+            if (compat) {
+                require(!GL11.glIsEnabled(GL11.GL_TEXTURE_2D), "texture unit 0 enable restored");
+                requireMatrixTranslation(GL11.GL_TEXTURE_MATRIX, 0.25f);
+                GL11.glMatrixMode(GL11.GL_TEXTURE);
+                GL11.glPopMatrix();
+            }
             glActiveTexture(GL_TEXTURE1);
             require(glGetInteger(GL_TEXTURE_BINDING_2D) == tex1, "texture unit 1 binding restored");
             if (compat) {
                 require(GL11.glIsEnabled(GL11.GL_TEXTURE_2D), "texture unit 1 enable restored");
+                requireMatrixTranslation(GL11.GL_TEXTURE_MATRIX, 0.75f);
+                requireMatrixTranslation(GL11.GL_PROJECTION_MATRIX, 0.5f);
+                requireMatrixTranslation(GL11.GL_MODELVIEW_MATRIX, 3.0f);
                 require(GL11.glIsEnabled(GL11.GL_ALPHA_TEST)
                         && GL11.glGetInteger(GL11.GL_ALPHA_TEST_FUNC) == GL11.GL_NOTEQUAL
                         && Math.abs(GL11.glGetFloat(GL11.GL_ALPHA_TEST_REF) - 0.25f) < 0.001f,
@@ -385,6 +431,11 @@ final class RenderOwnershipProbe {
                         && Math.abs(restoredColor.get(3) - 0.5f) < 0.001f, "current color restored");
                 require(GL11.glGetInteger(GL11.GL_MODELVIEW_STACK_DEPTH) == savedMvDepth,
                         "modelview matrix stack depth restored after exception");
+                GL11.glMatrixMode(GL11.GL_TEXTURE);
+                GL11.glPopMatrix();
+                GL11.glMatrixMode(GL11.GL_PROJECTION);
+                GL11.glPopMatrix();
+                GL11.glMatrixMode(GL11.GL_MODELVIEW);
                 GL11.glPopMatrix();
             }
             require(glGetError() == GL_NO_ERROR, "off-frustum state scope OpenGL error");
@@ -404,6 +455,21 @@ final class RenderOwnershipProbe {
             glDisable(GL_SCISSOR_TEST);
             glColorMask(true, true, true, true);
             glDeleteTextures(new int[] {tex0, tex1});
+        }
+    }
+
+    private static void pushTranslatedMatrix(int mode, float x) {
+        GL11.glMatrixMode(mode);
+        GL11.glPushMatrix();
+        GL11.glLoadIdentity();
+        GL11.glTranslatef(x, 0, 0);
+    }
+
+    private static void requireMatrixTranslation(int matrix, float expected) {
+        try (var stack = stackPush()) {
+            var values = stack.mallocFloat(16);
+            GL11.glGetFloatv(matrix, values);
+            require(values.get(12) == expected, "restore matrix translation for " + matrix);
         }
     }
 
@@ -579,6 +645,8 @@ final class RenderOwnershipProbe {
         var copy = GlInterop.class.getDeclaredMethod("copyHostColorFramebuffer",
                 int.class, int.class, int.class, int.class, int.class, int.class);
         copy.setAccessible(true);
+        var markUnwritten = GlInterop.class.getDeclaredMethod("clearColorAlpha", int.class);
+        markUnwritten.setAccessible(true);
         int source = glCreateFramebuffers();
         int destination = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
@@ -614,8 +682,20 @@ final class RenderOwnershipProbe {
                         && host.get(offset + 2) == 0 && host.get(offset + 3) == (byte) 255,
                         "host source remains intact");
             }
+            glClearTexImage(sharedColor, 0, GL_RGBA, GL_FLOAT, stack.floats(0f, 1f, 0f, 1f));
+            markUnwritten.invoke(null, destination);
+            glGetTextureImage(sharedColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, shared);
+            for (int offset = 0; offset < WIDTH * 4; offset += 4) {
+                require(shared.get(offset) == 0 && shared.get(offset + 1) == (byte) 255
+                        && shared.get(offset + 2) == 0 && shared.get(offset + 3) == 0,
+                        "offscreen release clears shared alpha without touching RGB");
+            }
+            glGetBooleani_v(GL_COLOR_WRITEMASK, 0, mask);
+            require(glIsEnabled(GL_SCISSOR_TEST) && glIsEnabled(GL_FRAMEBUFFER_SRGB)
+                    && mask.get(0) != 0 && mask.get(1) == 0 && mask.get(2) != 0 && mask.get(3) == 0,
+                    "offscreen alpha mark preserves host state");
             require(glGetError() == GL_NO_ERROR, "host copy OpenGL error");
-            System.out.println("PASS native present host copy preserves RGB and clears shared alpha");
+            System.out.println("PASS Native Present copy and offscreen release preserve RGB and clear shared alpha");
         } finally {
             glColorMask(true, true, true, true);
             glDisable(GL_SCISSOR_TEST);

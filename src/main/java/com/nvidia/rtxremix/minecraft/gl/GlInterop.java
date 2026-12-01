@@ -158,32 +158,49 @@ public final class GlInterop {
         return true;
     }
 
+    /** Marks the imported color as old after its last GL reader, before signaling the Runtime. */
+    public void markColorUnwritten() {
+        if (!colorImage.available()) return;
+        drainStaleGlErrors();
+        clearColorAlpha(colorImage.framebuffer());
+        checkGlError("mark shared color as unwritten");
+    }
+
     private static void copyHostColorFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight,
             int destinationFbo, int width, int height) {
         boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         boolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_FRAMEBUFFER_SRGB);
-        try (var stack = MemoryStack.stackPush()) {
+        try {
             glBlitNamedFramebuffer(sourceFbo, destinationFbo,
                     0, 0, sourceWidth, sourceHeight,
                     0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
             // Upstream #111 marks the host copy by clearing alpha. The next opaque
             // Remix frame replaces it, while the native swapchain presents its RGB.
-            var writeMask = stack.malloc(4);
-            // Angelica 2.2.43 redirects the buffer overload through a scalar query.
-            nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(writeMask));
-            glColorMaski(0, false, false, false, true);
-            try {
-                glClearNamedFramebufferfv(destinationFbo, GL_COLOR, 0, stack.callocFloat(4));
-            } finally {
-                glColorMaski(0, writeMask.get(0) != 0, writeMask.get(1) != 0,
-                        writeMask.get(2) != 0, writeMask.get(3) != 0);
-            }
+            clearColorAlpha(destinationFbo);
         } finally {
             if (scissor) glEnable(GL_SCISSOR_TEST);
             if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
+        }
+    }
+
+    private static void clearColorAlpha(int framebuffer) {
+        boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        try (var stack = MemoryStack.stackPush()) {
+            var writeMask = stack.malloc(4);
+            // Angelica 2.2.43 redirects the buffer overload through a scalar query.
+            nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(writeMask));
+            if (scissor) glDisable(GL_SCISSOR_TEST);
+            glColorMaski(0, false, false, false, true);
+            try {
+                glClearNamedFramebufferfv(framebuffer, GL_COLOR, 0, stack.callocFloat(4));
+            } finally {
+                glColorMaski(0, writeMask.get(0) != 0, writeMask.get(1) != 0,
+                        writeMask.get(2) != 0, writeMask.get(3) != 0);
+                if (scissor) glEnable(GL_SCISSOR_TEST);
+            }
         }
     }
 
