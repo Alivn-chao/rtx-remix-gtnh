@@ -2,6 +2,14 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## GTNH 2.9.2 与 Angelica 2.2.46
+
+GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/blob/9372f3afde6c7140ee27715c3e388587e8f7d6a4/README.md#modlist---newhorizons) 列出 Angelica `2.2.46`、lwjgl3ify `3.1.0`、GTNHLib `0.11.58`。Angelica 继续内嵌 Celeritas `2.5.14-GTNH`。当前 `RemixClient#compatiblePack` 只接受 lwjgl3ify `3.0.42` 和可选 Angelica `2.2.43`，因此现有构建在 2.9.2 无法通过 `/rtxremix on` 启用。即使禁用 Angelica，新版 lwjgl3ify 也会触发同一门槛。
+
+用 `javap --multi-release 21` 比较两代发行 JAR，核对了 40 个所选 Angelica/Celeritas/Iris/CTM 声明、lwjgl3ify 的 `DisplayEvents#addPreSwapchainInvalidatingChangeListener` 及 GTNHLib 的 3 个 `TessellatorManager` 声明，均一致。新版 `CeleritasWorldRenderer#drawChunkLayer` 的字节码仍调用本项目拦截的 `AngelicaRenderSectionManager#renderLayer` 描述符。现有地形上传桥接具备复用条件，Mixin 实际注入、GLSM 状态、Native Present 和画面仍待游戏内验证。2.9.2 先以 OpenGL、无活动 Iris 光影包为兼容验收环境。还要重验更新后的 Chisel、GT5 和 AE2，特别是连接材质、ISBRH 与缓存模型。若实例另装 LiquidLogged，Angelica 2.2.46 会在区块建造中额外输出含液方块的流体。现有透明分类从世界方块及 UV 推断归属，需要独立覆盖验证。 [Angelica 2.2.46](https://github.com/GTNewHorizons/Angelica/tree/996fb54cb05e256ea6039f4e2c8457a221a179b7) · [LiquidLogged 区块建造改动](https://github.com/GTNewHorizons/Angelica/commit/d1e7838cf9fa578c9944c64d48677cf310cdac93)
+
+连接纹理验收应使用可观察到拼接差异的方块。优先检查相邻与隔开的 Chisel 方块、透明/镂空 CTM 玻璃、工作中的 GT 线圈，覆盖区块边界、资源包重载、移除相邻块和 RTX 开关。对已接管表面同时比较直视和镜像中的选片、边框及材质。保留无法归类的覆盖层、特殊 Alpha Blend 和未知材质的宿主路径。当前只完成静态版本与接口审查。
+
 ### 渲染所有权离屏回归
 
 用 Java 17 或以上版本，在仓库根目录对 `build` 生成的发布 JAR 执行。脚本使用 Prism 缓存的 LWJGL 3.3.1，在隐藏的 OpenGL 4.5 窗口运行实际合成着色器。用例输入使用预置的颜色和深度纹理，游戏内原生追踪、DLSS 和 Vulkan 呈现另行验收。
