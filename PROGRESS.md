@@ -26,11 +26,13 @@
 
 ### 下一轮并行开发
 
-- Codex 先接入标准立方体工业玻璃。BartWorks 硼硅玻璃走 Pass 1，IC2 强化玻璃复用 Pass 0 的镂空预览和原生体积提交。按材质 ID 绑定相应表面，并检查跨介质接缝与宿主回退。
-- Gemini 在独立分支补充 BartWorks 跨档相邻和 IC2 边框及资源包替换的离线对照，继续核对 GregTech `RenderOverlay` 增删时 Forge 与 Celeritas 是否重建受影响区块。GregTech 接入时使用覆盖层查询和完整立方体同面重复检查，并以 `meta 6` 格栅作为回退对照。 [独立交接与证据](GEMINI_HANDOFF.md)
+- 先在 RTX 5070 验证 Chisel 和云层修复。补跑 Angelica Vanilla-like 的跨区块 CTM、反射和资源重载。在 Compact 与 Vanilla-like 对照 RTX 开关及体积云开关。
+- 透明地形继续以同一场景验证玻璃边框、额外覆盖层和水面。用快速更换方块和元数据验收 Gemini 的 Pass 1 网格版本校验，再决定合入范围。BartWorks 和 IC2 已接入，GregTech 工业玻璃继续以 `RenderOverlay` 增删、同面重复和 `meta 6` 格栅为验收对照。 [透明版本实验](https://github.com/Alivn-chao/rtx-remix-gtnh/commit/36f074eb51aa1f84c3ede1232e6b96502236ceba) · [工业玻璃交接](GEMINI_HANDOFF.md)
+- 视锥外地形补采单独验收镜面反射、墙外阴影和快速转头。记录两种顶点布局下区块建造是否跟上视角变化，以及对应的帧时间。 [视野外区块实验](https://github.com/Alivn-chao/rtx-remix-gtnh/commit/aabeccfbdb1d493b94e688ee073ee231d14a6ab7)
 
 ## 2026-12-02
 
+- Forge 和 Angelica 的原版风格云在 RTX 开启时停止绘制，维度自定义云处理仍可用。离线发布构建和 162 项 JVM 测试通过。RTX 开关、体积云关闭及画面切换留待 RTX 5070 验收。 [源码映射](UPSTREAM_MAPPING.md#rtx-与原版风格云的绘制切换)
 - 修复 Angelica 下 Chisel 工厂块 `chisel:factoryblock:4` 开启 RTX 后变成单色的问题。方块底色图集和动画更新采用 NVIDIA 上游的上传格式。在 RTX 5070 的 GTNH 2.9.0 独立实例上，Compact 同机位对照确认单块、拼接和跨区块的网格与边框恢复，水中倒影可见。拆除邻块、`F3+T` 和关闭 RTX 均通过。离线构建及 162 项 JVM 测试通过。 [源码与验证](UPSTREAM_MAPPING.md#angelica-的-chisel-连接纹理)
 
 ## 2026-12-01

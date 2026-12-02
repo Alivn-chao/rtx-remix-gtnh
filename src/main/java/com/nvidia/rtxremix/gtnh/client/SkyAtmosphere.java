@@ -194,7 +194,7 @@ final class SkyAtmosphere implements AutoCloseable {
             environmentTexture = cloudDome.render(images[3], images[0], frame, sunX, sunY, sunZ, sunlight, moonlight);
         } catch (RuntimeException | LinkageError error) {
             cloudFailed = true;
-            RemixClient.LOG.warn("RTX Remix volumetric clouds unavailable. Using the dimension cloud renderer.", error);
+            RemixClient.LOG.warn("RTX Remix volumetric clouds unavailable.", error);
         }
     }
 

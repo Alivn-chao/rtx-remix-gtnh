@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.gtnewhorizons.angelica.glsm.backend.BackendManager;
+import com.gtnewhorizons.angelica.render.CloudRenderer;
 import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
@@ -575,14 +576,10 @@ public final class RemixClient {
         return session.cloudColor(mc, color, partialTicks);
     }
 
-    public static void renderClouds(float partialTicks, Runnable draw) {
-        var mc = Minecraft.getMinecraft();
-        if (wantsTerrain() && mc.theWorld != null && mc.theWorld == world
-                && mc.renderViewEntity != null && !mc.gameSettings.anaglyph && !angelicaLoaded()) {
-            session.renderClouds(mc, partialTicks, draw);
-        } else {
-            draw.run();
-        }
+    public static boolean shouldSuppressVanillaClouds(WorldClient rendererWorld) {
+        return wantsTerrain() && rendererWorld != null && rendererWorld == world
+                && rendererWorld.provider.getCloudRenderer() == null
+                && !(angelicaLoaded() && CloudRenderer.supportsLayers(rendererWorld, null));
     }
 
     public static void animateAtlas(TextureMap atlas, Runnable animate) {

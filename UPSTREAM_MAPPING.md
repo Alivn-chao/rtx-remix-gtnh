@@ -78,6 +78,14 @@
 - **Required Differences** GTNH 从宿主 OpenGL 图集读取底色，通过宿主的动画上传回调取得更新区域。此次接入范围是 Angelica 的方块底色图集。Forge 底色继续采用 `RGBA8_SRGB`，发光纹理保留自己的格式。
 - **Tests** `test :renderer-core:test reobfJar --offline --no-daemon` 通过，86 项宿主测试和 76 项核心测试全部通过。GTNH 2.9.0、RTX 5070、Angelica Compact、OpenGL、1280×720、DLSS Auto、`primaryScene=true`。核对了单块、相连、跨区块、邻块移除、资源重载、RTX 开关、前景遮挡、手持物及水中倒影。原始截图与游戏日志存于 `.local/chisel-ctm-work/fix-compact/`。此次聚焦该场景，Vanilla-like、其他材质和底色动画效果未做实机复测。
 
+### RTX 与原版风格云的绘制切换
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`、GTNH Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$skipVanillaCloudDraw`、公共 `CloudRenderer#shouldSuppressVanillaClouds`。Angelica 的 VBO 和 NotFine `MixinRenderGlobal#renderClouds` 覆写 1.7.10 的同一入口，`CloudRenderer#supportsLayers` 识别模组自定义云层。 [NVIDIA 绘制入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L531) · [Angelica VBO 云入口](https://github.com/GTNewHorizons/Angelica/blob/2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6/src/mixin/java/com/gtnewhorizons/angelica/mixins/early/angelica/vbo/MixinRenderGlobal.java#L23)
+- **Porting Strategy** B。`RenderGlobalMixin#remixGtnh$skipVanillaClouds` 在方法入口使用 `RemixClient#shouldSuppressVanillaClouds` 判断当前世界及会话。RTX 开启时跳过标准云，关闭后由宿主按游戏云设置绘制。自定义维度处理器和 Angelica 自定义云层继续走各自入口。
+- **Required Differences** NVIDIA 根据 RTX 云绘制状态选择回退。GTNH 此处按 RTX 开关决定标准云归属。RTX 体积云关闭或尚未就绪时，主世界可以暂时无云。
+- **Tests** GTNH 2.9.0 离线发布构建及 162 项 JVM 测试通过。通过 Angelica 发行 JAR 确认 VBO 与 NotFine 均覆写 `func_72718_b(F)V`。RTX 5070 画面对照及游戏内 Mixin 加载待验证。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

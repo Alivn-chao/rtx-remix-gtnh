@@ -104,7 +104,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final CloudShadows cloudShadows;
     private boolean cloudShadowsFailed;
     private boolean atmosphereFailed;
-    private boolean drewClouds;
     private long atmosphereTick = Long.MIN_VALUE;
     private int atmosphereSunStep = Integer.MIN_VALUE;
     private int atmosphereRainStep = Integer.MIN_VALUE;
@@ -1013,7 +1012,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void renderSky(Minecraft game, float partialTicks) {
-        drewClouds = false;
         if (!supportsAtmosphere(game) || !composite.matchedTerrain()
                 || game.renderViewEntity.isInsideOfMaterial(Material.water)
                 || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return;
@@ -1025,7 +1023,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         cameraCapture.capture(skyCamera, game.renderViewEntity, partialTicks);
         horizonCamera = skyCamera;
         atmosphere.draw(skyCamera.parameters(), sunX, sunY, sunZ, opacity, game.theWorld.getMoonPhase() / 8f);
-        drewClouds = clouds;
     }
 
     Vec3 cloudColor(Minecraft game, Vec3 color, float partialTicks) {
@@ -1038,18 +1035,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 Math.min(1, color.xCoord * (1 + 0.48f * sunset)),
                 Math.min(1, color.yCoord * (1 + 0.26f * sunset)),
                 color.zCoord * (1 - 0.12f * sunset));
-    }
-
-    void renderClouds(Minecraft game, float partialTicks, Runnable draw) {
-        if (drewClouds && supportsAtmosphere(game)) return;
-        if (game.theWorld.provider.getCloudRenderer() != null) {
-            draw.run();
-            return;
-        }
-        renderHorizonFog(game, partialTicks, () -> {
-            draw.run();
-            return 0;
-        });
     }
 
     int renderHorizonFog(Minecraft game, float partialTicks, IntSupplier draw) {
@@ -1334,7 +1319,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         camera.resetOrigin();
         skyCamera.resetOrigin();
         horizonCamera = camera;
-        drewClouds = false;
         lastCloudFrame = null;
         atmosphereTick = Long.MIN_VALUE;
         atmosphereSunStep = Integer.MIN_VALUE;

@@ -43,12 +43,6 @@ public abstract class EntityRendererMixin {
         return RemixClient.renderTranslucent(renderer, () -> original.call(renderer, viewer, pass, partialTicks));
     }
 
-    @WrapOperation(method = "renderCloudsCheck", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/RenderGlobal;renderClouds(F)V"), require = 0)
-    private void remixGtnh$renderClouds(RenderGlobal renderer, float partialTicks, Operation<Void> original) {
-        RemixClient.renderClouds(partialTicks, () -> original.call(renderer, partialTicks));
-    }
-
     @Inject(method = "renderWorld", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
             target = "Lnet/minecraft/client/renderer/RenderGlobal;renderSky(F)V"), require = 0)
     private void remixGtnh$afterSky(float partialTicks, long finishTimeNano, CallbackInfo ci) {
