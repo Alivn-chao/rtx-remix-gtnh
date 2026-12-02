@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 仅深度透明层复用绘制前的颜色快照，每帧省去一份全分辨率颜色复制。173 项 JVM 测试、发布构建和 RTX 5070 离屏探针通过。RTX 5070 补齐 Vanilla-like 原生分辨率回归，并在 Compact 同机位核对工业玻璃。BartWorks 透明强化硼硅玻璃在实验开关两侧均有浅灰面，合成前的 RTX 画面仍可透视。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#仅深度透明层复用颜色快照)
+
 2026-12-03 将 Angelica 透明层的颜色归属交由 `renderer-core` 判断。当前层的全部网格、版本和水或玻璃材料都已确认时，Angelica 只写深度，RTX 输出颜色。173 项 JVM 测试、发布构建和 OpenGL 离屏回归通过。RTX 5070 Compact、DLSS Performance 的同机位实测确认水、玻璃、冰及前景遮挡，并在资源重载后恢复。新路径为显式实验，范围与剩余回归见兼容记录。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#angelica-透明层的颜色归属)
 
 2026-12-03 复审 Gemini 植被修复 `5559e26` 与 `cf5ae27`。用低分辨率探针复现水面和玻璃误用前景颜色，收紧相邻 RTX 光线取色。草保留 1.7.10 原始正反面，Angelica 已覆盖地形继续由 RTX 输出颜色。173 项 JVM 测试、发布构建和 RTX 5070 OpenGL 探针通过。独立 GTNH 2.9.0 存档用 Angelica 2.2.43 Compact、1280×720，分别以原生和 DLSS Performance（深度 640×360）复测草正反面、水和玻璃、箱子与石墙遮挡、转头和资源重载。两个实机流程均正常结束，近景树叶仍可见少量亮点。Forge 实机及 Angelica Vanilla-like 远景实心树叶切换待回归。 [源码映射](UPSTREAM_MAPPING.md#低分辨率深度下的透明边缘取色)

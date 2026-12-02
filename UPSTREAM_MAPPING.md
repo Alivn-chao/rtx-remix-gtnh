@@ -159,6 +159,14 @@
 - **Required Differences** 1.7.10 同帧仍以宿主深度遮挡特殊内容。透明层读取当前目标已保存的不透明层深度快照，保留同一次透明层调用的深度写入，使用 GLSM 保存和恢复颜色掩码。合成复用透明层前后的已有快照验证深度及后续绘制，无需额外绘制或读取 GPU 像素。待 RTX 和宿主叠层可直接交换深度时，再按上游取消这次宿主深度绘制。
 - **Tests** Gradle 单测和发布构建通过。CPU 用例覆盖混合宿主透明物、过时版本、错误宿主身份、空层及禁用材质。RTX 5070 OpenGL 探针验证宿主只写深度时，水、染色和清玻璃可取得已验证的相邻颜色，并保留遮挡与晚期叠层。GTNH 2.9.0 Compact 实机对照确认资源重载后恢复仅深度路径，以及加入传送门后的回退。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度)
 
+#### 仅深度透明层复用颜色快照
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java#compositeOutput,copyHostFramebuffer` 分别输出 RTX 与附加宿主绘制、按最终呈现需求复制宿主帧缓冲。NVIDIA `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer` 已停止原版透明层绘制。 [官方 OpenGL 集成](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java#L93)
+- **Porting Strategy** C。透明地形已经确认归 RTX 且宿主禁用颜色写入时，`TerrainComposite#captureDeferredTranslucency` 只保存绘制后的深度。着色器的前后两处颜色读取使用同一份绘制前快照，继续检查最后绘制的实体、粒子和手持物。
+- **Required Differences** 1.7.10 的宿主叠层仍需要透明层前后的深度。透明层有宿主颜色时，保留两份不同的颜色快照，供水和玻璃与未知透明内容共存。
+- **Tests** 173 项 JVM 测试和发布构建通过。RTX 5070 OpenGL 探针在 `GL_READ_BUFFER=GL_NONE` 下完成仅深度快照，覆盖水、染色玻璃、清玻璃、相邻低分辨率光线及随后绘制的内容。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度)
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

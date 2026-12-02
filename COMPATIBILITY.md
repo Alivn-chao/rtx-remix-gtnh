@@ -9,7 +9,10 @@ GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720�
 - 同机位对照水、染色玻璃、玻璃板、清玻璃、冰及前景箱子和石墙。透明材质和遮挡在两组截图均可见，启用后水和玻璃机位有 3,434 帧进入仅深度透明合成，透明区块为 `0/5` 待处理或仅宿主。
 - 快速转头和资源重载后恢复仅深度透明合成。资源重载后的检查点为 132 帧，透明区块为 `0/5`。近景树叶仍有少量既存亮点。
 - 同一机位在池边添加原版传送门后，紫色门面和粒子仍可见，水和玻璃保持 RTX 输出。含传送门的透明层报告 `translucent layer incomplete`，保留宿主颜色写入。
-- 此实验默认关闭。Angelica Vanilla-like、原生分辨率、Forge 游戏内回归及帧时间比较尚未覆盖。对照、截图和日志位于 `.local/physical-edge/owned-translucency-provenance/`、`.local/physical-edge/owned-translucency-final/` 和 `.local/physical-edge/owned-translucency-mixed/`。 [源码映射](UPSTREAM_MAPPING.md#angelica-透明层的颜色归属)
+- 基线 `7bfd792` 加测 Vanilla-like 与原生 1280×720，水、玻璃及箱子遮挡的同机位截图通过。水和玻璃检查点有 1,095 帧进入仅深度透明合成，资源重载后有 71 帧，两个检查点均为 `0/5` 透明区块待处理或仅宿主。
+- 此实验默认关闭。对照、截图和日志位于 `.local/physical-edge/owned-translucency-provenance/`、`.local/physical-edge/owned-translucency-final/`、`.local/physical-edge/owned-translucency-mixed/` 和 `.local/physical-edge/owned-translucency-vanilla-native/`。 [源码映射](UPSTREAM_MAPPING.md#angelica-透明层的颜色归属)
+
+在 Compact、DLSS Performance 下，同机位加入 IC2 强化玻璃及 BartWorks `BW_TieredGlass@0`、`@10` 和 `BW_ExtraGlass@2`，对照只改变仅深度实验开关。复用颜色快照的构建在工业玻璃检查点有 910 帧进入仅深度合成，重载后有 56 帧，水和玻璃仍可透视且箱子保持遮挡。开关两侧均出现 `BW_ExtraGlass@2` 的顶面及正面露出宿主浅灰色的缺陷，合成前的 RTX 输出可透视。两个视图在该玻璃区域的平均每通道绝对差为 0.35/255。证据位于 `.local/physical-edge/one-translucency-color-industrial/` 和 `.local/physical-edge/one-translucency-color-industrial-control/`。
 
 ## 实心染色玻璃透射
 

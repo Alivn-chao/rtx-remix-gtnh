@@ -251,7 +251,7 @@ final class RenderOwnershipProbe {
             glStencilFunc(GL_ALWAYS, 0, -1);
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_STENCIL_TEST);
-            composite.captureDeferredTranslucency(target, false);
+            composite.captureDeferredTranslucency(target, false, false);
 
             float[] after = writesDepth
                     ? new float[] {0.40f, WATER, WATER, GLASS, WATER, 0.55f, WATER, 0.75f, OPAQUE, WATER, GLASS, OPAQUE,
@@ -263,7 +263,7 @@ final class RenderOwnershipProbe {
                     HOST_BACKGROUND, HOST_BACKGROUND, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
                     HOST_BLEND, HOST_BLEND, HOST_BLEND};
             colors(hostColor, mixedHost);
-            composite.captureDeferredTranslucency(target, true);
+            composite.captureDeferredTranslucency(target, true, false);
             mixedHost[9] = HOST_OVERLAY;
             colors(hostColor, mixedHost);
 
@@ -361,7 +361,7 @@ final class RenderOwnershipProbe {
             opaqueColor[17] = HOST_OVERLAY;
             colors(hostColor, opaqueColor);
             require(composite.checkpointLateRaster(target), "late raster checkpoint");
-            composite.captureDeferredTranslucency(target, false);
+            composite.captureDeferredTranslucency(target, false, false);
 
             float[] after = writesDepth
                     ? new float[] {0.40f, WATER, WATER, GLASS, WATER, 0.55f, WATER, 0.75f, OPAQUE, WATER, GLASS, OPAQUE,
@@ -373,7 +373,7 @@ final class RenderOwnershipProbe {
                     HOST_BACKGROUND, HOST_BACKGROUND, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
                     HOST_BLEND, HOST_BLEND, HOST_BLEND};
             colors(hostColor, mixedHost);
-            composite.captureDeferredTranslucency(target, true);
+            composite.captureDeferredTranslucency(target, true, false);
             mixedHost[9] = HOST_OVERLAY;
             colors(hostColor, mixedHost);
 
@@ -461,10 +461,16 @@ final class RenderOwnershipProbe {
                 composite.captureTerrainPreview(target, true);
                 require(composite.hasDepthOnlyTerrainPreview(target), "covered terrain depth-only checkpoint");
                 require(composite.checkpointLateRaster(target), "optical edge checkpoint");
-                composite.captureDeferredTranslucency(target, false);
+                composite.captureDeferredTranslucency(target, false, false);
                 colors(hostColor, host);
                 depths(hostDepth, after);
-                composite.captureDeferredTranslucency(target, true);
+                // The owned pass can finish with only a readable depth attachment.
+                if (translucentDepthOnly) glNamedFramebufferReadBuffer(fbo, GL_NONE);
+                try {
+                    composite.captureDeferredTranslucency(target, true, translucentDepthOnly);
+                } finally {
+                    if (translucentDepthOnly) glNamedFramebufferReadBuffer(fbo, GL_COLOR_ATTACHMENT0);
+                }
                 float[] rays = new float[rayWidth];
                 Arrays.fill(rays, foreground);
                 float[] fallbackDepth = new float[WIDTH];

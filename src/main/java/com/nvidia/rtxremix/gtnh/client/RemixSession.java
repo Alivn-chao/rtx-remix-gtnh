@@ -837,7 +837,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             var target = currentCompositeTarget(game.getFramebuffer());
             translucentPassStatus = "before-draw framebuffer unavailable";
             if (composite.canCaptureDeferredRaster(target)) {
-                capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false));
+                capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false, false));
                 translucentPassStatus = "frame target mismatch";
                 if (capture != null && beforeDraw != null) {
                     if (composite.hasDepthOnlyTerrainPreview(target)) {
@@ -867,10 +867,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
             var target = currentCompositeTarget(game.getFramebuffer());
             translucentPassStatus = "after-draw framebuffer unavailable";
+            boolean depthOnly = ownedBuilds != null;
             if (composite.canCaptureDeferredRaster(target) && worldFrame.finishDeferredTranslucent(capture, target,
-                    () -> composite.captureDeferredTranslucency(target, true))) {
+                    () -> composite.captureDeferredTranslucency(target, true, depthOnly))) {
                 deferredTranslucentBuilds = drawn;
-                translucentDepthOnly = ownedBuilds != null;
+                translucentDepthOnly = depthOnly;
                 translucentPassStatus = capturedStatus;
             }
         } catch (RuntimeException | LinkageError error) {

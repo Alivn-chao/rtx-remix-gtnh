@@ -718,19 +718,22 @@ final class TerrainComposite implements AutoCloseable {
                 && !glIsEnabled(GL_SCISSOR_TEST);
     }
 
-    void captureDeferredTranslucency(CompositeDepthFrame.Target target, boolean after) {
+    void captureDeferredTranslucency(CompositeDepthFrame.Target target, boolean after, boolean depthOnly) {
         int width = target.width(), height = target.height();
-        if (beforeWaterColor == 0) beforeWaterColor = makeColorCopy(width, height);
-        if (afterWaterColor == 0) afterWaterColor = makeColorCopy(width, height);
+        boolean captureColor = !after || !depthOnly;
+        if (!after && beforeWaterColor == 0) beforeWaterColor = makeColorCopy(width, height);
+        if (after && captureColor && afterWaterColor == 0) afterWaterColor = makeColorCopy(width, height);
         if (beforeWaterDepth == 0) beforeWaterDepth = makeCopy(depthCopyFormat, width, height);
         if (afterWaterDepth == 0) afterWaterDepth = makeCopy(depthCopyFormat, width, height);
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         try {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer());
-            if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) {
-                throw new IllegalStateException("Expected the deferred water color attachment");
+            if (captureColor) {
+                if (glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) {
+                    throw new IllegalStateException("Expected the deferred water color attachment");
+                }
+                glCopyTextureSubImage2D(after ? afterWaterColor : beforeWaterColor, 0, 0, 0, 0, 0, width, height);
             }
-            glCopyTextureSubImage2D(after ? afterWaterColor : beforeWaterColor, 0, 0, 0, 0, 0, width, height);
             glCopyTextureSubImage2D(after ? afterWaterDepth : beforeWaterDepth, 0, 0, 0, 0, 0, width, height);
         } finally {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
@@ -997,7 +1000,7 @@ final class TerrainComposite implements AutoCloseable {
                     glBindTextureUnit(3, beforeWaterDepth);
                     glBindTextureUnit(5, afterWaterDepth);
                     glBindTextureUnit(12, beforeWaterColor);
-                    glBindTextureUnit(13, afterWaterColor);
+                    glBindTextureUnit(13, lateTranslucency.hostDepthOnly() ? beforeWaterColor : afterWaterColor);
                     if (lateTranslucency.fallbackMask() != 0) glBindTextureUnit(14, lateTranslucency.fallbackMask());
                 }
             }
