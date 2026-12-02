@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 修复 BartWorks `BW_ExtraGlass@2` 在 Angelica 下的浅灰面。确认宿主裁掉全透明像素时，原生玻璃仍可凭已覆盖的几何和遮挡状态输出 RTX 颜色。RTX 5070 Compact、DLSS Performance 同机位复验恢复正面及顶面透视。173 项 JVM 测试、发布构建和离屏探针通过。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#pass-1-工业玻璃的全透明像素)
+
 2026-12-03 仅深度透明层复用绘制前的颜色快照，每帧省去一份全分辨率颜色复制。173 项 JVM 测试、发布构建和 RTX 5070 离屏探针通过。RTX 5070 补齐 Vanilla-like 原生分辨率回归，并在 Compact 同机位核对工业玻璃。BartWorks 透明强化硼硅玻璃在实验开关两侧均有浅灰面，合成前的 RTX 画面仍可透视。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#仅深度透明层复用颜色快照)
 
 2026-12-03 将 Angelica 透明层的颜色归属交由 `renderer-core` 判断。当前层的全部网格、版本和水或玻璃材料都已确认时，Angelica 只写深度，RTX 输出颜色。173 项 JVM 测试、发布构建和 OpenGL 离屏回归通过。RTX 5070 Compact、DLSS Performance 的同机位实测确认水、玻璃、冰及前景遮挡，并在资源重载后恢复。新路径为显式实验，范围与剩余回归见兼容记录。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#angelica-透明层的颜色归属)

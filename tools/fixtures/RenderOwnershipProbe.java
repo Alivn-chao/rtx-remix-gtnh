@@ -501,6 +501,25 @@ final class RenderOwnershipProbe {
                     int expected = trial == 1 ? RTX : current[pixel];
                     require(readColor(pixel) == expected, "optical edge material " + material + ": " + cases[trial]);
                 }
+                if (writesDepth && material < 2) {
+                    // Celeritas drops a fully transparent glass texel before it can affect depth or color.
+                    colors(hostColor, opaque);
+                    depths(hostDepth, before);
+                    composite.captureDeferredTranslucency(target, true, translucentDepthOnly);
+                    rays[pixel / 2] = 0.84f;
+                    depths(rtxDepth, rays);
+                    for (int trial = 0; trial < 3; trial++) {
+                        int[] current = opaque.clone();
+                        if (trial == 1) current[pixel] = HOST_OVERLAY;
+                        if (trial == 2) fallbackDepth[pixel] = foreground;
+                        colors(hostColor, current);
+                        depths(fallback, fallbackDepth);
+                        require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                                0, 0, null, true, true, state), "clear texel composite");
+                        int expected = material == 1 && trial == 0 ? RTX_SHADOW : current[pixel];
+                        require(readColor(pixel) == expected, "clear texel material " + material + ", trial " + trial);
+                    }
+                }
             }
             require(glGetError() == GL_NO_ERROR, "reduced optical edge OpenGL error");
             System.out.println("PASS reduced-depth water, stained and clear glass reject foreground and host overlays"

@@ -14,6 +14,10 @@ GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720�
 
 在 Compact、DLSS Performance 下，同机位加入 IC2 强化玻璃及 BartWorks `BW_TieredGlass@0`、`@10` 和 `BW_ExtraGlass@2`，对照只改变仅深度实验开关。复用颜色快照的构建在工业玻璃检查点有 910 帧进入仅深度合成，重载后有 56 帧，水和玻璃仍可透视且箱子保持遮挡。开关两侧均出现 `BW_ExtraGlass@2` 的顶面及正面露出宿主浅灰色的缺陷，合成前的 RTX 输出可透视。两个视图在该玻璃区域的平均每通道绝对差为 0.35/255。证据位于 `.local/physical-edge/one-translucency-color-industrial/` 和 `.local/physical-edge/one-translucency-color-industrial-control/`。
 
+允许原生玻璃在宿主裁掉全透明像素时仍输出颜色后，`BW_ExtraGlass@2` 顶面及正面能看到玻璃后的草地。三个代表像素的最终颜色都与同帧 RTX 原始输出逐通道一致。实机对照覆盖仅深度实验开启和关闭，水和其他玻璃、箱子及石墙前景仍可辨认。证据位于 `.local/physical-edge/clear-industrial-texels-final/` 和 `.local/physical-edge/clear-industrial-texels-hybrid/`，逐像素深度见日志中的 `QA_GLASS_PIXEL`。 [源码映射](UPSTREAM_MAPPING.md#pass-1-工业玻璃的全透明像素)
+
+禁用 Angelica 后以同一发布构建运行 Forge、OpenGL、DLSS Performance。固定机位有 RTX 水面、染色玻璃/冰及箱子遮挡，`0/4` 透明区块待处理或仅宿主。清玻璃显示原版边框，本机位未触发 Forge 的清玻璃物理透射。证据位于 `.local/physical-edge/clear-industrial-texels-forge/`。
+
 ## 实心染色玻璃透射
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、OpenGL、RTX 5070、1280×720、DLSS Auto。使用独立 `RTX_QA_ef5870d` 存档副本及同一机位，开启 `primaryScene`、`physicalGlass` 和构建期透明面采集。基线 `ef5870d` 的红蓝实心染色玻璃正面接近黑色。只调整实心玻璃的吸收距离后，其后的棋盘格可见，水、薄玻璃板、清玻璃和相邻量子玻璃及传送门仍使用各自的绘制路径。 [基线实机截图](https://github.com/Alivn-chao/rtx-remix-gtnh/blob/1624e3b3ff8bb8051c19bd22b48cbc6811994f78/docs/qa/ef5870d-rtx5070/REPORT.md#33-项目-1-失败项详情与复现)
