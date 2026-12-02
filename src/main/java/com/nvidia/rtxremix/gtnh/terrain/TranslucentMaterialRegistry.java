@@ -262,11 +262,12 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(TranslucentMaterialProfile.GLASS_IOR, 0.97f, 0.97f, 0.97f, 0.35f, 0f, true),
                     false, true, false, 0f, 0, TranslucentFallbackPolicy.CUTOUT));
 
-            // Stained glass & panes: atlas provides spectral transmittance per dye UV
+            // Stained glass and panes sample the same dye textures. A full block needs
+            // a longer absorption distance because light travels farther through it.
             putProfile(new TranslucentMaterialProfile(
                     "vanilla:stained_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.GLASS_IOR, 0.97f, 0.97f, 0.97f, 0.35f, 0f, false),
+                    new TranslucentSurface(TranslucentMaterialProfile.GLASS_IOR, 0.97f, 0.97f, 0.97f, 1.40f, 0f, false),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             putProfile(new TranslucentMaterialProfile(

@@ -2,6 +2,12 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## 实心染色玻璃透射
+
+GTNH 2.9.0、Angelica 2.2.43 Compact、OpenGL、RTX 5070、1280×720、DLSS Auto。使用独立 `RTX_QA_ef5870d` 存档副本及同一机位，开启 `primaryScene`、`physicalGlass` 和构建期透明面采集。基线 `ef5870d` 的红蓝实心染色玻璃正面接近黑色。只调整实心玻璃的吸收距离后，其后的棋盘格可见，水、薄玻璃板、清玻璃和相邻量子玻璃及传送门仍使用各自的绘制路径。 [基线实机截图](https://github.com/Alivn-chao/rtx-remix-gtnh/blob/1624e3b3ff8bb8051c19bd22b48cbc6811994f78/docs/qa/ef5870d-rtx5070/REPORT.md#33-项目-1-失败项详情与复现)
+
+使用无材质配置覆盖的发布 JAR，复测首次启用、跨区块换色、收放水、`F3+T` 及关闭 RTX。玻璃后方棋盘格在换色和重载后仍可辨认，水面反射和清玻璃边框保持可见。截图与日志位于 `.local/stained-glass-qa/fix-compact/`。本轮游戏验证覆盖 Compact。
+
 ## 草方块侧面草边
 
 GTNH 2.9.0、Angelica 2.2.43、OpenGL、RTX 3060 Laptop／驱动 621.47。同一草台阶和挖空场景在 1280×720、Low、DLSS Auto 下复测。旧版的同机位 10 张中有 8 张出现白边，使用原生静态贴花后 10 张均未出现该白边，仍可见草边的生物群系染色。水与玻璃仍有同帧 RTX 提交。纯 Forge、RTX 5070、资源包改写草边和远处树林待复测。

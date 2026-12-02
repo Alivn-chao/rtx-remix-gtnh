@@ -119,6 +119,14 @@
 - **Required Differences** 1.7.10 的上传输入是扁平顶点。本轮根据实际原版草边和底图的图块范围及四边形几何确认配对。未确认的 CTM 替换片、模组材质和其他叠层继续走旧路径。前向草边与底图同向，沿用本地单面网格。
 - **Tests** 174 项 JVM 测试和 OpenGL 离屏回归通过。Forge、Compact、Vanilla-like 采集格式已验证正确配对、异向及异图块排除。GTNH 2.9.0 / Angelica OpenGL / RTX 3060 Laptop 固定机位开启 RTX，原构建 10 张有 8 张闪白，修复后 10 张检查图均未出现白边。纯 Forge、RTX 5070 和其他资源包的画面需另行验证。
 
+### 1.7.10 实心染色玻璃的透射
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）与 Runtime `a00da12a`，GTNH 2.9.0 的 Minecraft 1.7.10 客户端纹理。
+- **Reference Files** NVIDIA `BlockTextureManager#buildAtlasTransMaterialInfo` 将染色纹理绑定为原生透射纹理。GTNH 经 `TerrainAtlas#createGlassMaterial`、`TranslucentMaterialProfile#toMaterialInfo` 和 `TranslucentSurface#nativeExtension` 提交同一原生扩展，由 Runtime 根据光程求吸收。 [上游材质绑定](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#L608)
+- **Porting Strategy** B。保留图集透射、1.50 折射率和闭合体积。只将 `TranslucentMaterialRegistry.Builder#registerBuiltIns` 中 `vanilla:stained_glass` 的默认透射测量距离由 0.35 格提高到 1.40 格。此参数随现有材质创建提交，一帧的绘制和采集次数与基线相同。
+- **Required Differences** 1.7.10 染色玻璃纹理的红、蓝底色分别为 `#993333`、`#334CB2`。薄板与整格厚度的方块沿用 0.35 格时，同材质会沿整格光程持续吸收，红蓝正面趋近黑色。同机位仅通过现有材质配置改变测量距离，即恢复玻璃后的彩色图案。薄玻璃板沿用 0.35 格。
+- **Tests** 174 项 JVM 测试及发布构建通过。新增断言覆盖 16 色方块与薄板各自的默认参数。 [RTX 5070 对照](COMPATIBILITY.md#实心染色玻璃透射)
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

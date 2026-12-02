@@ -48,6 +48,8 @@ class TranslucentMaterialRegistryTest {
             assertEquals(1, block.expectedRenderPass());
             assertEquals(1, pane.expectedRenderPass());
             assertEquals(1.50f, block.profile().surface().refractiveIndex());
+            assertEquals(1.40f, block.profile().surface().measurementDistance());
+            assertEquals(0.35f, pane.profile().surface().measurementDistance());
             assertTrue(block.profile().sampleAtlasTransmittance());
             assertFalse(block.profile().surface().diffuseLayer());
             float[] linearDye = TranslucentMaterialRegistry.vanillaDyeTransmittance(dye);

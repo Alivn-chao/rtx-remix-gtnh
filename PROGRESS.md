@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-02 校准原版实心染色玻璃的原生透射距离，修复红蓝玻璃正面偏黑。RTX 5070 Compact 同机位对照可见玻璃后的彩色格子。 [游戏验收](COMPATIBILITY.md#实心染色玻璃透射) · [源码映射](UPSTREAM_MAPPING.md#1710-实心染色玻璃的透射)
+
 2026-12-02 修复 GTNH 2.9.0 测试版的 Angelica 方块云重叠、Forge 天空光修复缺失及半分辨率 RTX 深度造成的贴墙黑条。完成 RTX 3060 游戏对照和离屏回归。 [验收记录](COMPATIBILITY.md#天空和掠射角黑边-dlss) · [源码映射](UPSTREAM_MAPPING.md#天空光与宿主深度边缘回归)
 
 2026-12-02 将原版草方块侧面接到 NVIDIA 原生静态贴花，按图块和共面几何匹配底图，在 RTX 3060 上通过同机位白边复测。 [游戏验收](COMPATIBILITY.md#草方块侧面草边) · [源码映射](UPSTREAM_MAPPING.md#草方块侧面静态贴花)
