@@ -227,15 +227,17 @@ class RendererSceneTest {
                     List<String> surfaces) {
                 return new TerrainSectionMeshes<>(null, null,
                         new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "water"),
-                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "glass"), "host", null);
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "glass"),
+                        frame.equals("mixed") ? "host" : null, null);
             }
             @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
             @Override public void releaseDepth(String depth) { releasedDepth.add(depth); }
             @Override public void sectionChanged(String before, String after) {}
         }, false, value -> value);
         manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
-        assertTrue(manager.update("world", 0, 0, 0));
+        assertTrue(manager.update("mixed", 0, 0, 0));
         var masks = new ArrayList<String>();
+        assertFalse(manager.ownsTranslucentColor(List.of(build), true, true));
         assertTrue(manager.collectTranslucentGeometry(List.of(build), depth -> masks.add("water " + depth),
                 depth -> masks.add("glass " + depth), depth -> masks.add("fallback " + depth)));
         assertEquals(List.of("water water", "glass glass", "fallback host"), masks);
@@ -248,6 +250,16 @@ class RendererSceneTest {
         assertEquals(List.of("remove", "remove"), fixture.calls.subList(4, 6));
         fixture.scene.clearTerrain();
         assertEquals(List.of("water", "glass", "host"), releasedDepth);
+
+        manager.accept(section, 2, 1, 1, () -> List.of("vertices"));
+        assertTrue(manager.update("physical", 0, 0, 0));
+        var current = new TerrainSection.Build(16, 0, 0, section.owner(), 2);
+        assertTrue(manager.ownsTranslucentColor(List.of(current), true, true));
+        assertFalse(manager.ownsTranslucentColor(List.of(), true, true));
+        assertFalse(manager.ownsTranslucentColor(List.of(current, build), true, true));
+        assertFalse(manager.ownsTranslucentColor(List.of(current), false, true));
+        assertFalse(manager.ownsTranslucentColor(List.of(current), true, false));
+        assertFalse(manager.ownsTranslucentColor(List.of(new TerrainSection.Build(16, 0, 0, new Object(), 2)), true, true));
     }
 
     @Test

@@ -150,6 +150,10 @@ public final class TerrainScene {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }
 
+    public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        return chunks.ownsTranslucentColor(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
+    }
+
     public long blockAtlasAlbedo(int hostTexture) {
         return atlas == null ? 0 : atlas.albedoFor(hostTexture);
     }

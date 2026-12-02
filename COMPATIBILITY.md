@@ -2,6 +2,15 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## Angelica 透明层仅写深度
+
+GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720、DLSS Performance 深度 640×360。关闭 Iris 光影与帧生成，使用独立 QA 存档副本。共同启动项为 `primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain` 和 `celeritasTranslucentProvenance`。新路径启用 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。
+
+- 同机位对照水、染色玻璃、玻璃板、清玻璃、冰及前景箱子和石墙。透明材质和遮挡在两组截图均可见，启用后水和玻璃机位有 3,434 帧进入仅深度透明合成，透明区块为 `0/5` 待处理或仅宿主。
+- 快速转头和资源重载后恢复仅深度透明合成。资源重载后的检查点为 132 帧，透明区块为 `0/5`。近景树叶仍有少量既存亮点。
+- 同一机位在池边添加原版传送门后，紫色门面和粒子仍可见，水和玻璃保持 RTX 输出。含传送门的透明层报告 `translucent layer incomplete`，保留宿主颜色写入。
+- 此实验默认关闭。Angelica Vanilla-like、原生分辨率、Forge 游戏内回归及帧时间比较尚未覆盖。对照、截图和日志位于 `.local/physical-edge/owned-translucency-provenance/`、`.local/physical-edge/owned-translucency-final/` 和 `.local/physical-edge/owned-translucency-mixed/`。 [源码映射](UPSTREAM_MAPPING.md#angelica-透明层的颜色归属)
+
 ## 实心染色玻璃透射
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、OpenGL、RTX 5070、1280×720、DLSS Auto。使用独立 `RTX_QA_ef5870d` 存档副本及同一机位，开启 `primaryScene`、`physicalGlass` 和构建期透明面采集。基线 `ef5870d` 的红蓝实心染色玻璃正面接近黑色。只调整实心玻璃的吸收距离后，其后的棋盘格可见，水、薄玻璃板、清玻璃和相邻量子玻璃及传送门仍使用各自的绘制路径。 [基线实机截图](https://github.com/Alivn-chao/rtx-remix-gtnh/blob/1624e3b3ff8bb8051c19bd22b48cbc6811994f78/docs/qa/ef5870d-rtx5070/REPORT.md#33-项目-1-失败项详情与复现)

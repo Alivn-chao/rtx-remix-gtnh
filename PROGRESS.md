@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 将 Angelica 透明层的颜色归属交由 `renderer-core` 判断。当前层的全部网格、版本和水或玻璃材料都已确认时，Angelica 只写深度，RTX 输出颜色。173 项 JVM 测试、发布构建和 OpenGL 离屏回归通过。RTX 5070 Compact、DLSS Performance 的同机位实测确认水、玻璃、冰及前景遮挡，并在资源重载后恢复。新路径为显式实验，范围与剩余回归见兼容记录。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#angelica-透明层的颜色归属)
+
 2026-12-03 复审 Gemini 植被修复 `5559e26` 与 `cf5ae27`。用低分辨率探针复现水面和玻璃误用前景颜色，收紧相邻 RTX 光线取色。草保留 1.7.10 原始正反面，Angelica 已覆盖地形继续由 RTX 输出颜色。173 项 JVM 测试、发布构建和 RTX 5070 OpenGL 探针通过。独立 GTNH 2.9.0 存档用 Angelica 2.2.43 Compact、1280×720，分别以原生和 DLSS Performance（深度 640×360）复测草正反面、水和玻璃、箱子与石墙遮挡、转头和资源重载。两个实机流程均正常结束，近景树叶仍可见少量亮点。Forge 实机及 Angelica Vanilla-like 远景实心树叶切换待回归。 [源码映射](UPSTREAM_MAPPING.md#低分辨率深度下的透明边缘取色)
 
 2026-12-02 Angelica OpenGL 主场景的地形颜色交由 RTX。区块未齐时保留背景，宿主深度仍供透明物和叠层使用。同步 Forge 的 Extra Utilities 面发光材质、Chisel 留边发光和 ProjectRed 的罩面细节与矩形光源。173 项 JVM 测试、发布构建和 RTX 5070 离屏颜色归属回归通过。GTNH 2.9.0 与 Angelica 2.2.43 Compact、DLSS Performance 的固定机位录像显示开启和重载时缺失地形短暂留空后补齐。实机检查了水和玻璃、Chisel 黑边与红色照明、ProjectRed 罩面和亮灭对照。Extra Utilities 的同步本轮未实机对照。 [源码映射](UPSTREAM_MAPPING.md#angelica-主场景的地形颜色与面光) · [灯具行为](LIGHT_SOURCES.md)

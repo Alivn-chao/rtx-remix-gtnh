@@ -70,8 +70,9 @@ final class RenderOwnershipProbe {
                 verifyDepthOnlyAdversarialCases(true, false, failures);
                 verifyDepthOnlyAdversarialCases(false, true, failures);
                 verifyDepthOnlyAdversarialCases(true, true, failures);
-                verifyReducedPhysicalEdges(false);
-                verifyReducedPhysicalEdges(true);
+                verifyReducedPhysicalEdges(false, false);
+                verifyReducedPhysicalEdges(true, false);
+                verifyReducedPhysicalEdges(true, true);
                 verifyTerrainColorOwnership();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
@@ -419,7 +420,7 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verifyReducedPhysicalEdges(boolean writesDepth) {
+    private static void verifyReducedPhysicalEdges(boolean writesDepth, boolean translucentDepthOnly) {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
         int hostDepth = texture(GL_DEPTH_COMPONENT32F);
@@ -446,18 +447,19 @@ final class RenderOwnershipProbe {
             colors(rtxColor, traceColor);
             var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
-                    new CameraInfoParameterizedEXT(), 0, 0);
+                    new CameraInfoParameterizedEXT(), 0, 0, translucentDepthOnly);
             for (int material = 0; material <= 2; material++) {
                 float depth = material == 0 ? WATER : material == 1 ? GLASS : CLEAR;
                 var host = opaque.clone();
                 var after = before.clone();
                 if (material != 2) {
-                    host[pixel] = host[neighbor] = HOST_BLEND;
+                    if (!translucentDepthOnly) host[pixel] = host[neighbor] = HOST_BLEND;
                     if (writesDepth) after[pixel] = after[neighbor] = depth;
                 }
                 colors(hostColor, opaque);
                 depths(hostDepth, before);
                 composite.captureTerrainPreview(target, true);
+                require(composite.hasDepthOnlyTerrainPreview(target), "covered terrain depth-only checkpoint");
                 require(composite.checkpointLateRaster(target), "optical edge checkpoint");
                 composite.captureDeferredTranslucency(target, false);
                 colors(hostColor, host);
@@ -495,7 +497,8 @@ final class RenderOwnershipProbe {
                 }
             }
             require(glGetError() == GL_NO_ERROR, "reduced optical edge OpenGL error");
-            System.out.println("PASS reduced-depth water, stained and clear glass reject foreground and host overlays");
+            System.out.println("PASS reduced-depth water, stained and clear glass reject foreground and host overlays"
+                    + (translucentDepthOnly ? " with host translucent color disabled" : ""));
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

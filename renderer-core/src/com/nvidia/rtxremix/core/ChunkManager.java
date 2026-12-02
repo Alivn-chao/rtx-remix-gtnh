@@ -80,14 +80,30 @@ public final class ChunkManager<F, S, D, M> {
     }
 
     public boolean coversTranslucent(TerrainSection.Build build) {
+        return translucentAssets(build) != null;
+    }
+
+    /** The host can omit the entire layer's color only if each drawn build has live native optics. */
+    public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        if (builds.isEmpty()) return false;
+        for (var build : builds) {
+            var assets = translucentAssets(build);
+            if (assets == null || assets.translucentFallback() != null
+                    || (assets.water != null && !water) || (assets.glass != null && !glass)) return false;
+        }
+        return true;
+    }
+
+    private TerrainSectionMeshes<D, M> translucentAssets(TerrainSection.Build build) {
         var resident = sections.resident(TerrainSection.key(build.x(), build.y(), build.z()));
-        if (resident == null || resident.buildTime() != build.version()) return false;
+        if (resident == null || resident.buildTime() != build.version()) return null;
         var section = resident.section();
         var assets = resident.assets();
-        return section.owner() == build.owner() && !section.isDisposed() && section.translucentComplete()
+        boolean covered = section.owner() == build.owner() && !section.isDisposed() && section.translucentComplete()
                 && (assets.water == null || (available(assets.water) && assets.water.depth != null))
                 && (assets.glass == null || (available(assets.glass) && assets.glass.depth != null))
                 && (assets.water != null || assets.glass != null || assets.translucentFallback() != null);
+        return covered ? assets : null;
     }
 
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, Consumer<D> water, Consumer<D> fallback) {
@@ -104,12 +120,12 @@ public final class ChunkManager<F, S, D, M> {
             Consumer<D> fallback, Consumer<TerrainSection.Build> unresolved) {
         boolean covered = false;
         for (var build : builds) {
-            if (!coversTranslucent(build)) {
+            var assets = translucentAssets(build);
+            if (assets == null) {
                 unresolved.accept(build);
                 continue;
             }
             covered = true;
-            var assets = sections.resident(TerrainSection.key(build.x(), build.y(), build.z())).assets();
             if (assets.water != null) water.accept(assets.water.depth);
             if (assets.glass != null) glass.accept(assets.glass.depth);
             if (assets.translucentFallback() != null) fallback.accept(assets.translucentFallback());

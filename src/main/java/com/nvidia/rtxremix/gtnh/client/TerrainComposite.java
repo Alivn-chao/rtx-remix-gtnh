@@ -39,6 +39,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool requireTerrainCoverage;
             uniform bool deferredWater;
             uniform bool deferredWaterWritesDepth;
+            uniform bool hostTranslucentDepthOnly;
             uniform bool hasGlass;
             uniform bool hasTranslucentFallback;
             uniform vec2 clipPlanes;
@@ -201,7 +202,9 @@ final class TerrainComposite implements AutoCloseable {
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
                 vec4 afterColor = texelFetch(afterWaterColor, pixel, 0);
-                if (changedSinceTerrain(pixel, before, beforeColor) || all(equal(beforeColor, afterColor))
+                // Color writes are intentionally absent for owned translucent terrain. Depth still proves the draw.
+                if (changedSinceTerrain(pixel, before, beforeColor)
+                        || all(equal(beforeColor, afterColor)) != hostTranslucentDepthOnly
                         || any(notEqual(beforeColor, texelFetch(beforeLateColor, pixel, 0)))
                         || any(notEqual(afterColor, texelFetch(rasterColor, pixel, 0)))
                         || before != texelFetch(beforeLateDepth, pixel, 0).r
@@ -513,6 +516,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int requireTerrainCoverage;
     private final int deferredWater;
     private final int deferredWaterWritesDepth;
+    private final int hostTranslucentDepthOnly;
     private final int hasGlass;
     private final int hasTranslucentFallback;
     private int depthCopy;
@@ -561,7 +565,12 @@ final class TerrainComposite implements AutoCloseable {
     private record RasterCheckpoint(CompositeDepthFrame.Target target, int colorAttachment) {}
     record DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
                                CameraInfoParameterizedEXT camera,
-                         float daylight, float scattering) {}
+                               float daylight, float scattering, boolean hostDepthOnly) {
+        DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
+                CameraInfoParameterizedEXT camera, float daylight, float scattering) {
+            this(mask, fallbackMask, writesDepth, glass, hostDrawCaptured, camera, daylight, scattering, false);
+        }
+    }
 
     TerrainComposite(CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth) {
         this.frameDepth = frameDepth;
@@ -590,6 +599,7 @@ final class TerrainComposite implements AutoCloseable {
         requireTerrainCoverage = glGetUniformLocation(program, "requireTerrainCoverage");
         deferredWater = glGetUniformLocation(program, "deferredWater");
         deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
+        hostTranslucentDepthOnly = glGetUniformLocation(program, "hostTranslucentDepthOnly");
         hasGlass = glGetUniformLocation(program, "hasGlass");
         hasTranslucentFallback = glGetUniformLocation(program, "hasTranslucentFallback");
         glProgramUniform1i(program, glGetUniformLocation(program, "remixColor"), 0);
@@ -820,6 +830,10 @@ final class TerrainComposite implements AutoCloseable {
                 && terrainPreviewColorAttachment == rasterColorAttachment(target) ? terrainPreviewDepth : 0;
     }
 
+    boolean hasDepthOnlyTerrainPreview(CompositeDepthFrame.Target target) {
+        return terrainPreviewDepthOnly && terrainPreviewDepth(target) != 0;
+    }
+
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster,
             boolean requireTerrainCoverage, DeferredTranslucency lateTranslucency) {
@@ -944,6 +958,8 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, this.requireTerrainCoverage, requireTerrainCoverage ? 1 : 0);
             glProgramUniform1i(program, deferredWater,
                     lateTranslucency != null && lateTranslucency.hostDrawCaptured() ? 1 : 0);
+            glProgramUniform1i(program, hostTranslucentDepthOnly,
+                    lateTranslucency != null && lateTranslucency.hostDepthOnly() ? 1 : 0);
             glProgramUniform1i(program, hasGlass, lateTranslucency != null && lateTranslucency.glass() ? 1 : 0);
             glProgramUniform1i(program, repairEdges,
                     DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);

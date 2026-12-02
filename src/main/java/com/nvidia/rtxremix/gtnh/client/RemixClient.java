@@ -343,10 +343,7 @@ public final class RemixClient {
 
     public static void renderCapturedTranslucent(Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
         if (wantsDeferredTranslucency() && wantsTerrainCapture() && worldRenderDepth == 1) {
-            session.captureDeferredTranslucency(Minecraft.getMinecraft(), () -> {
-                draw.run();
-                return 1;
-            }, ignored -> builds.get());
+            session.drawAngelicaTranslucency(Minecraft.getMinecraft(), draw, builds);
         } else {
             draw.run();
         }

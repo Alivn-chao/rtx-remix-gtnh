@@ -151,6 +151,14 @@
 - **Required Differences** 1.7.10 同帧保留宿主实体和特殊透明内容，需要验证透明像素归属后再写颜色。该邻点检查仅用于已证实完整覆盖的 Angelica 仅深度地形及更低分辨率的 RTX 深度，在宿主透明内容和遮挡已经参与判断后执行。近地形被 RTX 直接覆盖后可用上游完整帧输出替代此步骤。天空剪影的无雾输出限制在新的镂空边缘补偿分支，原有 Forge 与 Angelica 匹配路径继续使用原来的雾。
 - **Tests** 173 项 JVM 测试和 `reobfJar` 构建通过。RTX 5070 的 `RenderOwnershipProbe#verifyReducedPhysicalEdges` 覆盖水、染色玻璃及清玻璃，分别核对前景命中、有效邻点、不同透明层、中心或邻点上的未知透明与晚期颜色叠层。宿主写深度与不写深度两种模式共 42 个组合通过。新增探针在 `cf5ae27` 上复现错误。实机覆盖见开发进度。
 
+### Angelica 透明层的颜色归属
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，Celeritas 2.5.14-GTNH。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer,rtxremix$isVanillaTerrainLayer` 在 RTX 绘制世界时取消包括透明层在内的原版地形绘制。该版本层的 `gl/MinecraftOpenGlGraphicsIntegration.java#compositeOutput` 向宿主输出 RTX 颜色，再绘制保留的宿主叠层。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer` 提供正在使用的地形 pass。 [上游世界渲染入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L498)
+- **Porting Strategy** C。实验开关 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。在透明层调用前，`CeleritasTerrainCoverage#translucentDraw` 取得该 pass 的区块版本，`ChunkManager#ownsTranslucentColor` 确认每个区块都有应绘制的原生水或玻璃、深度几何及当前版本。宿主回退几何、禁用的材料和未就绪区块均保留现有兼容路径。
+- **Required Differences** 1.7.10 同帧仍以宿主深度遮挡特殊内容。透明层读取当前目标已保存的不透明层深度快照，保留同一次透明层调用的深度写入，使用 GLSM 保存和恢复颜色掩码。合成复用透明层前后的已有快照验证深度及后续绘制，无需额外绘制或读取 GPU 像素。待 RTX 和宿主叠层可直接交换深度时，再按上游取消这次宿主深度绘制。
+- **Tests** Gradle 单测和发布构建通过。CPU 用例覆盖混合宿主透明物、过时版本、错误宿主身份、空层及禁用材质。RTX 5070 OpenGL 探针验证宿主只写深度时，水、染色和清玻璃可取得已验证的相邻颜色，并保留遮挡与晚期叠层。GTNH 2.9.0 Compact 实机对照确认资源重载后恢复仅深度路径，以及加入传送门后的回退。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度)
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。
