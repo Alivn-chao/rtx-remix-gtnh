@@ -58,10 +58,18 @@ final class RenderOwnershipProbe {
                 GL.createCapabilities();
                 System.out.println(glGetString(GL_RENDERER) + " / " + glGetString(GL_VERSION));
                 var failures = new ArrayList<String>();
-                verify(false, false, failures);
-                verify(true, false, failures);
-                verify(false, true, failures);
-                verify(true, true, failures);
+                verify(false, false, false, failures);
+                verify(true, false, false, failures);
+                verify(false, true, false, failures);
+                verify(true, true, false, failures);
+                verify(false, false, true, failures);
+                verify(true, false, true, failures);
+                verify(false, true, true, failures);
+                verify(true, true, true, failures);
+                verifyDepthOnlyAdversarialCases(false, false, failures);
+                verifyDepthOnlyAdversarialCases(true, false, failures);
+                verifyDepthOnlyAdversarialCases(false, true, failures);
+                verifyDepthOnlyAdversarialCases(true, true, failures);
                 verifyTerrainColorOwnership();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
@@ -197,7 +205,7 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verify(boolean writesDepth, boolean requireTerrainCoverage, List<String> failures) {
+    private static void verify(boolean writesDepth, boolean requireTerrainCoverage, boolean depthOnly, List<String> failures) {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
         int hostDepth = texture(GL_DEPTH_COMPONENT32F);
@@ -221,7 +229,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, opaqueColor);
             var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
             require(target != null, "host framebuffer");
-            composite.captureTerrainPreview(target);
+            composite.captureTerrainPreview(target, depthOnly);
             opaqueColor[11] = HOST_OVERLAY;
             opaqueColor[16] = HOST_OVERLAY;
             opaqueColor[17] = HOST_OVERLAY;
@@ -281,6 +289,7 @@ final class RenderOwnershipProbe {
                     RTX, RTX, HOST_BLEND};
             String mode = writesDepth ? "depth-writing host" : "depth-write-disabled host";
             if (requireTerrainCoverage) mode += ", verified terrain only";
+            if (depthOnly) mode += ", depth-only terrain";
             for (int x = 0; x < WIDTH; x++) {
                 int offset = x * 4;
                 int rgb = Byte.toUnsignedInt(rgba.get(offset)) << 16
@@ -290,8 +299,117 @@ final class RenderOwnershipProbe {
                             .formatted(mode, CASES[x], expected[x], after[x], rgb, depth.get(x)));
                 }
             }
+            colors(hostColor, mixedHost);
+            depths(rtxDepth, new float[WIDTH]);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    machines, 0, null, true, requireTerrainCoverage, state), "physical warmup draw");
+            for (int x = 0; x < WIDTH; x++) {
+                if (readColor(x) != mixedHost[x]) {
+                    failures.add("%s: unwritten warmup must preserve color for %s".formatted(mode, CASES[x]));
+                }
+            }
             require(glGetError() == GL_NO_ERROR, "OpenGL error");
             System.out.println(mode + ": " + Arrays.toString(CASES));
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback, machines});
+        }
+    }
+
+    /** Reproduces missing-chunk background fill, foreground RTX hits on glass/water, and IC2 host cutout protection. */
+    private static void verifyDepthOnlyAdversarialCases(boolean writesDepth, boolean requireTerrainCoverage,
+            List<String> failures) {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F);
+        int physical = texture(GL_RGBA32F);
+        int fallback = texture(GL_R32F);
+        int machines = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        String[] adversarialCases = {
+                "host-only opaque depth versus unrelated RTX background", "water over glass at shore", "water over glass",
+                "stained glass over water", "clear glass with visibly nearer RTX hit", "foreground fallback",
+                "background fallback", "uncovered host transparency", "shadowed machine", "late overlay over clear glass",
+                "foreground RTX hit", "color-only entity before late checkpoint", "unchanged covered opaque terrain",
+                "ic2 clear glass opaque frame", "ic2 clear glass transparent pane", "ic2 clear glass host cutout fallback",
+                "ic2 early color-only overlay", "bartworks early color-only overlay",
+                "stained glass TIR sky reflection over opaque", "water with foreground RTX hit",
+                "untraced physical glass warmup"
+        };
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            float[] before = {0.40f, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE, OPAQUE,
+                    OPAQUE, OPAQUE, CLEAR, OPAQUE, CLEAR, CLEAR, OPAQUE, OPAQUE, OPAQUE, OPAQUE};
+            depths(hostDepth, before);
+            int[] opaqueColor = new int[WIDTH];
+            Arrays.fill(opaqueColor, HOST_BACKGROUND);
+            opaqueColor[15] = HOST_OVERLAY;
+            colors(hostColor, opaqueColor);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "host framebuffer");
+            composite.captureTerrainPreview(target, true);
+            opaqueColor[11] = HOST_OVERLAY;
+            opaqueColor[16] = HOST_OVERLAY;
+            opaqueColor[17] = HOST_OVERLAY;
+            colors(hostColor, opaqueColor);
+            require(composite.checkpointLateRaster(target), "late raster checkpoint");
+            composite.captureDeferredTranslucency(target, false);
+
+            float[] after = writesDepth
+                    ? new float[] {0.40f, WATER, WATER, GLASS, WATER, 0.55f, WATER, 0.75f, OPAQUE, WATER, GLASS, OPAQUE,
+                            OPAQUE, CLEAR, OPAQUE, CLEAR, CLEAR, GLASS, GLASS, WATER, GLASS}
+                    : before;
+            depths(hostDepth, after);
+            int[] mixedHost = {HOST_BACKGROUND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND,
+                    HOST_BLEND, HOST_BACKGROUND, HOST_BLEND, HOST_BLEND, HOST_OVERLAY, HOST_BACKGROUND,
+                    HOST_BACKGROUND, HOST_BACKGROUND, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
+                    HOST_BLEND, HOST_BLEND, HOST_BLEND};
+            colors(hostColor, mixedHost);
+            composite.captureDeferredTranslucency(target, true);
+            mixedHost[9] = HOST_OVERLAY;
+            colors(hostColor, mixedHost);
+
+            colors(rtxColor, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX_SHADOW, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX, RTX,
+                    RTX, RTX, RTX);
+            depths(rtxDepth, 0.90f, 0.84f, 0.84f, 0.84f, 0.01f, 0.84f, 0.84f, 0.84f, OPAQUE, 0.84f, 0.30f, OPAQUE, OPAQUE,
+                    CLEAR, OPAQUE, OPAQUE, CLEAR, 0.84f, 1.0f, 0.30f, 0.0f);
+            depths(fallback, 1, 1, 1, 1, 1, 0.55f, 0.80f, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+            depths(machines, 1, 1, 1, 1, 1, 1, 1, 1, OPAQUE, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, stack.floats(
+                    1, 0, 1, 1, WATER, 0, 1, 1, WATER, 0, 1, 1, GLASS, 1, 1, 1, CLEAR, 2, OPAQUE, 1,
+                    WATER, 0, 1, 1, WATER, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, CLEAR, 2, OPAQUE, 1, GLASS, 1, 1, 1,
+                    1, 0, 1, 1, 1, 0, 1, 1, CLEAR, 2, CLEAR, 1, CLEAR, 2, OPAQUE, 1, 1, 0, 1, 1,
+                    CLEAR, 2, CLEAR, 1, GLASS, 1, 1, 1,
+                    GLASS, 1, 1, 1, WATER, 0, 1, 1, GLASS, 1, 1, 1));
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    machines, 0, null, true, requireTerrainCoverage, state), "adversarial depth-only composite draw");
+            var rgba = stack.malloc(WIDTH * 4);
+            var depth = stack.mallocFloat(WIDTH);
+            glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glReadPixels(0, 0, WIDTH, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            int[] expected = {HOST_BACKGROUND, RTX, RTX, RTX, HOST_BLEND, HOST_BLEND, HOST_BLEND, HOST_BLEND,
+                    RTX_SHADOW, HOST_OVERLAY, HOST_BLEND, HOST_OVERLAY, RTX, RTX, RTX, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
+                    RTX, HOST_BLEND, HOST_BLEND};
+            String mode = "adversarial depth-only (" + (writesDepth ? "depth-writing" : "depth-write-disabled")
+                    + (requireTerrainCoverage ? ", verified terrain only" : "") + ")";
+            for (int x = 0; x < WIDTH; x++) {
+                int offset = x * 4;
+                int rgb = Byte.toUnsignedInt(rgba.get(offset)) << 16
+                        | Byte.toUnsignedInt(rgba.get(offset + 1)) << 8 | Byte.toUnsignedInt(rgba.get(offset + 2));
+                if (rgb != expected[x] || Math.abs(depth.get(x) - after[x]) > 0.000001f) {
+                    failures.add("%s: %s expected %06x at depth %.4f, got %06x at %.4f"
+                            .formatted(mode, adversarialCases[x], expected[x], after[x], rgb, depth.get(x)));
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "adversarial depth-only OpenGL error");
+            System.out.println("PASS " + mode);
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
@@ -375,10 +493,25 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null), "foreign grazing depth draw");
             require(readColor(10) == HOST_BACKGROUND, "depth outside the projected plane footprint keeps host color");
 
-            // Depth-only Angelica terrain (host color holds sky, not terrain): keep RTX color across
-            // reduced-resolution cutout depth edges and sky silhouettes while preserving host overlays and warmup.
+            // Depth-only Angelica terrain at reduced resolution:
+            // 1) Missing foreground chunk (no RTX ray hits foreground depth anywhere nearby) MUST stay empty.
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rasterDepth, 0.40f);
+            colors(hostColor, host);
+            depths(hostDepth, rasterDepth);
+            composite.captureTerrainPreview(target, true);
+            Arrays.fill(grazingDepth, 0.99f); // Unrelated distant RTX background behind missing chunk.
+            depths(lowResolutionDepth, grazingDepth);
+            require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "depth-only missing foreground chunk draw");
+            require(readColor(0) == HOST_BACKGROUND && readColor(10) == HOST_BACKGROUND,
+                    "missing foreground chunk must stay empty instead of borrowing distant RTX background");
+
+            // 2) Confirmed cutout leaf edge & cutout hole at half resolution output RTX while preserving overlays
+            //    and rejecting unrelated foreground RTX hits.
             Arrays.fill(host, HOST_BACKGROUND);
             Arrays.fill(rasterDepth, OPAQUE);
+            rasterDepth[12] = 0.99f; // 1px cutout hole showing background wall flanked by OPAQUE leaf pixels.
             colors(hostColor, host);
             depths(hostDepth, rasterDepth);
             composite.captureTerrainPreview(target, true);
@@ -387,13 +520,20 @@ final class RenderOwnershipProbe {
             rasterDepth[2] = GLASS;
             colors(hostColor, host);
             depths(hostDepth, rasterDepth);
-            Arrays.fill(grazingDepth, 0.99f); // Half-res depth hits far behind cutout leaf edge.
-            grazingDepth[10] = 1.0f;          // Leaf silhouette against sky.
+            Arrays.fill(grazingDepth, OPAQUE);
+            grazingDepth[0] = 0.99f; // Leaf edge texel slipped through hole; neighbor grazingDepth[1] hits leaf OPAQUE.
+            grazingDepth[10] = 1.0f; // Leaf silhouette texel slipped into sky; neighbor grazingDepth[9] hits leaf OPAQUE.
+            grazingDepth[6] = OPAQUE; // Covers hole pixel x=12 with adjacent host leaf depth OPAQUE.
+            grazingDepth[3] = 0.25f;  // Multi-texel RTX-only foreground occluder not present in host terrain depth.
+            grazingDepth[4] = 0.25f;
+            grazingDepth[5] = 0.25f;
             depths(lowResolutionDepth, grazingDepth);
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "depth-only terrain cutout mismatch draw");
-            require(readColor(0) == RTX, "depth-only cutout edge mismatch outputs RTX color instead of sky");
-            require(readColor(20) == RTX, "depth-only cutout silhouette against sky outputs RTX color");
+                    0, 0, null, false, true, null), "depth-only reduced-resolution cutout draw");
+            require(readColor(0) == RTX, "depth-only cutout edge with neighboring leaf ray outputs RTX color");
+            require(readColor(12) == RTX, "depth-only cutout hole covered by adjacent leaf ray outputs RTX color");
+            require(readColor(20) == RTX, "depth-only cutout silhouette against sky with neighboring leaf ray outputs RTX color");
+            require(readColor(8) == HOST_BACKGROUND, "unrelated foreground RTX occluder not in host depth stays rejected");
             require(readColor(1) == HOST_OVERLAY, "depth-only terrain still preserves same-depth host overlays");
             require(readColor(2) == HOST_OVERLAY, "depth-only terrain still preserves foreground host entities");
 
@@ -404,7 +544,7 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null), "depth-only unwritten RTX warmup draw");
             require(readColor(0) == HOST_BACKGROUND, "unwritten RTX depth still skips composite");
             require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
-            System.out.println("Verified terrain only: RTX color, host overlays, missing RTX depth, reduced-depth grazing plane and depth-only cutout ownership");
+            System.out.println("Verified terrain only: RTX color, host overlays, missing RTX depth, reduced-depth grazing plane and tightened depth-only cutout ownership");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

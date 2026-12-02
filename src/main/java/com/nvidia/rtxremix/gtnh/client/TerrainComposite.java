@@ -213,6 +213,41 @@ final class TerrainComposite implements AutoCloseable {
                 float distance = viewDepth(front);
                 return traced > 0.0 && viewDepth(traced) >= distance - depthTolerance(distance);
             }
+            bool hostPreviewMatches(ivec2 center, ivec2 texSize, float depthSample) {
+                bool sampleSurface = surface(depthSample);
+                ivec2 radius = clamp(ivec2(ceil(vec2(texSize) / vec2(textureSize(remixDepth, 0)))), ivec2(1), ivec2(2));
+                for (int dy = -radius.y; dy <= radius.y; dy++) {
+                    for (int dx = -radius.x; dx <= radius.x; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        ivec2 p = clamp(center + ivec2(dx, dy), ivec2(0), texSize - 1);
+                        float h = texelFetch(terrainPreviewDepth, p, 0).r;
+                        if (!sampleSurface) {
+                            if (!surface(h)) return true;
+                        } else if (surface(h) && depthMatches(depthSample, h, 0.0)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            bool nearbyRayMatchesDepth(vec2 rayUv, vec2 raySize, float targetDepth, float slope) {
+                vec2 center = floor(rayUv * raySize) + 0.5;
+                for (int y = -2; y <= 2; y++) {
+                    for (int x = -2; x <= 2; x++) {
+                        if (x == 0 && y == 0) continue;
+                        vec2 sampleUv = (center + vec2(x, y)) / raySize;
+                        if (any(lessThan(sampleUv, vec2(0))) || any(greaterThan(sampleUv, vec2(1)))) continue;
+                        if (depthMatches(texture(remixDepth, sampleUv).r, targetDepth, slope)) return true;
+                    }
+                }
+                return false;
+            }
+            bool reducedResolutionForegroundHostEdge(ivec2 pixel, float front, float traced) {
+                if (!hostTerrainDepthOnly || !surface(traced) || traced >= front) return false;
+                ivec2 size = textureSize(terrainDepth, 0);
+                ivec2 raySize = textureSize(remixDepth, 0);
+                return any(lessThan(raySize, size)) && hostPreviewMatches(pixel, size, traced);
+            }
             bool visibleClearGlass(ivec2 pixel, float depth, float previewDepth, float traced, float background) {
                 float finalDepth = texelFetch(terrainDepth, pixel, 0).r;
                 vec4 finalColor = texelFetch(rasterColor, pixel, 0);
@@ -233,7 +268,10 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 // An entity may have replaced the preview depth before the first raster checkpoint.
                 if (surface(background) && depthMatches(traced, background, 0.0)) return true;
-                if (hostTerrainDepthOnly && background == previewDepth && traced > 0.0) return true;
+                if (hostTerrainDepthOnly && background == previewDepth
+                        && (hitsAtOrBeyond(traced, depth) || reducedResolutionForegroundHostEdge(pixel, depth, traced))) {
+                    return true;
+                }
                 return background == previewDepth && (depthMatches(traced, depth, 0.0)
                         || (background >= 1.0 && traced >= 1.0));
             }
@@ -279,7 +317,8 @@ final class TerrainComposite implements AutoCloseable {
                     }
                 }
                 if (!centerValid) {
-                    if (hostTerrainDepthOnly && texture(remixDepth, remixUv(uv)).r > 0.0) {
+                    ivec2 pixel = ivec2(gl_FragCoord.xy);
+                    if (reducedResolutionForegroundHostEdge(pixel, water, texture(remixDepth, remixUv(uv)).r)) {
                         return texture(remixColor, remixUv(uv)).rgb;
                     }
                     discard;
@@ -326,7 +365,8 @@ final class TerrainComposite implements AutoCloseable {
                         float nearest = visiblePhysicalSurface(pixel, physical.r);
                         if (surface(nearest)) {
                             if (hasGlass && physical.g > 0.5) {
-                                if (!hitsAtOrBeyond(traced, nearest) && !(hostTerrainDepthOnly && traced > 0.0)) discard;
+                                if (!hitsAtOrBeyond(traced, nearest)
+                                        && !reducedResolutionForegroundHostEdge(pixel, nearest, traced)) discard;
                                 color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(nearest)), 1.0);
                             } else {
                                 color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
@@ -367,14 +407,6 @@ final class TerrainComposite implements AutoCloseable {
                     return;
                 }
                 float distance = viewDepth(raster);
-                if (hostTerrainDepthOnly && coveredTerrain && raster == rasterDepth) {
-                    // Angelica drew terrain depth-only, so the host framebuffer holds sky color rather than terrain.
-                    // Output the upscaled RTX color directly instead of discarding on reduced-resolution depth edges.
-                    if (traced <= 0.0) discard;
-                    vec3 result = texture(remixColor, tracedUv).rgb;
-                    color = vec4(surface(traced) ? applyAerialPerspective(result, distance) : result, 1.0);
-                    return;
-                }
                 bool matchesShape = false;
                 if (preserveColor) {
                     float shape = texture(shapeDepth, uv).r;
@@ -396,6 +428,14 @@ final class TerrainComposite implements AutoCloseable {
                     if (!legacyDepthCut && coveredTerrain && raster == rasterDepth && confidence < 0.99
                             && coveredPlaneMatchesRay(traced, raster, size, raySize)) {
                         confidence = 1.0;
+                    } else if (!legacyDepthCut && hostTerrainDepthOnly && coveredTerrain && raster == rasterDepth
+                            && confidence < 0.99 && traced > 0.0 && any(lessThan(raySize, size))
+                            && ((surface(traced) && traced < raster)
+                                    ? hostPreviewMatches(pixel, ivec2(size), traced)
+                                    : nearbyRayMatchesDepth(tracedUv, raySize, raster, slope))) {
+                        // Confirmed RTX terrain drawn depth-only by Angelica: accept upscaled RTX color across
+                        // reduced-resolution cutout silhouettes while rejecting missing chunks and host fallbacks.
+                        confidence = 1.0;
                     } else if (confidence < 0.99 && repairEdges) {
                         vec2 recovered;
                         if (recoverEdge(tracedUv, raySize, raster, slope, recovered)) {
@@ -414,7 +454,7 @@ final class TerrainComposite implements AutoCloseable {
                 bool exclusive = coveredTerrain || matchesShape;
                 if (exclusive && confidence < 0.5) discard;
                 vec3 result = texture(remixColor, tracedUv).rgb;
-                vec3 lit = applyAerialPerspective(result, distance);
+                vec3 lit = surface(traced) ? applyAerialPerspective(result, distance) : result;
                 color = vec4(exclusive ? lit : mix(texture(rasterColor, uv).rgb, lit, confidence), 1.0);
             }
             """;
