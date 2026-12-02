@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-02 Angelica OpenGL 主场景的地形颜色交由 RTX。区块未齐时保留背景，宿主深度仍供透明物和叠层使用。同步 Forge 的 Extra Utilities 面发光材质、Chisel 留边发光和 ProjectRed 的罩面细节与矩形光源。173 项 JVM 测试、发布构建和 RTX 5070 离屏颜色归属回归通过。GTNH 2.9.0 与 Angelica 2.2.43 Compact、DLSS Performance 的固定机位录像显示开启和重载时缺失地形短暂留空后补齐。实机检查了水和玻璃、Chisel 黑边与红色照明、ProjectRed 罩面和亮灭对照。Extra Utilities 的同步本轮未实机对照。 [源码映射](UPSTREAM_MAPPING.md#angelica-主场景的地形颜色与面光) · [灯具行为](LIGHT_SOURCES.md)
+
 2026-12-02 校准原版实心染色玻璃的原生透射距离，修复红蓝玻璃正面偏黑。RTX 5070 Compact 同机位对照可见玻璃后的彩色格子。 [游戏验收](COMPATIBILITY.md#实心染色玻璃透射) · [源码映射](UPSTREAM_MAPPING.md#1710-实心染色玻璃的透射)
 
 2026-12-02 修复 GTNH 2.9.0 测试版的 Angelica 方块云重叠、Forge 天空光修复缺失及半分辨率 RTX 深度造成的贴墙黑条。完成 RTX 3060 游戏对照和离屏回归。 [验收记录](COMPATIBILITY.md#天空和掠射角黑边-dlss) · [源码映射](UPSTREAM_MAPPING.md#天空光与宿主深度边缘回归)

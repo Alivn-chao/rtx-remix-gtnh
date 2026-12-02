@@ -24,10 +24,6 @@ record BlockLightColor(float red, float green, float blue) {
         return new BlockLightColor(red * tint.red, green * tint.green, blue * tint.blue);
     }
 
-    BlockLightColor scaled(float scale) {
-        return new BlockLightColor(red * scale, green * scale, blue * scale);
-    }
-
     static Sample sample(ByteBuffer rgba, int atlasWidth, int atlasHeight, int x, int y, int width, int height) {
         if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > atlasWidth || y + height > atlasHeight) return null;
         // Use brighter pixels for light color so a dark frame contributes less than the lit surface.

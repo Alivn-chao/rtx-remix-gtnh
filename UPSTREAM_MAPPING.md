@@ -127,6 +127,14 @@
 - **Required Differences** 1.7.10 染色玻璃纹理的红、蓝底色分别为 `#993333`、`#334CB2`。薄板与整格厚度的方块沿用 0.35 格时，同材质会沿整格光程持续吸收，红蓝正面趋近黑色。同机位仅通过现有材质配置改变测量距离，即恢复玻璃后的彩色图案。薄玻璃板沿用 0.35 格。
 - **Tests** 174 项 JVM 测试及发布构建通过。新增断言覆盖 16 色方块与薄板各自的默认参数。 [RTX 5070 对照](COMPATIBILITY.md#实心染色玻璃透射)
 
+### Angelica 主场景的地形颜色与面光
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。本仓库 Forge 灯具提交 `8c9341d3ae1851d656ee7554ac16d52b7dec3d01`、`4ca20ab21451eeda06d653ed437f4e034ea7f8b1`、`55780677da1592ba39b37b09d8eb9d92414d986e`。
+- **Reference Files** NVIDIA 1.21.1 的 `mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer` 在 RTX 主路径取消宿主地形颜色绘制，`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/MinecraftClientRuntime.java#submitRemixFrameIfReady` 只有帧已就绪才提交。Angelica 的 `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer` 执行区块绘制，`glsm/src/main/java/com/gtnewhorizons/angelica/glsm/GLSMBlend.java#getColorMask,glColorMask` 维护状态缓存。本地 `CeleritasTerrainDrawMixin` 和 `RemixSession#drawAngelicaOpaqueTerrain` 在同一次区块绘制中关闭颜色写入。 [上游世界渲染入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java)
+- **Porting Strategy** C。普通 OpenGL 主场景的实体遮挡、透明层和画面合成仍需要宿主深度，所以对 Celeritas 的不透明与镂空地形保留一次只写深度的绘制。区块网格未齐或图集等待重建时，RTX 缺失的颜色露出背景。水下特效、自定义透明层和 RTX 关闭时仍走各自的兼容路径。
+- **Required Differences** 1.7.10 缺少高版本的场景接管入口。本地复用 `TerrainComposite#captureTerrainPreview` 的深度和颜色快照区分地形与稍后绘制的内容。灯具沿用 `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#buildAtlasOpaqueMaterialInfo`、`LabPBRConverter#blitEmissiveMask` 和 `light/BlockLightInfoFactory.java#build` 对应的图集发光与矩形光源流程。Forge 与 Celeritas 共用 `AtlasMaterials`、`TerrainFaceLayers`、`TerrainSurface` 和 `BlockLights`。常规地形凹凸关闭时，ProjectRed 仍可使用灯罩材质细节。 [灯具行为](LIGHT_SOURCES.md)
+- **Tests** 173 项 JVM 测试、`reobfJar` 构建和 RTX 5070 上的 `RenderOwnershipProbe` 通过。实机范围见开发进度。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

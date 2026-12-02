@@ -370,6 +370,21 @@ public final class RemixClient {
         }
     }
 
+    public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered, Runnable draw) {
+        if (wantsTerrain() && worldRenderDepth == 1) {
+            try {
+                session.assessAngelicaTerrain(Minecraft.getMinecraft(), covered, terrainReload.pending());
+            } catch (RuntimeException | LinkageError error) {
+                fail(error);
+            }
+        }
+        if (wantsTerrain() && worldRenderDepth == 1) {
+            session.drawAngelicaOpaqueTerrain(draw);
+        } else {
+            draw.run();
+        }
+    }
+
     public static TileEntity beginChestRender(TileEntity tile) {
         var previous = renderingChest;
         renderingChest = wantsTerrain() && worldRenderDepth == 1 && session.wantsChestCapture() && tile.getWorldObj() == world

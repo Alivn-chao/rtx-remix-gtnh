@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.glsm.GLSMBlend;
 import com.nvidia.rtxremix.CameraInfo;
 import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.gtnh.client.GraphicsSettings.Option;
@@ -122,6 +123,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
+    private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
     private int outputWidth;
     private int outputHeight;
     private int traceWidth;
@@ -302,28 +304,63 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (PRIMARY_SCENE) primaryTerrainTicks = partialTicks;
         primaryTerrainAttempted = false;
         primaryTerrainCovered = false;
+        angelicaDepthOnlyTarget = null;
         try {
             int rendered = RemixClient.angelicaLoaded() ? draw.getAsInt() : renderHorizonFog(game, partialTicks, draw);
-            if (primaryTerrainCovered && !clearGlassPreviewFailed) checkpointPrimaryTerrain(game);
+            if (primaryTerrainCovered || angelicaDepthOnlyTarget != null) checkpointPrimaryTerrain(game);
             return rendered;
         } finally {
             primaryTerrainTicks = Float.NaN;
+            angelicaDepthOnlyTarget = null;
         }
     }
 
     void assessPrimaryTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered) {
-        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return;
-        primaryTerrainAttempted = true;
-        if (!RemixClient.canCheckpointWorldRaster() || game.renderViewEntity.isInsideOfMaterial(Material.water)
-                || game.renderViewEntity.isInsideOfMaterial(Material.lava)) return;
+        if (!beginTerrainAssessment(game)) return;
         var input = new OpaqueInput(game, primaryTerrainTicks, false, true);
         primaryTerrainCovered = worldFrame.beginPrimaryTerrainCapture(this, input, () -> covered.test(terrain::coversOpaque));
     }
 
+    void assessAngelicaTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered, boolean reloadPending) {
+        if (!reloadPending) {
+            assessPrimaryTerrain(game, covered);
+            return;
+        }
+        if (!beginTerrainAssessment(game)) return;
+        // The previous atlas cannot be used during a reload, but the frame still belongs to RTX.
+        var target = prepareTarget(new OpaqueInput(game, primaryTerrainTicks, false, true));
+        if (composite.supportsPrimaryTerrain(target)) angelicaDepthOnlyTarget = target;
+    }
+
+    private boolean beginTerrainAssessment(Minecraft game) {
+        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return false;
+        primaryTerrainAttempted = true;
+        return RemixClient.canCheckpointWorldRaster() && !game.renderViewEntity.isInsideOfMaterial(Material.water)
+                && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
+    }
+
+    void drawAngelicaOpaqueTerrain(Runnable draw) {
+        if (angelicaDepthOnlyTarget == null) {
+            draw.run();
+            return;
+        }
+        var mask = GLSMBlend.getColorMask();
+        boolean red = mask.red, green = mask.green, blue = mask.blue, alpha = mask.alpha;
+        GLSMBlend.glColorMask(false, false, false, false);
+        try {
+            draw.run();
+        } finally {
+            GLSMBlend.glColorMask(red, green, blue, alpha);
+        }
+    }
+
     private void checkpointPrimaryTerrain(Minecraft game) {
+        if (clearGlassPreviewFailed) return;
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
-            if (target != null && worldFrame.hasOpaqueCapture(target)) composite.captureTerrainPreview(target);
+            if (target != null && (target.equals(angelicaDepthOnlyTarget) || worldFrame.hasOpaqueCapture(target))) {
+                composite.captureTerrainPreview(target);
+            }
         } catch (RuntimeException | LinkageError error) {
             clearGlassPreviewFailed = true;
             RemixClient.LOG.warn("RTX Remix cannot checkpoint the host terrain depth. Keeping the host clear-glass layer.", error);
@@ -405,8 +442,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public boolean prepareTerrainCoverage(OpaqueInput frame, CompositeDepthFrame.Target target) {
-        return composite.supportsPrimaryTerrain(target)
-                && terrain.prepare(frame.minecraft(), camera.eyeX(), camera.eyeY(), camera.eyeZ());
+        if (!composite.supportsPrimaryTerrain(target)) return false;
+        // Retain the host depths even if part of the current terrain generation is still being built.
+        if (RemixClient.angelicaLoaded()) angelicaDepthOnlyTarget = target;
+        return terrain.prepare(frame.minecraft(), camera.eyeX(), camera.eyeY(), camera.eyeZ());
     }
 
     @Override

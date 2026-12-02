@@ -12,7 +12,8 @@ public enum SurfaceRelief {
     WOOD(0.8f, 0.66f),
     MACHINE(0.7f, 0.49f),
     METAL_CHEST(0.65f, 0.38f),
-    ENDER_CHEST(0.68f, 0.56f);
+    ENDER_CHEST(0.68f, 0.56f),
+    LAMP_COVER(0.30f, 0.23f);
 
     private final float depth;
     private final float roughness;

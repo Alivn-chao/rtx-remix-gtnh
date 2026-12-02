@@ -11,7 +11,6 @@ import java.util.List;
 
 /** Reads mod lamp state without requiring the mods at compile time. */
 final class ModLampColors {
-    private static final int ANTI_BLOCK_LEVEL = 4;
     // Dye order and RGB values from the pack's MrTJPCore color table.
     private static final int[] PROJECT_RED = {
             0xffffff, 0xc06300, 0xb51ab5, 0x6f84f1, 0xbfbf00, 0x6bf100, 0xf14675, 0x535353,
@@ -56,8 +55,7 @@ final class ModLampColors {
         return Kind.OTHER;
     }
 
-    static Fixture decorative(Kind kind, Block block, IBlockAccess world, int x, int y, int z, int meta, AtlasMaterials atlas) {
-        if (kind == Kind.ANTI_BLOCK) return antiBlock(meta, atlas.lightColor(block, world, x, y, z, true));
+    static Fixture decorative(Kind kind, Block block, IBlockAccess world, int x, int y, int z, int meta) {
         int level = block.getLightValue(world, x, y, z);
         if (level <= 0) return null;
         int tint = kind == Kind.COLORED_REDSTONE ? extraUtilitiesPalette(block, world, x, y, z, meta)
@@ -84,12 +82,11 @@ final class ModLampColors {
                 : new Fixture(BlockLightColor.fromSrgb(tint), Math.min(level, 15), -1, 0);
     }
 
-    static Fixture antiBlock(int meta, BlockLightColor sprite) {
-        // Chisel follows ItemDye's item order, starting with black at metadata zero.
+    static Fixture antiBlockPanel(int meta, BlockLightColor sprite) {
         int dye = meta & 15;
         if (dye == 0) return null;
-        var color = sprite != null ? sprite : BlockLightColor.fromSrgb(ItemDye.field_150922_c[dye]);
-        return new Fixture(color, ANTI_BLOCK_LEVEL, -1, 0);
+        var color = sprite == null ? BlockLightColor.fromSrgb(ItemDye.field_150922_c[dye]) : sprite;
+        return new Fixture(color, 4, -1, 0);
     }
 
     static BlockLightColor projectRed(int dye) {
@@ -163,7 +160,7 @@ final class ModLampColors {
         PROJECT_RED, COMPUTRONICS, MULTIPART, THAUMIC_HORIZONS,
         GREEN_SCREEN, COLORED_REDSTONE, ANTI_BLOCK, DECORATIVE_CANDIDATE, OTHER;
 
-        boolean isDecorative() { return this == GREEN_SCREEN || this == COLORED_REDSTONE || this == ANTI_BLOCK; }
+        boolean isDecorative() { return this == GREEN_SCREEN || this == COLORED_REDSTONE; }
     }
 
     record Fixture(BlockLightColor color, int level, int side, int slot) {}

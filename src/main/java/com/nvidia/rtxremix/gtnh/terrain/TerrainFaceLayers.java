@@ -8,10 +8,14 @@ import net.minecraft.world.IBlockAccess;
 import org.joml.Vector3f;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Preserves ordered overlays on Forge block faces and extracts machine panel lights. */
 final class TerrainFaceLayers {
@@ -20,6 +24,52 @@ final class TerrainFaceLayers {
     private static final int QUAD_BYTES = STRIDE * 4;
 
     private TerrainFaceLayers() {}
+
+    static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
+            Map<Integer, ModLampColors.Fixture> decorative) {
+        if (decorative.isEmpty()) return sources;
+        var result = new ArrayList<TerrainSurface>(sources.size());
+        for (var source : sources) {
+            if (source.layer() != TerrainScene.Layer.CUTOUT && source.layer() != TerrainScene.Layer.SOLID) {
+                result.add(source);
+                continue;
+            }
+            var prepared = source.prepare();
+            var vertices = ByteBuffer.wrap(prepared.data()).order(ByteOrder.nativeOrder());
+            var fixtures = new ModLampColors.Fixture[vertices.remaining() / QUAD_BYTES];
+            var sizes = new LinkedHashMap<ModLampColors.Fixture, Integer>();
+            for (int quad = 0; quad < fixtures.length; quad++) {
+                var fixture = decorative.get(blockFaceOwner(vertices, quad * QUAD_BYTES));
+                fixtures[quad] = fixture;
+                sizes.merge(fixture, QUAD_BYTES, Integer::sum);
+            }
+            if (sizes.size() == 1 && sizes.containsKey(null)) {
+                result.add(source);
+                continue;
+            }
+            var grouped = new LinkedHashMap<ModLampColors.Fixture, ByteBuffer>();
+            sizes.forEach((fixture, size) -> grouped.put(fixture, ByteBuffer.allocate(size)));
+            for (int quad = 0; quad < fixtures.length; quad++) {
+                grouped.get(fixtures[quad]).put(prepared.data(), quad * QUAD_BYTES, QUAD_BYTES);
+            }
+            grouped.forEach((fixture, buffer) -> result.add(new TerrainSurface(
+                    source.format(), source.layer(), buffer.array(), true, source.media(), fixture)));
+        }
+        return result;
+    }
+
+    private static int blockFaceOwner(ByteBuffer vertices, int first) {
+        var face = face(vertices, first);
+        if (face == null || face.plane() % 4096 != 0) return -1;
+        int a = Math.floorDiv(face.minimumA(), 4096);
+        int b = Math.floorDiv(face.minimumB(), 4096);
+        if (face.maximumA() > (a + 1) * 4096 || face.maximumB() > (b + 1) * 4096) return -1;
+        // At a block boundary the owner is on the inward side of the captured normal.
+        int normal = face.plane() / 4096 - (face.direction() > 0 ? 1 : 0);
+        if ((normal | a | b) >>> 4 != 0) return -1;
+        int axis = Math.abs(face.direction()) - 1;
+        return normal << (4 * axis) | a << (4 * ((axis + 1) % 3)) | b << (4 * ((axis + 2) % 3));
+    }
 
     static void restoreGrassTint(ByteBuffer vertices, int count, TerrainSection section, IBlockAccess world) {
         for (int first = 0; first < count * STRIDE; first += QUAD_BYTES) {

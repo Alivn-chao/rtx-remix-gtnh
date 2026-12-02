@@ -6,6 +6,7 @@ import com.nvidia.rtxremix.LightInfoRectEXT;
 import com.nvidia.rtxremix.LightInfoSphereEXT;
 import com.nvidia.rtxremix.core.RemixLightStore;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
@@ -18,18 +19,16 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 
 final class BlockLights {
     private static final int LOCAL_RADIUS = 28;
     private static final int LOCAL_LIGHTS = 64;
     private static final int MAX_LIGHTS = 256;
     private static final int MAX_INDICATORS = 20;
+    private static final int MAX_LAMP_FACES = 64;
     private static final int INDICATOR_RANGE = 20;
     private static final int LIGHTS_PER_CELL = 4;
-    private static final ForgeDirection[] DECORATIVE_FACES = {
-            ForgeDirection.UP, ForgeDirection.DOWN, ForgeDirection.NORTH, ForgeDirection.SOUTH,
-            ForgeDirection.WEST, ForgeDirection.EAST
-    };
     private static final Comparator<Candidate> BY_DISTANCE = Comparator.comparingDouble(Candidate::distance)
             .thenComparingInt(candidate -> candidate.source().x())
             .thenComparingInt(candidate -> candidate.source().y())
@@ -46,16 +45,17 @@ final class BlockLights {
         active = lights.registry(placement -> describe(placement.source(), placement.originX(), placement.originZ()));
     }
 
-    static List<Source> read(World world, TerrainSection section, AtlasMaterials atlas) {
+    static SectionLighting read(World world, TerrainSection section, AtlasMaterials atlas) {
         int cx = section.x() >> 4;
         int cy = section.y() >> 4;
         int cz = section.z() >> 4;
         var provider = world.getChunkProvider();
-        if (cy < 0 || !provider.chunkExists(cx, cz)) return List.of();
+        if (cy < 0 || !provider.chunkExists(cx, cz)) return SectionLighting.EMPTY;
         var storage = provider.provideChunk(cx, cz).getBlockStorageArray();
-        if (cy >= storage.length || storage[cy] == null) return List.of();
+        if (cy >= storage.length || storage[cy] == null) return SectionLighting.EMPTY;
 
         var lights = new ArrayList<Source>();
+        var decorative = new HashMap<Integer, ModLampColors.Fixture>();
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
@@ -64,21 +64,28 @@ final class BlockLights {
                     var lampKind = ModLampColors.kind(block);
                     if (lampKind == ModLampColors.Kind.OTHER && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
+                    if (lampKind == ModLampColors.Kind.ANTI_BLOCK) {
+                        int meta = storage[cy].getExtBlockMetadata(x, y, z);
+                        var fixture = ModLampColors.antiBlockPanel(meta, meta == 0 ? null : atlas.lightColor(block, world, wx, wy, wz));
+                        if (fixture != null) addLampFaces(lights, world, block, wx, wy, wz, fixture);
+                        continue;
+                    }
                     if (lampKind.isDecorative()) {
                         var fixture = ModLampColors.decorative(lampKind, block, world, wx, wy, wz,
-                                storage[cy].getExtBlockMetadata(x, y, z), atlas);
-                        if (fixture != null) {
-                            var face = exposedFace(world, wx, wy, wz);
-                            if (face != ForgeDirection.UNKNOWN) lights.add(new Source(wx, wy, wz, fixture.level(),
-                                    Emitter.DECORATIVE, face.ordinal(), true, null, fixture.color(), 0));
-                        }
+                                storage[cy].getExtBlockMetadata(x, y, z));
+                        if (fixture != null) decorative.put(x | y << 4 | z << 8, fixture);
                         continue;
                     }
                     if (lampKind != ModLampColors.Kind.OTHER) {
                         var fixtures = ModLampColors.read(lampKind, world.getTileEntity(wx, wy, wz),
                                 storage[cy].getExtBlockMetadata(x, y, z));
                         if (fixtures != null) {
-                            for (var fixture : fixtures) lights.add(fromFixture(wx, wy, wz, block.isOpaqueCube(), fixture));
+                            boolean lampFaces = !fixtures.isEmpty() && lampKind == ModLampColors.Kind.PROJECT_RED
+                                    && atlas.hasProjectRedEmission(block, world, wx, wy, wz);
+                            for (var fixture : fixtures) {
+                                if (lampFaces) addLampFaces(lights, world, block, wx, wy, wz, fixture);
+                                else lights.add(fromFixture(wx, wy, wz, block.isOpaqueCube(), fixture));
+                            }
                             continue;
                         }
                     }
@@ -94,15 +101,32 @@ final class BlockLights {
                 }
             }
         }
-        return lights;
+        return new SectionLighting(lights, decorative);
     }
 
-    private static ForgeDirection exposedFace(World world, int x, int y, int z) {
-        for (var face : DECORATIVE_FACES) {
-            int nx = x + face.offsetX, ny = y + face.offsetY, nz = z + face.offsetZ;
-            if (!world.getBlock(nx, ny, nz).isNormalCube(world, nx, ny, nz)) return face;
+    record SectionLighting(List<Source> lamps, Map<Integer, ModLampColors.Fixture> decorative) {
+        private static final SectionLighting EMPTY = new SectionLighting(List.of(), Map.of());
+    }
+
+    private static void addLampFaces(List<Source> lights, World world, Block block,
+            int x, int y, int z, ModLampColors.Fixture fixture) {
+        float colorScale = fixture.level() * 3f;
+        var color = fixture.color();
+        for (var side : ForgeDirection.VALID_DIRECTIONS) {
+            int nx = x + side.offsetX, ny = y + side.offsetY, nz = z + side.offsetZ;
+            var neighbor = world.getBlock(nx, ny, nz);
+            if (neighbor == block || neighbor.isNormalCube(world, nx, ny, nz)
+                    || !block.shouldSideBeRendered(world, nx, ny, nz, side.ordinal())) continue;
+            var direction = new Vector3f(side.offsetX, side.offsetY, side.offsetZ);
+            var u = side.offsetX == 0 ? new Vector3f(1, 0, 0) : new Vector3f(0, 0, 1);
+            var v = direction.cross(u, new Vector3f());
+            // Put a one-sided emitter just beyond the lit inset, facing away from the block.
+            var panel = new Lamp(x + 0.5 + 0.508 * side.offsetX, y + 0.5 + 0.508 * side.offsetY,
+                    z + 0.5 + 0.508 * side.offsetZ, 0.875f, 0.875f, u, v, direction,
+                    color.red() * colorScale, color.green() * colorScale, color.blue() * colorScale);
+            lights.add(new Source(x, y, z, fixture.level(), Emitter.LAMP_FACE, side.ordinal(),
+                    true, panel, null, side.ordinal()));
         }
-        return ForgeDirection.UNKNOWN;
     }
 
     private static Source fromFixture(int x, int y, int z, boolean opaque, ModLampColors.Fixture fixture) {
@@ -146,7 +170,7 @@ final class BlockLights {
             placements.clear();
             for (var source : selected) placements.put(source.key(), new Placement(source, originX, originZ));
             active.reconcile(placements);
-            indicatorCount = (int) selected.stream().filter(source -> source.lamp() != null).count();
+            indicatorCount = (int) selected.stream().filter(source -> source.lamp() != null && source.type() != Emitter.LAMP_FACE).count();
             dirty = false;
         }
         active.drawAll();
@@ -176,9 +200,17 @@ final class BlockLights {
             }
         }
         int indicators = 0;
+        int lampFaces = 0;
         for (var candidate : candidates) {
-            if (indicators >= MAX_INDICATORS || candidate.distance() >= INDICATOR_RANGE * INDICATOR_RANGE) break;
-            if (candidate.source().lamp() != null && selected.add(candidate.source())) indicators++;
+            if (candidate.distance() >= INDICATOR_RANGE * INDICATOR_RANGE) break;
+            if (indicators >= MAX_INDICATORS && lampFaces >= MAX_LAMP_FACES) break;
+            var source = candidate.source();
+            if (source.lamp() == null) continue;
+            if (source.type() == Emitter.LAMP_FACE) {
+                if (lampFaces < MAX_LAMP_FACES && selected.add(source)) lampFaces++;
+            } else if (indicators < MAX_INDICATORS && selected.add(source)) {
+                indicators++;
+            }
         }
     }
 
@@ -222,12 +254,6 @@ final class BlockLights {
                 case 5 -> x += 0.20f;
             }
         }
-        if (source.type() == Emitter.DECORATIVE) {
-            var face = ForgeDirection.getOrientation(source.orientation());
-            x += 0.56f * face.offsetX;
-            y = source.y() + 0.5f + 0.56f * face.offsetY;
-            z += 0.56f * face.offsetZ;
-        }
         float intensity = source.level() * (torch ? 5f * 7.5f * 3f : 5f * 5f);
         var color = source.color() != null ? source.color()
                 : torch || source.type() == Emitter.LAVA ? BlockLightColor.WARM : BlockLightColor.NEUTRAL;
@@ -251,14 +277,14 @@ final class BlockLights {
         invalidate();
     }
 
-    enum Emitter { TORCH, LAVA, GENERIC, MULTIPART, DECORATIVE }
+    enum Emitter { TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE }
     record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
                   BlockLightColor color, int slot) {
         Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {
             this(x, y, z, level, type, orientation, opaque, null, null, 0);
         }
 
-        EmitterKey key() { return new EmitterKey(x, y, z, type, lamp, slot); }
+        EmitterKey key() { return new EmitterKey(x, y, z, type, type == Emitter.LAMP_FACE ? null : lamp, slot); }
     }
     record Lamp(double x, double y, double z, float width, float height, Vector3f directionU, Vector3f directionV,
                 Vector3f outward, float red, float green, float blue) {

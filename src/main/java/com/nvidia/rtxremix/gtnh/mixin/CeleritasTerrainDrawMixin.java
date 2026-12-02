@@ -21,8 +21,8 @@ public abstract class CeleritasTerrainDrawMixin {
     private void remixGtnh$drawTerrain(AngelicaRenderSectionManager manager, ChunkRenderMatrices matrices,
             TerrainRenderPass pass, CameraTransform occlusionCamera, CameraTransform camera, Operation<Void> original) {
         if (CeleritasTerrainCoverage.captures(pass)) {
-            RemixClient.assessPrimaryTerrain(coverage -> CeleritasTerrainCoverage.covers(manager, coverage));
-            original.call(manager, matrices, pass, occlusionCamera, camera);
+            RemixClient.renderAngelicaOpaqueTerrain(coverage -> CeleritasTerrainCoverage.covers(manager, coverage),
+                    () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;
         }
         RemixClient.renderCapturedTranslucent(() -> CeleritasTerrainCoverage.translucentDraw(manager, pass),
