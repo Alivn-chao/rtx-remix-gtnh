@@ -135,6 +135,14 @@
 - **Required Differences** 1.7.10 缺少高版本的场景接管入口。本地复用 `TerrainComposite#captureTerrainPreview` 的深度和颜色快照区分地形与稍后绘制的内容。灯具沿用 `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#buildAtlasOpaqueMaterialInfo`、`LabPBRConverter#blitEmissiveMask` 和 `light/BlockLightInfoFactory.java#build` 对应的图集发光与矩形光源流程。Forge 与 Celeritas 共用 `AtlasMaterials`、`TerrainFaceLayers`、`TerrainSurface` 和 `BlockLights`。常规地形凹凸关闭时，ProjectRed 仍可使用灯罩材质细节。 [灯具行为](LIGHT_SOURCES.md)
 - **Tests** 173 项 JVM 测试、`reobfJar` 构建和 RTX 5070 上的 `RenderOwnershipProbe` 通过。实机范围见开发进度。
 
+### 区块网格发布校验
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。宿主对照为 Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java#installReadyMeshes,isStale` 对照场景世代、区块列身份和构建版本再安装网格。上游 `ColumnPublicationOrchestratorTest#staleResultRequiresExactOwnerGenerationAndEpochAcrossReload` 覆盖这些条件。 [上游源码](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java#L310)
+- **Porting Strategy** B。GTNH `ChunkManager#update` 将当前采集快照的身份交给 `TerrainSectionStore#publish`，在原生上传完成后、替换正式场景网格和通知光源使用者之前，复查 `SectionCapture#isCurrent`、区块生命周期和场景世代。已被同位置的新采集取代的结果直接释放。
+- **Required Differences** 上游在异步区块列结果和分帧安装之间验证构建世代。GTNH 从 Forge 或 Celeritas 捕获单个区块段，渲染线程经过宿主回调上传后才可发布，因此使用现有待上传快照作为身份。复用原有网格和深度销毁顺序。
+- **Tests** `RendererSceneTest#chunksDiscardAnUploadSupersededByANewerSnapshotBeforePublication` 经真实的公共区块发布入口，模拟同一区块在上传回调中收到更新的快照。旧行为先发布旧网格再发布新网格，修复后只发布新网格且释放前一个未发布结果。原有资源重载及区块退役测试继续覆盖不同场景世代。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

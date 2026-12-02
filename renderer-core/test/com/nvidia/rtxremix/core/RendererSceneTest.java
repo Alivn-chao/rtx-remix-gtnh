@@ -133,6 +133,46 @@ class RendererSceneTest {
     }
 
     @Test
+    void chunksDiscardAnUploadSupersededByANewerSnapshotBeforePublication() {
+        var fixture = new Fixture(false);
+        var events = new ArrayList<String>();
+        var section = new TerrainSection(0, 0, 0, new Object(), () -> false, true);
+        class TerrainHost implements ChunkManager.Host<String, String, String, String> {
+            ChunkManager<String, String, String, String> manager;
+
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
+                var depth = surfaces.get(0);
+                var assets = new TerrainSectionMeshes<>(new TerrainSectionMeshes.Layer<>(fixture.createMesh(), depth),
+                        null, null, depth);
+                if (depth.equals("stale")) {
+                    manager.accept(section, 2, 10, 20, () -> List.of("current"));
+                }
+                return assets;
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
+            @Override public void releaseDepth(String depth) { events.add("release " + depth); }
+            @Override public void sectionChanged(String previous, String replacement) { events.add("publish " + replacement); }
+        }
+
+        var host = new TerrainHost();
+        var manager = fixture.scene.attachTerrain(host, false, value -> value);
+        host.manager = manager;
+        manager.accept(section, 1, 10, 20, () -> List.of("stale"));
+
+        assertTrue(manager.update("world", 0, 0, 0));
+        assertEquals(List.of("release stale", "publish current"), events);
+        assertEquals(List.of("create", "destroy mesh", "create"), fixture.calls);
+        assertFalse(manager.coversOpaque(0, 0, 0, section.owner(), 1));
+        assertTrue(manager.coversOpaque(0, 0, 0, section.owner(), 2));
+        assertEquals(0, manager.captureStatus().pending());
+        fixture.scene.clearTerrain();
+    }
+
+
+    @Test
     void regionPlacementUsesTheSceneOriginAndRetiresAllLayersBeforeNativeMeshRelease() {
         var fixture = new Fixture(true);
         var disposed = new AtomicBoolean();

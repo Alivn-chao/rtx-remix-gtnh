@@ -129,7 +129,7 @@ public final class ChunkManager<F, S, D, M> {
         sections.pruneDisposed();
         if (capture.pendingCount() != 0 && host.prepareMaterials(frame) && generation == frameGeneration) {
             capture.upload(x, y, z, meshes::hasUploadBudget, host::splitSurfaces, (snapshot, surfaces) ->
-                    sections.publish(snapshot.section(), snapshot.buildTime(),
+                    sections.publish(snapshot.section(), snapshot.buildTime(), () -> capture.isCurrent(snapshot),
                             () -> host.buildSection(frame, snapshot.section(), surfaces)));
         }
         if (generation != frameGeneration) return false;
