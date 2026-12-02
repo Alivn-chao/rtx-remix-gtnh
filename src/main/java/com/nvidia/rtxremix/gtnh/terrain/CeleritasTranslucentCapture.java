@@ -100,7 +100,8 @@ public final class CeleritasTranslucentCapture {
             WaterAt waterAt) {
         if (input.requireProvenance()) {
             var provenance = input.provenance();
-            if (provenance == null || !provenance.matchesBuild(input.buildTime())) {
+            var faces = provenance != null && provenance.matchesBuild(input.buildTime()) ? provenance.faces() : null;
+            if (faces == null || !faces.covers(input.vertices().remaining() / (4 * input.format().stride))) {
                 return capture(input, null, null, (x, y, z) -> null, null, keepFallback);
             }
             var checked = new BitSet(4096);
@@ -119,7 +120,8 @@ public final class CeleritasTranslucentCapture {
             WaterAt gatedWaterAt = (x, y, z) -> gatedBlockAt.at(x, y, z) == null ? null : waterAt.profile(x, y, z);
             MetaAt capturedMetaAt = (x, y, z) -> provenance.at(x, y, z).meta();
             var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics) : null;
-            return capture(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt, keepFallback);
+            return classify(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt,
+                    keepFallback ? TerrainScene.Layer.TRANSLUCENT_FALLBACK : null, null, faces);
         }
         var glassAt = glass ? glassSprites(blockAt, metaAt, optics) : null;
         return capture(input, water ? still : null, water ? flowing : null, waterAt, glassAt, keepFallback);
@@ -186,6 +188,12 @@ public final class CeleritasTranslucentCapture {
 
     static List<TerrainScene.RawSurface> classify(Input input, SpriteBounds still, SpriteBounds flowing,
             WaterAt waterAt, GlassAt glassAt, TerrainScene.Layer fallbackLayer, OpaqueAt opaqueAt) {
+        return classify(input, still, flowing, waterAt, glassAt, fallbackLayer, opaqueAt, null);
+    }
+
+    private static List<TerrainScene.RawSurface> classify(Input input, SpriteBounds still, SpriteBounds flowing,
+            WaterAt waterAt, GlassAt glassAt, TerrainScene.Layer fallbackLayer, OpaqueAt opaqueAt,
+            CeleritasTranslucentFaces faces) {
         if (still == null && flowing == null && glassAt == null && fallbackLayer == null) return List.of();
         var bytes = input.vertices().slice().order(ByteOrder.LITTLE_ENDIAN);
         var format = input.format();
@@ -204,7 +212,11 @@ public final class CeleritasTranslucentCapture {
         var center = new Vector3f();
         for (int quad = 0; quad < profiles.length; quad++) {
             int offset = quad * quadBytes;
-            boolean waterSprite = matches(format, bytes, offset, still) || matches(format, bytes, offset, flowing);
+            var face = faces == null ? null : faces.at(quad);
+            boolean waterSprite = ((face == null || still != null && still.equals(face.sprite()))
+                    && matches(format, bytes, offset, still))
+                    || ((face == null || flowing != null && flowing.equals(face.sprite()))
+                    && matches(format, bytes, offset, flowing));
             if (!waterSprite && glassAt == null && opaqueAt == null) continue;
             for (int vertex = 0; vertex < 4; vertex++) {
                 format.readPosition(bytes, offset + vertex * format.stride, corners[vertex]);
@@ -213,16 +225,20 @@ public final class CeleritasTranslucentCapture {
             corners[3].sub(corners[1], diagonal);
             normal.cross(diagonal);
             if (!(normal.lengthSquared() > 1e-12f)) continue;
-            normal.normalize();
-            midpoint.set(corners[0]).add(corners[1]).add(corners[2]).add(corners[3]).mul(0.25f);
-            center.set(midpoint).fma(-INWARD, normal);
+            if (face == null) {
+                normal.normalize();
+                midpoint.set(corners[0]).add(corners[1]).add(corners[2]).add(corners[3]).mul(0.25f);
+                center.set(midpoint).fma(-INWARD, normal);
+            } else {
+                center.set(face.x(), face.y(), face.z());
+            }
             TerrainScene.Layer layer = null;
             boolean matchedWaterBackface = false;
             if (waterSprite) {
                 if (insideSection(center.x) && insideSection(center.y) && insideSection(center.z)) {
                     layer = waterAt.profile((int) center.x, (int) center.y, (int) center.z);
                 }
-                if (layer == null && normal.y <= 0.5f) {
+                if (face == null && layer == null && normal.y <= 0.5f) {
                     // Liquid sides are vertical and the underside points down. A vanilla top changes height by
                     // at most one block per axis, so its upward unit normal has y >= 1 / sqrt(3).
                     // The 0.001 inset on the reversed side is smaller than INWARD; probe back into the liquid.
@@ -245,7 +261,9 @@ public final class CeleritasTranslucentCapture {
                 if (sprites != null) {
                     int owner = 1 + (x | y << 4 | z << 8);
                     glassOwners[quad] = owner;
-                    if (sprites.matches(format, bytes, offset)) {
+                    if (face == null ? sprites.matches(format, bytes, offset)
+                            : face.sprite() != null && sprites.bounds().contains(face.sprite())
+                                    && matches(format, bytes, offset, face.sprite())) {
                         layer = sprites.layer();
                     } else {
                         incompleteGlass.set(owner);

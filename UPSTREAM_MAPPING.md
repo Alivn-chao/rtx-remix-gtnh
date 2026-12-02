@@ -94,6 +94,14 @@
 - **Required Differences** NVIDIA 在发射几何时持有现代 `BlockState`、`FluidState` 和 `BakedQuad`，并在同一个建造视图判断邻面对水高和遮挡的影响。1.7.10 继续让 Angelica 和模组生成实际顶点与连接纹理 UV。此轮复用构建期状态和邻面判定的流程，上传时仍靠四边形位置、UV 和面完整性验证归属。逐面身份、Pass 0 无色玻璃、特殊叠层和模组流体的覆盖需另行验证。原生透射材质沿用配对的 `v0.1.1` facade、JNI 和 Runtime，`main` 新增的原生水法线生成需要配套 JNI。 [上游流体及邻面发射](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/terrain/capture/BlockQuadEmitter.java#L605)
 - **Tests** GTNH 2.9.0 离线发布构建及 166 项 JVM 测试通过。Compact 和 Vanilla-like 均验证稳定几何、旧方块与元数据、跨区块邻块变化、流水角点附近变化，以及缺少快照时的回退。发布 JAR 通过 OpenGL 离屏合成回归。实际 Mixin 加载及区块更新画面见 [RTX 5070 待验收场景](COMPATIBILITY.md#angelica-2243-透明网格版本校验)。
 
+### Angelica 透明四边形的方块和贴图来源
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`、Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`、Celeritas `6b4f28a7b71a2048cd59c609b32b0131470d9329`。原生材质仍使用 NVIDIA `v0.1.1` 的发行配对。
+- **Reference Files** NVIDIA `BlockQuadEmitter#stageBakedQuad,emitCustomBlock,emitFluidQuads` 在发出表面时携带当前方块和图块。Angelica `AngelicaChunkBuilderMeshingTask#prepareEncode,encodeTessellated,finishDeferred,finalizeSection` 提供实际来源格，`AngelicaChunkBuildContext#copyRawBuffer` 找到图块并调用 `QuadMaterialSelector#select` 和 `ChunkMeshBufferBuilder#push`。Celeritas `BakedChunkModelBuilder#getVertexBuffer`、`ChunkBuildBuffers#createMesh` 决定最终顶点分组和索引。 [上游四边形生成](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/terrain/capture/BlockQuadEmitter.java#L457) · [Angelica 编码入口](https://github.com/GTNewHorizons/Angelica/blob/2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6/src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/AngelicaChunkBuildContext.java#L125)
+- **Porting Strategy** B。`CeleritasTranslucentFaceEncoderMixin` 与 `CeleritasTranslucentFaceBuffersMixin` 在宿主编码时记录实际来源格和图块，复用 Celeritas 分组。排序透明层的顶点顺序保持固定，未排序透明层按最终 `VertexRange` 的方向分组拼接。逐面数据附在同一网格版本，上传核对完整性，再走现有邻块和原生透射材质规则。额外或未知图块使该玻璃块回退，缺失或错位的记录使透明缓冲回退。实验沿用 `celeritasTranslucentProvenance` 开关。
+- **Required Differences** 1.7.10 继续使用 Angelica 已求值的 CTM 图块和顶点。当前适配覆盖透明缓冲中的四边形；独立的 Pass 0 镂空边框及复用同一图块的覆盖层仍需各自的渲染阶段信息。透射区域和已有漫反射边框仍由原生材质按纹理 Alpha 处理。
+- **Tests** GTNH 2.9.0 离线发布构建、167 项 JVM 测试和发布 JAR 的 OpenGL 离屏合成通过。Compact 和 Vanilla-like 的新用例覆盖方向分组、与几何中心不同的来源格、UV 相容但图块不匹配的覆盖面，以及数量失配回退。发行 JAR 字节码确认 `push` 调用处的参数及局部变量。Mixin 游戏内加载和 CTM 画面待 RTX 5070 验证。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

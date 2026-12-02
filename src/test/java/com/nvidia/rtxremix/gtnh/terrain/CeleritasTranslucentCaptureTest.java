@@ -377,7 +377,12 @@ class CeleritasTranslucentCaptureTest {
         };
         builder.captureNeighborhood((x, y, z) -> x == 7 && y == 0 && z == 4 ? otherBlock : liveBlockAt.at(x, y, z),
                 (x, y, z) -> x == 11 && y == 0 && z == 4 ? 1 : 0);
-        var snapshot = builder.build(7);
+        var faces = new CeleritasTranslucentFaces.Builder();
+        faces.record(0, 0, 2, 0, 4, STILL);
+        faces.record(0, 4, 3, 0, 4, FLOWING);
+        faces.record(0, 8, 7, 0, 4, FLOWING);
+        faces.record(0, 12, 11, 0, 4, FLOWING);
+        var snapshot = builder.build(7, faces.build(16));
         CeleritasTranslucentCapture.MetaAt liveMetaAt = (x, y, z) -> 0;
         CeleritasTranslucentCapture.WaterAt liveWaterAt = (x, y, z) ->
                 x == 2 && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null;
@@ -418,7 +423,10 @@ class CeleritasTranslucentCaptureTest {
         var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
         builder.recordPass1Draw(7, 0, 4, water, 0, false, water, 0, false);
         builder.recordPass1Draw(15, 0, 4, glass, 0, false, glass, 0, false);
-        var withoutNeighborhood = builder.build(12);
+        var faces = new CeleritasTranslucentFaces.Builder();
+        faces.record(0, 0, 7, 0, 4, STILL);
+        faces.record(0, 4, 15, 0, 4, FLOWING);
+        var withoutNeighborhood = builder.build(12, faces.build(8));
 
         CeleritasTranslucentCapture.BlockAt blocks = (x, y, z) -> {
             if (y == 0 && z == 4 && (x == 15 || x == 16)) return glass;
@@ -428,7 +436,7 @@ class CeleritasTranslucentCaptureTest {
         CeleritasTranslucentCapture.WaterAt waterAt = (x, y, z) ->
                 x == 7 && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null;
         builder.captureNeighborhood(blocks, (x, y, z) -> 0);
-        var snapshot = builder.build(12);
+        var snapshot = builder.build(12, faces.build(8));
 
         for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
             int quadBytes = 4 * format.stride;
@@ -459,6 +467,55 @@ class CeleritasTranslucentCaptureTest {
     }
 
     @Test
+    void buildFaceUsesItsEmittingBlockAndRejectsAnUnrecognizedSelectedSprite() {
+        var glass = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var air = new ProvenanceTestBlock(Material.air, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glass, null);
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(2, 0, 4, glass, 0, false, glass, 0, false);
+        builder.recordPass1Draw(3, 0, 4, glass, 0, false, glass, 0, false);
+        CeleritasTranslucentCapture.BlockAt blocks = (x, y, z) ->
+                y == 0 && z == 4 && (x == 2 || x == 3) ? glass : air;
+        builder.captureNeighborhood(blocks, (x, y, z) -> 0);
+        var faces = new CeleritasTranslucentFaces.Builder();
+        // An unsorted pass publishes buckets by direction, independently of the emission order.
+        faces.record(2, 0, 3, 0, 4, FLOWING);
+        faces.record(0, 0, 2, 0, 4, FLOWING);
+        var truncated = builder.build(21, faces.build(4, 0, 4));
+        assertNull(faces.build(4, 0, 8));
+        faces.record(2, 4, 3, 0, 4, STILL);
+        var snapshot = builder.build(21, faces.build(4, 0, 8));
+        faces.reset();
+        faces.record(0, 4, 3, 0, 4, FLOWING);
+        assertNull(faces.build(4));
+
+        for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(3 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            // All three mesh quads appear to belong to cell 3 and their packed UVs fit FLOWING.
+            quad(vertices, format, 3, 0.5f, 0.5f);
+            quad(vertices, format, 3, 0.5f, 0.5f);
+            quad(vertices, format, 3, 0.5f, 0.5f);
+            vertices.flip();
+
+            var input = new CeleritasTranslucentCapture.Input(format, vertices, 21, snapshot, true);
+            var surfaces = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                    null, null, blocks, (x, y, z) -> 0, (x, y, z) -> null);
+            assertEquals(List.of(TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    surfaces.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(quadBytes, surfaces.get(0).vertices().remaining());
+            assertEquals(2 * quadBytes, surfaces.get(1).vertices().remaining());
+
+            var missingFace = new CeleritasTranslucentCapture.Input(format, vertices, 21, truncated, true);
+            var fallback = CeleritasTranslucentCapture.capture(missingFace, false, true, true, optics,
+                    null, null, blocks, (x, y, z) -> 0, (x, y, z) -> null);
+            assertEquals(List.of(TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    fallback.stream().map(TerrainScene.RawSurface::layer).toList());
+            assertEquals(3 * quadBytes, fallback.get(0).vertices().remaining());
+        }
+    }
+
+    @Test
     void provenanceMissingOrWrongVersionFailsClosedAndPreservesFallbackWhenRequested() {
         var waterBlock = new ProvenanceTestBlock(Material.water, STILL);
         var glassBlock = new ProvenanceTestBlock(Material.glass, FLOWING);
@@ -467,7 +524,10 @@ class CeleritasTranslucentCaptureTest {
         var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
         builder.recordPass1Draw(2, 0, 4, waterBlock, 0, false, waterBlock, 0, false);
         builder.recordPass1Draw(3, 0, 4, glassBlock, 0, false, glassBlock, 0, false);
-        var wrongVersion = builder.build(8);
+        var faces = new CeleritasTranslucentFaces.Builder();
+        faces.record(0, 0, 2, 0, 4, STILL);
+        faces.record(0, 4, 3, 0, 4, FLOWING);
+        var wrongVersion = builder.build(8, faces.build(8));
 
         CeleritasTranslucentCapture.BlockAt liveBlockAt = (x, y, z) ->
                 y == 0 && z == 4 ? (x == 2 ? waterBlock : x == 3 ? glassBlock : null) : null;

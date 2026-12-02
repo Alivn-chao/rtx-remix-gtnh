@@ -32,6 +32,7 @@
 
 ## 2026-12-02
 
+- Angelica 的 Pass 1 实验记录每个透明四边形的来源方块和编码用图块。按 Celeritas 最终的方向分组绑定网格，来源缺失或玻璃图块未通过核对时走宿主路径。离线发布构建、167 项 JVM 测试及 OpenGL 离屏合成通过。 [源码映射](UPSTREAM_MAPPING.md#angelica-透明四边形的方块和贴图来源)
 - 将 Angelica 的 Pass 1 网格版本实验接到 Chisel 与云层修复后的分支。现有透射材质复用 NVIDIA 的原生透明扩展，新增的构建状态校验覆盖跨区块玻璃边界和流水角点。离线发布构建、166 项 JVM 测试及 OpenGL 离屏合成通过。Compact 和 Vanilla-like 的实机折射、回退和资源重载待 RTX 5070 验证。 [源码与复用说明](UPSTREAM_MAPPING.md#angelica-2243-celeritas-pass-1-透明网格版本归属实验性)
 - Forge 和 Angelica 的原版风格云在 RTX 开启时停止绘制，维度自定义云处理仍可用。离线发布构建和 162 项 JVM 测试通过。RTX 开关、体积云关闭及画面切换留待 RTX 5070 验收。 [源码映射](UPSTREAM_MAPPING.md#rtx-与原版风格云的绘制切换)
 - 修复 Angelica 下 Chisel 工厂块 `chisel:factoryblock:4` 开启 RTX 后变成单色的问题。方块底色图集和动画更新采用 NVIDIA 上游的上传格式。在 RTX 5070 的 GTNH 2.9.0 独立实例上，Compact 同机位对照确认单块、拼接和跨区块的网格与边框恢复，水中倒影可见。拆除邻块、`F3+T` 和关闭 RTX 均通过。离线构建及 162 项 JVM 测试通过。 [源码与验证](UPSTREAM_MAPPING.md#angelica-的-chisel-连接纹理)

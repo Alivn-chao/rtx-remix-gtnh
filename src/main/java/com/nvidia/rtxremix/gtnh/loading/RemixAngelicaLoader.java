@@ -22,7 +22,8 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
             mixins.addAll(List.of("CeleritasAe2BuildMixin", "CeleritasAe2MeshingMixin", "CeleritasAe2ThreadingMixin"));
         }
         if (Boolean.getBoolean("rtxremix.gtnh.celeritasTranslucentProvenance")) {
-            mixins.addAll(List.of("CeleritasTranslucentBuildMixin", "CeleritasTranslucentMeshingMixin"));
+            mixins.addAll(List.of("CeleritasTranslucentBuildMixin", "CeleritasTranslucentMeshingMixin",
+                    "CeleritasTranslucentFaceBuffersMixin", "CeleritasTranslucentFaceEncoderMixin"));
         }
         return mixins;
     }

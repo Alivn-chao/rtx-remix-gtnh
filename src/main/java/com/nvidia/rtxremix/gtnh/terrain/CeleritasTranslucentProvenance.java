@@ -36,12 +36,17 @@ public final class CeleritasTranslucentProvenance {
         private final int buildTime;
         private final Map<Integer, Entry> entries;
         private final Neighborhood neighborhood;
+        private final CeleritasTranslucentFaces faces;
 
-        SectionSnapshot(int buildTime, Map<Integer, Entry> entries, Neighborhood neighborhood) {
+        SectionSnapshot(int buildTime, Map<Integer, Entry> entries, Neighborhood neighborhood,
+                CeleritasTranslucentFaces faces) {
             this.buildTime = buildTime;
             this.entries = Map.copyOf(entries);
             this.neighborhood = neighborhood;
+            this.faces = faces;
         }
+
+        CeleritasTranslucentFaces faces() { return faces; }
 
         public boolean matchesBuild(int meshBuildTime) {
             return buildTime == meshBuildTime;
@@ -112,7 +117,11 @@ public final class CeleritasTranslucentProvenance {
         }
 
         public SectionSnapshot build(int buildTime) {
-            return new SectionSnapshot(buildTime, entries, neighborhood);
+            return build(buildTime, null);
+        }
+
+        public SectionSnapshot build(int buildTime, CeleritasTranslucentFaces faces) {
+            return new SectionSnapshot(buildTime, entries, neighborhood, faces);
         }
     }
 

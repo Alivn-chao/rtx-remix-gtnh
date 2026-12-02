@@ -20,6 +20,8 @@ GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpa
 
 待 RTX 5070 记录 Compact 和 Vanilla-like 的开关对照。在同一存档用 `-Drtxremix.gtnh.primaryScene=true` 和 `-Drtxremix.gtnh.physicalGlass=true` 验证基线，再加 `-Drtxremix.gtnh.celeritasTranslucentProvenance=true`。跨区块放置染色玻璃、玻璃板、冰、水及一个宿主透明方块。更换区块接缝另一侧的玻璃颜色，放水及收回相邻水源，观察更新前的宿主回退和更新完成后的反射、折射及接缝。再验证资源重载，并在 AE2 采集开关同时启用时确认两组 Mixin 正常加载。
 
+逐面校验时分别开启和关闭 Angelica 的透明排序。用有额外覆盖图块的连接玻璃对照普通染色玻璃，再转头或跨区块移动，检查排序和重建期间的水面、两组玻璃和原有覆盖层能否稳定出现。记录开启实验后缺少可信数据的区块是否正确回退。
+
 ### 渲染所有权离屏回归
 
 用 Java 17 或以上版本，在仓库根目录对 `build` 生成的发布 JAR 执行。脚本使用 Prism 缓存的 LWJGL 3.3.1，在隐藏的 OpenGL 4.5 窗口运行实际合成着色器。用例输入使用预置的颜色和深度纹理，游戏内原生追踪、DLSS 和 Vulkan 呈现另行验收。

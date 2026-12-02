@@ -1,17 +1,22 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
-import com.gtnewhorizons.angelica.rendering.celeritas.world.WorldSlice;
 import com.gtnewhorizon.gtnhlib.client.renderer.TessellatorManager;
+import com.gtnewhorizons.angelica.rendering.celeritas.AngelicaBuiltRenderSectionData;
+import com.gtnewhorizons.angelica.rendering.celeritas.world.WorldSlice;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentBuild;
+import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentFaces;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentProvenance;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentProvenance.SectionSnapshot;
 import net.minecraft.block.Block;
 import net.minecraft.client.renderer.RenderBlocks;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.world.ChunkCache;
+import org.embeddedt.embeddium.impl.model.quad.properties.ModelQuadFacing;
+import org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildBuffers;
 import org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildOutput;
+import org.embeddedt.embeddium.impl.render.chunk.compile.sorting.QuadPrimitiveType;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -64,9 +69,34 @@ public abstract class CeleritasTranslucentMeshingMixin {
     }
 
     @Inject(method = "finalizeSection", at = @At("RETURN"), require = 0)
-    private void remixGtnh$attachTranslucentProvenance(CallbackInfoReturnable<ChunkBuildOutput> cir) {
-        if (remixGtnh$observedPass1Draw && cir.getReturnValue() instanceof CeleritasTranslucentBuild build) {
-            build.remixGtnh$setTranslucentProvenance(remixGtnh$translucent.build(buildTime));
+    private void remixGtnh$attachTranslucentProvenance(ChunkBuildBuffers buffers, AngelicaBuiltRenderSectionData data,
+            int minX, int minY, int minZ, CallbackInfoReturnable<ChunkBuildOutput> cir) {
+        ChunkBuildOutput output = cir.getReturnValue();
+        if (remixGtnh$observedPass1Draw && output instanceof CeleritasTranslucentBuild build) {
+            var faces = (Object) buffers instanceof CeleritasTranslucentFaces.Carrier carrier
+                    ? remixGtnh$orderedFaces(output, carrier.remixGtnh$translucentFaces()) : null;
+            build.remixGtnh$setTranslucentProvenance(remixGtnh$translucent.build(buildTime, faces));
         }
+    }
+
+    @Unique
+    private static CeleritasTranslucentFaces remixGtnh$orderedFaces(ChunkBuildOutput output,
+            CeleritasTranslucentFaces.Builder builder) {
+        for (var entry : output.meshes.entrySet()) {
+            var pass = entry.getKey();
+            if (!pass.name().equals("translucent") || pass.primitiveType() != QuadPrimitiveType.TRIANGULATED) continue;
+            var ranges = entry.getValue().ranges();
+            var counts = new int[ModelQuadFacing.COUNT];
+            int start = 0;
+            for (var facing : ModelQuadFacing.VALUES) {
+                var range = ranges.get(facing);
+                if (range == null) continue;
+                if (range.vertexStart() != start) return null;
+                counts[facing.ordinal()] = range.vertexCount();
+                start += range.vertexCount();
+            }
+            return builder.build(counts);
+        }
+        return null;
     }
 }
