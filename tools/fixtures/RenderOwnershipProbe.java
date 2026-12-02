@@ -70,6 +70,8 @@ final class RenderOwnershipProbe {
                 verifyDepthOnlyAdversarialCases(true, false, failures);
                 verifyDepthOnlyAdversarialCases(false, true, failures);
                 verifyDepthOnlyAdversarialCases(true, true, failures);
+                verifyReducedPhysicalEdges(false);
+                verifyReducedPhysicalEdges(true);
                 verifyTerrainColorOwnership();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
@@ -416,6 +418,91 @@ final class RenderOwnershipProbe {
             glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback, machines});
         }
     }
+
+    private static void verifyReducedPhysicalEdges(boolean writesDepth) {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rayWidth = (WIDTH + 1) / 2;
+        int rtxDepth = texture(GL_R32F, rayWidth);
+        int physical = texture(GL_RGBA32F);
+        int fallback = texture(GL_R32F);
+        int pixel = 10, neighbor = 12;
+        float foreground = 0.20f;
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            int[] opaque = new int[WIDTH];
+            Arrays.fill(opaque, HOST_BACKGROUND);
+            float[] before = new float[WIDTH];
+            Arrays.fill(before, OPAQUE);
+            before[pixel - 1] = foreground;
+            int[] traceColor = new int[WIDTH];
+            Arrays.fill(traceColor, RTX_SHADOW);
+            traceColor[neighbor] = RTX;
+            colors(rtxColor, traceColor);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0);
+            for (int material = 0; material <= 2; material++) {
+                float depth = material == 0 ? WATER : material == 1 ? GLASS : CLEAR;
+                var host = opaque.clone();
+                var after = before.clone();
+                if (material != 2) {
+                    host[pixel] = host[neighbor] = HOST_BLEND;
+                    if (writesDepth) after[pixel] = after[neighbor] = depth;
+                }
+                colors(hostColor, opaque);
+                depths(hostDepth, before);
+                composite.captureTerrainPreview(target, true);
+                require(composite.checkpointLateRaster(target), "optical edge checkpoint");
+                composite.captureDeferredTranslucency(target, false);
+                colors(hostColor, host);
+                depths(hostDepth, after);
+                composite.captureDeferredTranslucency(target, true);
+                float[] rays = new float[rayWidth];
+                Arrays.fill(rays, foreground);
+                float[] fallbackDepth = new float[WIDTH];
+                var mask = stack.mallocFloat(WIDTH * 4);
+                for (int x = 0; x < WIDTH; x++) {
+                    boolean optics = x == pixel || x == neighbor;
+                    mask.put(optics ? depth : 1f).put(optics ? material : 0).put(OPAQUE).put(1f);
+                }
+                mask.flip();
+                String[] cases = {"foreground rays only", "valid neighboring ray", "different transparent layer",
+                        "unknown transparency at neighbor", "unknown transparency at center",
+                        "late color at neighbor", "late color at center"};
+                for (int trial = 0; trial < cases.length; trial++) {
+                    if (trial > 0) rays[6] = 0.84f;
+                    mask.put(neighbor * 4 + 1, trial == 2 ? (material == 0 ? 1 : 0) : material);
+                    Arrays.fill(fallbackDepth, 1f);
+                    if (trial == 3) fallbackDepth[neighbor] = foreground;
+                    if (trial == 4) fallbackDepth[pixel] = foreground;
+                    depths(fallback, fallbackDepth);
+                    depths(rtxDepth, rays);
+                    int[] current = host.clone();
+                    if (trial == 5) current[neighbor] = HOST_OVERLAY;
+                    if (trial == 6) current[pixel] = HOST_OVERLAY;
+                    colors(hostColor, current);
+                    glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            0, 0, null, true, true, state), "reduced-resolution optical edge composite");
+                    int expected = trial == 1 ? RTX : current[pixel];
+                    require(readColor(pixel) == expected, "optical edge material " + material + ": " + cases[trial]);
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "reduced optical edge OpenGL error");
+            System.out.println("PASS reduced-depth water, stained and clear glass reject foreground and host overlays");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
+        }
+    }
+
 
     private static void verifyTerrainColorOwnership() {
         int fbo = glCreateFramebuffers();
