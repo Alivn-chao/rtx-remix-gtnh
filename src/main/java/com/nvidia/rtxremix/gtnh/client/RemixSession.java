@@ -359,7 +359,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
             if (target != null && (target.equals(angelicaDepthOnlyTarget) || worldFrame.hasOpaqueCapture(target))) {
-                composite.captureTerrainPreview(target);
+                composite.captureTerrainPreview(target, target.equals(angelicaDepthOnlyTarget));
             }
         } catch (RuntimeException | LinkageError error) {
             clearGlassPreviewFailed = true;

@@ -2,7 +2,6 @@ package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
-import com.nvidia.rtxremix.MaterialInfoOpaqueSubsurfaceEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
@@ -15,7 +14,6 @@ import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
-import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -44,7 +42,6 @@ final class TerrainAtlas implements AutoCloseable {
     private Material foliage;
     private final Map<String, Material> glassMaterials = new HashMap<>();
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
-    private long foliageThickness;
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
             TerrainOptics optics) {
@@ -80,8 +77,8 @@ final class TerrainAtlas implements AutoCloseable {
             int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
                     .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
-            resource.solid = resource.createMaterial(false, false, null);
-            resource.cutout = resource.createMaterial(true, false, null);
+            resource.solid = resource.createMaterial(false, false);
+            resource.cutout = resource.createMaterial(true, false);
             resource.animations.bind(atlas, resource.texture, width, height, albedoFormat, resource.pbr);
             return resource;
         } catch (RuntimeException | LinkageError error) {
@@ -120,12 +117,12 @@ final class TerrainAtlas implements AutoCloseable {
         if (emission != null) {
             var key = new DecorativeMaterial(layer != TerrainScene.Layer.SOLID, emission);
             return decorativeMaterials.computeIfAbsent(key,
-                    material -> createMaterial(material.alphaTest(), false, null, material.emission()));
+                    material -> createMaterial(material.alphaTest(), false, material.emission()));
         }
         return switch (layer) {
             case SOLID -> solid;
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
-            case DECAL -> decal == null ? (decal = createMaterial(true, true, null)) : decal;
+            case DECAL -> decal == null ? (decal = createMaterial(true, true)) : decal;
             case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
@@ -144,37 +141,18 @@ final class TerrainAtlas implements AutoCloseable {
 
     private Material foliageMaterial() {
         if (foliage != null) return foliage;
-        try (var stack = MemoryStack.stackPush()) {
-            // Upstream's default thin-material thickness also works with the legacy atlas.
-            byte thickness = (byte) 191;
-            foliageThickness = textures.createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash.getAsLong())
-                    .size(1, 1).format(TextureFormat.RGBA8_UNORM).purpose(TexturePurpose.DATA)
-                    .pixelData(stack.bytes(thickness, thickness, thickness, (byte) 255)).build());
-            var scattering = MaterialInfoOpaqueSubsurfaceEXT.builder()
-                    .transmittanceTexture(texture).thicknessTexture(foliageThickness)
-                    .singleScatteringAlbedo(0.5f, 0.5f, 0.5f).measurementDistance(0.75f)
-                    .volumetricAnisotropy(0).build();
-            foliage = createMaterial(true, true, scattering);
-        } catch (RuntimeException | LinkageError error) {
-            try {
-                releaseThickness();
-            } catch (RuntimeException | LinkageError cleanup) {
-                if (cleanup != error) error.addSuppressed(cleanup);
-            }
-            LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix foliage scattering unavailable. Using foliage without scattering.", error);
-            foliage = createMaterial(true, true, null);
-            return foliage;
-        }
-        LogManager.getLogger("RTXRemixGTNH").info("RTX Remix enabled thin scattering for foliage.");
+        // Match upstream BlockTextureManager: without authored LabPBR SSS maps, keep cutout foliage on
+        // the opaque alpha-tested material so grayscale vertex-tinted grass and leaves do not transmit
+        // untinted grey subsurface light when backlit. Keep useDrawCallAlphaState=true for distant leaves.
+        foliage = createMaterial(true, true);
         return foliage;
     }
 
-    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering) {
-        return createMaterial(alphaTest, useDrawAlpha, scattering, null);
+    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha) {
+        return createMaterial(alphaTest, useDrawAlpha, null);
     }
 
-    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, MaterialInfoOpaqueSubsurfaceEXT scattering,
-            ModLampColors.Fixture emission) {
+    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, ModLampColors.Fixture emission) {
         var description = MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
                 .normalTexture(pbr.normal()).filterMode(0);
         if (emission == null) {
@@ -189,15 +167,10 @@ final class TerrainAtlas implements AutoCloseable {
                         .roughnessTexture(pbr.roughness()).metallicTexture(pbr.metallic())
                         .useDrawCallAlphaState(useDrawAlpha)
                         .alphaTestType(alphaTest ? 4 : 7)
-                        .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0)
-                        .subsurfaceExt(scattering).build()).build());
+                        .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0).build()).build());
     }
 
     private record DecorativeMaterial(boolean alphaTest, ModLampColors.Fixture emission) {}
-
-    private void releaseThickness() {
-        if (foliageThickness != 0) { textures.destroy(foliageThickness); foliageThickness = 0; }
-    }
 
     @Override
     public void close() {
@@ -217,7 +190,7 @@ final class TerrainAtlas implements AutoCloseable {
                             .map(material -> (Runnable) material::close).toArray(Runnable[]::new));
                     decorativeMaterials.clear();
                 });
-        SceneCleanup.runAll(this::releaseThickness, pbr::close,
+        SceneCleanup.runAll(pbr::close,
                 () -> { if (texture != 0) { textures.destroy(texture); texture = 0; } });
     }
 }

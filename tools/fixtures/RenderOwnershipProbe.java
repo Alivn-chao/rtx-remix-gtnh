@@ -374,8 +374,37 @@ final class RenderOwnershipProbe {
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null), "foreign grazing depth draw");
             require(readColor(10) == HOST_BACKGROUND, "depth outside the projected plane footprint keeps host color");
+
+            // Depth-only Angelica terrain (host color holds sky, not terrain): keep RTX color across
+            // reduced-resolution cutout depth edges and sky silhouettes while preserving host overlays and warmup.
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rasterDepth, OPAQUE);
+            colors(hostColor, host);
+            depths(hostDepth, rasterDepth);
+            composite.captureTerrainPreview(target, true);
+            host[1] = HOST_OVERLAY;
+            host[2] = HOST_OVERLAY;
+            rasterDepth[2] = GLASS;
+            colors(hostColor, host);
+            depths(hostDepth, rasterDepth);
+            Arrays.fill(grazingDepth, 0.99f); // Half-res depth hits far behind cutout leaf edge.
+            grazingDepth[10] = 1.0f;          // Leaf silhouette against sky.
+            depths(lowResolutionDepth, grazingDepth);
+            require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "depth-only terrain cutout mismatch draw");
+            require(readColor(0) == RTX, "depth-only cutout edge mismatch outputs RTX color instead of sky");
+            require(readColor(20) == RTX, "depth-only cutout silhouette against sky outputs RTX color");
+            require(readColor(1) == HOST_OVERLAY, "depth-only terrain still preserves same-depth host overlays");
+            require(readColor(2) == HOST_OVERLAY, "depth-only terrain still preserves foreground host entities");
+
+            colors(hostColor, host);
+            Arrays.fill(tracedDepth, 0f);
+            depths(rtxDepth, tracedDepth);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "depth-only unwritten RTX warmup draw");
+            require(readColor(0) == HOST_BACKGROUND, "unwritten RTX depth still skips composite");
             require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
-            System.out.println("Verified terrain only: RTX color, host overlays, missing RTX depth and a reduced-depth grazing plane");
+            System.out.println("Verified terrain only: RTX color, host overlays, missing RTX depth, reduced-depth grazing plane and depth-only cutout ownership");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

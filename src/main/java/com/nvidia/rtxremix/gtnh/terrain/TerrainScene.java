@@ -410,12 +410,10 @@ public final class TerrainScene {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
             TerrainFaceLayers.separate(vertices, count);
         }
-        if (layer == Layer.TALL_GRASS) {
-            if (source.format() != TerrainVertexFormat.FORGE) {
-                TerrainFaceLayers.restoreGrassTint(vertices, count, section, game.theWorld);
-            }
-            // Remix already renders both sides of the crossed planes.
-            count = TerrainFaceLayers.removeMirroredBackfaces(vertices);
+        if (layer == Layer.TALL_GRASS && source.format() != TerrainVertexFormat.FORGE) {
+            // Keep both opposite-wound quads from 1.7.10 drawCrossedSquares so single-sided terrain
+            // instances render front and back with matching UVs and Angelica depth.
+            TerrainFaceLayers.restoreGrassTint(vertices, count, section, game.theWorld);
         }
         if (source.emission() == null && (layer == Layer.MACHINE || layer == Layer.CUTOUT)) {
             TerrainFaceLayers.collectLamps(vertices, count, atlas.pbr, section, meshLights);

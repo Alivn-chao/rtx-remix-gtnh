@@ -35,6 +35,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool preserveHand;
             uniform bool hasHandDepth;
             uniform bool hasTerrainPreview;
+            uniform bool hostTerrainDepthOnly;
             uniform bool requireTerrainCoverage;
             uniform bool deferredWater;
             uniform bool deferredWaterWritesDepth;
@@ -232,6 +233,7 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 // An entity may have replaced the preview depth before the first raster checkpoint.
                 if (surface(background) && depthMatches(traced, background, 0.0)) return true;
+                if (hostTerrainDepthOnly && background == previewDepth && traced > 0.0) return true;
                 return background == previewDepth && (depthMatches(traced, depth, 0.0)
                         || (background >= 1.0 && traced >= 1.0));
             }
@@ -276,7 +278,12 @@ final class TerrainComposite implements AutoCloseable {
                         }
                     }
                 }
-                if (!centerValid) discard;
+                if (!centerValid) {
+                    if (hostTerrainDepthOnly && texture(remixDepth, remixUv(uv)).r > 0.0) {
+                        return texture(remixColor, remixUv(uv)).rgb;
+                    }
+                    discard;
+                }
                 return texture(remixColor, remixUv(samplePoint)).rgb;
             }
             vec3 scatterWater(vec3 rayColor, float water) {
@@ -319,7 +326,7 @@ final class TerrainComposite implements AutoCloseable {
                         float nearest = visiblePhysicalSurface(pixel, physical.r);
                         if (surface(nearest)) {
                             if (hasGlass && physical.g > 0.5) {
-                                if (!hitsAtOrBeyond(traced, nearest)) discard;
+                                if (!hitsAtOrBeyond(traced, nearest) && !(hostTerrainDepthOnly && traced > 0.0)) discard;
                                 color = vec4(applyAerialPerspective(texture(remixColor, tracedUv).rgb, viewDepth(nearest)), 1.0);
                             } else {
                                 color = vec4(applyAerialPerspective(scatterWater(waterColor(nearest), nearest), viewDepth(nearest)), 1.0);
@@ -360,6 +367,14 @@ final class TerrainComposite implements AutoCloseable {
                     return;
                 }
                 float distance = viewDepth(raster);
+                if (hostTerrainDepthOnly && coveredTerrain && raster == rasterDepth) {
+                    // Angelica drew terrain depth-only, so the host framebuffer holds sky color rather than terrain.
+                    // Output the upscaled RTX color directly instead of discarding on reduced-resolution depth edges.
+                    if (traced <= 0.0) discard;
+                    vec3 result = texture(remixColor, tracedUv).rgb;
+                    color = vec4(surface(traced) ? applyAerialPerspective(result, distance) : result, 1.0);
+                    return;
+                }
                 bool matchesShape = false;
                 if (preserveColor) {
                     float shape = texture(shapeDepth, uv).r;
@@ -436,6 +451,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int preserveHand;
     private final int hasHandDepth;
     private final int hasTerrainPreview;
+    private final int hostTerrainDepthOnly;
     private final int requireTerrainCoverage;
     private final int deferredWater;
     private final int deferredWaterWritesDepth;
@@ -452,6 +468,7 @@ final class TerrainComposite implements AutoCloseable {
     private int terrainPreviewColor;
     private CompositeDepthFrame.Target terrainPreviewTarget;
     private int terrainPreviewColorAttachment;
+    private boolean terrainPreviewDepthOnly;
     private int rasterColor;
     private int beforeLateColor;
     private int beforeLateDepth;
@@ -511,6 +528,7 @@ final class TerrainComposite implements AutoCloseable {
         preserveHand = glGetUniformLocation(program, "preserveHand");
         hasHandDepth = glGetUniformLocation(program, "hasHandDepth");
         hasTerrainPreview = glGetUniformLocation(program, "hasTerrainPreview");
+        hostTerrainDepthOnly = glGetUniformLocation(program, "hostTerrainDepthOnly");
         requireTerrainCoverage = glGetUniformLocation(program, "requireTerrainCoverage");
         deferredWater = glGetUniformLocation(program, "deferredWater");
         deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
@@ -710,6 +728,10 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void captureTerrainPreview(CompositeDepthFrame.Target target) {
+        captureTerrainPreview(target, false);
+    }
+
+    void captureTerrainPreview(CompositeDepthFrame.Target target, boolean depthOnly) {
         int width = target.width(), height = target.height(), format = lateDepthCopyFormat(target);
         int attachment = rasterColorAttachment(target);
         if (format == 0 || attachment == 0) return;
@@ -724,12 +746,16 @@ final class TerrainComposite implements AutoCloseable {
             glCopyTextureSubImage2D(terrainPreviewColor, 0, 0, 0, 0, 0, width, height);
             terrainPreviewTarget = target;
             terrainPreviewColorAttachment = attachment;
+            terrainPreviewDepthOnly = depthOnly;
         } finally {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
         }
     }
 
-    void discardTerrainPreview() { terrainPreviewTarget = null; }
+    void discardTerrainPreview() {
+        terrainPreviewTarget = null;
+        terrainPreviewDepthOnly = false;
+    }
 
     int terrainPreviewDepth(CompositeDepthFrame.Target target) {
         return terrainPreviewTarget != null && terrainPreviewTarget.equals(target)
@@ -856,6 +882,7 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, preserveHand, hand ? 1 : 0);
             glProgramUniform1i(program, hasHandDepth, hand && handDrawn ? 1 : 0);
             glProgramUniform1i(program, hasTerrainPreview, ownedTerrain ? 1 : 0);
+            glProgramUniform1i(program, hostTerrainDepthOnly, ownedTerrain && terrainPreviewDepthOnly ? 1 : 0);
             glProgramUniform1i(program, this.requireTerrainCoverage, requireTerrainCoverage ? 1 : 0);
             glProgramUniform1i(program, deferredWater,
                     lateTranslucency != null && lateTranslucency.hostDrawCaptured() ? 1 : 0);
