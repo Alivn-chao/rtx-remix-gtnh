@@ -2,6 +2,10 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## 草方块侧面草边
+
+GTNH 2.9.0、Angelica 2.2.43、OpenGL、RTX 3060 Laptop／驱动 621.47。同一草台阶和挖空场景在 1280×720、Low、DLSS Auto 下复测。旧版的同机位 10 张中有 8 张出现白边，使用原生静态贴花后 10 张均未出现该白边，仍可见草边的生物群系染色。水与玻璃仍有同帧 RTX 提交。纯 Forge、RTX 5070、资源包改写草边和远处树林待复测。
+
 ## 天空和掠射角黑边 DLSS
 
 GTNH 2.9.0、Angelica 2.2.43 VBO 云、OpenGL、RTX 3060 Laptop / 驱动 621.47，`primaryScene=true`，Low、DLSS Auto。RTX 色为 1280×720，初级深度为 640×360。保持相同相机、日间时刻和存档装置，对照 `265de8d` 与修复构建。

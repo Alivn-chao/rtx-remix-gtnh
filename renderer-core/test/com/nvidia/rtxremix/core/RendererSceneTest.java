@@ -289,6 +289,40 @@ class RendererSceneTest {
     }
 
     @Test
+    void drawsTerrainDecalWithItsBaseAndRetiresBothOnSectionUnload() {
+        var fixture = new Fixture(true);
+        var disposed = new java.util.concurrent.atomic.AtomicBoolean();
+        var section = new TerrainSection(16, 0, 0, new Object(), disposed::get, true, false);
+        var host = new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
+                return new TerrainSectionMeshes<>(new TerrainSectionMeshes.Layer<>(fixture.createMesh(), null),
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), null), null, null, null, null, null,
+                        "section data");
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
+            @Override public void releaseDepth(String depth) { fail("Decal uses underlying opaque depth"); }
+            @Override public void sectionChanged(String before, String after) {}
+        };
+        var manager = fixture.scene.attachTerrain(host, false, value -> value);
+        manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
+        var view = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, false, false, 23, 0, 41);
+        assertTrue(manager.update("world", 0, 0, 0));
+        assertTrue(manager.coversOpaque(16, 0, 0, section.owner(), 1));
+        assertEquals(2, manager.draw(view, (data, usesAtlas, opaque, leaves, water) -> assertTrue(usesAtlas)));
+        assertEquals(List.of(new Placement(16, 0, 0, 0, 23),
+                new Placement(16, 0, 0, InstanceCategoryBit.DECAL_STATIC, 41)), fixture.placements);
+
+        disposed.set(true);
+        assertTrue(manager.update("world", 0, 0, 0));
+        assertFalse(manager.coversOpaque(16, 0, 0, section.owner(), 1));
+        assertEquals(0, manager.draw(view, (data, usesAtlas, opaque, leaves, water) -> fail("Disposed section")));
+        assertEquals(List.of("create", "create", "add", "add", "remove", "remove"), fixture.calls);
+    }
+
+    @Test
     void retainedMeshKeepsMaterialThroughPresentationAndUpdatesOnlyWhenNeeded() {
         var fixture = new Fixture(true);
         var mesh = fixture.createMesh();

@@ -5,6 +5,7 @@ import java.util.function.Consumer;
 /** Native layers and host depth payloads published together for one resident section. */
 public final class TerrainSectionMeshes<D, M> {
     final Layer<D> opaque;
+    final Layer<D> decal;
     final Layer<D> leaves;
     final Layer<D> water;
     final Layer<D> glass;
@@ -28,7 +29,13 @@ public final class TerrainSectionMeshes<D, M> {
 
     public TerrainSectionMeshes(Layer<D> opaque, Layer<D> leaves, Layer<D> water, Layer<D> glass,
             ClearGlass<D> clearGlass, D translucentFallback, M metadata) {
+        this(opaque, null, leaves, water, glass, clearGlass, translucentFallback, metadata);
+    }
+
+    public TerrainSectionMeshes(Layer<D> opaque, Layer<D> decal, Layer<D> leaves, Layer<D> water, Layer<D> glass,
+            ClearGlass<D> clearGlass, D translucentFallback, M metadata) {
         this.opaque = opaque;
+        this.decal = decal;
         this.leaves = leaves;
         this.water = water;
         this.glass = glass;
@@ -42,6 +49,7 @@ public final class TerrainSectionMeshes<D, M> {
     void retire(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.retire(releaseDepth); },
+                () -> { if (decal != null) decal.retire(releaseDepth); },
                 () -> { if (water != null) water.retire(releaseDepth); },
                 () -> { if (glass != null) glass.retire(releaseDepth); },
                 () -> { if (clearGlass != null) clearGlass.forEach(layer -> layer.retire(releaseDepth)); },
@@ -52,6 +60,7 @@ public final class TerrainSectionMeshes<D, M> {
     void discard(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.discard(releaseDepth); },
+                () -> { if (decal != null) decal.discard(releaseDepth); },
                 () -> { if (water != null) water.discard(releaseDepth); },
                 () -> { if (glass != null) glass.discard(releaseDepth); },
                 () -> { if (clearGlass != null) clearGlass.forEach(layer -> layer.discard(releaseDepth)); },
@@ -62,6 +71,7 @@ public final class TerrainSectionMeshes<D, M> {
     void releaseHostDepth(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.releaseHostDepth(releaseDepth); },
+                () -> { if (decal != null) decal.releaseHostDepth(releaseDepth); },
                 () -> { if (water != null) water.releaseHostDepth(releaseDepth); },
                 () -> { if (glass != null) glass.releaseHostDepth(releaseDepth); },
                 () -> { if (clearGlass != null) clearGlass.forEach(layer -> layer.releaseHostDepth(releaseDepth)); },

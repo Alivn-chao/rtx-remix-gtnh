@@ -40,6 +40,7 @@ final class TerrainAtlas implements AutoCloseable {
     private long texture;
     private Material solid;
     private Material cutout;
+    private Material decal;
     private Material foliage;
     private final Map<String, Material> glassMaterials = new HashMap<>();
     private long foliageThickness;
@@ -118,6 +119,7 @@ final class TerrainAtlas implements AutoCloseable {
         return switch (layer) {
             case SOLID -> solid;
             case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
+            case DECAL -> decal == null ? (decal = createMaterial(true, true, null)) : decal;
             case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
@@ -183,6 +185,7 @@ final class TerrainAtlas implements AutoCloseable {
         SceneCleanup.runAll(
                 () -> { if (solid != null) { solid.close(); solid = null; } },
                 () -> { if (cutout != null) { cutout.close(); cutout = null; } },
+                () -> { if (decal != null) { decal.close(); decal = null; } },
                 () -> { if (foliage != null) { foliage.close(); foliage = null; } },
                 () -> {
                     SceneCleanup.runAll(glassMaterials.values().stream()

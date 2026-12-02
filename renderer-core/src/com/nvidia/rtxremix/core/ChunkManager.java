@@ -27,7 +27,11 @@ public final class ChunkManager<F, S, D, M> {
     public record CaptureStatus(int pending, long bytes, boolean asynchronous, int preparing, int deferred) {}
     public record DrawState(double x, double y, double z, int originX, int originZ, boolean water,
                             boolean glass, boolean clearGlass, boolean solidDistantLeaves,
-                            long terrainBlend, long solidLeafBlend) {
+                            long terrainBlend, long solidLeafBlend, long decalBlend) {
+        public DrawState(double x, double y, double z, int originX, int originZ, boolean water, boolean glass,
+                boolean clearGlass, boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
+            this(x, y, z, originX, originZ, water, glass, clearGlass, solidDistantLeaves, terrainBlend, solidLeafBlend, 0);
+        }
         public DrawState(double x, double y, double z, int originX, int originZ, boolean water, boolean glass,
                 boolean solidDistantLeaves, long terrainBlend, long solidLeafBlend) {
             this(x, y, z, originX, originZ, water, glass, false, solidDistantLeaves, terrainBlend, solidLeafBlend);
@@ -70,6 +74,7 @@ public final class ChunkManager<F, S, D, M> {
         return section.owner() == owner && section.opaqueComplete() && !section.isDisposed()
                 && (assets.opaque != null || assets.leaves != null || assets.clearGlass != null)
                 && (assets.opaque == null || available(assets.opaque))
+                && (assets.decal == null || (available(assets.opaque) && available(assets.decal)))
                 && (assets.leaves == null || available(assets.leaves))
                 && (assets.clearGlass == null || available(assets.clearGlass.cutout()));
     }
@@ -150,6 +155,14 @@ public final class ChunkManager<F, S, D, M> {
             if (opaque) {
                 show(assets.opaque, 0, state.terrainBlend(), state);
                 drawn++;
+            }
+            if (available(assets.decal)) {
+                if (opaque) {
+                    show(assets.decal, InstanceCategoryBit.DECAL_STATIC, state.decalBlend(), state);
+                    drawn++;
+                } else {
+                    assets.decal.mesh.hide();
+                }
             }
             if (leaves) {
                 assets.solidLeaves = state.solidDistantLeaves()

@@ -1,16 +1,81 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import net.minecraft.util.IIcon;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
 class TerrainFaceLayersTest {
+    @Test
+    void transfersOnlyGrassOverlaysWithMatchingBaseFacesAcrossCaptureBatches() {
+        var base = new Sprite(0.25f);
+        var overlay = new Sprite(0.5f);
+        for (var format : TerrainVertexFormat.values()) {
+            var solid = new TerrainSurface(format, TerrainScene.Layer.SOLID, side(format, 2, 0.26f, false));
+            var compatible = side(format, 2, 0.51f, false);
+            var otherPlane = side(format, 3, 0.51f, false);
+            var otherFacing = side(format, 2, 0.51f, true);
+            var otherSprite = side(format, 2, 0.70f, false);
+            var cutout = ByteBuffer.allocate(compatible.length * 4)
+                    .put(compatible).put(otherPlane).put(otherFacing).put(otherSprite).array();
+            var routed = TerrainDecals.split(List.of(solid, new TerrainSurface(format, TerrainScene.Layer.CUTOUT,
+                    cutout)), base, overlay);
+            assertEquals(List.of(TerrainScene.Layer.SOLID, TerrainScene.Layer.CUTOUT, TerrainScene.Layer.DECAL),
+                    routed.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(ByteBuffer.allocate(compatible.length * 3)
+                    .put(otherPlane).put(otherFacing).put(otherSprite).array(), routed.get(1).data());
+            assertArrayEquals(compatible, routed.get(2).data());
+            var decoded = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(ByteOrder.LITTLE_ENDIAN);
+            routed.get(2).writeRemixVertices(decoded);
+            TerrainDecals.writeBounds(decoded, 4, overlay);
+            assertEquals(2.0f, decoded.getFloat(8));
+            assertEquals(HardcodedVertex.packHalf2x16(0.5f, 0.25f), decoded.getInt(36));
+        }
+    }
+
+    private static byte[] side(TerrainVertexFormat format, int z, float u, boolean reverse) {
+        var bytes = ByteBuffer.allocate(4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+        int[] x = {0, 1, 1, 0}, y = {0, 0, 1, 1};
+        for (int i = 0; i < 4; i++) {
+            int corner = reverse ? 3 - i : i;
+            int offset = i * format.stride;
+            if (format == TerrainVertexFormat.COMPACT) {
+                bytes.putShort(offset, (short) ((x[corner] + 8) << 11));
+                bytes.putShort(offset + 2, (short) ((y[corner] + 8) << 11));
+                bytes.putShort(offset + 4, (short) ((z + 8) << 11));
+                int packedU = Math.round(u * 131072);
+                bytes.putShort(offset + 12, (short) (packedU >>> 2));
+                bytes.putShort(offset + 14, (short) (0.26f * 32768));
+                bytes.putShort(offset + 16, (short) ((packedU & 3) << 4));
+            } else {
+                int uv = offset + (format == TerrainVertexFormat.FORGE ? 12 : 16);
+                bytes.putFloat(offset, x[corner]).putFloat(offset + 4, y[corner]).putFloat(offset + 8, z);
+                bytes.putFloat(uv, u).putFloat(uv + 4, 0.26f);
+            }
+        }
+        return bytes.array();
+    }
+
+    private record Sprite(float minU) implements IIcon {
+        @Override public int getIconWidth() { return 16; }
+        @Override public int getIconHeight() { return 16; }
+        @Override public float getMinU() { return minU; }
+        @Override public float getMaxU() { return minU + 0.05f; }
+        @Override public float getInterpolatedU(double position) { return minU + (float) position * 0.05f / 16; }
+        @Override public float getMinV() { return 0.25f; }
+        @Override public float getMaxV() { return 0.30f; }
+        @Override public float getInterpolatedV(double position) { return 0.25f + (float) position * 0.05f / 16; }
+        @Override public String getIconName() { return "test"; }
+    }
+
     @Test
     void classifiesOnlyKnownCutoutFoliageSprites() {
         assertEquals(TerrainScene.Layer.TALL_GRASS, AtlasMaterials.foliageLayer("minecraft", "tallgrass"));

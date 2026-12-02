@@ -110,6 +110,15 @@
 - **Required Differences** 高版本提交完整的 RTX 世界颜色，没有本项目基于宿主深度判断光栅叠层归属的边缘恢复。GTNH 仍需保护晚期宿主画面，RTX 色为 1280×720 时实际深度可为 640×360。此检查只在整层已获接管且像素没有宿主覆盖时生效，光学掩码仍有优先权，使用已匹配像素本来的 RTX 颜色。直接对整层输出 RTX 颜色后，可以去掉这段深度判断。1.7.10 保留原有的单活跃天体槽和世界时间过渡。
 - **Tests** 离线发布构建、172 项 JVM 测试与 RTX 3060 Laptop 的 OpenGL 离屏合成回归通过。新增实际合成着色器用例，旧版误回退的同平面光线在新版输出 RTX 色，范围外的光线仍回退宿主。游戏内实测见 [兼容性记录](COMPATIBILITY.md#天空和掠射角黑边-dlss)。
 
+
+### 草方块侧面静态贴花
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行 `v0.1.1` / Runtime `a00da12a`。Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA `DirectQuadWriter#detectOverlays,isCoplanarOverlappingDecal,flushBlock` 识别共面叠层并保留图块边界，`ColumnPublicationOrchestrator#installNextPage,blendExtForCategory` 按 `DECAL_STATIC` 配置 `textureTimesVertexColorAlphaBlend(1)`。Angelica `QuadMaterialSelector#select,demote` 可以把草方块的底图和草边分到不同缓冲。 [上游地形贴花识别](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/capture/DirectQuadWriter.java#L502) · [上游贴花提交](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java#L392)
+- **Porting Strategy** B。GTNH `TerrainDecals#split,writeBounds` 在当前区块版本跨不透明／镂空缓冲匹配草边与同向、共面的底图。`TerrainScene#uploadLayer` 独立上传，`ChunkManager#draw` 与底图一起提交原生贴花，深度沿用底图。
+- **Required Differences** 1.7.10 的上传输入是扁平顶点。本轮根据实际原版草边和底图的图块范围及四边形几何确认配对。未确认的 CTM 替换片、模组材质和其他叠层继续走旧路径。前向草边与底图同向，沿用本地单面网格。
+- **Tests** 174 项 JVM 测试和 OpenGL 离屏回归通过。Forge、Compact、Vanilla-like 采集格式已验证正确配对、异向及异图块排除。GTNH 2.9.0 / Angelica OpenGL / RTX 3060 Laptop 固定机位开启 RTX，原构建 10 张有 8 张闪白，修复后 10 张检查图均未出现白边。纯 Forge、RTX 5070 和其他资源包的画面需另行验证。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

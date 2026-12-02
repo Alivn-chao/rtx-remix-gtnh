@@ -11,7 +11,9 @@ import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionMeshes;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.block.BlockGrass;
 import net.minecraft.client.Minecraft;
+import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraftforge.common.BiomeDictionary;
@@ -46,6 +48,7 @@ public final class TerrainScene {
     private final InstanceInfoBlendEXT terrainBlend =
             InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(TerrainAtlas.CUTOUT_ALPHA_THRESHOLD);
     private final InstanceInfoBlendEXT distantLeafBlend = InstanceInfoBlendEXT.textureTimesVertexColor();
+    private final InstanceInfoBlendEXT decalBlend = InstanceInfoBlendEXT.textureTimesVertexColorAlphaBlend(1);
     private final List<DepthGeometry> visibleWater = new ArrayList<>();
     private final List<DepthGeometry> visibleClearGlass = new ArrayList<>();
     private final List<DepthGeometry> visibleMachines = new ArrayList<>();
@@ -70,8 +73,10 @@ public final class TerrainScene {
         waterMaterial = new WaterMaterial(rendererScene);
         distantLeafBlend.textureAlphaArg1Source = InstanceInfoBlendEXT.RT_TEXTURE_ARG_VERTEX_COLOR;
         distantLeafBlend.textureAlphaOperation = InstanceInfoBlendEXT.RT_TEX_OP_SELECT_ARG1;
-        if (terrainBlend.allocNative(0) == 0 || distantLeafBlend.allocNative(0) == 0) {
+        if (terrainBlend.allocNative(0) == 0 || distantLeafBlend.allocNative(0) == 0 || decalBlend.allocNative(0) == 0) {
             terrainBlend.freeNative();
+            distantLeafBlend.freeNative();
+            decalBlend.freeNative();
             throw new IllegalStateException("Unable to allocate the terrain blend states");
         }
         chunks = rendererScene.attachTerrain(new CapturedTerrain(), Boolean.getBoolean("rtxremix.gtnh.asyncTerrain"),
@@ -166,7 +171,7 @@ public final class TerrainScene {
         int drawn = chunks.draw(new ChunkManager.DrawState(cameraX, cameraY, cameraZ, originX, originZ,
                 drawWater && !waterUploadFailed, drawGlass && !glassUploadFailed,
                 drawClearGlass && !clearGlassUploadFailed, solidDistantLeaves,
-                terrainBlend.nativePtr, distantLeafBlend.nativePtr),
+                terrainBlend.nativePtr, distantLeafBlend.nativePtr, decalBlend.nativePtr),
                 (data, usesAtlas, machines, solidLeaves, water) -> {
                     if (usesAtlas) atlas.animations.use(data.atlasCells());
                     if (machines != null) visibleMachines.add(machines);
@@ -192,7 +197,8 @@ public final class TerrainScene {
         }
 
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
-            return splitCeleritasAtlasLayers(surfaces);
+            return splitCeleritasAtlasLayers(
+                    TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay()));
         }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
@@ -248,7 +254,9 @@ public final class TerrainScene {
         }
         TerrainSectionMeshes.Layer<DepthGeometry> clearCutout = null;
         TerrainSectionMeshes.Layer<DepthGeometry> clearNative = null;
+        TerrainSectionMeshes.Layer<DepthGeometry> decal = null;
         try {
+            decal = uploadLayer(section, surfaces, DrawGroup.DECAL, game, atlasCells, meshLights);
             clearCutout = uploadLayer(section, surfaces, DrawGroup.CLEAR_CUTOUT, game, atlasCells, meshLights);
             if (clearCutout != null && !clearGlassUploadFailed) {
                 try {
@@ -259,10 +267,11 @@ public final class TerrainScene {
                 }
             }
             var clearGlass = clearCutout == null ? null : new TerrainSectionMeshes.ClearGlass<>(clearCutout, clearNative);
-            return new TerrainSectionMeshes<>(opaque, leaves, water, glass, clearGlass,
+            return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     uploadTranslucentFallback(section, surfaces, water == null, glass == null),
                     new SectionData(meshLights, atlasCells));
         } catch (RuntimeException | LinkageError error) {
+            if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
             if (clearCutout != null) discardLayerAfterFailure(error, clearCutout);
             if (glass != null) discardLayerAfterFailure(error, glass);
@@ -363,7 +372,7 @@ public final class TerrainScene {
         var surfaces = new ArrayList<MeshUploader.Source>();
         for (var source : sources) {
             if (source.layer().group() != group && !(source.layer().isClearGlass() && group == DrawGroup.CLEAR_CUTOUT)) continue;
-            boolean includeInDepth = (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT)
+            boolean includeInDepth = (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT && group != DrawGroup.DECAL)
                     || source.layer() == Layer.MACHINE;
             surfaces.add(new MeshUploader.Source(source.vertexCount(), includeInDepth,
                     vertices -> prepareSurface(vertices, section, source, group, game, atlasCells, meshLights)));
@@ -380,6 +389,10 @@ public final class TerrainScene {
         int count = source.vertexCount();
         source.writeRemixVertices(vertices);
         var layer = source.layer();
+        if (layer == Layer.DECAL) {
+            count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
+            TerrainDecals.writeBounds(vertices, count, BlockGrass.getIconSideOverlay());
+        }
         if (layer.isWater()) {
             if (source.media() != null) source.media().separate(vertices, count, TerrainMediaSnapshot.mediumId(Layer.WATER, 0));
             applyWaterTexcoords(vertices, count, section);
@@ -455,7 +468,8 @@ public final class TerrainScene {
     }
 
     public void closeHostResources() {
-        SceneCleanup.runAll(this::resetHostState, terrainBlend::freeNative, distantLeafBlend::freeNative);
+        SceneCleanup.runAll(this::resetHostState, terrainBlend::freeNative, distantLeafBlend::freeNative,
+                decalBlend::freeNative);
     }
 
     public String status() {
@@ -514,7 +528,8 @@ public final class TerrainScene {
         BW_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
         BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
-        BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass");
+        BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass"),
+        DECAL;
 
         private final String profileId;
 
@@ -541,6 +556,7 @@ public final class TerrainScene {
         public boolean isTranslucent() { return isWater() || isGlass() || this == TRANSLUCENT_FALLBACK; }
 
         private DrawGroup group() {
+            if (this == DECAL) return DrawGroup.DECAL;
             if (this == LEAVES) return DrawGroup.LEAVES;
             if (this == TRANSLUCENT_FALLBACK) return DrawGroup.FALLBACK;
             if (isGlass()) return DrawGroup.GLASS;
@@ -549,7 +565,7 @@ public final class TerrainScene {
         }
     }
 
-    private enum DrawGroup { OPAQUE, LEAVES, WATER, GLASS, CLEAR_CUTOUT, CLEAR_VOLUME, FALLBACK }
+    private enum DrawGroup { OPAQUE, DECAL, LEAVES, WATER, GLASS, CLEAR_CUTOUT, CLEAR_VOLUME, FALLBACK }
 
     public record DepthGeometry(int buffer, int vertices, int x, int y, int z) {}
 
