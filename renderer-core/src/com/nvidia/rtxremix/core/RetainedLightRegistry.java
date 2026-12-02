@@ -34,11 +34,11 @@ public final class RetainedLightRegistry<K, S> {
         var light = lights.computeIfAbsent(key, unused -> new Entry<>(store.allocateHash()));
         if (light.asset != null && light.asset.isAlive() && Objects.equals(state, light.state)) return;
 
-        LightInfo info = describe.apply(state);
-        // The SDK updates analytic lights by recreating them with the same hash.
-        release(light);
-        light.asset = store.create(info, light.hash);
+        var previous = light.asset;
+        // Publish the replacement first so a cleanup failure cannot lose a live light.
+        light.asset = store.create(describe.apply(state), light.hash);
         light.state = state;
+        if (previous != null) previous.retireAfterReplacement(light.asset);
     }
 
     public void drawAll() {

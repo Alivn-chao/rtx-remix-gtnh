@@ -10,10 +10,12 @@ layout(rgba32f, binding = 0) uniform image2D TransmittanceLutImage;
 layout(rgba32f, binding = 1) uniform image2D UpperSingleImage;
 layout(rgba32f, binding = 2) uniform image2D UpperViewImage;
 layout(rgba16f, binding = 3) uniform image2D FinalSkyImage;
+layout(rgba16f, binding = 4) uniform writeonly image2D LightingDomeImage;
 
 layout(binding = 0) uniform sampler2D TransmittanceLut;
 
 uniform int Pass;
+uniform float DomeGain;
 uniform vec4 SunDirectionAndRadius;
 uniform vec4 MoonDirectionAndRadius;
 uniform vec4 SunRadianceAndAtmosphereScale;
@@ -349,5 +351,9 @@ void main() {
         }
     } else if (Pass == PASS_REDUCE_AND_COMPOSE) {
         reduceAndComposeSky();
+    } else if (Pass == 3) {
+        // The host rebinds sampler zero to the completed atmosphere or cloud image for this pass.
+        vec4 sky = texelFetch(TransmittanceLut, pixel, 0);
+        imageStore(LightingDomeImage, pixel, vec4(min(sky.rgb * DomeGain, vec3(65504.0)), sky.a));
     }
 }

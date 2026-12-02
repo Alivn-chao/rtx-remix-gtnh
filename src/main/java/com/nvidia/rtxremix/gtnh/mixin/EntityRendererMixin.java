@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.EntityRenderer;
 import net.minecraft.client.renderer.ItemRenderer;
 import net.minecraft.client.renderer.RenderGlobal;
@@ -47,6 +48,11 @@ public abstract class EntityRendererMixin {
             target = "Lnet/minecraft/client/renderer/RenderGlobal;renderSky(F)V"), require = 0)
     private void remixGtnh$afterSky(float partialTicks, long finishTimeNano, CallbackInfo ci) {
         RemixClient.afterSky(partialTicks);
+    }
+
+    @Inject(method = "renderCloudsCheck", at = @At("HEAD"), cancellable = true)
+    private void remixGtnh$skipVanillaClouds(RenderGlobal renderer, float partialTicks, CallbackInfo ci) {
+        if (RemixClient.shouldSuppressVanillaClouds(Minecraft.getMinecraft().theWorld)) ci.cancel();
     }
 
     @Inject(method = "renderWorld", at = @At(value = "INVOKE", ordinal = 0, shift = At.Shift.AFTER,

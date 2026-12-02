@@ -30,7 +30,6 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
 import net.minecraft.util.ResourceLocation;
-import net.minecraft.util.Vec3;
 import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.TextureStitchEvent;
@@ -567,13 +566,6 @@ public final class RemixClient {
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }
-    }
-
-    public static Vec3 cloudColor(Vec3 color, float partialTicks) {
-        if (!wantsTerrain()) return color;
-        var mc = Minecraft.getMinecraft();
-        if (mc.theWorld == null || mc.theWorld != world || mc.gameSettings.anaglyph || shadersActive()) return color;
-        return session.cloudColor(mc, color, partialTicks);
     }
 
     public static boolean shouldSuppressVanillaClouds(WorldClient rendererWorld) {

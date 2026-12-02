@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-02 修复 GTNH 2.9.0 测试版的 Angelica 方块云重叠、Forge 天空光修复缺失及半分辨率 RTX 深度造成的贴墙黑条。完成 RTX 3060 游戏对照和离屏回归。 [验收记录](COMPATIBILITY.md#天空和掠射角黑边-dlss) · [源码映射](UPSTREAM_MAPPING.md#天空光与宿主深度边缘回归)
+
 ## 接手清单
 
 实机验收从 `codex/renderer-next` 的 `532058c` 开始。地形核心迁移构建 `1eac06b` 已通过 Gradle 构建和 59 项 JVM 测试，实机证据见[兼容矩阵](COMPATIBILITY.md#地形接入-renderer-core-后的验证)。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。

@@ -12,7 +12,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.function.IntSupplier;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
+import static org.lwjgl.opengl.GL11.GL_FOG;
 import static org.lwjgl.opengl.GL11.GL_FOG_COLOR;
+import static org.lwjgl.opengl.GL11.GL_FOG_END;
+import static org.lwjgl.opengl.GL11.GL_FOG_MODE;
+import static org.lwjgl.opengl.GL11.GL_FOG_START;
+import static org.lwjgl.opengl.GL11.glFogf;
 import static org.lwjgl.opengl.GL11.glFogfv;
 import static org.lwjgl.opengl.GL45C.*;
 
@@ -23,7 +28,6 @@ final class SkyAtmosphere implements AutoCloseable {
     static final int BYTES_PER_PIXEL = 8;
     private static final int DOME_BYTES = WIDTH * HEIGHT * BYTES_PER_PIXEL;
     private static final int HORIZON_BYTES = WIDTH * 4 * Float.BYTES;
-    private static final int MEAN_OFFSET = DOME_BYTES + HORIZON_BYTES;
     static final float SUN_RADIUS = (float) Math.toRadians(0.265);
     private static final String SHADER = "/assets/rtxremixgtnh/shaders/sky_atmosphere.comp";
     private static final int[] DRAW_STATE = {GL_DEPTH_TEST, GL_CULL_FACE, GL_ALPHA_TEST};
@@ -80,8 +84,8 @@ final class SkyAtmosphere implements AutoCloseable {
                 color = vec4(srgb, opacity);
             }
             """;
-    private final int[] images = new int[4];
-    private final int[][] imageState = new int[4][6];
+    private final int[] images = new int[5];
+    private final int[][] imageState = new int[images.length][6];
     private final boolean[] drawState = new boolean[DRAW_STATE.length];
     private final float[] horizon = new float[WIDTH * 3];
     private int computeProgram;
@@ -103,7 +107,8 @@ final class SkyAtmosphere implements AutoCloseable {
     private SkyCloudDome cloudDome;
     private boolean cloudFailed;
     private int environmentTexture;
-    private SkyRadiance upperMean = new SkyRadiance(0, 0, 0);
+    private int cloudTexture;
+    private int lightingTexture;
 
     SkyAtmosphere() {
         try {
@@ -127,8 +132,9 @@ final class SkyAtmosphere implements AutoCloseable {
             images[2] = texture(WIDTH, HEIGHT / 2, GL_RGBA32F);
             images[3] = texture(WIDTH, HEIGHT + 1, GL_RGBA16F);
             glTextureParameteri(images[3], GL_TEXTURE_WRAP_S, GL_REPEAT);
+            images[4] = texture(WIDTH, HEIGHT, GL_RGBA16F);
             packBuffer = glCreateBuffers();
-            readback = MemoryUtil.memAlloc(MEAN_OFFSET + 4 * Float.BYTES);
+            readback = MemoryUtil.memAlloc(DOME_BYTES + HORIZON_BYTES);
             glNamedBufferData(packBuffer, (long) readback.capacity(), GL_STREAM_READ);
         } catch (IOException | RuntimeException error) {
             close();
@@ -136,7 +142,8 @@ final class SkyAtmosphere implements AutoCloseable {
         }
     }
 
-    boolean generate(float sunX, float sunY, float sunZ, float sunlight, float moonlight, SkyCloudDome.Frame clouds) {
+    boolean generate(float sunX, float sunY, float sunZ, float sunlight, float moonlight, SkyCloudDome.Frame clouds,
+            boolean refreshClouds, boolean cloudsLightScene, boolean refreshLighting, float lightingGain) {
         if (readbackFence != 0) return false;
         uniform(computeProgram, "SunDirectionAndRadius", -sunX, sunY, sunZ, SUN_RADIUS);
         uniform(computeProgram, "MoonDirectionAndRadius", sunX, -sunY, -sunZ, SUN_RADIUS);
@@ -153,7 +160,7 @@ final class SkyAtmosphere implements AutoCloseable {
             glBindTexture(GL_TEXTURE_2D, images[0]);
             glBindSampler(0, 0);
             for (int i = 0; i < images.length; i++) {
-                glBindImageTexture(i, images[i], 0, false, 0, GL_READ_WRITE, i == 3 ? GL_RGBA16F : GL_RGBA32F);
+                glBindImageTexture(i, images[i], 0, false, 0, GL_READ_WRITE, i >= 3 ? GL_RGBA16F : GL_RGBA32F);
             }
             if (!lutReady) {
                 glProgramUniform1i(computeProgram, pass, 0);
@@ -167,9 +174,20 @@ final class SkyAtmosphere implements AutoCloseable {
             glProgramUniform1i(computeProgram, pass, 2);
             glDispatchCompute(1, 1, 1);
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-            environmentTexture = images[3];
-            if (clouds != null && !cloudFailed) composeClouds(clouds, sunX, sunY, sunZ, sunlight, moonlight);
-            queueReadback();
+            if (clouds == null) cloudTexture = 0;
+            else if (refreshClouds && !cloudFailed) composeClouds(clouds, sunX, sunY, sunZ, sunlight, moonlight);
+            environmentTexture = cloudTexture == 0 ? images[3] : cloudTexture;
+            lightingTexture = cloudsLightScene ? environmentTexture : images[3];
+            if (refreshLighting) {
+                // Scale the lighting copy only. The visible sky and aerial perspective
+                // continue to sample the unscaled texture.
+                glBindTexture(GL_TEXTURE_2D, lightingTexture);
+                glProgramUniform1f(computeProgram, glGetUniformLocation(computeProgram, "DomeGain"), lightingGain);
+                glProgramUniform1i(computeProgram, pass, 3);
+                glDispatchCompute(WIDTH / 8, HEIGHT / 8, 1);
+                glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+                queueReadback(lightingTexture);
+            }
         } finally {
             for (int i = 0; i < images.length; i++) {
                 var state = imageState[i];
@@ -191,9 +209,10 @@ final class SkyAtmosphere implements AutoCloseable {
                 cloudDome = new SkyCloudDome(noise);
                 RemixClient.LOG.info("RTX Remix enabled Community Edition volumetric clouds for the sky and reflections.");
             }
-            environmentTexture = cloudDome.render(images[3], images[0], frame, sunX, sunY, sunZ, sunlight, moonlight);
+            cloudTexture = cloudDome.render(images[3], images[0], frame, sunX, sunY, sunZ, sunlight, moonlight);
         } catch (RuntimeException | LinkageError error) {
             cloudFailed = true;
+            cloudTexture = 0;
             RemixClient.LOG.warn("RTX Remix volumetric clouds unavailable.", error);
         }
     }
@@ -208,7 +227,7 @@ final class SkyAtmosphere implements AutoCloseable {
         state[5] = glGetIntegeri(GL_IMAGE_BINDING_FORMAT, unit);
     }
 
-    private void queueReadback() {
+    private void queueReadback(int lightingSource) {
         int oldPackBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         try (var stack = MemoryStack.stackPush()) {
             var state = stack.ints(GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_SWAP_BYTES);
@@ -219,11 +238,9 @@ final class SkyAtmosphere implements AutoCloseable {
             }
             glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
             try {
-                glGetTextureSubImage(environmentTexture, 0, 0, 0, 0, WIDTH, HEIGHT, 1, GL_RGBA, GL_HALF_FLOAT, DOME_BYTES, 0L);
-                glGetTextureSubImage(environmentTexture, 0, 0, HEIGHT / 2 - 3, 0, WIDTH, 1, 1, GL_RGBA, GL_FLOAT,
+                glGetTextureSubImage(images[4], 0, 0, 0, 0, WIDTH, HEIGHT, 1, GL_RGBA, GL_HALF_FLOAT, DOME_BYTES, 0L);
+                glGetTextureSubImage(lightingSource, 0, 0, HEIGHT / 2 - 3, 0, WIDTH, 1, 1, GL_RGBA, GL_FLOAT,
                         HORIZON_BYTES, (long) DOME_BYTES);
-                glGetTextureSubImage(environmentTexture, 0, 0, HEIGHT, 0, 1, 1, 1, GL_RGBA, GL_FLOAT,
-                        4 * Float.BYTES, (long) MEAN_OFFSET);
                 readbackFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             } finally {
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, oldPackBuffer);
@@ -246,17 +263,13 @@ final class SkyAtmosphere implements AutoCloseable {
                 horizon[x * 3 + channel] = (float) Math.pow(radiance / (0.65f + radiance), 1f / 2.2f);
             }
         }
-        upperMean = new SkyRadiance(readback.getFloat(MEAN_OFFSET), readback.getFloat(MEAN_OFFSET + Float.BYTES),
-                readback.getFloat(MEAN_OFFSET + 2 * Float.BYTES));
         horizonReady = true;
         return readback.limit(DOME_BYTES);
     }
 
-    SkyRadiance upperMean() { return upperMean; }
-
     boolean canDraw() { return environmentTexture != 0; }
 
-    int environmentTexture() { return environmentTexture; }
+    int lightingTexture() { return lightingTexture; }
 
     boolean showingClouds() { return environmentTexture != 0 && environmentTexture != images[3]; }
 
@@ -264,14 +277,14 @@ final class SkyAtmosphere implements AutoCloseable {
         return cloudDome == null && !cloudFailed && CloudNoise.sharedIfReady() != null;
     }
 
-    record SkyRadiance(float red, float green, float blue) {}
-
     void resetDome() {
         // The same GL stream orders later writes after any outstanding pixel transfer.
         if (readbackFence != 0) glDeleteSync(readbackFence);
         readbackFence = 0;
         horizonReady = false;
         environmentTexture = 0;
+        cloudTexture = 0;
+        lightingTexture = 0;
     }
 
     int withHorizonFog(CameraInfoParameterizedEXT camera, float alpha, IntSupplier draw) {
@@ -288,11 +301,20 @@ final class SkyAtmosphere implements AutoCloseable {
                     original.get(1) * (1 - alpha) + horizon[offset + 1] * alpha,
                     original.get(2) * (1 - alpha) + horizon[offset + 2] * alpha,
                     original.get(3));
+            // A depth-rejected cutout still uses the host terrain. Keep its fog from
+            // completely replacing the material near the last rendered chunk.
+            boolean linear = glIsEnabled(GL_FOG) && glGetInteger(GL_FOG_MODE) == GL_LINEAR;
+            float end = linear ? glGetFloat(GL_FOG_END) : 0f;
+            if (linear) {
+                float start = glGetFloat(GL_FOG_START);
+                glFogf(GL_FOG_END, end + 1.25f * Math.max(0f, end - start) * alpha);
+            }
             glFogfv(GL_FOG_COLOR, color);
             try {
                 return draw.getAsInt();
             } finally {
                 glFogfv(GL_FOG_COLOR, original);
+                if (linear) glFogf(GL_FOG_END, end);
             }
         }
     }

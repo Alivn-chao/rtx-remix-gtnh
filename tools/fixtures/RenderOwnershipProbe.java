@@ -305,6 +305,8 @@ final class RenderOwnershipProbe {
         int hostDepth = texture(GL_DEPTH_COMPONENT32F);
         int rtxColor = texture(GL_RGBA8);
         int rtxDepth = texture(GL_R32F);
+        int rayWidth = 11;
+        int lowResolutionDepth = texture(GL_R32F, rayWidth);
         glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
         glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -353,12 +355,31 @@ final class RenderOwnershipProbe {
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null), "covered terrain with missing RTX depth");
             require(readColor(0) == HOST_BACKGROUND, "missing RTX depth preserves the host frame");
+            Arrays.fill(host, HOST_BACKGROUND);
+            for (int x = 0; x < WIDTH; x++) rasterDepth[x] = 0.993f + x * 0.00035f;
+            colors(hostColor, host);
+            depths(hostDepth, rasterDepth);
+            composite.captureTerrainPreview(target);
+            float[] grazingDepth = new float[rayWidth];
+            Arrays.fill(grazingDepth, 1f);
+            grazingDepth[5] = rasterDepth[10] + 0.00024f;
+            depths(lowResolutionDepth, grazingDepth);
+            require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "covered grazing plane draw");
+            require(readColor(10) == RTX, "same-plane jitter at half resolution keeps RTX color");
+
+            colors(hostColor, host);
+            grazingDepth[5] = rasterDepth[10] - 0.001f;
+            depths(lowResolutionDepth, grazingDepth);
+            require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "foreign grazing depth draw");
+            require(readColor(10) == HOST_BACKGROUND, "depth outside the projected plane footprint keeps host color");
             require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
-            System.out.println("Verified terrain only: exact RTX color, uncovered terrain, host overlays and missing RTX depth");
+            System.out.println("Verified terrain only: RTX color, host overlays, missing RTX depth and a reduced-depth grazing plane");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
-            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth});
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, lowResolutionDepth});
         }
     }
 
@@ -372,8 +393,12 @@ final class RenderOwnershipProbe {
     }
 
     private static int texture(int format) {
+        return texture(format, WIDTH);
+    }
+
+    private static int texture(int format, int width) {
         int texture = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(texture, 1, format, WIDTH, 1);
+        glTextureStorage2D(texture, 1, format, width, 1);
         glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -385,7 +410,7 @@ final class RenderOwnershipProbe {
         try (var stack = stackPush()) {
             int internal = glGetTextureLevelParameteri(texture, 0, GL_TEXTURE_INTERNAL_FORMAT);
             int format = internal == GL_DEPTH_COMPONENT32F ? GL_DEPTH_COMPONENT : GL_RED;
-            glTextureSubImage2D(texture, 0, 0, 0, WIDTH, 1, format, GL_FLOAT, stack.floats(values));
+            glTextureSubImage2D(texture, 0, 0, 0, values.length, 1, format, GL_FLOAT, stack.floats(values));
         }
     }
 

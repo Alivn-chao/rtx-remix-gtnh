@@ -118,6 +118,27 @@ final class TerrainComposite implements AutoCloseable {
                 return error <= depthTolerance(distance)
                     || (abs(traced - raster) <= 1.1 * slope && error <= 0.06 * distance);
             }
+            float planeDepthGradient(vec2 step, float depth) {
+                float before = terrainAt(uv - step);
+                float after = terrainAt(uv + step);
+                if (!surface(before) || !surface(after)) return 0.0;
+                float previous = depth - before, next = after - depth;
+                if (previous * next <= 0.0 || abs(previous - next) > 0.125 * max(abs(previous), abs(next))) return 0.0;
+                return 0.5 * (previous + next);
+            }
+            bool coveredPlaneMatchesRay(float traced, float raster, vec2 size, vec2 raySize) {
+                if (!surface(traced) || !any(lessThan(raySize, size))) return false;
+                vec2 gradient = vec2(planeDepthGradient(vec2(1.0 / size.x, 0.0), raster),
+                        planeDepthGradient(vec2(0.0, 1.0 / size.y), raster));
+                if (all(equal(gradient, vec2(0)))) return false;
+                vec2 rayCenter = (floor(uv * raySize) + 0.5) / raySize;
+                if ((deferredWater || hasGlass) && surface(texture(waterMask, rayCenter).r)) return false;
+                // Perspective window depth is affine across a projected plane. Test the contributing
+                // ray texel in that space so a steep wall cannot switch back to host color as it jitters.
+                float expected = raster + dot(gradient, (rayCenter - uv) * size);
+                float footprint = dot(abs(gradient), 0.5 * size / raySize);
+                return abs(traced - expected) <= footprint;
+            }
             bool recoverEdge(vec2 rayUv, vec2 raySize, float raster, float slope, out vec2 recovered) {
                 float distance = viewDepth(raster);
                 float tolerance = depthTolerance(distance);
@@ -357,7 +378,10 @@ final class TerrainComposite implements AutoCloseable {
                                 + rayPixel.y * depthSlope(vec2(0.0, 1.0 / size.y), raster);
                     confidence = legacyDepthCut ? float(depthMatches(traced, raster, slope))
                                                 : depthConfidence(traced, raster, slope);
-                    if (confidence < 0.99 && repairEdges) {
+                    if (!legacyDepthCut && coveredTerrain && raster == rasterDepth && confidence < 0.99
+                            && coveredPlaneMatchesRay(traced, raster, size, raySize)) {
+                        confidence = 1.0;
+                    } else if (confidence < 0.99 && repairEdges) {
                         vec2 recovered;
                         if (recoverEdge(tracedUv, raySize, raster, slope, recovered)) {
                             tracedUv = recovered;

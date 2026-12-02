@@ -32,13 +32,13 @@ class RetainedLightRegistryTest {
         registry.reconcile(Map.of("torch", 14));
         lights.clear();
 
-        assertEquals(List.of("create 10", "draw 100", "destroy 100", "create 10", "draw 101", "destroy 101",
+        assertEquals(List.of("create 10", "draw 100", "create 10", "destroy 100", "draw 101", "destroy 101",
                 "create 11", "destroy 102"), events);
         assertEquals(0, registry.size());
     }
 
     @Test
-    void failedReplacementDoesNotDrawOrDestroyAnAlreadyReleasedHandle() {
+    void failedReplacementKeepsThePreviousLight() {
         var destroyed = new ArrayList<Long>();
         var drawn = new ArrayList<Long>();
         var attempts = new AtomicLong();
@@ -53,7 +53,54 @@ class RetainedLightRegistryTest {
         registry.drawAll();
         lights.clear();
         assertEquals(List.of(100L), destroyed);
-        assertTrue(drawn.isEmpty());
+        assertEquals(List.of(100L), drawn);
+    }
+
+    @Test
+    void sameNativeHandleTransfersTextureOwnershipWithoutDestroyingTheReplacement() {
+        var events = new ArrayList<String>();
+        var textures = new RemixTextureStore(info -> 0, Long::parseLong, handle -> events.add("texture " + handle));
+        long first = textures.createFromFile("20");
+        long second = textures.createFromFile("21");
+        var lights = new RemixLightStore(textures, 10, info -> info.hash,
+                handle -> events.add("destroy " + handle), handle -> events.add("draw " + handle));
+        var registry = lights.<String, Long>registry(texture -> {
+            var dome = new com.nvidia.rtxremix.LightInfoDomeEXT();
+            dome.setColorTexture(texture);
+            return LightInfo.builder().domeExt(dome).build();
+        });
+
+        registry.update("dome", first);
+        registry.update("dome", second);
+        textures.destroy(first);
+        assertThrows(IllegalStateException.class, () -> textures.destroy(second));
+        registry.drawAll();
+        lights.clear();
+        textures.destroy(second);
+
+        assertEquals(List.of("texture 20", "draw 10", "destroy 10", "texture 21"), events);
+    }
+
+    @Test
+    void failedRetirementKeepsTheReplacementAndRetriesCleanupOnClear() {
+        var attempts = new AtomicLong();
+        var handles = new AtomicLong(100);
+        var drawn = new ArrayList<Long>();
+        var destroyed = new ArrayList<Long>();
+        var lights = new RemixLightStore(null, 10, info -> handles.getAndIncrement(), handle -> {
+            if (attempts.getAndIncrement() == 0) throw new IllegalStateException("destroy failed");
+            destroyed.add(handle);
+        }, drawn::add);
+        var registry = lights.<String, Integer>registry(value -> LightInfo.builder().build());
+
+        registry.update("lamp", 1);
+        assertThrows(IllegalStateException.class, () -> registry.update("lamp", 2));
+        registry.update("lamp", 2);
+        registry.drawAll();
+        lights.clear();
+
+        assertEquals(List.of(101L), drawn);
+        assertEquals(List.of(100L, 101L), destroyed);
     }
 
     @Test

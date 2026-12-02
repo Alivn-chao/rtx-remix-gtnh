@@ -2,6 +2,15 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## 天空和掠射角黑边 DLSS
+
+GTNH 2.9.0、Angelica 2.2.43 VBO 云、OpenGL、RTX 3060 Laptop / 驱动 621.47，`primaryScene=true`，Low、DLSS Auto。RTX 色为 1280×720，初级深度为 640×360。保持相同相机、日间时刻和存档装置，对照 `265de8d` 与修复构建。
+
+- 旧版开启 RTX 时两套云叠加。修复后抬头同机位只见体积云，关闭重现方块云，启动日志无旧 `RenderGlobalMixin` 云注入失败。
+- 复用 Forge 已验收的天空光修复后，日出从游戏时间 23273 到 23608 采样 18 帧。天空亮度朝日出方向变化，白色地面的两个检查区域在连续采样中没有大幅明暗跳变。
+- 黑曜石墙在离墙 0.30 格、视线与墙面约 4.5° 的固定机位复现条纹。同一区域中，旧版 10 帧均出现黑条，修复后 10 帧均未出现内侧黑条。墙轮廓的单像素锯齿和其他角度继续独立评估。离屏用例覆盖同平面光线和不相符的光线深度。
+- 172 项 JVM 测试与发布 JAR 的 OpenGL 离屏回归通过。此组游戏数据只覆盖当前 Angelica 组合，纯 Forge、RTX 5070 和 Native Present 待复测。
+
 ## GTNH 2.9.2 与 Angelica 2.2.46
 
 GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack/blob/9372f3afde6c7140ee27715c3e388587e8f7d6a4/README.md#modlist---newhorizons) 列出 Angelica `2.2.46`、lwjgl3ify `3.1.0`、GTNHLib `0.11.58`。Angelica 继续内嵌 Celeritas `2.5.14-GTNH`。当前 `RemixClient#compatiblePack` 只接受 lwjgl3ify `3.0.42` 和可选 Angelica `2.2.43`，因此现有构建在 2.9.2 无法通过 `/rtxremix on` 启用。即使禁用 Angelica，新版 lwjgl3ify 也会触发同一门槛。

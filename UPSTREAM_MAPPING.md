@@ -82,9 +82,9 @@
 
 - **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`、GTNH Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
 - **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$skipVanillaCloudDraw`、公共 `CloudRenderer#shouldSuppressVanillaClouds`。Angelica 的 VBO 和 NotFine `MixinRenderGlobal#renderClouds` 覆写 1.7.10 的同一入口，`CloudRenderer#supportsLayers` 识别模组自定义云层。 [NVIDIA 绘制入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L531) · [Angelica VBO 云入口](https://github.com/GTNewHorizons/Angelica/blob/2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6/src/mixin/java/com/gtnewhorizons/angelica/mixins/early/angelica/vbo/MixinRenderGlobal.java#L23)
-- **Porting Strategy** B。`RenderGlobalMixin#remixGtnh$skipVanillaClouds` 在方法入口使用 `RemixClient#shouldSuppressVanillaClouds` 判断当前世界及会话。RTX 开启时跳过标准云，关闭后由宿主按游戏云设置绘制。自定义维度处理器和 Angelica 自定义云层继续走各自入口。
+- **Porting Strategy** B。`EntityRendererMixin#remixGtnh$skipVanillaClouds` 在 1.7.10 的 `EntityRenderer#renderCloudsCheck` 入口应用 `RemixClient#shouldSuppressVanillaClouds`，覆盖 Forge 和 Angelica 所共用的调用点。测试包日志确认 Angelica VBO 覆写使旧 `RenderGlobalMixin#remixGtnh$tintClouds` 的同优先级注入失败。移除旧注入后，关闭 RTX 恢复游戏云设置，自定义维度处理器和 Angelica 自定义云层由宿主处理。
 - **Required Differences** NVIDIA 根据 RTX 云绘制状态选择回退。GTNH 此处按 RTX 开关决定标准云归属。RTX 体积云关闭或尚未就绪时，主世界可以暂时无云。
-- **Tests** GTNH 2.9.0 离线发布构建及 162 项 JVM 测试通过。通过 Angelica 发行 JAR 确认 VBO 与 NotFine 均覆写 `func_72718_b(F)V`。RTX 5070 画面对照及游戏内 Mixin 加载待验证。
+- **Tests** GTNH 2.9.0 / Angelica 2.2.43 VBO 云、RTX 3060 Laptop 621.47 的固定机位前后对照通过。旧构建重叠方块云与 RTX 体积云。新构建的 Mixin 加载无该冲突，开启 RTX 只画体积云，关闭可恢复方块云。NotFine、纯 Forge 和特殊维度按各自运行路径复测。
 
 ### Angelica 2.2.43 Celeritas Pass-1 透明网格版本归属（实验性）
 
@@ -101,6 +101,14 @@
 - **Porting Strategy** B。`CeleritasTranslucentFaceEncoderMixin` 与 `CeleritasTranslucentFaceBuffersMixin` 在宿主编码时记录实际来源格和图块，复用 Celeritas 分组。排序透明层的顶点顺序保持固定，未排序透明层按最终 `VertexRange` 的方向分组拼接。逐面数据附在同一网格版本，上传核对完整性，再走现有邻块和原生透射材质规则。额外或未知图块使该玻璃块回退，缺失或错位的记录使透明缓冲回退。实验沿用 `celeritasTranslucentProvenance` 开关。
 - **Required Differences** 1.7.10 继续使用 Angelica 已求值的 CTM 图块和顶点。当前适配覆盖透明缓冲中的四边形；独立的 Pass 0 镂空边框及复用同一图块的覆盖层仍需各自的渲染阶段信息。透射区域和已有漫反射边框仍由原生材质按纹理 Alpha 处理。
 - **Tests** GTNH 2.9.0 离线发布构建、167 项 JVM 测试和发布 JAR 的 OpenGL 离屏合成通过。Compact 和 Vanilla-like 的新用例覆盖方向分组、与几何中心不同的来源格、UV 相容但图块不匹配的覆盖面，以及数量失配回退。发行 JAR 字节码确认 `push` 调用处的参数及局部变量。Mixin 游戏内加载和 CTM 画面待 RTX 5070 验证。
+
+### 天空光与宿主深度边缘回归
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行配对 `v0.1.1` / `a00da12a`。从本项目已验证的 Forge `b8bf1c59888fc760122985fd175ba07fed3cb6e7` / `3369013be1ec3ae9ee9387d9ee19ec9add29ee3d` 恢复既有修复。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/sky/SkyLightRenderer.java#update,updateDistantLight` 使用保留的灯光槽更新天空方向光。NVIDIA `MinecraftOpenGlGraphicsIntegration#compositeOutput` 输出已选定的 RTX 世界颜色。本地对应 `RemixSession#prepareSky,updateAtmosphere`、`SkyAtmosphere#generate`、`RetainedLightRegistry#update` 和宿主兼容路径 `TerrainComposite#coveredPlaneMatchesRay`。 [NVIDIA 天空方向光](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/sky/SkyLightRenderer.java)
+- **Porting Strategy** B/C。复用 Forge 已验证的天空光节奏、稳定的光源身份及原生句柄复用处理。分离可见云纹理和灯光环境贴图，开启云影时才让云纹理影响场景照明。Forge 的远处边缘采样无法解决本次近墙复现。斜视时，改为用已验证不透明平面的窗口深度斜率推导该 RTX 深度 texel 的实际采样范围。只有同一平面上的稳定深度斜率、低分辨率 RTX 深度及现有整层覆盖门槛同时成立时才使用此判定。
+- **Required Differences** 高版本提交完整的 RTX 世界颜色，没有本项目基于宿主深度判断光栅叠层归属的边缘恢复。GTNH 仍需保护晚期宿主画面，RTX 色为 1280×720 时实际深度可为 640×360。此检查只在整层已获接管且像素没有宿主覆盖时生效，光学掩码仍有优先权，使用已匹配像素本来的 RTX 颜色。直接对整层输出 RTX 颜色后，可以去掉这段深度判断。1.7.10 保留原有的单活跃天体槽和世界时间过渡。
+- **Tests** 离线发布构建、172 项 JVM 测试与 RTX 3060 Laptop 的 OpenGL 离屏合成回归通过。新增实际合成着色器用例，旧版误回退的同平面光线在新版输出 RTX 色，范围外的光线仍回退宿主。游戏内实测见 [兼容性记录](COMPATIBILITY.md#天空和掠射角黑边-dlss)。
 
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
