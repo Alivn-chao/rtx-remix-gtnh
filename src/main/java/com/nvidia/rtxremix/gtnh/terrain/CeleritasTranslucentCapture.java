@@ -103,17 +103,22 @@ public final class CeleritasTranslucentCapture {
             if (provenance == null || !provenance.matchesBuild(input.buildTime())) {
                 return capture(input, null, null, (x, y, z) -> null, null, keepFallback);
             }
+            var checked = new BitSet(4096);
+            var accepted = new BitSet(4096);
             BlockAt gatedBlockAt = (x, y, z) -> {
-                var liveBlock = blockAt.at(x, y, z);
-                return liveBlock != null && provenance.matches(input.buildTime(), x, y, z, liveBlock, metaAt.at(x, y, z))
-                        ? liveBlock : null;
+                var entry = provenance.at(x, y, z);
+                if (entry == null || !entry.trusted()) return null;
+                int cell = x | (y << 4) | (z << 8);
+                if (!checked.get(cell)) {
+                    accepted.set(cell, entry.matches(blockAt.at(x, y, z), metaAt.at(x, y, z))
+                            && provenance.matchesNeighborhood(x, y, z, blockAt, metaAt));
+                    checked.set(cell);
+                }
+                return accepted.get(cell) ? entry.block() : null;
             };
-            WaterAt gatedWaterAt = (x, y, z) -> {
-                var liveBlock = blockAt.at(x, y, z);
-                return liveBlock != null && provenance.matches(input.buildTime(), x, y, z, liveBlock, metaAt.at(x, y, z))
-                        ? waterAt.profile(x, y, z) : null;
-            };
-            var glassAt = glass ? glassSprites(gatedBlockAt, metaAt, optics) : null;
+            WaterAt gatedWaterAt = (x, y, z) -> gatedBlockAt.at(x, y, z) == null ? null : waterAt.profile(x, y, z);
+            MetaAt capturedMetaAt = (x, y, z) -> provenance.at(x, y, z).meta();
+            var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics) : null;
             return capture(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt, keepFallback);
         }
         var glassAt = glass ? glassSprites(blockAt, metaAt, optics) : null;

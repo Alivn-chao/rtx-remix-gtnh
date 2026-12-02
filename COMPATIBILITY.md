@@ -18,7 +18,7 @@ GTNH [2.9.2 的版本表](https://github.com/GTNewHorizons/GT-New-Horizons-Modpa
 
 ### Angelica 2.2.43 透明网格版本校验
 
-待 RTX 5070 记录 Compact 和 Vanilla-like 的开关对照。在同一存档用 `-Drtxremix.gtnh.primaryScene=true` 验证基线，再加 `-Drtxremix.gtnh.celeritasTranslucentProvenance=true`。跨区块放置染色玻璃、玻璃板、冰、水及一个宿主透明方块，观察反射和透射。快速更换玻璃颜色、放水及收回水源，让区块连续重建，核对过渡期间的宿主回退与更新完成后的 RTX 材质。再验证资源重载，并在 AE2 采集开关同时启用时确认两组 Mixin 正常加载。
+待 RTX 5070 记录 Compact 和 Vanilla-like 的开关对照。在同一存档用 `-Drtxremix.gtnh.primaryScene=true` 和 `-Drtxremix.gtnh.physicalGlass=true` 验证基线，再加 `-Drtxremix.gtnh.celeritasTranslucentProvenance=true`。跨区块放置染色玻璃、玻璃板、冰、水及一个宿主透明方块。更换区块接缝另一侧的玻璃颜色，放水及收回相邻水源，观察更新前的宿主回退和更新完成后的反射、折射及接缝。再验证资源重载，并在 AE2 采集开关同时启用时确认两组 Mixin 正常加载。
 
 ### 渲染所有权离屏回归
 

@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
+import com.gtnewhorizons.angelica.rendering.celeritas.world.WorldSlice;
+import com.gtnewhorizon.gtnhlib.client.renderer.TessellatorManager;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentBuild;
@@ -8,6 +10,7 @@ import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentProvenance.SectionSn
 import net.minecraft.block.Block;
 import net.minecraft.client.renderer.RenderBlocks;
 import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.world.ChunkCache;
 import org.embeddedt.embeddium.impl.render.chunk.compile.ChunkBuildOutput;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -35,18 +38,25 @@ public abstract class CeleritasTranslucentMeshingMixin {
             return;
         }
         var beforeAccess = renderer.blockAccess;
-        Block beforeBlock = beforeAccess != null ? beforeAccess.getBlock(x, y, z) : null;
-        int beforeMeta = beforeAccess != null ? beforeAccess.getBlockMetadata(x, y, z) : -1;
+        // Angelica's synchronous builder uses ChunkCache; its threaded builder uses WorldSlice.
+        boolean buildAccess = beforeAccess instanceof WorldSlice
+                || (beforeAccess instanceof ChunkCache && TessellatorManager.isOnMainThread());
+        Block beforeBlock = buildAccess ? beforeAccess.getBlock(x, y, z) : null;
+        int beforeMeta = buildAccess ? beforeAccess.getBlockMetadata(x, y, z) : -1;
         boolean beforeOverride = renderer.hasOverrideBlockTexture();
         draw.call(block, x, y, z, pass, tessellator, renderer);
         if (tessellator instanceof TessellatorAccessor buffer && buffer.remixGtnh$usedInts() > 0) {
             remixGtnh$observedPass1Draw = true;
-            var afterAccess = renderer.blockAccess;
-            Block afterBlock = afterAccess != null ? afterAccess.getBlock(x, y, z) : null;
-            int afterMeta = afterAccess != null ? afterAccess.getBlockMetadata(x, y, z) : -1;
+            boolean sameAccess = buildAccess && beforeAccess == renderer.blockAccess;
+            Block afterBlock = sameAccess ? beforeAccess.getBlock(x, y, z) : null;
+            int afterMeta = sameAccess ? beforeAccess.getBlockMetadata(x, y, z) : -1;
             boolean afterOverride = renderer.hasOverrideBlockTexture();
-            if (beforeAccess != afterAccess || beforeBlock != block) beforeBlock = null;
+            if (beforeBlock != block) beforeBlock = null;
             if (afterBlock != block) afterBlock = null;
+            if (beforeBlock != null && afterBlock != null && beforeMeta == afterMeta
+                    && !beforeOverride && !afterOverride) {
+                remixGtnh$translucent.captureNeighborhood(beforeAccess, x & ~15, y & ~15, z & ~15);
+            }
             remixGtnh$translucent.recordPass1Draw(x & 15, y & 15, z & 15,
                     beforeBlock, beforeMeta, beforeOverride,
                     afterBlock, afterMeta, afterOverride);

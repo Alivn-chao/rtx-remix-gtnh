@@ -360,23 +360,24 @@ class CeleritasTranslucentCaptureTest {
         var waterBlock = new ProvenanceTestBlock(Material.water, STILL);
         var glassBlock = new ProvenanceTestBlock(Material.glass, FLOWING);
         var otherBlock = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var air = new ProvenanceTestBlock(Material.air, STILL);
         var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glassBlock, null);
 
         var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
         builder.recordPass1Draw(2, 0, 4, waterBlock, 0, false, waterBlock, 0, false);
         builder.recordPass1Draw(3, 0, 4, glassBlock, 0, false, glassBlock, 0, false);
-        // x=4 was otherBlock at mesh time, replaced by glassBlock in live world before upload.
-        builder.recordPass1Draw(4, 0, 4, otherBlock, 0, false, otherBlock, 0, false);
-        // x=5 was glassBlock meta 1 at mesh time, replaced by glassBlock meta 0 in live world before upload.
-        builder.recordPass1Draw(5, 0, 4, glassBlock, 1, false, glassBlock, 1, false);
-        var snapshot = builder.build(7);
+        builder.recordPass1Draw(7, 0, 4, otherBlock, 0, false, otherBlock, 0, false);
+        builder.recordPass1Draw(11, 0, 4, glassBlock, 1, false, glassBlock, 1, false);
 
         CeleritasTranslucentCapture.BlockAt liveBlockAt = (x, y, z) -> {
-            if (y != 0 || z != 4) return null;
+            if (y != 0 || z != 4) return air;
             if (x == 2) return waterBlock;
-            if (x == 3 || x == 4 || x == 5) return glassBlock;
-            return null;
+            if (x == 3 || x == 7 || x == 11) return glassBlock;
+            return air;
         };
+        builder.captureNeighborhood((x, y, z) -> x == 7 && y == 0 && z == 4 ? otherBlock : liveBlockAt.at(x, y, z),
+                (x, y, z) -> x == 11 && y == 0 && z == 4 ? 1 : 0);
+        var snapshot = builder.build(7);
         CeleritasTranslucentCapture.MetaAt liveMetaAt = (x, y, z) -> 0;
         CeleritasTranslucentCapture.WaterAt liveWaterAt = (x, y, z) ->
                 x == 2 && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null;
@@ -386,8 +387,8 @@ class CeleritasTranslucentCaptureTest {
             var vertices = ByteBuffer.allocate(4 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
             quad(vertices, format, 2, 0.25f, 0.25f); // stable water
             quad(vertices, format, 3, 0.50f, 0.50f); // stable glass
-            quad(vertices, format, 4, 0.50f, 0.50f); // stale block replacement
-            quad(vertices, format, 5, 0.50f, 0.50f); // stale meta replacement
+            quad(vertices, format, 7, 0.50f, 0.50f); // stale block replacement
+            quad(vertices, format, 11, 0.50f, 0.50f); // stale meta replacement
             vertices.flip();
 
             var input = new CeleritasTranslucentCapture.Input(format, vertices, 7, snapshot, true);
@@ -405,6 +406,55 @@ class CeleritasTranslucentCaptureTest {
                     STILL, FLOWING, liveBlockAt, liveMetaAt, liveWaterAt);
             assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.BW_BOROSILICATE_GLASS),
                     noFallback.stream().map(TerrainScene.RawSurface::layer).toList());
+        }
+    }
+
+    @Test
+    void provenanceRejectsChangedNeighborsAcrossSectionEdgesAndAtWaterCorners() {
+        var water = new ProvenanceTestBlock(Material.water, STILL);
+        var glass = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var air = new ProvenanceTestBlock(Material.air, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glass, null);
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(7, 0, 4, water, 0, false, water, 0, false);
+        builder.recordPass1Draw(15, 0, 4, glass, 0, false, glass, 0, false);
+        var withoutNeighborhood = builder.build(12);
+
+        CeleritasTranslucentCapture.BlockAt blocks = (x, y, z) -> {
+            if (y == 0 && z == 4 && (x == 15 || x == 16)) return glass;
+            if ((x == 7 && y == 0 && z == 4) || (x == 8 && y == 1 && z == 5)) return water;
+            return air;
+        };
+        CeleritasTranslucentCapture.WaterAt waterAt = (x, y, z) ->
+                x == 7 && y == 0 && z == 4 ? TerrainScene.Layer.WATER : null;
+        builder.captureNeighborhood(blocks, (x, y, z) -> 0);
+        var snapshot = builder.build(12);
+
+        for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
+            int quadBytes = 4 * format.stride;
+            var vertices = ByteBuffer.allocate(2 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 7, 0.25f, 0.25f);
+            quad(vertices, format, 15, 0.50f, 0.50f);
+            vertices.flip();
+            var input = new CeleritasTranslucentCapture.Input(format, vertices, 12, snapshot, true);
+            var stable = CeleritasTranslucentCapture.capture(input, true, true, true, optics,
+                    STILL, FLOWING, blocks, (x, y, z) -> 0, waterAt);
+            assertEquals(List.of(TerrainScene.Layer.WATER, TerrainScene.Layer.BW_BOROSILICATE_GLASS),
+                    stable.stream().map(TerrainScene.RawSurface::layer).toList());
+
+            var changed = CeleritasTranslucentCapture.capture(input, true, true, true, optics,
+                    STILL, FLOWING, blocks,
+                    (x, y, z) -> (x == 16 && y == 0 && z == 4) || (x == 8 && y == 1 && z == 5) ? 1 : 0, waterAt);
+            assertEquals(1, changed.size());
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, changed.get(0).layer());
+            assertEquals(vertices, changed.get(0).vertices());
+
+            var incomplete = new CeleritasTranslucentCapture.Input(format, vertices, 12, withoutNeighborhood, true);
+            var fallback = CeleritasTranslucentCapture.capture(incomplete, true, true, true, optics,
+                    STILL, FLOWING, blocks, (x, y, z) -> 0, waterAt);
+            assertEquals(1, fallback.size());
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, fallback.get(0).layer());
+            assertEquals(vertices, fallback.get(0).vertices());
         }
     }
 

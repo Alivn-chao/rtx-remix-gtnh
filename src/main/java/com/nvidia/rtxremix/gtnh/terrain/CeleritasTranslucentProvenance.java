@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import net.minecraft.block.Block;
+import net.minecraft.world.IBlockAccess;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -8,10 +9,8 @@ import java.util.Map;
 /**
  * Experimental mesh-version-bound Pass-1 block provenance for Angelica / Celeritas chunk builds.
  *
- * <p>Records the section-local {@link Block} identity and metadata read from the build's
- * {@code IBlockAccess} / {@code WorldSlice} when {@code AngelicaChunkBuilderMeshingTask#drawBlock}
- * emits Pass-1 {@code Tessellator} vertices, then binds an immutable snapshot to the output's
- * {@code buildTime} at {@code finalizeSection}.
+ * <p>Records the emitting {@link Block}, its metadata, and the surrounding block states from
+ * Angelica's build view. The immutable snapshot follows the emitted mesh's {@code buildTime}.
  */
 public final class CeleritasTranslucentProvenance {
     public static final String ENABLED_PROPERTY = "rtxremix.gtnh.celeritasTranslucentProvenance";
@@ -36,10 +35,12 @@ public final class CeleritasTranslucentProvenance {
     public static final class SectionSnapshot {
         private final int buildTime;
         private final Map<Integer, Entry> entries;
+        private final Neighborhood neighborhood;
 
-        SectionSnapshot(int buildTime, Map<Integer, Entry> entries) {
+        SectionSnapshot(int buildTime, Map<Integer, Entry> entries, Neighborhood neighborhood) {
             this.buildTime = buildTime;
             this.entries = Map.copyOf(entries);
+            this.neighborhood = neighborhood;
         }
 
         public boolean matchesBuild(int meshBuildTime) {
@@ -60,6 +61,11 @@ public final class CeleritasTranslucentProvenance {
             return entry != null && entry.matches(liveBlock, liveMeta);
         }
 
+        boolean matchesNeighborhood(int x, int y, int z, CeleritasTranslucentCapture.BlockAt blockAt,
+                CeleritasTranslucentCapture.MetaAt metaAt) {
+            return neighborhood != null && neighborhood.matches(x, y, z, blockAt, metaAt);
+        }
+
         public static SectionSnapshotBuilder builder() {
             return new SectionSnapshotBuilder();
         }
@@ -76,8 +82,19 @@ public final class CeleritasTranslucentProvenance {
      */
     public static final class SectionSnapshotBuilder {
         private final Map<Integer, Entry> entries = new HashMap<>();
+        private Neighborhood neighborhood;
 
         SectionSnapshotBuilder() {}
+
+        public void captureNeighborhood(IBlockAccess slice, int sectionX, int sectionY, int sectionZ) {
+            if (neighborhood != null) return;
+            captureNeighborhood((x, y, z) -> slice.getBlock(sectionX + x, sectionY + y, sectionZ + z),
+                    (x, y, z) -> slice.getBlockMetadata(sectionX + x, sectionY + y, sectionZ + z));
+        }
+
+        void captureNeighborhood(CeleritasTranslucentCapture.BlockAt blockAt, CeleritasTranslucentCapture.MetaAt metaAt) {
+            if (neighborhood == null) neighborhood = new Neighborhood(blockAt, metaAt);
+        }
 
         public void recordPass1Draw(int localX, int localY, int localZ,
                 Block beforeBlock, int beforeMeta, boolean beforeOverride,
@@ -95,7 +112,47 @@ public final class CeleritasTranslucentProvenance {
         }
 
         public SectionSnapshot build(int buildTime) {
-            return new SectionSnapshot(buildTime, entries);
+            return new SectionSnapshot(buildTime, entries, neighborhood);
+        }
+    }
+
+    /** A frozen one-block border. Vanilla liquid corners read diagonal neighbors as well as adjacent faces. */
+    private static final class Neighborhood {
+        private static final int SIDE = 18;
+        private final Block[] blocks = new Block[SIDE * SIDE * SIDE];
+        private final byte[] metadata = new byte[blocks.length];
+
+        Neighborhood(CeleritasTranslucentCapture.BlockAt blockAt, CeleritasTranslucentCapture.MetaAt metaAt) {
+            for (int z = -1; z <= 16; z++) {
+                for (int y = -1; y <= 16; y++) {
+                    for (int x = -1; x <= 16; x++) {
+                        int meta = metaAt.at(x, y, z);
+                        if (meta < 0 || meta > 15) continue;
+                        int index = index(x, y, z);
+                        blocks[index] = blockAt.at(x, y, z);
+                        metadata[index] = (byte) meta;
+                    }
+                }
+            }
+        }
+
+        boolean matches(int x, int y, int z, CeleritasTranslucentCapture.BlockAt blockAt,
+                CeleritasTranslucentCapture.MetaAt metaAt) {
+            for (int nz = z - 1; nz <= z + 1; nz++) {
+                for (int ny = y - 1; ny <= y + 1; ny++) {
+                    for (int nx = x - 1; nx <= x + 1; nx++) {
+                        int index = index(nx, ny, nz);
+                        var block = blocks[index];
+                        if (block == null || block != blockAt.at(nx, ny, nz)
+                                || metadata[index] != metaAt.at(nx, ny, nz)) return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static int index(int x, int y, int z) {
+            return x + 1 + SIDE * (y + 1 + SIDE * (z + 1));
         }
     }
 }
