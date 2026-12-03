@@ -143,12 +143,20 @@
 - **Required Differences** 1.7.10 仍保留实体、粒子、选框、手持物和未知透明层的宿主光栅保护，故 `TerrainComposite` 继续以 `terrainPreviewDepth/Color` 与 `beforeLate*` 隔离非地形像素，并保持 `traced <= 0.0` 对未写入预热帧、全分辨率前景命中及缺块留空的保护。1.7.10 的 `drawCrossedSquares` 已按正面/镜像背面分别输出反向绕序四边形，保留双面几何配合单面实例即可实现正反面无自相交且与 Angelica 深度严格一致，无需改全地形 `doubleSided`。
 - **Tests** CPU：`test :renderer-core:test reobfJar --offline --no-daemon` 全部通过。离屏 OpenGL 4.5（RTX 5070）：`RenderOwnershipProbe` 全部 8 组 21 项（含全帧零深度预热）、4 组 21 项深度模式对抗用例（缺块防后景填充、清玻璃/染色玻璃/水面前景 RTX 命中保护、IC2 宿主镂空边框保护）及低分辨率缺块/树叶边缘/无关前景遮挡回归全部通过。RTX 5070 实机（GTNH 2.9.0 / Angelica 2.2.43 Compact / OpenGL / 1280×720）：原生与 DLSS Performance 均验证树叶白边显著收敛（DLSS Performance 异常白像素 3,314→333，-90%）、真实积雪保留、十字草正反两面贴图与群系染色（背面异常白像素 11,135→6 / 原生 46,204→1，深度匹配 99.76%）、前景箱子/石墙遮挡水与玻璃，以及 `F3+T` 重载期间缺块留空后恢复且无原版↔RTX 整屏跳变。证据目录：`D:\workmainGemini\rtx-remix-gtnh\.local\qa-foliage-ownership\`。
 
+### 已覆盖的 Angelica 地形直接输出 RTX 颜色
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`，宿主 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** NVIDIA `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer` 按层交出颜色所有权，`MinecraftOpenGlGraphicsIntegration#compositeOutput` 经 `TextureOverlay#renderTextureOverlay` 输出重建后的 RTX 颜色。上游 `9fc4800b14898bbd926cceb323b0901eb3df15e0` 使用颜色 Alpha 跳过未输出的帧。 [上游地形入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L498) · [上游输出](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/TextureOverlay.java#L64)
+- **Porting Strategy** B/C，替代上一节由邻近射线重判不透明地形边缘的部分。`CeleritasTerrainCoverage#covers` 和 `ChunkManager#coversOpaque` 先核对当前可见不透明与镂空层的网格版本。`RemixSession#checkpointPrimaryTerrain` 只在覆盖成立且宿主只写深度时授予直接取色。随后 `TerrainComposite` 使用同一屏幕位置的完整 RTX 颜色，移除该路径逐像素匹配中心或邻近射线的要求。
+- **Required Differences** 1.7.10 保留宿主天空和仅深度地形，以及现有深度与颜色快照来识别宿主叠层和透明层。未知不透明网格和 `HOST_CUTOUT` 仍使覆盖判定失败。水与玻璃在地形分支之前决定归属，未通过校验的前景透明不会交给不透明地形分支。保留本地零深度预热保护和地形雾，继承测试包的 Runtime 配对。
+- **Tests** 发布构建与 184 项 JVM 测试通过。RTX 5070 的 `RenderOwnershipProbe` 新增原生和低分辨率深度上已覆盖镂空边缘的直接取色用例，旧 JAR 复现丢色。现有未知透明、遮挡、IC2 兼容叠层、天空和未输出帧检查通过。
+
 ### 低分辨率深度下的透明边缘取色
 
 - **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。宿主为 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
 - **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java#compositeOutput` 使用 RTX 的完整输出，`renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#buildAtlasTransMaterialInfo` 提交原生透射。对照本地 `GeometryDepthMask` 的透明几何和 `TerrainComposite#recoverGlassEdge,visibleClearGlass,visiblePhysicalSurface,waterColor`。 [上游颜色输出](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java#L93)
 - **Porting Strategy** C。清玻璃和染色玻璃在中心光线命中更近的地形时，复用已有玻璃深度遮罩与宿主颜色、深度快照校验邻点。选中邻点必须属于同种透明层且深度接近，并且其 RTX 光线到达玻璃或后方。采样该邻点的颜色。水面沿用 `waterColor` 的有效同层邻点路径，移除只凭邻近宿主不透明深度便采用中心光线的分支。
-- **Required Differences** 1.7.10 同帧保留宿主实体和特殊透明内容，需要验证透明像素归属后再写颜色。该邻点检查仅用于已证实完整覆盖的 Angelica 仅深度地形及更低分辨率的 RTX 深度，在宿主透明内容和遮挡已经参与判断后执行。近地形被 RTX 直接覆盖后可用上游完整帧输出替代此步骤。天空剪影的无雾输出限制在新的镂空边缘补偿分支，原有 Forge 与 Angelica 匹配路径继续使用原来的雾。
+- **Required Differences** 1.7.10 同帧保留宿主实体和特殊透明内容，需要验证透明像素归属后再写颜色。该邻点检查仅用于已证实完整覆盖的 Angelica 仅深度地形及更低分辨率的 RTX 深度，在宿主透明内容和遮挡已经参与判断后执行。物理透明层与兼容阶段仍有独立的归属检查。
 - **Tests** 173 项 JVM 测试和 `reobfJar` 构建通过。RTX 5070 的 `RenderOwnershipProbe#verifyReducedPhysicalEdges` 覆盖水、染色玻璃及清玻璃，分别核对前景命中、有效邻点、不同透明层、中心或邻点上的未知透明与晚期颜色叠层。宿主写深度与不写深度两种模式共 42 个组合通过。新增探针在 `cf5ae27` 上复现错误。实机覆盖见开发进度。
 
 ### Angelica 透明层的颜色归属

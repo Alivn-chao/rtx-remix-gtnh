@@ -236,18 +236,6 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 return false;
             }
-            bool nearbyRayMatchesDepth(vec2 rayUv, vec2 raySize, float targetDepth, float slope) {
-                vec2 center = floor(rayUv * raySize) + 0.5;
-                for (int y = -2; y <= 2; y++) {
-                    for (int x = -2; x <= 2; x++) {
-                        if (x == 0 && y == 0) continue;
-                        vec2 sampleUv = (center + vec2(x, y)) / raySize;
-                        if (any(lessThan(sampleUv, vec2(0))) || any(greaterThan(sampleUv, vec2(1)))) continue;
-                        if (depthMatches(texture(remixDepth, sampleUv).r, targetDepth, slope)) return true;
-                    }
-                }
-                return false;
-            }
             bool clearGlassInFront(float depth, float background) {
                 return surface(depth) && (depth <= background || viewDepth(depth) - viewDepth(background) <= 0.006);
             }
@@ -397,6 +385,8 @@ final class TerrainComposite implements AutoCloseable {
                             gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
                             return;
                         }
+                        if (hostTerrainDepthOnly && surface(physical.r)
+                                && physical.r < texelFetch(opaqueDepth, pixel, 0).r) discard;
                     }
                 }
                 if (preserveLaterRaster) {
@@ -412,6 +402,15 @@ final class TerrainComposite implements AutoCloseable {
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
                 if (changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
                 if (requireTerrainCoverage && !coveredTerrain) discard;
+                // Checked at the draw level: every visible opaque/cutout section is current in RTX
+                // and the host drew only depth. The reconstructed image owns these colors even
+                // when a jittered ray hits a different side of a cutout edge.
+                if (hostTerrainDepthOnly && coveredTerrain && surface(rasterDepth) && !legacyDepthCut) {
+                    if (traced <= 0.0) discard;
+                    vec3 rgb = texture(remixColor, tracedUv).rgb;
+                    color = vec4(surface(traced) ? applyAerialPerspective(rgb, viewDepth(rasterDepth)) : rgb, 1.0);
+                    return;
+                }
                 if (tessellatorColor) {
                     // The opaque handoff uses the otherwise unused water mask sampler.
                     if (texelFetch(waterMask, pixel, 0).r > 0.0) {
@@ -437,7 +436,6 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 if (specialOnly && !matchesShape) discard;
                 float confidence = 1.0;
-                bool recoveredSkySilhouette = false;
                 float threshold = depthTolerance(distance) * (legacyDepthCut ? 1.0 : 0.80);
                 if (!surface(traced) || abs(viewDepth(traced) - distance) > threshold) {
                     vec2 size = vec2(textureSize(terrainDepth, 0));
@@ -452,15 +450,6 @@ final class TerrainComposite implements AutoCloseable {
                     if (!legacyDepthCut && coveredTerrain && raster == rasterDepth && confidence < 0.99
                             && coveredPlaneMatchesRay(traced, raster, size, raySize)) {
                         confidence = 1.0;
-                    } else if (!legacyDepthCut && hostTerrainDepthOnly && coveredTerrain && raster == rasterDepth
-                            && confidence < 0.99 && traced > 0.0 && any(lessThan(raySize, size))
-                            && ((surface(traced) && traced < raster)
-                                    ? hostPreviewMatches(pixel, ivec2(size), traced)
-                                    : nearbyRayMatchesDepth(tracedUv, raySize, raster, slope))) {
-                        // Confirmed RTX terrain drawn depth-only by Angelica: accept upscaled RTX color across
-                        // reduced-resolution cutout silhouettes while rejecting missing chunks and host fallbacks.
-                        confidence = 1.0;
-                        recoveredSkySilhouette = traced >= 1.0;
                     } else if (confidence < 0.99 && repairEdges) {
                         vec2 recovered;
                         if (recoverEdge(tracedUv, raySize, raster, slope, recovered)) {
@@ -479,7 +468,7 @@ final class TerrainComposite implements AutoCloseable {
                 bool exclusive = coveredTerrain || matchesShape;
                 if (exclusive && confidence < 0.5) discard;
                 vec3 result = texture(remixColor, tracedUv).rgb;
-                vec3 lit = recoveredSkySilhouette ? result : applyAerialPerspective(result, distance);
+                vec3 lit = applyAerialPerspective(result, distance);
                 color = vec4(exclusive ? lit : mix(texture(rasterColor, uv).rgb, lit, confidence), 1.0);
             }
             """;

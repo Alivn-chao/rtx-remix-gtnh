@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 已覆盖的 Angelica 不透明和镂空地形按上游策略直接使用 RTX 颜色。旧版仍保留宿主深度和画面叠层，水与玻璃先完成各自的可见性判断。发布构建、184 项 JVM 测试及 RTX 5070 离屏探针通过。 [源码映射](UPSTREAM_MAPPING.md#已覆盖的-angelica-地形直接输出-rtx-颜色) · [游戏验收](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
+
 2026-12-03 修复倒入 BuildCraft 原油后原油和染色玻璃一起回退的回归。原油剔除反向重复面时同步收紧顶点缓冲区的长度，符合公共网格上传器要求。新增断言用 Forge、Compact 和 Vanilla-like 的编码覆盖实际上传的长度契约。 [兼容记录](COMPATIBILITY.md#buildcraft-原油实验)
 
 2026-12-03 接入 BuildCraft 7.1.65 世界原油。Forge 和 Angelica 共用 Remix 原生体积材质。保留静止和流动几何，去掉宿主反向重复面。验证网格来源、邻区修改及未知图块回退。发布构建、184 项 JVM 测试和 OpenGL 离屏合成回归通过。游戏内原油折射与遮挡待 RTX 5070 验收。 [上游映射](UPSTREAM_MAPPING.md#buildcraft-原油体积b旧版流体适配) · [开启与验收](COMPATIBILITY.md#buildcraft-原油实验)
