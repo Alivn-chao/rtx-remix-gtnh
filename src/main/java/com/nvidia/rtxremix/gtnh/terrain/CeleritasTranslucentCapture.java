@@ -26,6 +26,7 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.STAINED_GLASS, TerrainScene.Layer.STAINED_GLASS_PANE,
             TerrainScene.Layer.CLEAR_GLASS, TerrainScene.Layer.CLEAR_GLASS_PANE,
             TerrainScene.Layer.ICE,
+            TerrainScene.Layer.BUILDCRAFT_OIL,
             TerrainScene.Layer.IC2_REINFORCED_GLASS,
             TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
             TerrainScene.Layer.BW_EXTRA_BOROSILICATE_GLASS, TerrainScene.Layer.BW_TRANSPARENT_BOROSILICATE_GLASS,
@@ -119,15 +120,15 @@ public final class CeleritasTranslucentCapture {
             };
             WaterAt gatedWaterAt = (x, y, z) -> gatedBlockAt.at(x, y, z) == null ? null : waterAt.profile(x, y, z);
             MetaAt capturedMetaAt = (x, y, z) -> provenance.at(x, y, z).meta();
-            var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics) : null;
+            var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics, blockAt) : null;
             return classify(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt,
                     keepFallback ? TerrainScene.Layer.TRANSLUCENT_FALLBACK : null, null, faces);
         }
-        var glassAt = glass ? glassSprites(blockAt, metaAt, optics) : null;
+        var glassAt = glass ? glassSprites(blockAt, metaAt, optics, null) : null;
         return capture(input, water ? still : null, water ? flowing : null, waterAt, glassAt, keepFallback);
     }
 
-    private static GlassAt glassSprites(BlockAt blockAt, MetaAt metaAt, TerrainOptics optics) {
+    private static GlassAt glassSprites(BlockAt blockAt, MetaAt metaAt, TerrainOptics optics, BlockAt liveNeighbors) {
         var cubes = Blocks.stained_glass == null ? null : new GlassSprite[16];
         var pane = Blocks.stained_glass_pane;
         var panes = pane == null ? null : new GlassSprite[16];
@@ -146,6 +147,9 @@ public final class CeleritasTranslucentCapture {
         var bwTiered = bwTieredBlock == null ? null : blockSprites(optics, bwTieredBlock);
         var bwExtraBlock = optics.bwExtraBlock();
         var bwExtra = bwExtraBlock == null ? null : blockSprites(optics, bwExtraBlock);
+        var oilBlock = optics.oilBlock();
+        var oil = liveNeighbors != null && oilBlock != null
+                ? GlassSprite.sides(optics.modFluidLayer(oilBlock), oilBlock, 0, null) : null;
         return (x, y, z) -> {
             var block = blockAt.at(x, y, z);
             if (block == null) return null;
@@ -154,6 +158,7 @@ public final class CeleritasTranslucentCapture {
             if (ice != null && block == Blocks.ice) return ice;
             if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
             if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
+            if (oil != null && block == oilBlock && !TerrainOptics.touchesVanillaWater(liveNeighbors, x, y, z)) return oil;
             return null;
         };
     }
@@ -362,9 +367,11 @@ public final class CeleritasTranslucentCapture {
             if (edge != null) baseIcons.add(edge);
             var edgeBounds = SpriteBounds.of(edge);
             if (edgeBounds != null) bounds.add(edgeBounds);
-            for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons, layer.isGlass())) {
-                var sprite = SpriteBounds.of(ctmIcon);
-                if (sprite != null) bounds.add(sprite);
+            if (layer != TerrainScene.Layer.BUILDCRAFT_OIL) {
+                for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons, layer.isGlass())) {
+                    var sprite = SpriteBounds.of(ctmIcon);
+                    if (sprite != null) bounds.add(sprite);
+                }
             }
             return new GlassSprite(layer, List.copyOf(bounds));
         }

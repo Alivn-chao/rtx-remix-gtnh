@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import net.minecraft.block.Block;
 import net.minecraft.world.IBlockAccess;
 
@@ -19,7 +20,7 @@ public final class CeleritasTranslucentProvenance {
     private CeleritasTranslucentProvenance() {}
 
     public static boolean enabled() {
-        return ENABLED;
+        return ENABLED || RemixClient.wantsModFluids();
     }
 
     /** Immutable per-cell Pass-1 observation recorded during chunk meshing. */

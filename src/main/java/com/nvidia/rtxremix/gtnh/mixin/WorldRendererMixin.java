@@ -120,18 +120,22 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         var optics = RemixClient.terrainOptics();
         var glass = RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()
                 ? optics.glassLayer(block, meta) : null;
+        var modFluid = waterPass && !renderer.hasOverrideBlockTexture()
+                ? optics.modFluidLayer(block, renderer.blockAccess, x, y, z) : null;
         TerrainScene.Layer layer;
         boolean captureAlbedo = false;
         boolean validateIndustrialGlass = false;
         if (waterPass) {
             remixGtnh$trackedTranslucentBlocks = true;
-            if (RemixClient.wantsDeferredTranslucency() && !remixGtnh$standardDraw(block.getRenderType())) {
+            if (RemixClient.wantsDeferredTranslucency() && modFluid == null && !remixGtnh$standardDraw(block.getRenderType())) {
                 remixGtnh$translucentSupported = false;
             }
             if (glass != null && glass.isGlass()) {
                 layer = glass;
                 validateIndustrialGlass = glass.isIndustrialGlass();
                 captureAlbedo = validateIndustrialGlass && optics.usesDiffuseLayer(glass);
+            } else if (modFluid != null) {
+                layer = modFluid;
             } else if (RemixClient.wantsWater() && (block == Blocks.water || block == Blocks.flowing_water)
                     && optics.waterEnabled(block, meta)) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
@@ -159,6 +163,20 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         int start = tessellator.remixGtnh$usedInts();
         boolean drew = draw.call(renderer, block, x, y, z);
         int end = tessellator.remixGtnh$usedInts();
+        if (modFluid != null) {
+            if (end == start) return drew;
+            var raw = tessellator.remixGtnh$vertices();
+            if (!ForgeGlassCapture.isWellFormedQuadRange(raw, start, end,
+                    tessellator.remixGtnh$primitive(), tessellator.remixGtnh$hasTexture())) {
+                remixGtnh$translucentSupported = false;
+                return drew;
+            }
+            if (renderer.hasOverrideBlockTexture()
+                    || renderer.blockAccess.getBlock(x, y, z) != block
+                    || renderer.blockAccess.getBlockMetadata(x, y, z) != meta
+                    || optics.modFluidLayer(block, renderer.blockAccess, x, y, z) != modFluid
+                    || !ForgeGlassCapture.matchesBlockSprites(raw, start, end, block, meta)) return drew;
+        }
         if (validateIndustrialGlass) {
             var decision = waterPass
                     ? ForgeGlassCapture.classifyPass1(optics, RemixClient.wantsPhysicalGlass(),

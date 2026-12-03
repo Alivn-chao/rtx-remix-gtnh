@@ -71,6 +71,7 @@ public final class RemixClient {
     private static final boolean PRIMARY_SCENE = Boolean.getBoolean("rtxremix.gtnh.primaryScene")
             || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
     private static final boolean PHYSICAL_GLASS = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.physicalGlass");
+    private static final boolean MOD_FLUIDS = PHYSICAL_GLASS && Boolean.getBoolean("rtxremix.gtnh.modFluids");
     private static final boolean CELERITAS_OFF_FRUSTUM_TERRAIN =
             Boolean.getBoolean("rtxremix.gtnh.celeritasOffFrustumTerrain");
 
@@ -271,6 +272,8 @@ public final class RemixClient {
     public static boolean wantsCeleritasWater() { return WATER_ENABLED && (CELERITAS_WATER || PRIMARY_SCENE); }
 
     public static boolean wantsPhysicalGlass() { return PHYSICAL_GLASS; }
+
+    public static boolean wantsModFluids() { return MOD_FLUIDS; }
 
     public static boolean wantsDeferredTranslucency() { return PRIMARY_SCENE && (WATER_ENABLED || PHYSICAL_GLASS); }
 

@@ -3,6 +3,8 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.core.MaterialClass;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import com.nvidia.rtxremix.gtnh.terrain.TranslucentMaterialRegistry.GeometryKind;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -11,6 +13,26 @@ import java.io.StringReader;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainOpticsTest {
+    @Test
+    void buildCraftOilUsesNativeVolumeAndHonorsOptOut() throws IOException {
+        var oil = new Block(Material.water) {};
+        var otherFluid = new Block(Material.water) {};
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null, oil);
+        assertEquals(Layer.BUILDCRAFT_OIL, optics.modFluidLayer(oil));
+        assertNull(optics.modFluidLayer(otherFluid));
+        var nativeOil = optics.volumeProfile(Layer.BUILDCRAFT_OIL).toMaterialInfo(1L, 2L, 0L, 0L, 0f).translucentExt;
+        assertEquals(1.46f, nativeOil.refractiveIndex);
+        assertEquals(0, nativeOil.thinWallThickness_hasvalue);
+        assertEquals(0L, nativeOil.transmittanceTexture);
+        assertEquals(TerrainMediaSnapshot.mediumFor(oil, 0, optics, true),
+                TerrainMediaSnapshot.mediumFor(oil, 7, optics, true));
+        assertNotEquals(TerrainMediaSnapshot.mediumId(Layer.WATER, 0),
+                TerrainMediaSnapshot.mediumFor(oil, 0, optics, true));
+
+        var disabled = TranslucentMaterialConfig.parse(new StringReader("fluid.oil=host_raster"));
+        assertNull(new TerrainOptics(disabled, null, null, null, oil).modFluidLayer(oil));
+    }
+
     @Test
     void hostRulesOnlyDisableTheirMatchingBlockAndMetadata() throws IOException {
         var optics = new TerrainOptics(TranslucentMaterialConfig.parse(new StringReader("""

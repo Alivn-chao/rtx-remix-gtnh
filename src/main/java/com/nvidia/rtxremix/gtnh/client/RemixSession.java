@@ -276,7 +276,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         skyDome = scene.skyDome();
         var meshes = new MeshUploader(quadIndices, MemoryUtil::memAlloc, MemoryUtil::memFree);
         chests = new ChestScene(meshes, scene);
-        terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass());
+        terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass(),
+                RemixClient.wantsModFluids());
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo) : null;
         tessellatorColor = TESSELLATOR_RTX_COLOR && !PRIMARY_SCENE && !RemixClient.angelicaLoaded()

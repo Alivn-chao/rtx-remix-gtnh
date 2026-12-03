@@ -21,7 +21,11 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         if (Boolean.getBoolean("rtxremix.gtnh.captureAe2") && loadedMods.contains("appliedenergistics2")) {
             mixins.addAll(List.of("CeleritasAe2BuildMixin", "CeleritasAe2MeshingMixin", "CeleritasAe2ThreadingMixin"));
         }
-        if (Boolean.getBoolean("rtxremix.gtnh.celeritasTranslucentProvenance")) {
+        boolean modFluids = (Boolean.getBoolean("rtxremix.gtnh.primaryScene")
+                || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene"))
+                && Boolean.getBoolean("rtxremix.gtnh.physicalGlass")
+                && Boolean.getBoolean("rtxremix.gtnh.modFluids");
+        if (Boolean.getBoolean("rtxremix.gtnh.celeritasTranslucentProvenance") || modFluids) {
             mixins.addAll(List.of("CeleritasTranslucentBuildMixin", "CeleritasTranslucentMeshingMixin",
                     "CeleritasTranslucentFaceBuffersMixin", "CeleritasTranslucentFaceEncoderMixin"));
         }

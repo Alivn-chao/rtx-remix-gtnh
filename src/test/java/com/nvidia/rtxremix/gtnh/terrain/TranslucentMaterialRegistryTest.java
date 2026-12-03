@@ -81,7 +81,8 @@ class TranslucentMaterialRegistryTest {
         assertEquals(2.1f, swampWater.surface().measurementDistance());
         assertEquals(1, normalWater.filterMode());
         assertSame(normalWater, registry.resolveFluid("water"));
-        assertNull(registry.resolveFluid("oil"));
+        assertEquals("gtnh:buildcraft_oil", registry.resolveFluid("oil").id());
+        assertNull(registry.resolveFluid("unmapped_fluid"));
     }
 
     @Test

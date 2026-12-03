@@ -302,6 +302,12 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(TranslucentMaterialProfile.WATER_IOR, 0.76f, 0.80f, 0.70f, 2.1f, 0f, false),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:buildcraft_oil",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.46f, 0.22f, 0.16f, 0.10f, 0.65f, 0f, false),
+                    false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+
             // 2. GTNH 2.9.0 Industrial Glass profiles (verified from mod JAR bytecode + PNG RGBA histograms)
             // GLASS_PH_RESISTANT.png: a0=0%, amid=75% (alpha=150, rgb=156,166,168), a255=25% -> atlas transmittance volume
             putProfile(new TranslucentMaterialProfile(
@@ -475,8 +481,9 @@ public final class TranslucentMaterialRegistry {
             addRule(new BlockRule("IronChest:BlockIronChest", 5, 5, MaterialClass.ALPHA_BLEND,
                     null, GeometryKind.TANK_OR_TESR_HOST_FALLBACK, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
 
-            // 7. Built-in fluid mappings (mod fluids default to host raster unless user-mapped)
+            // 7. Built-in fluid mappings. Capture still checks the actual world block and renderer.
             fluidRules.put("water", "vanilla:water");
+            fluidRules.put("oil", "gtnh:buildcraft_oil");
             return this;
         }
 

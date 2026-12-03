@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.HardcodedVertex;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.util.IIcon;
@@ -557,6 +558,83 @@ class CeleritasTranslucentCaptureTest {
         }
     }
 
+    @Test
+    void capturesOilWithBothSpritesOnlyWhileTheBuildAndNeighborLevelsMatch() {
+        var still = new ProvenanceTestIcon(STILL);
+        var flowing = new ProvenanceTestIcon(FLOWING);
+        var oil = new Block(Material.water) {
+            @Override public IIcon getIcon(int side, int meta) { return side < 2 ? still : flowing; }
+        };
+        var air = new ProvenanceTestBlock(Material.air, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null, oil);
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(15, 0, 4, oil, 2, false, oil, 2, false);
+        CeleritasTranslucentCapture.BlockAt blocks =
+                (x, y, z) -> y == 0 && z == 4 && (x == 15 || x == 16) ? oil : air;
+        CeleritasTranslucentCapture.MetaAt levels = (x, y, z) -> blocks.at(x, y, z) == oil ? 2 : 0;
+        builder.captureNeighborhood(blocks, levels);
+        var faces = new CeleritasTranslucentFaces.Builder();
+        faces.record(0, 0, 15, 0, 4, STILL);
+        faces.record(0, 4, 15, 0, 4, FLOWING);
+        var snapshot = builder.build(7, faces.build(8));
+
+        for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
+            var vertices = ByteBuffer.allocate(8 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            horizontal(vertices, format, 15, 16, 0.65f, 4, 5, 0.25f, 0.25f);
+            verticalXFace(vertices, format, 15.999f, true, 0.5f, 0.5f);
+            vertices.flip();
+            var input = new CeleritasTranslucentCapture.Input(format, vertices, 7, snapshot, true);
+            var accepted = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                    null, null, blocks, levels, (x, y, z) -> null);
+            assertEquals(TerrainScene.Layer.BUILDCRAFT_OIL, accepted.get(0).layer());
+            assertEquals(vertices, accepted.get(0).vertices());
+
+            var neighborChanged = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                    null, null, blocks, (x, y, z) -> x == 16 ? 3 : levels.at(x, y, z), (x, y, z) -> null);
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, neighborChanged.get(0).layer());
+            assertEquals(vertices, neighborChanged.get(0).vertices());
+
+            var noProvenance = new CeleritasTranslucentCapture.Input(format, vertices);
+            var fallback = CeleritasTranslucentCapture.capture(noProvenance, false, true, true, optics,
+                    null, null, blocks, levels, (x, y, z) -> null);
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, fallback.get(0).layer());
+
+            faces.reset();
+            faces.record(0, 0, 15, 0, 4, STILL);
+            faces.record(0, 4, 15, 0, 4, (CeleritasTranslucentCapture.SpriteBounds) null);
+            var unknownFace = new CeleritasTranslucentCapture.Input(format, vertices, 7,
+                    builder.build(7, faces.build(8)), true);
+            var unknown = CeleritasTranslucentCapture.capture(unknownFace, false, true, true, optics,
+                    null, null, blocks, levels, (x, y, z) -> null);
+            assertEquals(TerrainScene.Layer.TRANSLUCENT_FALLBACK, unknown.get(0).layer());
+            assertEquals(vertices, unknown.get(0).vertices());
+            faces.reset();
+        }
+    }
+
+    @Test
+    void fluidVolumeKeepsOutwardFlowAndBottomInEachVertexFormat() {
+        for (var format : TerrainVertexFormat.values()) {
+            var raw = ByteBuffer.allocate(20 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            float[][] flow = {{15, 0.8f, 4}, {15, 0.6f, 5}, {16, 0.5f, 5}, {16, 0.7f, 4}};
+            float[][] bottom = {{15, 0.001f, 5}, {15, 0.001f, 4}, {16, 0.001f, 4}, {16, 0.001f, 5}};
+            for (int corner : new int[]{0, 3, 2, 1, 0, 1, 2, 3}) {
+                var v = flow[corner];
+                vertex(raw, format, v[0], v[1], v[2], 0.5f, 0.5f);
+            }
+            for (var v : bottom) vertex(raw, format, v[0], v[1], v[2], 0.25f, 0.25f);
+            verticalXFace(raw, format, 15.999f, false, 0.5f, 0.5f);
+            verticalXFace(raw, format, 15.999f, true, 0.5f, 0.5f);
+            var remix = ByteBuffer.allocate(20 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+            format.transcode(raw.flip(), remix);
+            assertEquals(12, TerrainFaceLayers.retainOutwardFluidFaces(remix, 20));
+            assertTrue(remix.getFloat(16) > 0);
+            assertTrue(remix.getFloat(4 * HardcodedVertex.STRIDE + 16) < 0);
+            assertTrue(remix.getFloat(8 * HardcodedVertex.STRIDE + 12) > 0);
+            assertEquals(0.5f, remix.getFloat(24));
+        }
+    }
+
     private static final class ProvenanceTestIcon implements IIcon {
         private final CeleritasTranslucentCapture.SpriteBounds bounds;
 
@@ -625,6 +703,10 @@ class CeleritasTranslucentCaptureTest {
     }
 
     private static void vertex(ByteBuffer output, TerrainVertexFormat format, float x, float y, float z, float u, float v) {
+        if (format == TerrainVertexFormat.FORGE) {
+            output.putFloat(x).putFloat(y).putFloat(z).putFloat(u).putFloat(v).putInt(-1).putLong(0);
+            return;
+        }
         if (format == TerrainVertexFormat.VANILLA_LIKE) {
             output.putFloat(x).putFloat(y).putFloat(z).putInt(-1).putFloat(u).putFloat(v).putLong(0);
             return;

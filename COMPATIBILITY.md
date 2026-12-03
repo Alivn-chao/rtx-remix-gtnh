@@ -2,6 +2,20 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## BuildCraft 原油实验
+
+GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通过以下参数启用。Angelica 2.2.43 自动随该实验打开透明面来源校验。
+
+```text
+-Drtxremix.gtnh.primaryScene=true -Drtxremix.gtnh.physicalGlass=true -Drtxremix.gtnh.modFluids=true
+```
+
+默认 IOR 为 1.46，透射测量距离为 0.65 方块。可在 `config/rtxremixgtnh-translucent.properties` 中覆盖 `profile.gtnh:buildcraft_oil.ior`、`profile.gtnh:buildcraft_oil.transmittanceColor` 和 `profile.gtnh:buildcraft_oil.measurementDistance`，或以 `fluid.oil=host_raster` 使用原有绘制。其他流体提供者、储罐、未知 UV 和过期网格走宿主兼容路径。原油与原版水共用方块材质，原版水会剔除相接面，因此直接接触水的原油也走兼容路径。
+
+发布构建和 184 项 JVM 测试通过（主模块 104，Renderer Core 80）。新增用例覆盖两种 Celeritas 布局的静止及流动图块、跨区块邻格元数据变化、未知面的整块回退、三种顶点格式的体积面朝向，以及原生材质参数和关闭映射。`RenderOwnershipProbe` 在隐藏 OpenGL 4.5 上下文通过既有颜色归属回归，使用预置的颜色和深度纹理。
+
+实机验收待 RTX 5070。核对 Forge、Angelica Compact 和 Vanilla-like 的原油静止与流水、跨区块更新、隔着玻璃看原油、相邻水池的遮挡、直接水油接触时的回退，以及资源重载。此轮游戏未启动。
+
 ## Angelica 透明层仅写深度
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720、DLSS Performance 深度 640×360。关闭 Iris 光影与帧生成，使用独立 QA 存档副本。共同启动项为 `primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain` 和 `celeritasTranslucentProvenance`。新路径启用 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。

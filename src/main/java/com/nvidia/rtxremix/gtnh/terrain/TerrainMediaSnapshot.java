@@ -45,6 +45,8 @@ final class TerrainMediaSnapshot {
             return waterEnabled && optics.waterEnabled(block, meta)
                     ? mediumId(Layer.WATER, 0) : TranslucentMediaBoundary.NO_MEDIUM;
         }
+        var fluid = optics.modFluidLayer(block);
+        if (fluid != null) return mediumId(fluid, meta);
         var glass = optics.glassLayer(block, meta);
         return glass == null ? TranslucentMediaBoundary.NO_MEDIUM : mediumId(glass, meta);
     }
@@ -77,6 +79,7 @@ final class TerrainMediaSnapshot {
             case BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS -> 38;
             // BWBlocksGlass2 culls across metas 0..5 (shared IOR 1.47) but does not cull against BWBlocksGlass.
             case BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS -> 39;
+            case BUILDCRAFT_OIL -> 40;
             default -> TranslucentMediaBoundary.NO_MEDIUM;
         };
     }

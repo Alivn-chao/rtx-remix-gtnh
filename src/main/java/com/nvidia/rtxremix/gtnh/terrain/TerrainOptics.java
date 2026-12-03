@@ -7,6 +7,10 @@ import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import com.nvidia.rtxremix.gtnh.terrain.TranslucentMaterialRegistry.GeometryKind;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
+import net.minecraft.world.IBlockAccess;
+import net.minecraftforge.common.util.ForgeDirection;
+import net.minecraftforge.fluids.BlockFluidClassic;
+import net.minecraftforge.fluids.FluidRegistry;
 
 import java.util.Arrays;
 
@@ -20,6 +24,8 @@ public final class TerrainOptics {
     private final Block ic2GlassBlock;
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
+    private final Block oilBlock;
+    private final TranslucentMaterialProfile oilProfile;
     private final boolean glass;
     private final boolean pane;
     private final boolean ic2ReinforcedGlass;
@@ -32,14 +38,27 @@ public final class TerrainOptics {
     private final Layer[] bwExtraGlass = new Layer[16];
 
     TerrainOptics(TranslucentMaterialRegistry registry) {
-        this(registry, findBlock(IC2_REINFORCED_GLASS), findBlock(BW_TIERED_GLASS), findBlock(BW_EXTRA_GLASS));
+        this(registry, false);
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, boolean modFluids) {
+        this(registry, findBlock(IC2_REINFORCED_GLASS), findBlock(BW_TIERED_GLASS), findBlock(BW_EXTRA_GLASS),
+                modFluids ? findOilBlock() : null);
     }
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock) {
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, null);
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
+            Block oilBlock) {
         this.registry = registry;
         this.ic2GlassBlock = ic2GlassBlock;
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
+        oilProfile = registry.resolveFluid("oil");
+        this.oilBlock = oilProfile != null && oilProfile.materialClass() == MaterialClass.PHYSICAL_TRANSLUCENT
+                ? oilBlock : null;
         glass = supports("minecraft:glass", 0, Layer.CLEAR_GLASS, GeometryKind.FULL_CUBE, 0);
         pane = supports("minecraft:glass_pane", 0, Layer.CLEAR_GLASS_PANE, GeometryKind.CONNECTED_PANE, 0);
         ic2ReinforcedGlass = supports(IC2_REINFORCED_GLASS, 0, Layer.IC2_REINFORCED_GLASS, GeometryKind.FULL_CUBE, 0);
@@ -78,6 +97,16 @@ public final class TerrainOptics {
         return Block.blockRegistry == null ? null : Block.getBlockFromName(name);
     }
 
+    private static Block findOilBlock() {
+        var fluid = FluidRegistry.getFluid("oil");
+        if (fluid == null) return null;
+        var block = fluid.getBlock();
+        // Another mod can provide the globally registered "oil" fluid. Only the audited Forge renderer is supported.
+        return block instanceof BlockFluidClassic && block.getClass().getName().equals("buildcraft.core.lib.block.BlockBuildCraftFluid")
+                && FluidRegistry.renderIdFluid >= 0 && block.getRenderType() == FluidRegistry.renderIdFluid
+                && block.getRenderBlockPass() == 1 && fluid.getDensity() > 0 ? block : null;
+    }
+
     Block ic2GlassBlock() { return ic2GlassBlock; }
     Block bwTieredBlock() { return bwTieredBlock; }
     Block bwExtraBlock() { return bwExtraBlock; }
@@ -96,6 +125,7 @@ public final class TerrainOptics {
     }
 
     TranslucentMaterialProfile volumeProfile(Layer layer) {
+        if (layer == Layer.BUILDCRAFT_OIL) return oilProfile;
         var profile = registry.profile(layer.profileId());
         if (profile.materialClass() == MaterialClass.PHYSICAL_TRANSLUCENT) return profile;
         // The captured topology has separate entry and exit surfaces, including the connected panes.
@@ -112,6 +142,26 @@ public final class TerrainOptics {
         int m = meta & 15;
         return block == Blocks.water ? water[m] : block == Blocks.flowing_water && flowingWater[m];
     }
+
+    Layer modFluidLayer(Block block) {
+        return block != null && block == oilBlock ? Layer.BUILDCRAFT_OIL : null;
+    }
+
+    public Layer modFluidLayer(Block block, IBlockAccess access, int x, int y, int z) {
+        var layer = modFluidLayer(block);
+        return layer != null && !touchesVanillaWater(access::getBlock, x, y, z) ? layer : null;
+    }
+
+    static boolean touchesVanillaWater(CeleritasTranslucentCapture.BlockAt blocks, int x, int y, int z) {
+        // Vanilla BlockLiquid culls a face against any block using Material.water, including BuildCraft oil.
+        for (var direction : ForgeDirection.VALID_DIRECTIONS) {
+            var neighbor = blocks.at(x + direction.offsetX, y + direction.offsetY, z + direction.offsetZ);
+            if (neighbor != null && (neighbor == Blocks.water || neighbor == Blocks.flowing_water)) return true;
+        }
+        return false;
+    }
+
+    Block oilBlock() { return oilBlock; }
 
     public Layer glassLayer(Block block, int meta) {
         if (block == null) return null;

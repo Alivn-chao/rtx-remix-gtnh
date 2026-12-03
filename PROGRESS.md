@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 接入 BuildCraft 7.1.65 世界原油。Forge 和 Angelica 共用 Remix 原生体积材质。保留静止和流动几何，去掉宿主反向重复面。验证网格来源、邻区修改及未知图块回退。发布构建、184 项 JVM 测试和 OpenGL 离屏合成回归通过。游戏内原油折射与遮挡待 RTX 5070 验收。 [上游映射](UPSTREAM_MAPPING.md#buildcraft-原油体积b旧版流体适配) · [开启与验收](COMPATIBILITY.md#buildcraft-原油实验)
+
 2026-12-03 修复 BartWorks `BW_ExtraGlass@2` 在 Angelica 下的浅灰面。确认宿主裁掉全透明像素时，原生玻璃仍可凭已覆盖的几何和遮挡状态输出 RTX 颜色。RTX 5070 Compact、DLSS Performance 同机位复验恢复正面及顶面透视。173 项 JVM 测试、发布构建和离屏探针通过。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#pass-1-工业玻璃的全透明像素)
 
 2026-12-03 仅深度透明层复用绘制前的颜色快照，每帧省去一份全分辨率颜色复制。173 项 JVM 测试、发布构建和 RTX 5070 离屏探针通过。RTX 5070 补齐 Vanilla-like 原生分辨率回归，并在 Compact 同机位核对工业玻璃。BartWorks 透明强化硼硅玻璃在实验开关两侧均有浅灰面，合成前的 RTX 画面仍可透视。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度) · [源码映射](UPSTREAM_MAPPING.md#仅深度透明层复用颜色快照)

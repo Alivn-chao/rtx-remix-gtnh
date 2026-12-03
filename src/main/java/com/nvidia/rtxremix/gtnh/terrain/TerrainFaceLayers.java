@@ -119,6 +119,37 @@ final class TerrainFaceLayers {
         return true;
     }
 
+    /**
+     * Forge emits a reversed copy of the top and each side for rasterization. Remix volumes use the original
+     * outward winding. The Forge fluid renderer insets the vertical sides and sole bottom by 0.001 blocks.
+     */
+    static int retainOutwardFluidFaces(ByteBuffer vertices, int count) {
+        int write = 0;
+        var source = vertices.duplicate();
+        for (int first = 0; first < count * STRIDE; first += QUAD_BYTES) {
+            if (!outwardFluidFace(vertices, first)) continue;
+            if (write != first) vertices.put(write, source, first, QUAD_BYTES);
+            write += QUAD_BYTES;
+        }
+        return write / STRIDE;
+    }
+
+    private static boolean outwardFluidFace(ByteBuffer vertices, int first) {
+        float normalY = vertices.getFloat(first + 16);
+        if (normalY > 0) return true;
+        if (normalY < 0) return faceCoordinateInBlock(vertices, first, 4) < 1f / 256;
+        int axis = vertices.getFloat(first + 12) != 0 ? 0 : 8;
+        return (vertices.getFloat(first + 12 + axis) > 0)
+                == (faceCoordinateInBlock(vertices, first, axis) > 0.5f);
+    }
+
+    private static float faceCoordinateInBlock(ByteBuffer vertices, int first, int axis) {
+        float coordinate = 0;
+        for (int corner = 0; corner < 4; corner++) coordinate += vertices.getFloat(first + corner * STRIDE + axis);
+        coordinate *= 0.25f;
+        return coordinate - MathHelper.floor_float(coordinate);
+    }
+
     static int removeIdenticalQuads(ByteBuffer vertices, int count) {
         int quads = count / 4;
         var seen = new HashSet<ByteBuffer>();

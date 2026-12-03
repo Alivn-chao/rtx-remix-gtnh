@@ -127,7 +127,7 @@ final class TerrainAtlas implements AutoCloseable {
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
                     IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
-                    BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS ->
+                    BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS, BUILDCRAFT_OIL ->
                     glassMaterials.computeIfAbsent(layer.profileId(), ignored -> createGlassMaterial(layer));
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
             case TRANSLUCENT_FALLBACK, HOST_CUTOUT -> throw new IllegalArgumentException("Host-only terrain has no RTX material");

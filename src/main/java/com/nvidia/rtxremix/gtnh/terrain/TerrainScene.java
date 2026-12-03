@@ -56,18 +56,20 @@ public final class TerrainScene {
     private long nextHash = 1024;
     private TerrainAtlas atlas;
     private TerrainOptics optics;
+    private final boolean modFluids;
     private boolean waterUploadFailed;
     private boolean glassUploadFailed;
     private boolean clearGlassUploadFailed;
     private long rejectedSections;
 
     public TerrainScene(RemixAPI api, MeshUploader meshUploader, RendererScene rendererScene, Path gameDirectory,
-            boolean physicalGlassEnabled) {
+            boolean physicalGlassEnabled, boolean modFluids) {
         this.api = api;
         this.meshUploader = meshUploader;
         this.rendererScene = rendererScene;
         this.gameDirectory = gameDirectory;
         this.physicalGlassEnabled = physicalGlassEnabled;
+        this.modFluids = modFluids;
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(rendererScene.terrainLights());
         waterMaterial = new WaterMaterial(rendererScene);
@@ -84,7 +86,7 @@ public final class TerrainScene {
     }
 
     public TerrainOptics optics() {
-        if (optics == null) optics = new TerrainOptics(TranslucentMaterialConfig.load(gameDirectory));
+        if (optics == null) optics = new TerrainOptics(TranslucentMaterialConfig.load(gameDirectory), modFluids);
         return optics;
     }
 
@@ -103,7 +105,7 @@ public final class TerrainScene {
             }
             int length = source.vertices().remaining();
             if (validSurface(source, length)) {
-                captureMedia |= source.layer().isWater() || source.layer().isGlass() || source.layer().isClearGlass();
+                captureMedia |= source.layer().isWater() || source.layer().usesVolumePass() || source.layer().isClearGlass();
                 bytes += length;
                 preparedBytes += source.layer() == Layer.TRANSLUCENT_FALLBACK ? length
                         : (long) (length / source.format().stride) * HardcodedVertex.STRIDE;
@@ -250,7 +252,7 @@ public final class TerrainScene {
             }
         }
         TerrainSectionMeshes.Layer<DepthGeometry> glass = null;
-        if (!glassUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer().isGlass())) {
+        if (!glassUploadFailed && surfaces.stream().anyMatch(surface -> surface.layer().usesVolumePass())) {
             try {
                 glass = uploadLayer(section, surfaces, DrawGroup.GLASS, game, atlasCells, meshLights);
             } catch (RuntimeException | LinkageError error) {
@@ -297,7 +299,7 @@ public final class TerrainScene {
     private static DepthGeometry uploadTranslucentFallback(TerrainSection section, List<TerrainSurface> surfaces,
             boolean waterFallback, boolean glassFallback) {
         var fallback = surfaces.stream().filter(surface -> surface.layer() == Layer.TRANSLUCENT_FALLBACK
-                || (waterFallback && surface.layer().isWater()) || (glassFallback && surface.layer().isGlass())).toList();
+                || (waterFallback && surface.layer().isWater()) || (glassFallback && surface.layer().usesVolumePass())).toList();
         int quads = fallback.stream().mapToInt(surface -> surface.vertexCount() / 4).sum();
         if (quads == 0) return null;
         var positions = MemoryUtil.memAllocFloat(quads * FALLBACK_TRIANGLES.length * 3);
@@ -407,6 +409,7 @@ public final class TerrainScene {
         if (layer == Layer.STAINED_GLASS_PANE || (layer == Layer.CLEAR_GLASS_PANE && group == DrawGroup.CLEAR_VOLUME)) {
             count = StainedGlassPaneFaces.removeOverlappingCaps(vertices);
         }
+        if (layer == Layer.BUILDCRAFT_OIL) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
         if ((group == DrawGroup.GLASS || group == DrawGroup.CLEAR_VOLUME) && source.media() != null) {
             source.media().separate(vertices, count);
         }
@@ -534,7 +537,7 @@ public final class TerrainScene {
         BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
         BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass"),
-        DECAL;
+        DECAL, BUILDCRAFT_OIL("gtnh:buildcraft_oil");
 
         private final String profileId;
 
@@ -558,13 +561,15 @@ public final class TerrainScene {
                     || this == BW_HIGH_TIER_BOROSILICATE_GLASS || this == BW_EXTRA_BOROSILICATE_GLASS
                     || this == BW_TRANSPARENT_BOROSILICATE_GLASS;
         }
-        public boolean isTranslucent() { return isWater() || isGlass() || this == TRANSLUCENT_FALLBACK; }
+        boolean usesVolumePass() { return isGlass() || this == BUILDCRAFT_OIL; }
+
+        public boolean isTranslucent() { return isWater() || usesVolumePass() || this == TRANSLUCENT_FALLBACK; }
 
         private DrawGroup group() {
             if (this == DECAL) return DrawGroup.DECAL;
             if (this == LEAVES) return DrawGroup.LEAVES;
             if (this == TRANSLUCENT_FALLBACK) return DrawGroup.FALLBACK;
-            if (isGlass()) return DrawGroup.GLASS;
+            if (usesVolumePass()) return DrawGroup.GLASS;
             if (isClearGlass()) return DrawGroup.CLEAR_VOLUME;
             return isWater() ? DrawGroup.WATER : DrawGroup.OPAQUE;
         }
