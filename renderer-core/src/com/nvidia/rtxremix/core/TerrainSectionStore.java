@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -35,10 +36,14 @@ public final class TerrainSectionStore<A> {
     }
 
     public void publish(TerrainSection section, int buildTime, Supplier<A> upload) {
+        publish(section, buildTime, () -> true, upload);
+    }
+
+    void publish(TerrainSection section, int buildTime, BooleanSupplier currentCapture, Supplier<A> upload) {
         if (!accepts(section, buildTime)) return;
         long transactionGeneration = generation;
         var replacement = upload.get();
-        if (generation != transactionGeneration || !accepts(section, buildTime)) {
+        if (generation != transactionGeneration || !currentCapture.getAsBoolean() || !accepts(section, buildTime)) {
             discard.accept(replacement);
             return;
         }

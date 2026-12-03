@@ -175,6 +175,14 @@
 - **Required Differences** Celeritas 会裁掉宿主全透明像素，旧版合成仍保留实体、粒子和未支持透明物。以原生玻璃几何、宿主前后颜色和深度以及最终遮挡为证，保持水面的深度检查。旧构建的实机代表像素中，玻璃深度为 3.80 格，宿主在 Pass 1 前后深度均为 4.57 格，RTX 光线透过玻璃到达 4.82 格。原合成拒绝该像素，保留了背景色。
 - **Tests** 173 项 JVM 测试、发布构建和 RTX 5070 离屏探针通过。新增回归覆盖透明像素无宿主写入、水、未知透明层和晚期颜色叠层。旧构建 `e607f05` 在同一探针的玻璃用例失败。RTX 5070 Compact、DLSS Performance 同机位截图确认顶面及正面恢复折射。 [实机验收](COMPATIBILITY.md#angelica-透明层仅写深度)
 
+### 区块网格发布校验
+
+- **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。宿主对照为 Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java#installReadyMeshes,isStale` 对照场景世代、区块列身份和构建版本再安装网格。上游 `ColumnPublicationOrchestratorTest#staleResultRequiresExactOwnerGenerationAndEpochAcrossReload` 覆盖这些条件。 [上游源码](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java#L310)
+- **Porting Strategy** B。GTNH `ChunkManager#update` 将当前采集快照的身份交给 `TerrainSectionStore#publish`，在原生上传完成后、替换正式场景网格和通知光源使用者之前，复查 `SectionCapture#isCurrent`、区块生命周期和场景世代。已被同位置的新采集取代的结果直接释放。
+- **Required Differences** 上游在异步区块列结果和分帧安装之间验证构建世代。GTNH 从 Forge 或 Celeritas 捕获单个区块段，渲染线程经过宿主回调上传后才可发布，因此使用现有待上传快照作为身份。复用原有网格和深度销毁顺序。
+- **Tests** `RendererSceneTest#chunksDiscardAnUploadSupersededByANewerSnapshotBeforePublication` 经真实的公共区块发布入口，模拟同一区块在上传回调中收到更新的快照。旧行为先发布旧网格再发布新网格，修复后只发布新网格且释放前一个未发布结果。原有资源重载及区块退役测试继续覆盖不同场景世代。
+
 以下候选对应本次审计的快照。涉及重复光照或与其共用的渲染路径时，待 RTX 5070 电脑上的本地修复同步后，按最新实现核对差异和实际需求。
 
 - **就绪帧与宿主输出。** 官方 #111 在交回 GL 帧后清零 Alpha，跳过未写入的共享图像，适用于排查 Runtime 尚未产生画面时的旧帧残留。如需移植，核对 `TerrainComposite` 的颜色及深度出口、GLSM 写掩码，以及 Native Present 的成品帧回拷。上游验收参考 `TextureOverlayShaderTest`、`RainRefractionShaderTest`，旧窗口与 JNI 交界可参考 `v0.1.1` 的 `LegacyGlInterop.java` 与 `ForgeRenderer.java#presentFrame`。

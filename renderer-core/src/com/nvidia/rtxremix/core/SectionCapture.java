@@ -67,10 +67,10 @@ public final class SectionCapture<T> implements AutoCloseable {
             long key = snapshot.section().key();
             var surfaces = preparation == null ? split.apply(snapshot.surfaces()) : preparation.take(key);
             if (generation != uploadGeneration) return;
-            if (pending.get(key) != snapshot) continue;
+            if (!isCurrent(snapshot)) continue;
             publish.accept(snapshot, surfaces);
             if (generation != uploadGeneration) return;
-            if (pending.get(key) == snapshot) remove(key);
+            if (isCurrent(snapshot)) remove(key);
         }
         if (preparation == null) return;
         for (int i = 0; i < SECTIONS_PER_FRAME && preparation.canQueue(0); i++) {
@@ -79,8 +79,13 @@ public final class SectionCapture<T> implements AutoCloseable {
             var surfaces = split.apply(snapshot.surfaces());
             if (generation != uploadGeneration) return;
             long key = snapshot.section().key();
-            if (pending.get(key) == snapshot) preparation.queue(key, snapshot.preparedBytes(), surfaces);
+            if (isCurrent(snapshot)) preparation.queue(key, snapshot.preparedBytes(), surfaces);
         }
+    }
+
+    /** A replaced or cleared snapshot cannot become a resident after native upload. */
+    boolean isCurrent(Snapshot<T> snapshot) {
+        return pending.get(snapshot.section().key()) == snapshot;
     }
 
     private Snapshot<T> nearest(double x, double y, double z, boolean forPreparation) {
