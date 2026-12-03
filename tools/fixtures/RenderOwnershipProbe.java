@@ -635,16 +635,19 @@ final class RenderOwnershipProbe {
             Arrays.fill(host, HOST_BACKGROUND);
             Arrays.fill(rasterDepth, OPAQUE);
             rasterDepth[12] = 0.99f; // 1px cutout hole showing background wall flanked by OPAQUE leaf pixels.
-            rasterDepth[18] = 1f; // Host sky is rendered separately in GTNH.
+            // Host cutout missed RTX terrain at 16-17. Both renderers miss at 18.
+            rasterDepth[16] = rasterDepth[17] = rasterDepth[18] = 1f;
             colors(hostColor, host);
             depths(hostDepth, rasterDepth);
             composite.captureTerrainPreview(target, true);
             host[1] = HOST_OVERLAY;
             host[2] = HOST_OVERLAY;
+            host[17] = HOST_OVERLAY;
             rasterDepth[2] = GLASS;
             colors(hostColor, host);
             depths(hostDepth, rasterDepth);
             Arrays.fill(grazingDepth, 0.99f);
+            grazingDepth[9] = 1f;
             grazingDepth[10] = 1f;
             grazingDepth[3] = 0.25f;
             grazingDepth[4] = 0.25f;
@@ -655,24 +658,35 @@ final class RenderOwnershipProbe {
             require(readColor(0) == RTX, "covered edge with no matching nearby ray uses reconstructed RTX color");
             require(readColor(20) == RTX, "covered edge with a sky ray uses reconstructed RTX color");
             require(readColor(8) == RTX, "covered edge with a nearer ray uses reconstructed RTX color");
-            require(readColor(18) == HOST_BACKGROUND, "the host still draws the sky");
+            require(readColor(16) == RTX, "RTX covers a cutout gap where the host wrote no depth");
+            require(readColor(17) == HOST_OVERLAY, "a color-only host overlay on an RTX hit over sky stays visible");
+            require(readColor(18) == HOST_BACKGROUND, "the host still draws the sky where both renderers miss");
+            try (var stack = stackPush()) {
+                var depth = stack.mallocFloat(1);
+                glReadPixels(16, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+                require(depth.get(0) == 1f, "RTX cutout color over sky leaves host depth available to later draws");
+            }
             require(readColor(1) == HOST_OVERLAY, "depth-only terrain still preserves same-depth host overlays");
             require(readColor(2) == HOST_OVERLAY, "depth-only terrain still preserves foreground host entities");
 
             colors(hostColor, host);
             Arrays.fill(tracedDepth, 1f);
+            tracedDepth[16] = tracedDepth[17] = 0.99f;
             depths(rtxDepth, tracedDepth);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null), "depth-only native-resolution cutout draw");
             require(readColor(0) == RTX && readColor(1) == HOST_OVERLAY && readColor(2) == HOST_OVERLAY,
                     "native-resolution terrain uses RTX color and preserves host overlays");
+            require(readColor(16) == RTX && readColor(17) == HOST_OVERLAY && readColor(18) == HOST_BACKGROUND,
+                    "native-resolution cutout gap uses RTX color while preserving the overlay and sky");
 
             colors(hostColor, host);
             Arrays.fill(tracedDepth, 0f);
             depths(rtxDepth, tracedDepth);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null), "depth-only unwritten RTX warmup draw");
-            require(readColor(0) == HOST_BACKGROUND, "unwritten RTX depth still skips composite");
+            require(readColor(0) == HOST_BACKGROUND && readColor(16) == HOST_BACKGROUND,
+                    "unwritten RTX depth still skips both covered host surfaces and cutout gaps");
             require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
             System.out.println("Verified terrain ownership: direct RTX color on covered cutouts, host overlays, sky and unwritten frames");
         } finally {

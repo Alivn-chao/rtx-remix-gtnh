@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 补齐主世界镂空边缘在宿主未写深度时的 RTX 颜色归属。完整覆盖时沿用 RTX 已命中的表面颜色，两边均未命中时保留宿主天空。184 项 JVM 测试、发布构建与离屏探针通过。RTX 5070 主世界河岸同机位抓帧的树冠新增亮像素从 1,840 个降到 10 个。 [源码映射](UPSTREAM_MAPPING.md#原版天空与-rtx-镂空边缘) · [实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
+
 2026-12-03 已覆盖的 Angelica 不透明和镂空地形按上游策略直接使用 RTX 颜色。旧版仍保留宿主深度和画面叠层，水与玻璃先完成各自的可见性判断。发布构建、184 项 JVM 测试及 RTX 5070 离屏探针通过。 [源码映射](UPSTREAM_MAPPING.md#已覆盖的-angelica-地形直接输出-rtx-颜色) · [游戏验收](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
 2026-12-03 修复倒入 BuildCraft 原油后原油和染色玻璃一起回退的回归。原油剔除反向重复面时同步收紧顶点缓冲区的长度，符合公共网格上传器要求。新增断言用 Forge、Compact 和 Vanilla-like 的编码覆盖实际上传的长度契约。 [兼容记录](COMPATIBILITY.md#buildcraft-原油实验)

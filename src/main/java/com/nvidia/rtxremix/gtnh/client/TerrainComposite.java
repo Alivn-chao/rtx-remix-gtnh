@@ -405,10 +405,14 @@ final class TerrainComposite implements AutoCloseable {
                 // Checked at the draw level: every visible opaque/cutout section is current in RTX
                 // and the host drew only depth. The reconstructed image owns these colors even
                 // when a jittered ray hits a different side of a cutout edge.
-                if (hostTerrainDepthOnly && coveredTerrain && surface(rasterDepth) && !legacyDepthCut) {
+                bool hostSurface = surface(rasterDepth);
+                bool tracedSurface = surface(traced);
+                // A host cutout can also miss a surface that Remix sees. Keep the separate
+                // host sky where both renderers miss, including real openings in foliage.
+                if (hostTerrainDepthOnly && coveredTerrain && !legacyDepthCut && (hostSurface || tracedSurface)) {
                     if (traced <= 0.0) discard;
                     vec3 rgb = texture(remixColor, tracedUv).rgb;
-                    color = vec4(surface(traced) ? applyAerialPerspective(rgb, viewDepth(rasterDepth)) : rgb, 1.0);
+                    color = vec4(tracedSurface ? applyAerialPerspective(rgb, viewDepth(hostSurface ? rasterDepth : traced)) : rgb, 1.0);
                     return;
                 }
                 if (tessellatorColor) {

@@ -10,6 +10,10 @@
 
 测试构建以含 BuildCraft 原油修复的 `1df09a8` 为基线。离屏探针同时验证未知透明、宿主叠层及未输出帧。户外自然场景的贴边转动仍需用实际存档复验。
 
+主世界河岸副本在 `(84.500, 63.540, 75.450)`、2560×1361、DLSS Performance、Angelica Compact 及关闭云影的固定机位对照中，四片树冠只在合成后出现的亮像素从 1,840 个降到 10 个。修复前这些像素全部来自宿主背景，其中 1,784 个对应 RTX 地形命中。修复后余下 10 个均属于两边都未命中的像素。另取 61,100 个两边均未命中的开阔天空像素，最终颜色逐个与宿主天空一致。证据在 `.local/physical-edge/river-84-75-rtx-on/`、`.local/physical-edge/river-84-75-rtx-sky-edge/`。这是两次同机位抓帧的读数，随采样帧变化。
+
+另用同一发布 JAR 完成 Angelica Compact 和 DLSS Performance 的草叶、积雪、水、清玻璃、染色玻璃、前景箱子及资源重载回归。水与玻璃截图保留透射和遮挡，透明区块为 `0/5` 待处理或仅宿主。证据在 `.local/physical-edge/rtx-sky-edge-water-glass/`。
+
 ## BuildCraft 原油实验
 
 GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通过以下参数启用。Angelica 2.2.43 自动随该实验打开透明面来源校验。

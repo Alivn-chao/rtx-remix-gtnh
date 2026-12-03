@@ -151,6 +151,13 @@
 - **Required Differences** 1.7.10 保留宿主天空和仅深度地形，以及现有深度与颜色快照来识别宿主叠层和透明层。未知不透明网格和 `HOST_CUTOUT` 仍使覆盖判定失败。水与玻璃在地形分支之前决定归属，未通过校验的前景透明不会交给不透明地形分支。保留本地零深度预热保护和地形雾，继承测试包的 Runtime 配对。
 - **Tests** 发布构建与 184 项 JVM 测试通过。RTX 5070 的 `RenderOwnershipProbe` 新增原生和低分辨率深度上已覆盖镂空边缘的直接取色用例，旧 JAR 复现丢色。现有未知透明、遮挡、IC2 兼容叠层、天空和未输出帧检查通过。
 
+#### 原版天空与 RTX 镂空边缘
+
+- **Upstream Reference** 沿用上一节的 NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6` 与当前 Runtime 配对。`MinecraftOpenGlGraphicsIntegration#compositeOutput` 和 `TextureOverlay#renderTextureOverlay` 直接输出 RTX 颜色，宿主深度不决定 RTX 地形颜色覆盖。
+- **Porting Strategy** B/C。河岸实机抓帧确认，宿主用远平面深度标记了部分 RTX 射线仍能命中地形的边缘像素。已确认当前层完整覆盖时，`TerrainComposite` 允许这些像素直接使用本位置的 RTX 颜色。保留水和玻璃的前景检查、宿主叠层快照检查与帧预热保护。
+- **Required Differences** 1.7.10 的 `RemixSession#renderSky` 仍负责可见天空，包括不参与照明的体积云；两边均未命中地形时保留该天空。仅颜色接管，保留宿主深度。扩展使用同一张 RTX 深度，无新增绘制、复制或同步查询。待完全迁移可见天空和世界输出后，可取消该合成分界。
+- **Tests** 低分辨率和原生深度的 `RenderOwnershipProbe` 覆盖宿主未写深度但 RTX 命中、两边均未命中、同深度颜色叠层和未输出帧。旧 JAR 在新增用例复现，新 JAR 全部通过。 [河岸实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
+
 ### 低分辨率深度下的透明边缘取色
 
 - **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。宿主为 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
