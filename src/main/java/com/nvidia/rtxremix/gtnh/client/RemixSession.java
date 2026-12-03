@@ -125,6 +125,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
+    private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
+    private final SectionColorCoverage sectionColorCoverage = new SectionColorCoverage();
     private int outputWidth;
     private int outputHeight;
     private int traceWidth;
@@ -288,6 +290,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void beginWorldFrame() {
         worldFrame.beginWorld();
         composite.discardTerrainPreview();
+        angelicaTerrainCoverage = null;
         primaryTerrainCovered = false;
         waterComposited = false;
         deferredTranslucencyAttempted = false;
@@ -330,6 +333,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void assessAngelicaTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered, boolean reloadPending) {
         if (!reloadPending) {
             assessPrimaryTerrain(game, covered);
+            if (!primaryTerrainCovered && angelicaDepthOnlyTarget != null) angelicaTerrainCoverage = covered;
             return;
         }
         if (!beginTerrainAssessment(game)) return;
@@ -519,6 +523,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         var params = camera.parameters();
+        if (angelicaTerrainCoverage != null && composite.terrainPreviewDepth(target) != 0) {
+            sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+            // Validate versions after publishing the scene that produced this frame.
+            boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
+                if (terrain.coversOpaque(x, y, z, owner, buildTime)) sectionColorCoverage.mark(x, y, z);
+                return true;
+            });
+            if (recognized && !sectionColorCoverage.isEmpty()) {
+                composite.setSectionColorCoverage(sectionColorCoverage, params, camera.originX(), camera.originZ());
+            }
+        }
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
         var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target) : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,

@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-04 Angelica 转头时按区块保留已就绪地形的 RTX 颜色，解决相邻区块未就绪导致树冠大片闪白的问题。发布构建、185 项 JVM 测试及 RTX 5070 离屏探针通过。主世界河岸存档副本的两帧树冠对照中，合成新增亮像素从 6,709 和 2,234 降至 35 和 72。 [源码映射](UPSTREAM_MAPPING.md#angelica-部分区块就绪时的地形颜色) · [实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
+
 2026-12-03 将 GregTech 矿斑从共面地形几何分离到原生贴花，保留不透明岩石底面。Angelica Compact 和 DLSS Performance 下用下界 Soapstone 矿石存档副本复测，远处矿石岩石底面恢复，灰白宿主 Pass 1 叠层待处理。证据在 `.local/physical-edge/ore-distance-before-verified/`、`.local/physical-edge/ore-decal-host-overlay-check/`。JVM 测试、发布构建及 RTX 5070 离屏探针通过。 [源码映射](UPSTREAM_MAPPING.md#gregtech-矿斑静态贴花)
 
 2026-12-03 补齐主世界镂空边缘在宿主未写深度时的 RTX 颜色归属。完整覆盖时沿用 RTX 已命中的表面颜色，两边均未命中时保留宿主天空。184 项 JVM 测试、发布构建与离屏探针通过。RTX 5070 主世界河岸同机位抓帧的树冠新增亮像素从 1,840 个降到 10 个。 [源码映射](UPSTREAM_MAPPING.md#原版天空与-rtx-镂空边缘) · [实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)

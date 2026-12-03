@@ -4,6 +4,10 @@
 
 ## Angelica 地形直接输出 RTX 颜色
 
+2026-12-04 在同一主世界河岸存档副本和机位运行转头序列，RTX 5070、Angelica 2.2.43 Compact、2560×1361、DLSS Performance。新构建共记录 9 帧部分区块就绪，其中第 02 和 04 帧的同一树冠抽样区域内，合成新增亮像素分别由 6,709 降至 35、由 2,234 降至 72。指标比较每帧 RTX 原图和最终画面，包含少量剩余亮点。它反映本次轨迹的变化，其他机位和存档仍需验证。原图、日志与 CSV 在 `.local/physical-edge/river-rtx-per-section-color/`，旧构建抓帧在 `.local/physical-edge/river-foliage-sweep-qa/`。
+
+同日，用户在 `GTNH RTX Remix Test` 中复测了这版树叶白闪修复，反馈未再遇到问题。
+
 在 GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL 和 DLSS Performance 下，使用独立 QA 存档运行树叶、草正反面、水、清玻璃、染色玻璃和前景箱子场景。同帧抓取近景树叶最终画面与 RTX 原图，在过往同机位验收记录中只在合成后出现的亮像素为 246 个，本轮为 0 个。天空、积雪、水面与前景遮挡在截图中保留，资源重载流程结束。
 
 使用保留区块、异步转换和关闭云影的设置复测。在更贴近侧视的树叶与草机位中，分别检查了 76,725 和 99,038 个有宿主地形深度的像素，均未出现合成新增的亮像素。水和玻璃机位保持折射和遮挡，透明区块为 `0/5` 待处理或仅宿主。实机日志及同帧图在 `.local/physical-edge/direct-terrain-grazing-retained/`。

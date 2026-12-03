@@ -166,6 +166,14 @@
 - **Required Differences** 1.7.10 的 `RemixSession#renderSky` 仍负责可见天空，包括不参与照明的体积云；两边均未命中地形时保留该天空。仅颜色接管，保留宿主深度。扩展使用同一张 RTX 深度，无新增绘制、复制或同步查询。待完全迁移可见天空和世界输出后，可取消该合成分界。
 - **Tests** 低分辨率和原生深度的 `RenderOwnershipProbe` 覆盖宿主未写深度但 RTX 命中、两边均未命中、同深度颜色叠层和未输出帧。旧 JAR 在新增用例复现，新 JAR 全部通过。 [河岸实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
+#### Angelica 部分区块就绪时的地形颜色
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`，宿主 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer` 和 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java#compositeOutput`，沿用上一节的 RTX 世界取色路径。
+- **Porting Strategy** B/C。复用 `CeleritasTerrainCoverage#covers` 与 `TerrainScene#coversOpaque`，在 `RemixSession#compositeOpaque` 对已经发布的场景重新核对可见区块网格版本。`SectionColorCoverage` 记录已就绪的 16³ 区块，`TerrainComposite` 从已存在的深度判断像素所在的区块，沿用完整覆盖时的 RTX 取色。已完整覆盖时直接走原快路径。
+- **Required Differences** 1.7.10 仍保留宿主深度和透明、实体等叠层。主世界转头时，已就绪区块此前会随相邻区块一起恢复逐像素深度校验，在树冠露出宿主天空色。桥接只在部分区块就绪的帧上传一张 32 KiB 的区块表，复用同一次合成，无新增地形绘制或 GPU 读回。宿主叠层及物理透明先检查。待 RTX 拥有完整世界颜色和可见天空时，可去掉区块表。
+- **Tests** 发布构建、185 项 JVM 测试和 RTX 5070 `RenderOwnershipProbe` 通过。新增用例覆盖相邻未就绪区块、低分辨率深度、宿主叠层与当帧预热。RTX 5070 主世界河岸转头实测记录了部分区块就绪帧。 [实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
+
 ### 低分辨率深度下的透明边缘取色
 
 - **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）、Runtime `a00da12a`、C API `0.16.1`。宿主为 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。

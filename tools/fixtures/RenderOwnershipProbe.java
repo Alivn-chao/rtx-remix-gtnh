@@ -74,6 +74,7 @@ final class RenderOwnershipProbe {
                 verifyReducedPhysicalEdges(true, false);
                 verifyReducedPhysicalEdges(true, true);
                 verifyTerrainColorOwnership();
+                verifyPartialTerrainColorOwnership();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
@@ -693,6 +694,74 @@ final class RenderOwnershipProbe {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, lowResolutionDepth});
+        }
+    }
+
+    private static void verifyPartialTerrainColorOwnership() {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rtxDepth = texture(GL_R32F, 11);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(framebuffer, WIDTH, 1);
+            require(target != null, "partial ownership framebuffer");
+            int[] background = new int[WIDTH];
+            Arrays.fill(background, HOST_BACKGROUND);
+            int[] rtx = new int[WIDTH];
+            Arrays.fill(rtx, RTX);
+            float[] raster = new float[WIDTH];
+            Arrays.fill(raster, OPAQUE);
+            raster[2] = raster[16] = 1f;
+            float[] rays = new float[11];
+            Arrays.fill(rays, 0.99f);
+            rays[0] = 0f;
+            rays[3] = 1f;
+            colors(hostColor, background);
+            colors(rtxColor, rtx);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            composite.setProjection(90f, 1f);
+            var camera = new CameraInfoParameterizedEXT();
+            camera.position.y = 8f;
+            camera.forward.z = 1f;
+            camera.right.x = 1f;
+            camera.up.y = 1f;
+            var sections = new SectionColorCoverage();
+            // A rebased camera is on the boundary of two columns. Only the left column is current.
+            sections.reset(1024d, -1024d);
+            sections.mark(1008, 0, -1024);
+            composite.captureTerrainPreview(target, false);
+            composite.setSectionColorCoverage(sections, camera, 1024, -1024);
+            background[4] = HOST_OVERLAY;
+            colors(hostColor, background);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "partial terrain composite");
+            require(readColor(0) == HOST_BACKGROUND, "an unwritten ray leaves the host background");
+            require(readColor(2) == RTX, "an RTX cutout hit uses the ready section when the host sees sky");
+            require(readColor(4) == HOST_OVERLAY, "partial coverage preserves a host overlay");
+            require(readColor(6) == RTX, "a sky ray over a ready host section uses the RTX image");
+            require(readColor(9) == RTX, "a ready section keeps RTX color next to an unresolved section");
+            require(readColor(15) == HOST_BACKGROUND, "a missing foreground section leaves the host background");
+            require(readColor(16) == HOST_BACKGROUND, "an RTX-only ray cannot opt in an unverified section");
+
+            // A fresh checkpoint must not reuse the previous frame's grid.
+            colors(hostColor, background);
+            composite.captureTerrainPreview(target, false);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "fresh unverified checkpoint");
+            require(readColor(6) == HOST_BACKGROUND && readColor(9) == HOST_BACKGROUND,
+                    "unverified terrain has no stale section ownership");
+            require(glGetError() == GL_NO_ERROR, "partial coverage OpenGL error");
+            System.out.println("PASS ready terrain keeps its color while an adjacent section is unresolved");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth});
         }
     }
 
