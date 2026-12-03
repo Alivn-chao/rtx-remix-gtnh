@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-03 将 GregTech 矿斑从共面地形几何分离到原生贴花，保留不透明岩石底面。Angelica Compact 和 DLSS Performance 下用下界 Soapstone 矿石存档副本复测，远处矿石岩石底面恢复，灰白宿主 Pass 1 叠层待处理。证据在 `.local/physical-edge/ore-distance-before-verified/`、`.local/physical-edge/ore-decal-host-overlay-check/`。JVM 测试、发布构建及 RTX 5070 离屏探针通过。 [源码映射](UPSTREAM_MAPPING.md#gregtech-矿斑静态贴花)
+
 2026-12-03 补齐主世界镂空边缘在宿主未写深度时的 RTX 颜色归属。完整覆盖时沿用 RTX 已命中的表面颜色，两边均未命中时保留宿主天空。184 项 JVM 测试、发布构建与离屏探针通过。RTX 5070 主世界河岸同机位抓帧的树冠新增亮像素从 1,840 个降到 10 个。 [源码映射](UPSTREAM_MAPPING.md#原版天空与-rtx-镂空边缘) · [实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
 2026-12-03 已覆盖的 Angelica 不透明和镂空地形按上游策略直接使用 RTX 颜色。旧版仍保留宿主深度和画面叠层，水与玻璃先完成各自的可见性判断。发布构建、184 项 JVM 测试及 RTX 5070 离屏探针通过。 [源码映射](UPSTREAM_MAPPING.md#已覆盖的-angelica-地形直接输出-rtx-颜色) · [游戏验收](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)

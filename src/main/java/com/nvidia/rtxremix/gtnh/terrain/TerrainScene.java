@@ -204,7 +204,8 @@ public final class TerrainScene {
 
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
             return splitCeleritasAtlasLayers(
-                    TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay()));
+                    TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay(),
+                            atlas.pbr.hasOreDecals() ? atlas.pbr::decalSpriteAt : null));
         }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
@@ -399,7 +400,7 @@ public final class TerrainScene {
         var layer = source.layer();
         if (layer == Layer.DECAL) {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
-            TerrainDecals.writeBounds(vertices, count, BlockGrass.getIconSideOverlay());
+            TerrainDecals.writeBounds(vertices, count, BlockGrass.getIconSideOverlay(), atlas.pbr::decalSpriteAt);
         }
         if (layer.isWater()) {
             if (source.media() != null) source.media().separate(vertices, count, TerrainMediaSnapshot.mediumId(Layer.WATER, 0));

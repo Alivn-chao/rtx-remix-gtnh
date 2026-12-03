@@ -44,6 +44,8 @@ final class AtlasMaterials implements AutoCloseable {
     private static final int ATLAS_CELL = 32;
     private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
     private final Map<Long, List<FoliageSprite>> foliage = new HashMap<>();
+    private final Map<Long, List<DecalSprite>> decalSprites = new HashMap<>();
+    private boolean hasOreDecals;
     private final Map<IIcon, BlockLightColor.Sample> lightColors = new IdentityHashMap<>();
     private int atlasWidth;
     private int atlasHeight;
@@ -72,6 +74,7 @@ final class AtlasMaterials implements AutoCloseable {
             for (var sprite : accessor.remixGtnh$sprites().values()) {
                 var id = new ResourceLocation(sprite.getIconName());
                 if (!"missingno".equals(id.getResourcePath())) {
+                    indexDecalSprite(sprite, id, albedo);
                     var light = BlockLightColor.sample(albedo, atlasWidth, atlasHeight, sprite.getOriginX(), sprite.getOriginY(),
                             sprite.getIconWidth(), sprite.getIconHeight());
                     if (light != null) lightColors.put(sprite, light);
@@ -287,6 +290,47 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     private record FoliageSprite(int left, int top, int right, int bottom, TerrainScene.Layer layer) {}
+
+    private void indexDecalSprite(TextureAtlasSprite sprite, ResourceLocation id, ByteBuffer albedo) {
+        String path = id.getResourcePath().toLowerCase(Locale.ROOT);
+        boolean ore = id.getResourceDomain().equals("gregtech") && path.startsWith("materialicons/")
+                && (path.endsWith("/ore") || path.endsWith("/oresmall")
+                    || path.endsWith("/ore_overlay") || path.endsWith("/oresmall_overlay"));
+        int x = sprite.getOriginX(), y = sprite.getOriginY();
+        int right = x + sprite.getIconWidth(), bottom = y + sprite.getIconHeight();
+        if (x < 0 || y < 0 || x >= right || y >= bottom || right > atlasWidth || bottom > atlasHeight) return;
+        boolean opaque = !ore && !sprite.hasAnimationMetadata();
+        for (int row = y; opaque && row < bottom; row++) {
+            for (int col = x; col < right; col++) {
+                if ((albedo.get((row * atlasWidth + col) * 4 + 3) & 255) != 255) {
+                    opaque = false;
+                    break;
+                }
+            }
+        }
+        if (!ore && !opaque) return;
+        var entry = new DecalSprite(sprite, x, y, right, bottom, ore);
+        for (int row = y / ATLAS_CELL; row <= (bottom - 1) / ATLAS_CELL; row++) {
+            for (int col = x / ATLAS_CELL; col <= (right - 1) / ATLAS_CELL; col++) {
+                decalSprites.computeIfAbsent(tileKey(col, row), ignored -> new ArrayList<>()).add(entry);
+            }
+        }
+        hasOreDecals |= ore;
+    }
+
+    boolean hasOreDecals() { return hasOreDecals; }
+
+    DecalSprite decalSpriteAt(float u, float v) {
+        float x = u * atlasWidth, y = v * atlasHeight;
+        var sprites = decalSprites.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
+        if (sprites == null) return null;
+        for (var sprite : sprites) {
+            if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) return sprite;
+        }
+        return null;
+    }
+
+    record DecalSprite(IIcon icon, int left, int top, int right, int bottom, boolean ore) {}
 
     private List<IndicatorLamp> measureLamps(TextureAtlasSprite sprite, ByteBuffer albedo, BufferedImage indicatorImage,
             EmissionMask emission) {

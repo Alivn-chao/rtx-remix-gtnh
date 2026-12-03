@@ -64,6 +64,50 @@ class TerrainFaceLayersTest {
         return bytes.array();
     }
 
+    @Test
+    void sendsOreInlaysWithOpaqueBasesToTheNativeDecalLayer() {
+        var stone = new Sprite(0.25f);
+        var inlay = new Sprite(0.5f);
+        TerrainDecals.SpriteLookup lookup = (u, v) -> {
+            if (u < 0.30f) return new AtlasMaterials.DecalSprite(stone, 0, 0, 16, 16, false);
+            if (u > 0.50f && u < 0.55f) return new AtlasMaterials.DecalSprite(inlay, 16, 0, 32, 16, true);
+            return null;
+        };
+        for (var format : TerrainVertexFormat.values()) {
+            var base = top(format, 2, 0.26f);
+            var matched = top(format, 2, 0.51f);
+            var unmatched = top(format, 3, 0.51f);
+            var input = ByteBuffer.allocate(matched.length + unmatched.length).put(matched).put(unmatched).array();
+            var sources = TerrainDecals.split(List.of(
+                    new TerrainSurface(format, TerrainScene.Layer.SOLID, base),
+                    new TerrainSurface(format, TerrainScene.Layer.CUTOUT, input)), null, null, lookup);
+            assertEquals(List.of(TerrainScene.Layer.SOLID, TerrainScene.Layer.CUTOUT, TerrainScene.Layer.DECAL),
+                    sources.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(base, sources.get(0).data());
+            assertArrayEquals(unmatched, sources.get(1).data());
+            assertArrayEquals(matched, sources.get(2).data());
+            var decoded = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(ByteOrder.LITTLE_ENDIAN);
+            sources.get(2).writeRemixVertices(decoded);
+            TerrainDecals.writeBounds(decoded, 4, null, lookup);
+            assertEquals(2f, decoded.getFloat(4));
+            assertEquals(HardcodedVertex.packHalf2x16(0.5f, 0.25f), decoded.getInt(36));
+        }
+    }
+
+    private static byte[] top(TerrainVertexFormat format, int y, float u) {
+        var buffer = ByteBuffer.wrap(side(format, y, u, false)).order(ByteOrder.LITTLE_ENDIAN);
+        for (int offset = 0; offset < buffer.limit(); offset += format.stride) {
+            if (format == TerrainVertexFormat.COMPACT) {
+                short z = buffer.getShort(offset + 2);
+                buffer.putShort(offset + 2, buffer.getShort(offset + 4)).putShort(offset + 4, z);
+            } else {
+                float z = buffer.getFloat(offset + 4);
+                buffer.putFloat(offset + 4, buffer.getFloat(offset + 8)).putFloat(offset + 8, z);
+            }
+        }
+        return buffer.array();
+    }
+
     private record Sprite(float minU) implements IIcon {
         @Override public int getIconWidth() { return 16; }
         @Override public int getIconHeight() { return 16; }

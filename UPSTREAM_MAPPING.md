@@ -119,6 +119,14 @@
 - **Required Differences** 1.7.10 的上传输入是扁平顶点。本轮根据实际原版草边和底图的图块范围及四边形几何确认配对。未确认的 CTM 替换片、模组材质和其他叠层继续走旧路径。前向草边与底图同向，沿用本地单面网格。
 - **Tests** 174 项 JVM 测试和 OpenGL 离屏回归通过。Forge、Compact、Vanilla-like 采集格式已验证正确配对、异向及异图块排除。GTNH 2.9.0 / Angelica OpenGL / RTX 3060 Laptop 固定机位开启 RTX，原构建 10 张有 8 张闪白，修复后 10 张检查图均未出现白边。纯 Forge、RTX 5070 和其他资源包的画面需另行验证。
 
+### GregTech 矿斑静态贴花
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行 Runtime `a00da12a` / C API `0.16.1`。GTNH GregTech `5.09.54.265`（`bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`）。
+- **Reference Files** NVIDIA `DirectQuadWriter#detectOverlays,isCoplanarOverlappingDecal` 匹配透明贴花和不透明底面。`ColumnPublicationOrchestrator#installNextPage,blendExtForCategory` 以 `DECAL_STATIC` 和纹理 Alpha 混合提交。GregTech `GTBlockOre#cacheTextures` 将岩石底纹和矿斑放在同一方块面。`GTRenderedTexture#renderYPos` 等方法按同一组边界绘制。 [NVIDIA 贴花识别](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/capture/DirectQuadWriter.java#L502) · [GregTech 矿石材质](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.54.265/src/main/java/gregtech/common/blocks/GTBlockOre.java#L216)
+- **Porting Strategy** B/C。沿用草边的原生贴花通道。由于旧版缓冲已经拆批，`AtlasMaterials` 根据实际图集补回矿斑图块和底纹不透明度。`TerrainDecals` 在已采集的四边形间匹配同方向、共面、等边界的不透明底纹，保留该底纹，并用对应图块边界提交矿斑。
+- **Required Differences** 仅覆盖已在地形不透明或镂空批次采集的 GregTech 矿斑图块。Pass 1 上仍由宿主拥有的颜色叠层独立处理。
+- **Tests** 三种顶点格式的匹配、无底纹回退和图块边界断言。RTX 5070、Angelica Compact、DLSS Performance、2560×1361 输出。用户存档副本 `(11.5,9.2,-14.55)` 下界 Soapstone 矿石固定机位复现并修正底纹漏绘。灰白 Pass 1 颜色仍可覆盖矿斑。 [开发记录](PROGRESS.md)
+
 ### 1.7.10 实心染色玻璃的透射
 
 - **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）与 Runtime `a00da12a`，GTNH 2.9.0 的 Minecraft 1.7.10 客户端纹理。

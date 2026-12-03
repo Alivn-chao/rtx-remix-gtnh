@@ -14,6 +14,8 @@
 
 另用同一发布 JAR 完成 Angelica Compact 和 DLSS Performance 的草叶、积雪、水、清玻璃、染色玻璃、前景箱子及资源重载回归。水与玻璃截图保留透射和遮挡，透明区块为 `0/5` 待处理或仅宿主。证据在 `.local/physical-edge/rtx-sky-edge-water-glass/`。
 
+主世界河岸转头仍可能闪白。第一次扫过约 24° 时，截图 02 的抽样区域有 6,334 个显著亮于同帧 RTX 原图的像素，6,331 个匹配宿主背景，只有 48 个点没有宿主地形深度。同一阶段的提交计数显示新增了 3 帧，其中 0 帧走地形完全覆盖路径。第二次相同角度的抓帧记录到完全覆盖，同一抽样区域为 7 个显著变亮像素。待将当前整帧覆盖门槛收敛为已就绪区块的颜色归属。证据在 `.local/physical-edge/river-foliage-sweep-qa/`、`.local/physical-edge/river-foliage-sweep-ownership/`。
+
 ## BuildCraft 原油实验
 
 GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通过以下参数启用。Angelica 2.2.43 自动随该实验打开透明面来源校验。
