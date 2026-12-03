@@ -131,6 +131,7 @@ final class TerrainFaceLayers {
             if (write != first) vertices.put(write, source, first, QUAD_BYTES);
             write += QUAD_BYTES;
         }
+        vertices.limit(write);
         return write / STRIDE;
     }
 

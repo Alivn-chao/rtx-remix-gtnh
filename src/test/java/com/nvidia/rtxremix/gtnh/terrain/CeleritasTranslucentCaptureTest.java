@@ -627,7 +627,10 @@ class CeleritasTranslucentCaptureTest {
             verticalXFace(raw, format, 15.999f, true, 0.5f, 0.5f);
             var remix = ByteBuffer.allocate(20 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
             format.transcode(raw.flip(), remix);
-            assertEquals(12, TerrainFaceLayers.retainOutwardFluidFaces(remix, 20));
+            int retained = TerrainFaceLayers.retainOutwardFluidFaces(remix, 20);
+            assertEquals(12, retained);
+            assertEquals(0, remix.position());
+            assertEquals(retained * HardcodedVertex.STRIDE, remix.remaining());
             assertTrue(remix.getFloat(16) > 0);
             assertTrue(remix.getFloat(4 * HardcodedVertex.STRIDE + 16) < 0);
             assertTrue(remix.getFloat(8 * HardcodedVertex.STRIDE + 12) > 0);

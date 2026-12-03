@@ -16,6 +16,8 @@ GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通�
 
 实机验收待 RTX 5070。核对 Forge、Angelica Compact 和 Vanilla-like 的原油静止与流水、跨区块更新、隔着玻璃看原油、相邻水池的遮挡、直接水油接触时的回退，以及资源重载。此轮游戏未启动。
 
+原油首次实机试倒入染色玻璃池时，日志记录 `Mesh writer returned inconsistent vertex data`。剔除反向液面后返回的顶点数已缩减，缓冲区仍保留原长度，公共上传器拒绝整组体积网格。已修正长度并添加回归断言，修正后的折射和遮挡待同场景复验。
+
 ## Angelica 透明层仅写深度
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720、DLSS Performance 深度 640×360。关闭 Iris 光影与帧生成，使用独立 QA 存档副本。共同启动项为 `primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain` 和 `celeritasTranslucentProvenance`。新路径启用 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。
