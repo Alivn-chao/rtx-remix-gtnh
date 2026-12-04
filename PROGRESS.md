@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-04 用户对照同款小机器在不同位置的缺面。测试存档中输入总线旁为 UV 电路组装机。原版 GregTech 机壳为全不透明贴图，普通面板和发光面板共面叠在机壳上，Angelica 可将机壳和叠层分到不同网格。RTX 现将已知 GregTech 单方块机器的面板和发光图块交给现有静态贴花路径，保留独立机壳和发光取样。新增回归重现旧版不分流，并验证三种顶点格式中的跨批次机壳、顶部、正面和发光顺序。发布构建、200 项 JVM 测试和 OpenGL 4.5 离屏合成通过。游戏画面待原机位复验。 [源码映射](UPSTREAM_MAPPING.md#gregtech-单方块机器面板与发光贴花)
+
 2026-12-04 用户在 GTNH 2.9.0 测试档对照确认 LV 输入总线和高级 ME 输入总线的正面叠层仍缺失。Forge 和 Celeritas 都会把 `gt.blockmachines` 分到 `MACHINE`，上一版贴花筛选遗漏该层。现让匹配到同向共面底图的已识别叠层进入原生贴花，并识别高级 ME 输入总线的闲置和工作贴图。新增回归从 Celeritas 实际机器分类入口验证两种布局，也覆盖 Forge 机器层。发布构建、199 项 JVM 测试和 OpenGL 4.5 离屏合成通过。游戏画面待原机位复验。 [兼容记录](COMPATIBILITY.md#gregtech-输入输出总线前面板贴花)
 
 2026-12-04 将 GregTech 输入/输出总线与仓室的共面管道口、色环及输入/输出标识（`OVERLAY_PIPE*`、`*_SIGN`）按真实图集 RGBA Alpha 接入原生 `DECAL_STATIC` 静态贴花通道，修复 Angelica 下机壳 `SOLID` 与 `OVERLAY_PIPE_IN` `CUTOUT` 共面竞争导致黑色方形输入口消失的问题，同时保持现有草边、矿斑、加热线圈、`_glow` 指示灯、其他机器 Alpha 语义及 Forge `Layer.MACHINE` 路径不变。198 项离线 JVM 测试通过（主模块 117，Renderer Core 81），普通/染色输入总线与输出总线的 Forge 及 Angelica 同机位切换对照待 RTX 5070 实机验收。 [源码映射](UPSTREAM_MAPPING.md#gregtech-输入输出总线与仓室面板静态贴花bc原生贴花扩展) · [验收清单](COMPATIBILITY.md#gregtech-输入输出总线前面板贴花)

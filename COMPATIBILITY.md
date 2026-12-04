@@ -57,6 +57,10 @@ GTNH 2.9.0、GregTech `5.09.54.265` 的普通物品输入总线（`MTEHatchInput
   2. 染色输入总线在深黑开口外缘显示对应颜色边框，且不被箭头或机壳吞掉；反射或斜视角下黑色开口与箭头均不缺失。
   3. 邻近的 GregTech 矿石矿斑、草方块侧面、运行中加热线圈及带 `_glow` 指示灯的机器保持原有显示与矩形光源，无回归。
 
+## GregTech 单方块机器面板
+
+在同一测试档分别观察独立放置和贴着输入总线的 UV 电路组装机（`mID=1187`）。切换 RTX，对照机壳正面、侧面、顶部及开停机指示灯。此轮 JVM 验证覆盖不同网格批次的机壳和面板叠层。游戏内同场景验收待完成。
+
 ## Angelica 透明层仅写深度
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720、DLSS Performance 深度 640×360。关闭 Iris 光影与帧生成，使用独立 QA 存档副本。共同启动项为 `primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain` 和 `celeritasTranslucentProvenance`。新路径启用 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。

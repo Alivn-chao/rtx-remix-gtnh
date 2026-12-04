@@ -181,11 +181,51 @@ class TerrainFaceLayersTest {
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/MACHINE_COIL_CUPRONICKEL_FOREGROUND", false, atlas, atlasWidth, 16, 0, 32, 16));
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
-                "gregtech", "basicmachines/assembler/OVERLAY_FRONT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
+                "gregtech", "advancedmachines/assembler/OVERLAY_FRONT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/OVERLAY_FRONT", false, atlas, atlasWidth, 16, 0, 32, 16));
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/OVERLAY_PIPELINE_ITEM_SIDE_LEFT_RIGHT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
+    }
+
+    @Test
+    void preservesCircuitAssemblerCasingsAndOrderedPanelsAcrossMachineBatches() {
+        int atlasWidth = 64;
+        var atlas = ByteBuffer.allocate(atlasWidth * 16 * 4);
+        fillTile(atlas, atlasWidth, 0, 0, 192, 192, 192, 255);
+        putRgba(atlas, atlasWidth, 16, 8, 28, 28, 28, 255);
+        putRgba(atlas, atlasWidth, 32, 8, 255, 20, 10, 255);
+        putRgba(atlas, atlasWidth, 48, 8, 255, 220, 30, 255);
+        var names = List.of("iconsets/MACHINE_UV_SIDE", "basicmachines/circuitassembler/OVERLAY_FRONT",
+                "basicmachines/circuitassembler/OVERLAY_FRONT_GLOW", "basicmachines/circuitassembler/OVERLAY_TOP_ACTIVE_GLOW");
+        var sprites = new AtlasMaterials.DecalSprite[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            int left = i * 16;
+            var kind = AtlasMaterials.classifyDecalSprite("gregtech", names.get(i), false,
+                    atlas, atlasWidth, left, 0, left + 16, 16);
+            if (kind == AtlasMaterials.DecalKind.NONE) continue;
+            sprites[i] = new AtlasMaterials.DecalSprite(new Sprite(i * 0.25f), left, 0, left + 16, 16,
+                    kind == AtlasMaterials.DecalKind.OVERLAY);
+        }
+        TerrainDecals.SpriteLookup lookup = (u, v) -> sprites[(int) (u * 4)];
+
+        for (var format : TerrainVertexFormat.values()) {
+            var front = side(format, 2, 0.01f, false);
+            var roof = top(format, 3, 0.01f);
+            var frontPanel = side(format, 2, 0.26f, false);
+            var frontGlow = side(format, 2, 0.51f, false);
+            var roofGlow = top(format, 3, 0.76f);
+            var body = ByteBuffer.allocate(front.length * 2).put(front).put(roof).array();
+            var decals = ByteBuffer.allocate(front.length * 3).put(frontPanel).put(frontGlow).put(roofGlow).array();
+            var routed = TerrainDecals.split(List.of(
+                    new TerrainSurface(format, TerrainScene.Layer.MACHINE, decals),
+                    new TerrainSurface(format, TerrainScene.Layer.MACHINE, body)), null, null, lookup);
+
+            assertEquals(List.of(TerrainScene.Layer.DECAL, TerrainScene.Layer.MACHINE),
+                    routed.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(decals, routed.get(0).data());
+            assertArrayEquals(body, routed.get(1).data());
+        }
     }
 
     @Test

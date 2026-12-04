@@ -427,7 +427,7 @@ public final class TerrainScene {
             // instances render front and back with matching UVs and Angelica depth.
             TerrainFaceLayers.restoreGrassTint(vertices, count, section, game.theWorld);
         }
-        if (source.emission() == null && (layer == Layer.MACHINE || layer == Layer.CUTOUT)) {
+        if (source.emission() == null && (layer == Layer.MACHINE || layer == Layer.CUTOUT || layer == Layer.DECAL)) {
             TerrainFaceLayers.collectLamps(vertices, count, atlas.pbr, section, meshLights);
         }
         atlas.animations.collectCells(vertices, count, atlasCells);

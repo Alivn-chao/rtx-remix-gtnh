@@ -39,6 +39,8 @@ final class AtlasMaterials implements AutoCloseable {
     private static final int PROJECT_RED_LAMP_STRENGTH = 56;
     private static final Pattern PROJECT_RED_LAMP = Pattern.compile("lighting/lamp(?:on|off)/(?:[0-9]|1[0-5])");
     private static final Pattern LIT_COIL_CTM = Pattern.compile("/?mcpatcher/ctm/coils/[^/]+/1[01](?:\\.png)?");
+    private static final Pattern BASIC_MACHINE_PANEL =
+            Pattern.compile("basicmachines/[^/]+/overlay_(?:front|top|side|bottom)(?:_active)?(?:_glow)?");
     private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
     private static final int ATLAS_CELL = 32;
@@ -312,8 +314,8 @@ final class AtlasMaterials implements AutoCloseable {
             ByteBuffer albedo, int atlasWidth, int left, int top, int right, int bottom) {
         if (left < 0 || top < 0 || left >= right || top >= bottom) return DecalKind.NONE;
         if (isGregTechOreOverlay(domain, path)) return DecalKind.OVERLAY;
-        boolean hatchOverlay = isGregTechHatchOverlay(domain, path);
-        if (!hatchOverlay && animated) return DecalKind.NONE;
+        boolean panelOverlay = isGregTechPanelOverlay(domain, path);
+        if (!panelOverlay && animated) return DecalKind.NONE;
         boolean hasTransparent = false;
         boolean hasVisible = false;
         for (int row = top; row < bottom; row++) {
@@ -321,13 +323,13 @@ final class AtlasMaterials implements AutoCloseable {
                 int alpha = albedo.get((row * atlasWidth + col) * 4 + 3) & 255;
                 if (alpha < 255) {
                     hasTransparent = true;
-                    if (!hatchOverlay) return DecalKind.NONE;
+                    if (!panelOverlay) return DecalKind.NONE;
                 }
                 if (alpha > 1) hasVisible = true;
                 if (hasTransparent && hasVisible) return DecalKind.OVERLAY;
             }
         }
-        return hatchOverlay ? DecalKind.NONE : DecalKind.OPAQUE_BASE;
+        return panelOverlay ? DecalKind.NONE : DecalKind.OPAQUE_BASE;
     }
 
     static boolean isGregTechOreOverlay(String domain, String path) {
@@ -338,10 +340,10 @@ final class AtlasMaterials implements AutoCloseable {
                     || name.endsWith("/ore_overlay") || name.endsWith("/oresmall_overlay"));
     }
 
-    static boolean isGregTechHatchOverlay(String domain, String path) {
+    private static boolean isGregTechPanelOverlay(String domain, String path) {
         if (!domain.equals("gregtech")) return false;
         String name = path.toLowerCase(Locale.ROOT);
-        if (!name.startsWith("iconsets/")) return false;
+        if (!name.startsWith("iconsets/")) return BASIC_MACHINE_PANEL.matcher(name).matches();
         return name.equals("iconsets/overlay_pipe")
                 || name.equals("iconsets/overlay_pipe_in")
                 || name.equals("iconsets/overlay_pipe_out")
