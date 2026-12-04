@@ -34,6 +34,8 @@ public record TranslucentMaterialProfile(
     public static final float WATER_IOR = 1.33f;
     /** Water ice index of refraction. */
     public static final float ICE_IOR = 1.31f;
+    /** Heavy crude oil index of refraction (asphaltic petroleum range ~1.48-1.58). */
+    public static final float CRUDE_OIL_IOR = 1.55f;
 
     public TranslucentMaterialProfile {
         if (id == null || id.isBlank()) {

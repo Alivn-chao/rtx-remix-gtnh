@@ -20,10 +20,19 @@ class TerrainOpticsTest {
         var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null, oil);
         assertEquals(Layer.BUILDCRAFT_OIL, optics.modFluidLayer(oil));
         assertNull(optics.modFluidLayer(otherFluid));
-        var nativeOil = optics.volumeProfile(Layer.BUILDCRAFT_OIL).toMaterialInfo(1L, 2L, 0L, 0L, 0f).translucentExt;
-        assertEquals(1.46f, nativeOil.refractiveIndex);
+        var oilMaterial = optics.volumeProfile(Layer.BUILDCRAFT_OIL).toMaterialInfo(1L, 2L, 3L, 4L, 100f);
+        var nativeOil = oilMaterial.translucentExt;
+        assertEquals(1.55f, nativeOil.refractiveIndex);
+        assertEquals(0.02f, nativeOil.transmittanceColor.x);
+        assertEquals(0.016f, nativeOil.transmittanceColor.y);
+        assertEquals(0.012f, nativeOil.transmittanceColor.z);
+        assertEquals(0.12f, nativeOil.transmittanceMeasurementDistance);
         assertEquals(0, nativeOil.thinWallThickness_hasvalue);
+        assertEquals(0, nativeOil.useDiffuseLayer);
         assertEquals(0L, nativeOil.transmittanceTexture);
+        assertEquals(0L, oilMaterial.normalTexture);
+        assertEquals(0L, oilMaterial.emissiveTexture);
+        assertEquals(1, oilMaterial.filterMode);
         assertEquals(TerrainMediaSnapshot.mediumFor(oil, 0, optics, true),
                 TerrainMediaSnapshot.mediumFor(oil, 7, optics, true));
         assertNotEquals(TerrainMediaSnapshot.mediumId(Layer.WATER, 0),
@@ -31,6 +40,61 @@ class TerrainOpticsTest {
 
         var disabled = TranslucentMaterialConfig.parse(new StringReader("fluid.oil=host_raster"));
         assertNull(new TerrainOptics(disabled, null, null, null, oil).modFluidLayer(oil));
+    }
+
+    @Test
+    void buildCraftOilPreservesUserConfigOverridesAndLeavesWaterAndGlassDefaultsIntact() throws IOException {
+        var oil = new Block(Material.water) {};
+        var overridden = TranslucentMaterialConfig.parse(new StringReader("""
+                profile.gtnh:buildcraft_oil.ior=1.48
+                profile.gtnh:buildcraft_oil.transmittanceColor=0.10,0.08,0.06
+                profile.gtnh:buildcraft_oil.measurementDistance=0.40
+                profile.gtnh:buildcraft_oil.sampleAtlasNormal=true
+                """));
+        var optics = new TerrainOptics(overridden, null, null, null, oil);
+        var nativeInfo = optics.volumeProfile(Layer.BUILDCRAFT_OIL).toMaterialInfo(1L, 2L, 33L, 0L, 0f);
+        assertEquals(1.48f, nativeInfo.translucentExt.refractiveIndex);
+        assertEquals(0.10f, nativeInfo.translucentExt.transmittanceColor.x);
+        assertEquals(0.08f, nativeInfo.translucentExt.transmittanceColor.y);
+        assertEquals(0.06f, nativeInfo.translucentExt.transmittanceColor.z);
+        assertEquals(0.40f, nativeInfo.translucentExt.transmittanceMeasurementDistance);
+        assertEquals(33L, nativeInfo.normalTexture);
+        assertEquals(0L, nativeInfo.translucentExt.transmittanceTexture);
+        assertEquals(0, nativeInfo.translucentExt.thinWallThickness_hasvalue);
+
+        // Existing water and glass defaults stay unchanged when oil is overridden.
+        assertEquals(1.33f, overridden.waterProfile(Layer.WATER).surface().refractiveIndex());
+        assertEquals(3.5f, overridden.waterProfile(Layer.WATER).surface().measurementDistance());
+        assertEquals(1.50f, optics.volumeProfile(Layer.CLEAR_GLASS).surface().refractiveIndex());
+        assertEquals(1.40f, optics.volumeProfile(Layer.STAINED_GLASS).surface().measurementDistance());
+        assertEquals(0.35f, optics.volumeProfile(Layer.STAINED_GLASS_PANE).surface().measurementDistance());
+
+        // Custom fluid profile remapping flows through TerrainOptics.volumeProfile.
+        var remapped = TranslucentMaterialConfig.parse(new StringReader("""
+                profile.custom:tar.ior=1.60
+                profile.custom:tar.transmittanceColor=#181410
+                profile.custom:tar.measurementDistance=0.10
+                profile.custom:tar.sampleAtlasTransmittance=false
+                profile.custom:tar.sampleAtlasNormal=false
+                fluid.oil=custom:tar
+                """));
+        var remappedOptics = new TerrainOptics(remapped, null, null, null, oil);
+        assertEquals(Layer.BUILDCRAFT_OIL, remappedOptics.modFluidLayer(oil));
+        var tarSurface = remappedOptics.volumeProfile(Layer.BUILDCRAFT_OIL).surface();
+        assertEquals(1.60f, tarSurface.refractiveIndex());
+        assertEquals(0.10f, tarSurface.measurementDistance());
+        assertEquals(com.nvidia.rtxremix.core.TranslucentMaterialProfile.srgbToLinear(0x18 / 255f),
+                tarSurface.red(), 1e-4f);
+
+        // Invalid user oil values are rejected without breaking the tuned built-in defaults.
+        var invalid = TranslucentMaterialConfig.parse(new StringReader("""
+                profile.gtnh:buildcraft_oil.ior=0.50
+                profile.gtnh:buildcraft_oil.measurementDistance=0
+                """));
+        var fallbackSurface = new TerrainOptics(invalid, null, null, null, oil)
+                .volumeProfile(Layer.BUILDCRAFT_OIL).surface();
+        assertEquals(1.55f, fallbackSurface.refractiveIndex());
+        assertEquals(0.12f, fallbackSurface.measurementDistance());
     }
 
     @Test

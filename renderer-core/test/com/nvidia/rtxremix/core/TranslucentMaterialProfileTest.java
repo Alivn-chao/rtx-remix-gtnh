@@ -123,4 +123,53 @@ class TranslucentMaterialProfileTest {
         // Mid-sRGB 0.5 corresponds to ~0.214 linear
         assertEquals(0.21404f, TranslucentMaterialProfile.srgbToLinear(0.5f), 1e-4f);
     }
+
+    @Test
+    void verifiesCrudeOilHighAbsorptionFlatNormalAndStrongerFresnelThanWater() {
+        var oilSurface = new TranslucentSurface(
+                TranslucentMaterialProfile.CRUDE_OIL_IOR, 0.02f, 0.016f, 0.012f, 0.12f, 0f, false);
+        var oil = new TranslucentMaterialProfile("gtnh:buildcraft_oil", MaterialClass.PHYSICAL_TRANSLUCENT,
+                oilSurface, false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER);
+
+        // Pinned C API 0.16.1 has no independent translucent roughness field; Dirac specular + flat normals
+        // keep reflections sharp while Fresnel scales with heavy-crude IOR.
+        assertFalse(TranslucentRuntimeCapabilities.current().roughTransmission());
+        assertFalse(oil.appliesRoughness(TranslucentRuntimeCapabilities.current()));
+
+        var info = oil.toMaterialInfo(300L, 10L, 11L, 12L, 100f);
+        assertEquals(0L, info.normalTexture);
+        assertEquals(0L, info.emissiveTexture);
+        assertEquals(1, info.filterMode);
+        assertNotNull(info.translucentExt);
+        assertEquals(1.55f, info.translucentExt.refractiveIndex);
+        assertEquals(0.02f, info.translucentExt.transmittanceColor.x);
+        assertEquals(0.016f, info.translucentExt.transmittanceColor.y);
+        assertEquals(0.012f, info.translucentExt.transmittanceColor.z);
+        assertEquals(0.12f, info.translucentExt.transmittanceMeasurementDistance);
+        assertEquals(0L, info.translucentExt.transmittanceTexture);
+        assertEquals(0, info.translucentExt.thinWallThickness_hasvalue);
+        assertEquals(0, info.translucentExt.useDiffuseLayer);
+
+        // Fresnel reflectance at normal incidence is >2x water and climbs steeply toward grazing angles.
+        float f0Oil = TranslucentMaterialProfile.fresnelDielectric(1.0f, TranslucentMaterialProfile.CRUDE_OIL_IOR, 1.0f);
+        float f0Water = TranslucentMaterialProfile.fresnelDielectric(1.0f, TranslucentMaterialProfile.WATER_IOR, 1.0f);
+        float f60Oil = TranslucentMaterialProfile.fresnelDielectric(1.0f, TranslucentMaterialProfile.CRUDE_OIL_IOR, 0.5f);
+        float f75Oil = TranslucentMaterialProfile.fresnelDielectric(1.0f, TranslucentMaterialProfile.CRUDE_OIL_IOR, 0.2588f);
+        float f85Oil = TranslucentMaterialProfile.fresnelDielectric(1.0f, TranslucentMaterialProfile.CRUDE_OIL_IOR, 0.0872f);
+        assertEquals(0.04652f, f0Oil, 1e-4f);
+        assertTrue(f0Oil > 2.0f * f0Water);
+        assertTrue(f0Oil < f60Oil && f60Oil < f75Oil && f75Oil < f85Oil && f85Oil < 1.0f);
+        assertTrue(f85Oil > 0.60f);
+
+        // Single-pass Beer-Lambert attenuation suppresses floor bleed across shallow and deep oil.
+        float[] thinEdge = oil.transmittanceOverDistance(0.125f);
+        float[] shallowFlow = oil.transmittanceOverDistance(0.25f);
+        float[] oneBlockPool = oil.transmittanceOverDistance(0.875f);
+        float[] deepPool = oil.transmittanceOverDistance(2.0f);
+        assertTrue(thinEdge[0] > 0f && thinEdge[0] < 0.02f);
+        assertTrue(shallowFlow[0] < 0.0005f);
+        assertTrue(oneBlockPool[0] < 1e-6f);
+        assertTrue(deepPool[0] < 1e-12f);
+        assertTrue(thinEdge[0] > thinEdge[1] && thinEdge[1] > thinEdge[2] && thinEdge[2] > 0f);
+    }
 }

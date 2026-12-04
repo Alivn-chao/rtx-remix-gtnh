@@ -302,10 +302,13 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(TranslucentMaterialProfile.WATER_IOR, 0.76f, 0.80f, 0.70f, 2.1f, 0f, false),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // BuildCraft crude oil: near-black volumetric liquid with heavy-crude IOR (1.55) for strong
+            // clean Fresnel reflections (especially at grazing angles) and flat geometric normals.
+            // Channels stay well above fp16 subnormals to avoid log(0) attenuation edge cases.
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:buildcraft_oil",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(1.46f, 0.22f, 0.16f, 0.10f, 0.65f, 0f, false),
+                    new TranslucentSurface(TranslucentMaterialProfile.CRUDE_OIL_IOR, 0.02f, 0.016f, 0.012f, 0.12f, 0f, false),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
             // 2. GTNH 2.9.0 Industrial Glass profiles (verified from mod JAR bytecode + PNG RGBA histograms)

@@ -28,11 +28,16 @@ GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通�
 -Drtxremix.gtnh.primaryScene=true -Drtxremix.gtnh.physicalGlass=true -Drtxremix.gtnh.modFluids=true
 ```
 
-默认 IOR 为 1.46，透射测量距离为 0.65 方块。可在 `config/rtxremixgtnh-translucent.properties` 中覆盖 `profile.gtnh:buildcraft_oil.ior`、`profile.gtnh:buildcraft_oil.transmittanceColor` 和 `profile.gtnh:buildcraft_oil.measurementDistance`，或以 `fluid.oil=host_raster` 使用原有绘制。其他流体提供者、储罐、未知 UV 和过期网格走宿主兼容路径。原油与原版水共用方块材质，原版水会剔除相接面，因此直接接触水的原油也走兼容路径。
+默认 IOR 为 1.55（重质原油范围，法向菲涅尔反射率 $F_0 \approx 4.65\%$，较原版水 2.01% 高约 2.31 倍），常量透射 RGB 为 `0.02 / 0.016 / 0.012`，透射测量距离为 `0.12` 方块，使用平坦几何法线（`sampleAtlasNormal=false`、`normalTexture=0`）并关闭漫反射覆层与图集透射采样。可在 `config/rtxremixgtnh-translucent.properties` 中覆盖 `profile.gtnh:buildcraft_oil.ior`、`profile.gtnh:buildcraft_oil.transmittanceColor`、`profile.gtnh:buildcraft_oil.measurementDistance` 与 `profile.gtnh:buildcraft_oil.sampleAtlasNormal`，或以 `fluid.oil=host_raster` 使用原有绘制。水（`WaterMaterial` / `WaterWaveNormals`）与玻璃的默认参数不变。其他流体提供者、储罐、未知 UV 和过期网格走宿主兼容路径。原油与原版水共用方块材质，原版水会剔除相接面，因此直接接触水的原油也走兼容路径。
 
-发布构建和 184 项 JVM 测试通过（主模块 104，Renderer Core 80）。新增用例覆盖两种 Celeritas 布局的静止及流动图块、跨区块邻格元数据变化、未知面的整块回退、三种顶点格式的体积面朝向，以及原生材质参数和关闭映射。`RenderOwnershipProbe` 在隐藏 OpenGL 4.5 上下文通过既有颜色归属回归，使用预置的颜色和深度纹理。
-
-实机验收待 RTX 5070。核对 Forge、Angelica Compact 和 Vanilla-like 的原油静止与流水、跨区块更新、隔着玻璃看原油、相邻水池的遮挡、直接水油接触时的回退，以及资源重载。此轮游戏未启动。
+- **固定 C API 0.16.1 可调项与局限**：`remixapi_MaterialInfoTranslucentEXT` 仅支持 `refractiveIndex`、`transmittanceColor`、`transmittanceMeasurementDistance`、`transmittanceTexture`、`thinWallThickness_{hasvalue,value}`、`useDiffuseLayer` 与 `MaterialInfo.normalTexture` / `filterMode`，**没有独立的透明粗糙度或镜面粗糙度字段**（`TranslucentRuntimeCapabilities.PINNED_0_16_1.roughTransmission() == false`）。`dxvk-remix` 透明反射/透射叶均为狄拉克镜面（等效粗糙度 0），因此油面光泽清晰度由平坦几何法线（相对水面的 `WaterWaveNormals` 高频波纹法线）与真实菲涅尔反射率共同决定；同时厚体积透明材质在直接光阴影射线（NEE）上不做吸收，故依赖单程强 Beer-Lambert 衰减（$\sigma \approx 32.6 / 34.5 / 36.9\ \text{block}^{-1}$）在浅油与深油中共同压低底面透出。
+- **离线验证**：187 项 JVM 测试通过（主模块 106，Renderer Core 81）。新增回归覆盖原油默认 IOR/透射色/测量距离、平坦法线与体积封送、浅流/1 格浅池/深池 Beer-Lambert 衰减、法向与掠视角菲涅尔曲线、水与玻璃默认参数不变，以及用户配置覆写（线性 RGB、sRGB `#RRGGBB`、自定义 `fluid.oil`、非法值回退与 `host_raster` 关闭）。
+- **RTX 5070 实机对照清单（低穿透与高光泽分项验收）**：固定机位对比 Forge 与 Angelica Compact / Vanilla-like，同机位切换 RTX 开关并与旧默认值（IOR `1.46` / `0.22,0.16,0.10` / `0.65`）对照：
+  1. **浅油层（低穿透）**：1 格深静油池（液面约 0.875 格）与流动浅坡（0.125–0.5 格），池底铺设浅色亮面方块（如石英/砂岩）及水下白色光源；核对 1 格油池无明显底面或水下光源透出、仅最薄流动边缘保留极暗炭黑过渡，无旧版琥珀/茶色透底。
+  2. **深油层（低穿透）**：≥2 格深油池；核对整体呈均匀漆黑体积，无池底透出或深度断层。
+  3. **上方白色光源 / 反射物直视（高光泽，约 0–20°）**：油池正上方放置白色灯具与亮色结构；核对漆黑油面上可见清晰、轮廓锐利的白色灯具镜面反射，亮度明显高于同机位水面且不被波纹打碎。
+  4. **掠视角观察（高光泽，约 75–85°）**：低角度掠视油面望向天空、灯具与周围墙体；核对斜视角反光强度显著高于直视、环境和灯具轮廓清晰连贯，且无 DLSS / 历史失效导致的闪烁。
+  5. **配置覆写与无回归**：修改 `config/rtxremixgtnh-translucent.properties` 中 `profile.gtnh:buildcraft_oil.*` 后 `F3+T` 重载确认生效，并复核同场景原版水波纹与玻璃折射未受影响。
 
 原油首次实机试倒入染色玻璃池时，日志记录 `Mesh writer returned inconsistent vertex data`。剔除反向液面后返回的顶点数已缩减，缓冲区仍保留原长度，公共上传器拒绝整组体积网格。已修正长度并添加回归断言，修正后的折射和遮挡待同场景复验。
 

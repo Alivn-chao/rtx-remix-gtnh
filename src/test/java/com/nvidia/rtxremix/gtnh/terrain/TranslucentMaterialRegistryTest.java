@@ -81,7 +81,23 @@ class TranslucentMaterialRegistryTest {
         assertEquals(2.1f, swampWater.surface().measurementDistance());
         assertEquals(1, normalWater.filterMode());
         assertSame(normalWater, registry.resolveFluid("water"));
-        assertEquals("gtnh:buildcraft_oil", registry.resolveFluid("oil").id());
+        var oil = registry.resolveFluid("oil");
+        assertNotNull(oil);
+        assertEquals("gtnh:buildcraft_oil", oil.id());
+        assertEquals(TranslucentMaterialProfile.CRUDE_OIL_IOR, oil.surface().refractiveIndex());
+        assertEquals(0.02f, oil.surface().red());
+        assertEquals(0.016f, oil.surface().green());
+        assertEquals(0.012f, oil.surface().blue());
+        assertEquals(0.12f, oil.surface().measurementDistance());
+        assertEquals(0f, oil.surface().thinWallThickness());
+        assertFalse(oil.surface().diffuseLayer());
+        assertFalse(oil.sampleAtlasTransmittance());
+        assertFalse(oil.sampleAtlasNormal());
+        assertEquals(1, oil.filterMode());
+        // Oil absorbs orders of magnitude more strongly than water while keeping positive fp16-safe channels.
+        assertTrue(oil.transmittanceOverDistance(0.25f)[0] < 0.001f);
+        assertTrue(oil.transmittanceOverDistance(0.875f)[0] < 1e-6f);
+        assertTrue(oil.transmittanceOverDistance(0.875f)[0] < normalWater.transmittanceOverDistance(0.875f)[0] * 1e-5f);
         assertNull(registry.resolveFluid("unmapped_fluid"));
     }
 
