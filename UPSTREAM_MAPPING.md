@@ -270,3 +270,11 @@
 - **Porting Strategy** B。沿用 `TerrainDecals#split` 跨批次匹配共面机壳及面板。只有 GregTech 标准单方块机器的面板路径和有实际透明区域的图块参与匹配。发光层在贴花队列保持原顺序，由原有图集发光纹理及 `TerrainFaceLayers#collectLamps` 提交。
 - **Required Differences** 1.7.10 构建结果已经分批，`AtlasMaterials#classifyDecalSprite` 先恢复真实图块含义，再把命中正面、顶部、侧面或底面机壳的普通／发光面板转入已有原生贴花。两个输入总线的既有贴花规则继续使用。
 - **Tests** 在旧版先复现机壳与面板独立批次没有分流，再用 Forge、Angelica Compact 和 Vanilla-like 顶点格式检查不透明机壳与原顺序面板。查看 [实机验收项](COMPATIBILITY.md#gregtech-单方块机器面板)。
+
+### 染色玻璃体积吸收与光屏接触
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、公开 `dxvk-remix` `cfb378d93f35559a31fcb076961565f4c20342d6`、当前发行 JNI/Runtime `v0.1.1` / `a00da12a`。宿主为 Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`、Forge 1.7.10 和实际安装的 Extra Utilities `1.2.12`。
+- **Reference Files** NVIDIA `BlockTextureManager#buildAtlasTransMaterialInfo` 绑定透射图集。Runtime `RtTranslucentSurfaceMaterial#writeGPUData` 分别写入常量和纹理。`translucentSurfaceMaterialEvalVolumeTransmittance` 从常量计算体积吸收，`geometry_resolver.slangh` 与 `integrator_indirect.slangh` 都调用它。`visibility.slangh` 的无序直连光照查询只对薄壁材质逐面计入吸收。`ray.slangh#rayOffsetSurfaceOriginHelper` 将透射起点移动到命中面另一侧。 [体积吸收](https://github.com/NVIDIAGameWorks/dxvk-remix/blob/cfb378d93f35559a31fcb076961565f4c20342d6/src/dxvk/shaders/rtx/concept/surface_material/translucent_surface_material.slangh#L45)
+- **Porting Strategy** B/C。继续使用 `MaterialInfoTranslucentEXT` 的原生体积和纹理。`StainedGlassVolumes` 从活跃图集读取各染色块及薄板正面的线性透射色，由 `TerrainMediaSnapshot` 找回顶点所属的染色元数据。`TerrainAtlas` 按染色和厚度复用体积材质。模组光屏接触处复用现有介质边界分离。
+- **Required Differences** GTNH 1.7.10 的实体积路径需要颜色进入常量。图集中的 Alpha 用于取样权重，衰减距离和折射率仍由已有配置控制。用户关闭图集透射时继续使用配置中的常量。Extra Utilities `BlockGreenScreen#isOpaqueCube` 返回 false，`RenderBlockFullBright#renderWorldBlock` 使用 `Block#shouldSideBeRendered` 并提交整个方块面。相邻实心染色玻璃可在同一平面提交朝向相反的退出面。只内收染色玻璃的接触边界，给透射光线留下到光屏的距离。
+- **Tests** 203 项 JVM 与 OpenGL 4.5 离屏合成通过。JVM 覆盖染色图集像素、原生材质常量、方块与玻璃板按元数据分批，以及跨区块光屏接触。原生 Runtime 在 RTX 3060 Laptop 上验证相邻及隔空光屏。 [实机记录](COMPATIBILITY.md#染色玻璃与白色光屏)

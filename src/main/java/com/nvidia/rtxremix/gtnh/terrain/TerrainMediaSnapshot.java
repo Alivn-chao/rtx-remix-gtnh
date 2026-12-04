@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 final class TerrainMediaSnapshot {
     private static final int SIDE = 18;
     static final int BYTE_COUNT = SIDE * SIDE * SIDE;
+    static final int GREEN_SCREEN_CONTACT = 41;
     private final TerrainSection section;
     private final byte[] media = new byte[BYTE_COUNT];
 
@@ -21,6 +22,7 @@ final class TerrainMediaSnapshot {
 
     static TerrainMediaSnapshot capture(World world, TerrainSection section, TerrainOptics optics, boolean waterEnabled) {
         var provider = world.getChunkProvider();
+        var greenScreen = Block.getBlockFromName("ExtraUtilities:greenscreen");
         var chunks = new Chunk[9];
         int chunkX = section.x() >> 4, chunkZ = section.z() >> 4;
         for (int dz = -1; dz <= 1; dz++) {
@@ -35,6 +37,7 @@ final class TerrainMediaSnapshot {
             if (chunk == null || y < 0 || y >= 256) return TranslucentMediaBoundary.NO_MEDIUM;
             int localX = x & 15, localZ = z & 15;
             var block = chunk.getBlock(localX, y, localZ);
+            if (greenScreen != null && block == greenScreen) return GREEN_SCREEN_CONTACT;
             return mediumFor(block, chunk.getBlockMetadata(localX, y, localZ), optics, waterEnabled);
         });
     }
@@ -86,10 +89,19 @@ final class TerrainMediaSnapshot {
 
     private static int index(int x, int y, int z) { return x + 1 + SIDE * (y + 1 + SIDE * (z + 1)); }
 
-    private int mediumAt(int x, int y, int z) {
+    int stainedGlassDye(ByteBuffer vertices, int first, Layer layer) {
+        int x = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 0);
+        int y = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 4);
+        int z = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 8);
+        int dye = mediumAt(section.x() + x, section.y() + y, section.z() + z, false) - mediumId(layer, 0);
+        return dye >= 0 && dye < 16 ? dye : -1;
+    }
+
+    private int mediumAt(int x, int y, int z, boolean separatesFromGreenScreen) {
         int dx = x - section.x(), dy = y - section.y(), dz = z - section.z();
         if (dx < -1 || dx > 16 || dy < -1 || dy > 16 || dz < -1 || dz > 16) return TranslucentMediaBoundary.NO_MEDIUM;
-        return Byte.toUnsignedInt(media[index(dx, dy, dz)]);
+        int medium = Byte.toUnsignedInt(media[index(dx, dy, dz)]);
+        return medium == GREEN_SCREEN_CONTACT && !separatesFromGreenScreen ? TranslucentMediaBoundary.NO_MEDIUM : medium;
     }
 
     void separate(ByteBuffer vertices, int count) {
@@ -97,7 +109,14 @@ final class TerrainMediaSnapshot {
     }
 
     void separate(ByteBuffer vertices, int count, int expectedMedium) {
-        TranslucentMediaBoundary.separateMedia(vertices, count, section.x(), section.y(), section.z(), this::mediumAt,
-                expectedMedium);
+        TranslucentMediaBoundary.separateMedia(vertices, count, section.x(), section.y(), section.z(),
+                (x, y, z) -> mediumAt(x, y, z, false), expectedMedium);
+    }
+
+    void separateStainedGlass(ByteBuffer vertices, int count) {
+        // The full-bright cube and the glass can both emit a face on the same plane.
+        // Leave room for the transmitted ray's new origin before it reaches the emitter.
+        TranslucentMediaBoundary.separateMedia(vertices, count, section.x(), section.y(), section.z(),
+                (x, y, z) -> mediumAt(x, y, z, true));
     }
 }

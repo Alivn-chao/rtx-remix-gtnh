@@ -387,8 +387,16 @@ public final class TerrainScene {
                     ? (!source.synthesized() || !hasHostWater)
                     : (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT && group != DrawGroup.DECAL)
                             || source.layer() == Layer.MACHINE;
-            surfaces.add(new MeshUploader.Source(source.vertexCount(), includeInDepth,
-                    vertices -> prepareSurface(vertices, section, source, group, game, atlasCells, meshLights)));
+            if (atlas.usesStainedGlassDyes(source.layer()) && source.media() != null) {
+                for (var batch : StainedGlassVolumes.split(source)) {
+                    var part = batch.surface();
+                    surfaces.add(new MeshUploader.Source(part.vertexCount(), includeInDepth, vertices ->
+                            prepareSurface(vertices, section, part, group, game, atlasCells, meshLights, batch.dye())));
+                }
+            } else {
+                surfaces.add(new MeshUploader.Source(source.vertexCount(), includeInDepth, vertices ->
+                        prepareSurface(vertices, section, source, group, game, atlasCells, meshLights, -1)));
+            }
         }
         if (surfaces.isEmpty()) return null;
         // The terrain depth masks use OpenGL winding, inverse of the Remix mesh.
@@ -398,7 +406,8 @@ public final class TerrainScene {
     }
 
     private MeshUploader.WrittenSurface prepareSurface(ByteBuffer vertices, TerrainSection section,
-            TerrainSurface source, DrawGroup group, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights) {
+            TerrainSurface source, DrawGroup group, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights,
+            int dye) {
         int count = source.vertexCount();
         source.writeRemixVertices(vertices);
         var layer = source.layer();
@@ -416,7 +425,8 @@ public final class TerrainScene {
         }
         if (layer == Layer.BUILDCRAFT_OIL) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
         if ((group == DrawGroup.GLASS || group == DrawGroup.CLEAR_VOLUME) && source.media() != null) {
-            source.media().separate(vertices, count);
+            if (layer == Layer.STAINED_GLASS) source.media().separateStainedGlass(vertices, count);
+            else source.media().separate(vertices, count);
         }
         if (layer == Layer.MACHINE || layer == Layer.GRASS_BLOCK) {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
@@ -432,7 +442,7 @@ public final class TerrainScene {
         }
         atlas.animations.collectCells(vertices, count, atlasCells);
         return new MeshUploader.WrittenSurface(count,
-                atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission()));
+                atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission(), dye));
     }
 
     private static DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {

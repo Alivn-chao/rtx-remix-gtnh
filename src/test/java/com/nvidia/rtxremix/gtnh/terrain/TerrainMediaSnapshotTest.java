@@ -60,6 +60,28 @@ class TerrainMediaSnapshotTest {
         assertEquals(0f, rebuiltWater.getFloat(0));
     }
 
+    @Test
+    void separatesStainedGlassFromAFullBrightScreenAcrossSections() {
+        int redGlass = TerrainMediaSnapshot.mediumId(Layer.STAINED_GLASS, 14);
+        var snapshot = TerrainMediaSnapshot.capture(section(-16), (x, y, z) -> {
+            if (y != 0 || z != 0) return TranslucentMediaBoundary.NO_MEDIUM;
+            return x == -1 ? redGlass : x == 0 ? TerrainMediaSnapshot.GREEN_SCREEN_CONTACT
+                    : TranslucentMediaBoundary.NO_MEDIUM;
+        });
+
+        var glassExit = face(16f, 1f);
+        var oppositeExterior = face(15f, -1f);
+        var waterOrOtherGlass = face(16f, 1f);
+        snapshot.separateStainedGlass(glassExit, 4);
+        snapshot.separateStainedGlass(oppositeExterior, 4);
+        snapshot.separate(waterOrOtherGlass, 4);
+
+        assertEquals(16f - TranslucentMediaBoundary.MEDIA_GAP, glassExit.getFloat(0));
+        assertEquals(1f, glassExit.getFloat(12));
+        assertEquals(15f, oppositeExterior.getFloat(0));
+        assertEquals(16f, waterOrOtherGlass.getFloat(0));
+    }
+
     private static TerrainSection section(int x) {
         return new TerrainSection(x, 0, 0, new Object(), () -> false, true);
     }

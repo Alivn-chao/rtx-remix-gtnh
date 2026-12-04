@@ -110,6 +110,11 @@ public final class TranslucentMediaBoundary {
         return ((profileIndex + 1) << 16) | variant;
     }
 
+    /** Returns the block coordinate just inside a prepared quad along the given position axis. */
+    public static int ownerCoordinate(ByteBuffer vertices, int first, int axisOffset) {
+        return ownerCoordinate(vertices, first, axisOffset, -1f);
+    }
+
     private static int ownerCoordinate(ByteBuffer vertices, int first, int axisOffset, float normalSign) {
         float center = 0f;
         for (int corner = 0; corner < 4; corner++) {

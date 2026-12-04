@@ -14,6 +14,7 @@ import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
+import net.minecraft.init.Blocks;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -40,7 +41,8 @@ final class TerrainAtlas implements AutoCloseable {
     private Material cutout;
     private Material decal;
     private Material foliage;
-    private final Map<String, Material> glassMaterials = new HashMap<>();
+    private final Map<GlassMaterial, Material> glassMaterials = new HashMap<>();
+    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[2][16];
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
@@ -73,6 +75,7 @@ final class TerrainAtlas implements AutoCloseable {
             long atlasHash = nextHash.getAsLong();
             boolean angelica = RemixClient.angelicaLoaded();
             resource.pbr.load(game, width, height, nextHash, pixels, !angelica);
+            resource.loadGlassTints(pixels, width, height);
             // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
             int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
@@ -113,7 +116,21 @@ final class TerrainAtlas implements AutoCloseable {
         }
     }
 
-    Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission) {
+    private void loadGlassTints(ByteBuffer pixels, int width, int height) {
+        for (int dye = 0; dye < 16; dye++) {
+            glassTints[0][dye] = StainedGlassVolumes.sample(pixels, width, height, Blocks.stained_glass.getIcon(2, dye));
+            glassTints[1][dye] = StainedGlassVolumes.sample(pixels, width, height, Blocks.stained_glass_pane.getIcon(2, dye));
+        }
+    }
+
+    boolean usesStainedGlassDyes(TerrainScene.Layer layer) {
+        if (layer != TerrainScene.Layer.STAINED_GLASS && layer != TerrainScene.Layer.STAINED_GLASS_PANE) return false;
+        var profile = optics.volumeProfile(layer);
+        return profile.sampleAtlasTransmittance() && profile.surface().thinWallThickness() == 0f
+                && !profile.surface().diffuseLayer();
+    }
+
+    Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission, int dye) {
         if (emission != null) {
             var key = new DecorativeMaterial(layer != TerrainScene.Layer.SOLID, emission);
             return decorativeMaterials.computeIfAbsent(key,
@@ -128,15 +145,22 @@ final class TerrainAtlas implements AutoCloseable {
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
                     IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
                     BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS, BUILDCRAFT_OIL ->
-                    glassMaterials.computeIfAbsent(layer.profileId(), ignored -> createGlassMaterial(layer));
+                    glassMaterials.computeIfAbsent(new GlassMaterial(layer.profileId(), dye),
+                            ignored -> createGlassMaterial(layer, dye));
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
             case TRANSLUCENT_FALLBACK, HOST_CUTOUT -> throw new IllegalArgumentException("Host-only terrain has no RTX material");
         };
     }
 
-    private Material createGlassMaterial(TerrainScene.Layer layer) {
+    private Material createGlassMaterial(TerrainScene.Layer layer, int dye) {
         var profile = optics.volumeProfile(layer);
-        return materials.create(profile.toMaterialInfo(nextHash.getAsLong(), texture, pbr.normal(), pbr.emission(), 100f));
+        var info = profile.toMaterialInfo(nextHash.getAsLong(), texture, pbr.normal(), pbr.emission(), 100f);
+        if (dye >= 0) {
+            int shape = layer == TerrainScene.Layer.STAINED_GLASS_PANE ? 1 : 0;
+            var tint = glassTints[shape][dye];
+            if (tint != null) tint.apply(info.translucentExt);
+        }
+        return materials.create(info);
     }
 
     private Material foliageMaterial() {
@@ -169,6 +193,8 @@ final class TerrainAtlas implements AutoCloseable {
                         .alphaTestType(alphaTest ? 4 : 7)
                         .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0).build()).build());
     }
+
+    private record GlassMaterial(String profileId, int dye) {}
 
     private record DecorativeMaterial(boolean alphaTest, ModLampColors.Fixture emission) {}
 

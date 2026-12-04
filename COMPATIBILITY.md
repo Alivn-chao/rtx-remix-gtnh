@@ -61,6 +61,12 @@ GTNH 2.9.0、GregTech `5.09.54.265` 的普通物品输入总线（`MTEHatchInput
 
 在同一测试档分别观察独立放置和贴着输入总线的 UV 电路组装机（`mID=1187`）。切换 RTX，对照机壳正面、侧面、顶部及开停机指示灯。此轮 JVM 验证覆盖不同网格批次的机壳和面板叠层。游戏内同场景验收待完成。
 
+## 染色玻璃与白色光屏
+
+GTNH 2.9.0、Angelica 2.2.43、RTX 3060 Laptop、Runtime `a00da12a`、RTX 颜色 1280×720、主深度 853×480。同机位对照 Extra Utilities 白色纯色光屏（`ExtraUtilities:greenscreen@0`）和原版染色玻璃块，每色分别紧贴光屏及隔一格空气。新版截图时，2 个透明区块段均已由 RTX 接管。
+
+旧版紧贴的红窗中央平均 RGB 约为 `23/19/19`，新版为 `206/58/60`。紧贴的蓝窗从 `97/105/109` 变为 `99/117/211`。隔一格的红蓝玻璃也能看到对应染色。取样为各窗相同像素位置的 9×9 区域，反映最终画面亮度和颜色。另需验证太阳光穿过玻璃后，地面直射和彩色反弹光在墙面的独立表现。薄板、Forge 和资源重载由后续游戏内对照覆盖。
+
 ## Angelica 透明层仅写深度
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720、DLSS Performance 深度 640×360。关闭 Iris 光影与帧生成，使用独立 QA 存档副本。共同启动项为 `primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain` 和 `celeritasTranslucentProvenance`。新路径启用 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。
