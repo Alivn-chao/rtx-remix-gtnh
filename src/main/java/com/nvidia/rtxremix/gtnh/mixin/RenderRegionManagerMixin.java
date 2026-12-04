@@ -23,6 +23,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.ArrayList;
 
@@ -77,6 +78,12 @@ public abstract class RenderRegionManagerMixin {
                     } else {
                         buffers.add(surface);
                     }
+                }
+                if (translucent == null && translucentProvenance && translucentSnapshot != null
+                        && translucentSnapshot.hasEnclosedFluid()
+                        && RemixClient.wantsCeleritasWater() && RemixClient.wantsModFluids()) {
+                    translucent = new CeleritasTranslucentCapture.Input(TerrainVertexFormat.FORGE,
+                            ByteBuffer.allocate(0), build.buildTime, translucentSnapshot, true);
                 }
                 var section = build.render;
                 RemixClient.capture(new TerrainSection(section.getOriginX(), section.getOriginY(),

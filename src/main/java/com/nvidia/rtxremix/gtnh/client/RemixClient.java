@@ -314,7 +314,8 @@ public final class RemixClient {
                     var classified = CeleritasTranslucentCapture.capture(mc.theWorld, section, translucent,
                             WATER_ENABLED, PHYSICAL_GLASS, deferred, session.terrain.optics());
                     surfaces.addAll(classified);
-                    if (deferred && classified.stream().mapToLong(surface -> surface.vertices().remaining()).sum()
+                    if (deferred && classified.stream().filter(surface -> !surface.synthesized())
+                            .mapToLong(surface -> surface.vertices().remaining()).sum()
                             == translucent.vertices().remaining()) {
                         section = new TerrainSection(section.x(), section.y(), section.z(), section.owner(),
                                 section.discarded(), section.opaqueComplete(), true);

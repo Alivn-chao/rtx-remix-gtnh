@@ -38,16 +38,31 @@ public final class CeleritasTranslucentProvenance {
         private final Map<Integer, Entry> entries;
         private final Neighborhood neighborhood;
         private final CeleritasTranslucentFaces faces;
+        private final boolean enclosedFluid;
 
         SectionSnapshot(int buildTime, Map<Integer, Entry> entries, Neighborhood neighborhood,
                 CeleritasTranslucentFaces faces) {
+            this(buildTime, entries, neighborhood, faces, false);
+        }
+
+        SectionSnapshot(int buildTime, Map<Integer, Entry> entries, Neighborhood neighborhood,
+                CeleritasTranslucentFaces faces, boolean enclosedFluid) {
             this.buildTime = buildTime;
             this.entries = Map.copyOf(entries);
             this.neighborhood = neighborhood;
             this.faces = faces;
+            this.enclosedFluid = enclosedFluid;
         }
 
         CeleritasTranslucentFaces faces() { return faces; }
+
+        Map<Integer, Entry> entries() { return entries; }
+
+        public boolean hasEnclosedFluid() { return enclosedFluid; }
+
+        static int cellX(int key) { return key & 15; }
+        static int cellY(int key) { return (key >>> 4) & 15; }
+        static int cellZ(int key) { return (key >>> 8) & 15; }
 
         public boolean matchesBuild(int meshBuildTime) {
             return buildTime == meshBuildTime;
@@ -89,8 +104,13 @@ public final class CeleritasTranslucentProvenance {
     public static final class SectionSnapshotBuilder {
         private final Map<Integer, Entry> entries = new HashMap<>();
         private Neighborhood neighborhood;
+        private boolean enclosedFluid;
 
         SectionSnapshotBuilder() {}
+
+        public void markEnclosedFluid() {
+            enclosedFluid = true;
+        }
 
         public void captureNeighborhood(IBlockAccess slice, int sectionX, int sectionY, int sectionZ) {
             if (neighborhood != null) return;
@@ -122,7 +142,7 @@ public final class CeleritasTranslucentProvenance {
         }
 
         public SectionSnapshot build(int buildTime, CeleritasTranslucentFaces faces) {
-            return new SectionSnapshot(buildTime, entries, neighborhood, faces);
+            return new SectionSnapshot(buildTime, entries, neighborhood, faces, enclosedFluid);
         }
     }
 

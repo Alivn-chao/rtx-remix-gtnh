@@ -25,6 +25,8 @@ public final class TerrainOptics {
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
     private final Block oilBlock;
+    private final Block waterBlock;
+    private final Block flowingWaterBlock;
     private final TranslucentMaterialProfile oilProfile;
     private final boolean glass;
     private final boolean pane;
@@ -52,10 +54,17 @@ public final class TerrainOptics {
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
             Block oilBlock) {
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, oilBlock, Blocks.water, Blocks.flowing_water);
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
+            Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
         this.registry = registry;
         this.ic2GlassBlock = ic2GlassBlock;
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
+        this.waterBlock = waterBlock;
+        this.flowingWaterBlock = flowingWaterBlock;
         oilProfile = registry.resolveFluid("oil");
         this.oilBlock = oilProfile != null && oilProfile.materialClass() == MaterialClass.PHYSICAL_TRANSLUCENT
                 ? oilBlock : null;
@@ -137,10 +146,14 @@ public final class TerrainOptics {
                 profile.requestedRoughness(), profile.filterMode(), profile.fallbackPolicy());
     }
 
+    public boolean isVanillaWater(Block block) {
+        return block != null && (block == waterBlock || block == flowingWaterBlock);
+    }
+
     public boolean waterEnabled(Block block, int meta) {
         if (block == null) return false;
         int m = meta & 15;
-        return block == Blocks.water ? water[m] : block == Blocks.flowing_water && flowingWater[m];
+        return block == waterBlock ? water[m] : block == flowingWaterBlock && flowingWater[m];
     }
 
     Layer modFluidLayer(Block block) {
@@ -148,20 +161,42 @@ public final class TerrainOptics {
     }
 
     public Layer modFluidLayer(Block block, IBlockAccess access, int x, int y, int z) {
-        var layer = modFluidLayer(block);
-        return layer != null && !touchesVanillaWater(access::getBlock, x, y, z) ? layer : null;
+        return modFluidLayer(block, access, x, y, z, true);
     }
 
-    static boolean touchesVanillaWater(CeleritasTranslucentCapture.BlockAt blocks, int x, int y, int z) {
-        // Vanilla BlockLiquid culls a face against any block using Material.water, including BuildCraft oil.
+    public Layer modFluidLayer(Block block, IBlockAccess access, int x, int y, int z, boolean waterEnabled) {
+        var layer = modFluidLayer(block);
+        return layer != null && !touchesUnsupportedVanillaWater(access::getBlock, access::getBlockMetadata, waterEnabled, x, y, z)
+                ? layer : null;
+    }
+
+    /**
+     * Returns true if any adjacent vanilla water block is not eligible for native RTX water capture.
+     * When all touching water blocks are RTX-enabled, {@link WaterOilContactFaces} closes the water side
+     * so both water and BuildCraft oil form separated, watertight RTX dielectric volumes.
+     */
+    boolean touchesUnsupportedVanillaWater(CeleritasTranslucentCapture.BlockAt blocks,
+            CeleritasTranslucentCapture.MetaAt metas, boolean waterEnabled, int x, int y, int z) {
         for (var direction : ForgeDirection.VALID_DIRECTIONS) {
-            var neighbor = blocks.at(x + direction.offsetX, y + direction.offsetY, z + direction.offsetZ);
-            if (neighbor != null && (neighbor == Blocks.water || neighbor == Blocks.flowing_water)) return true;
+            int nx = x + direction.offsetX, ny = y + direction.offsetY, nz = z + direction.offsetZ;
+            var neighbor = blocks.at(nx, ny, nz);
+            if (isVanillaWater(neighbor) && (!waterEnabled || !waterEnabled(neighbor, metas.at(nx, ny, nz)))) {
+                return true;
+            }
         }
         return false;
     }
 
-    Block oilBlock() { return oilBlock; }
+    boolean touchesVanillaWater(CeleritasTranslucentCapture.BlockAt blocks, int x, int y, int z) {
+        for (var direction : ForgeDirection.VALID_DIRECTIONS) {
+            if (isVanillaWater(blocks.at(x + direction.offsetX, y + direction.offsetY, z + direction.offsetZ))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Block oilBlock() { return oilBlock; }
 
     public Layer glassLayer(Block block, int meta) {
         if (block == null) return null;

@@ -9,7 +9,9 @@ import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentBuild;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentFaces;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentProvenance;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentProvenance.SectionSnapshot;
+import com.nvidia.rtxremix.gtnh.terrain.WaterOilContactFaces;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockLiquid;
 import net.minecraft.client.renderer.RenderBlocks;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.world.ChunkCache;
@@ -50,8 +52,12 @@ public abstract class CeleritasTranslucentMeshingMixin {
         int beforeMeta = buildAccess ? beforeAccess.getBlockMetadata(x, y, z) : -1;
         boolean beforeOverride = renderer.hasOverrideBlockTexture();
         draw.call(block, x, y, z, pass, tessellator, renderer);
-        if (tessellator instanceof TessellatorAccessor buffer && buffer.remixGtnh$usedInts() > 0) {
+        boolean wroteVertices = tessellator instanceof TessellatorAccessor buffer && buffer.remixGtnh$usedInts() > 0;
+        boolean enclosedWater = !wroteVertices && buildAccess && block instanceof BlockLiquid
+                && WaterOilContactFaces.touchesForeignWaterMaterial(beforeAccess, x, y, z);
+        if (wroteVertices || enclosedWater) {
             remixGtnh$observedPass1Draw = true;
+            if (enclosedWater) remixGtnh$translucent.markEnclosedFluid();
             boolean sameAccess = buildAccess && beforeAccess == renderer.blockAccess;
             Block afterBlock = sameAccess ? beforeAccess.getBlock(x, y, z) : null;
             int afterMeta = sameAccess ? beforeAccess.getBlockMetadata(x, y, z) : -1;
@@ -75,8 +81,20 @@ public abstract class CeleritasTranslucentMeshingMixin {
         if (remixGtnh$observedPass1Draw && output instanceof CeleritasTranslucentBuild build) {
             var faces = (Object) buffers instanceof CeleritasTranslucentFaces.Carrier carrier
                     ? remixGtnh$orderedFaces(output, carrier.remixGtnh$translucentFaces()) : null;
-            build.remixGtnh$setTranslucentProvenance(remixGtnh$translucent.build(buildTime, faces));
+            var snapshot = remixGtnh$translucent.build(buildTime, faces);
+            if (faces == null && snapshot.hasEnclosedFluid() && !remixGtnh$hasTranslucentMesh(output)) {
+                snapshot = remixGtnh$translucent.build(buildTime, CeleritasTranslucentFaces.EMPTY);
+            }
+            build.remixGtnh$setTranslucentProvenance(snapshot);
         }
+    }
+
+    @Unique
+    private static boolean remixGtnh$hasTranslucentMesh(ChunkBuildOutput output) {
+        for (var pass : output.meshes.keySet()) {
+            if (pass.name().equals("translucent") && pass.primitiveType() == QuadPrimitiveType.TRIANGULATED) return true;
+        }
+        return false;
     }
 
     @Unique

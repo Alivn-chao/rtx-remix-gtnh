@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-04 解除 BuildCraft 原油直接接触原版水时的整块回退，按上游 `BlockQuadEmitter#emitFluidQuads` 流体身份规则新增 `WaterOilContactFaces` 在 Forge 与 Angelica/Celeritas 两条路径为相接的原版水补齐朝外边界，结合 1.7.10 角点高度与 `TranslucentMediaBoundary` 分离间隙形成彼此闭合、无重叠的油水 RTX 体积，同时在禁水、关闭来源校验、网格过期或邻格变更时保持安全回退。196 项离线 JVM 测试通过（主模块 115，Renderer Core 81），油水接触画面待 RTX 5070 实机验收。 [源码映射](UPSTREAM_MAPPING.md#buildcraft-原油与原版水直接接触b流体身份边界闭合) · [验收清单](COMPATIBILITY.md#buildcraft-原油实验)
+
 2026-12-04 调优 BuildCraft 原油默认光学外观（`gtnh:buildcraft_oil`）：在固定 C API 0.16.1 下将默认 IOR 提高到 1.55、透射色压低至 `0.02/0.016/0.012`、测量距离缩至 `0.12` 方块，并保持平坦几何法线以呈现低穿透漆黑体色与清晰的环境/灯具菲涅尔反射，同时保留 Minecraft 流体几何、用户配置覆写及水与玻璃既有默认参数。187 项离线 JVM 测试通过（主模块 106，Renderer Core 81），实机浅油/深油/上方白灯/直视与掠视角分项验收待 RTX 5070。 [源码映射](UPSTREAM_MAPPING.md#buildcraft-原油光学外观b固定-c-api-0161-介质调优) · [验收清单](COMPATIBILITY.md#buildcraft-原油实验)
 
 2026-12-04 Angelica 转头时按区块保留已就绪地形的 RTX 颜色，解决相邻区块未就绪导致树冠大片闪白的问题。发布构建、185 项 JVM 测试及 RTX 5070 离屏探针通过。主世界河岸存档副本的两帧树冠对照中，合成新增亮像素从 6,709 和 2,234 降至 35 和 72。 [源码映射](UPSTREAM_MAPPING.md#angelica-部分区块就绪时的地形颜色) · [实机对照](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)

@@ -41,7 +41,7 @@ final class TerrainMediaSnapshot {
 
     static int mediumFor(Block block, int meta, TerrainOptics optics, boolean waterEnabled) {
         if (block == null) return TranslucentMediaBoundary.NO_MEDIUM;
-        if (block == Blocks.water || block == Blocks.flowing_water) {
+        if (optics.isVanillaWater(block)) {
             return waterEnabled && optics.waterEnabled(block, meta)
                     ? mediumId(Layer.WATER, 0) : TranslucentMediaBoundary.NO_MEDIUM;
         }

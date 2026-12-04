@@ -10,6 +10,7 @@ import com.nvidia.rtxremix.gtnh.terrain.ForgeGlassCapture;
 import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainBuild;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
+import com.nvidia.rtxremix.gtnh.terrain.WaterOilContactFaces;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockGrass;
 import net.minecraft.block.material.Material;
@@ -42,6 +43,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
     @Shadow private int glRenderList;
     @Unique private ArrayList<TerrainScene.RawSurface> remixGtnh$surfaces;
     @Unique private final ArrayList<int[]> remixGtnh$specialRanges = new ArrayList<>();
+    @Unique private final WaterOilContactFaces.Collector remixGtnh$waterOilContacts = new WaterOilContactFaces.Collector();
     @Unique private static final Map<Block, TerrainScene.Layer> remixGtnh$blockLayers = new IdentityHashMap<>();
     @Unique private static final Map<Block, Boolean> remixGtnh$standardAlbedo = new IdentityHashMap<>();
     @Unique private static final TerrainScene.Layer[] remixGtnh$layers = TerrainScene.Layer.values();
@@ -96,12 +98,14 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         remixGtnh$translucentSupported = true;
         remixGtnh$capturedTranslucent = false;
         remixGtnh$specialRanges.clear();
+        remixGtnh$waterOilContacts.clear();
     }
 
     @Inject(method = "preRenderBlocks", at = @At("HEAD"), require = 0)
     private void remixGtnh$trackRenderPass(int pass, CallbackInfo ci) {
         remixGtnh$pass = pass;
         remixGtnh$specialRanges.clear();
+        if (pass == 1) remixGtnh$waterOilContacts.clear();
         remixGtnh$trackedTranslucentBlocks = false;
     }
 
@@ -116,12 +120,13 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             if (ae2 != CaptureDisposition.NOT_AE2) return remixGtnh$captureAe2(renderer, block, x, y, z, draw, ae2);
         }
         boolean waterPass = remixGtnh$pass == 1;
+        boolean wantsWater = RemixClient.wantsWater();
         int meta = renderer.blockAccess.getBlockMetadata(x, y, z);
         var optics = RemixClient.terrainOptics();
         var glass = RemixClient.wantsPhysicalGlass() && !renderer.hasOverrideBlockTexture()
                 ? optics.glassLayer(block, meta) : null;
         var modFluid = waterPass && !renderer.hasOverrideBlockTexture()
-                ? optics.modFluidLayer(block, renderer.blockAccess, x, y, z) : null;
+                ? optics.modFluidLayer(block, renderer.blockAccess, x, y, z, wantsWater) : null;
         TerrainScene.Layer layer;
         boolean captureAlbedo = false;
         boolean validateIndustrialGlass = false;
@@ -136,9 +141,15 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
                 captureAlbedo = validateIndustrialGlass && optics.usesDiffuseLayer(glass);
             } else if (modFluid != null) {
                 layer = modFluid;
-            } else if (RemixClient.wantsWater() && (block == Blocks.water || block == Blocks.flowing_water)
-                    && optics.waterEnabled(block, meta)) {
+            } else if (wantsWater && !renderer.hasOverrideBlockTexture()
+                    && optics.isVanillaWater(block) && optics.waterEnabled(block, meta)) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
+                var oilBlock = optics.oilBlock();
+                if (oilBlock != null) {
+                    var owner = (WorldRenderer) (Object) this;
+                    remixGtnh$waterOilContacts.appendWaterBlock(layer, renderer.blockAccess, oilBlock,
+                            owner.posX, owner.posY, owner.posZ, x, y, z);
+                }
             } else {
                 return draw.call(renderer, block, x, y, z);
             }
@@ -174,7 +185,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             if (renderer.hasOverrideBlockTexture()
                     || renderer.blockAccess.getBlock(x, y, z) != block
                     || renderer.blockAccess.getBlockMetadata(x, y, z) != meta
-                    || optics.modFluidLayer(block, renderer.blockAccess, x, y, z) != modFluid
+                    || optics.modFluidLayer(block, renderer.blockAccess, x, y, z, wantsWater) != modFluid
                     || !ForgeGlassCapture.matchesBlockSprites(raw, start, end, block, meta)) return drew;
         }
         if (validateIndustrialGlass) {
@@ -474,7 +485,14 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         }
         var surfaces = remixGtnh$surfaces;
         remixGtnh$surfaces = null;
-        if (surfaces == null) return;
+        if (surfaces == null) {
+            remixGtnh$waterOilContacts.clear();
+            return;
+        }
+        if (!remixGtnh$waterOilContacts.isEmpty()) {
+            surfaces.addAll(remixGtnh$waterOilContacts.buildSurfaces());
+            remixGtnh$waterOilContacts.clear();
+        }
         int x = renderer.posX, y = renderer.posY, z = renderer.posZ;
         var originWorld = renderer.worldObj;
         var section = new TerrainSection(x, y, z, renderer, () -> renderer.worldObj != originWorld

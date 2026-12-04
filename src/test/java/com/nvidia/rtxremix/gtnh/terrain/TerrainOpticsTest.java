@@ -43,6 +43,35 @@ class TerrainOpticsTest {
     }
 
     @Test
+    void oilTouchingVanillaWaterRequiresEveryTouchingWaterNeighborToBeRtxEnabled() throws IOException {
+        var oil = new Block(Material.water) {};
+        var water = new Block(Material.water) {};
+        var flowingWater = new Block(Material.water) {};
+        var air = new Block(Material.air) {};
+        CeleritasTranslucentCapture.BlockAt touchingStill = (x, y, z) ->
+                (x == 1 && y == 0 && z == 0) ? water : (x == 0 && y == 0 && z == 0) ? oil : air;
+        CeleritasTranslucentCapture.BlockAt touchingFlowing = (x, y, z) ->
+                (x == 0 && y == 1 && z == 0) ? flowingWater : (x == 0 && y == 0 && z == 0) ? oil : air;
+        CeleritasTranslucentCapture.MetaAt zeroMeta = (x, y, z) -> 0;
+
+        var defaults = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null, oil, water, flowingWater);
+        assertFalse(defaults.touchesUnsupportedVanillaWater(touchingStill, zeroMeta, true, 0, 0, 0));
+        assertFalse(defaults.touchesUnsupportedVanillaWater(touchingFlowing, zeroMeta, true, 0, 0, 0));
+        assertTrue(defaults.touchesUnsupportedVanillaWater(touchingStill, zeroMeta, false, 0, 0, 0));
+        assertTrue(defaults.touchesUnsupportedVanillaWater(touchingFlowing, zeroMeta, false, 0, 0, 0));
+
+        var noStillWater = new TerrainOptics(TranslucentMaterialConfig.parse(
+                new StringReader("rule.minecraft:water=host_raster")), null, null, null, oil, water, flowingWater);
+        assertTrue(noStillWater.touchesUnsupportedVanillaWater(touchingStill, zeroMeta, true, 0, 0, 0));
+        assertFalse(noStillWater.touchesUnsupportedVanillaWater(touchingFlowing, zeroMeta, true, 0, 0, 0));
+
+        var noFlowingWater = new TerrainOptics(TranslucentMaterialConfig.parse(
+                new StringReader("rule.minecraft:flowing_water=host_raster")), null, null, null, oil, water, flowingWater);
+        assertFalse(noFlowingWater.touchesUnsupportedVanillaWater(touchingStill, zeroMeta, true, 0, 0, 0));
+        assertTrue(noFlowingWater.touchesUnsupportedVanillaWater(touchingFlowing, zeroMeta, true, 0, 0, 0));
+    }
+
+    @Test
     void buildCraftOilPreservesUserConfigOverridesAndLeavesWaterAndGlassDefaultsIntact() throws IOException {
         var oil = new Block(Material.water) {};
         var overridden = TranslucentMaterialConfig.parse(new StringReader("""

@@ -9,6 +9,8 @@ import java.util.List;
 
 /** The emitting block and selected atlas sprite for each quad in the published translucent vertex buffer. */
 public final class CeleritasTranslucentFaces {
+    public static final CeleritasTranslucentFaces EMPTY = new CeleritasTranslucentFaces(List.of());
+
     private final List<Face> faces;
 
     private CeleritasTranslucentFaces(List<Face> faces) {

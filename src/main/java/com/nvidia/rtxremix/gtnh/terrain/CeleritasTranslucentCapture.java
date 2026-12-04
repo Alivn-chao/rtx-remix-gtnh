@@ -120,15 +120,39 @@ public final class CeleritasTranslucentCapture {
             };
             WaterAt gatedWaterAt = (x, y, z) -> gatedBlockAt.at(x, y, z) == null ? null : waterAt.profile(x, y, z);
             MetaAt capturedMetaAt = (x, y, z) -> provenance.at(x, y, z).meta();
-            var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics, blockAt) : null;
-            return classify(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt,
+            var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics, blockAt, metaAt, water) : null;
+            var classified = classify(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt,
                     keepFallback ? TerrainScene.Layer.TRANSLUCENT_FALLBACK : null, null, faces);
+            var oilBlock = optics.oilBlock();
+            if (water && glass && oilBlock != null) {
+                var contacts = new WaterOilContactFaces.Collector();
+                for (var entry : provenance.entries().entrySet()) {
+                    var obs = entry.getValue();
+                    if (!obs.trusted() || !optics.isVanillaWater(obs.block())) continue;
+                    int key = entry.getKey();
+                    int x = CeleritasTranslucentProvenance.SectionSnapshot.cellX(key);
+                    int y = CeleritasTranslucentProvenance.SectionSnapshot.cellY(key);
+                    int z = CeleritasTranslucentProvenance.SectionSnapshot.cellZ(key);
+                    var waterLayer = gatedWaterAt.profile(x, y, z);
+                    if (waterLayer != null && waterLayer.isWater()) {
+                        contacts.appendWaterBlock(waterLayer, blockAt, metaAt, oilBlock, x, y, z);
+                    }
+                }
+                if (!contacts.isEmpty()) {
+                    var combined = new ArrayList<TerrainScene.RawSurface>(classified.size() + 3);
+                    combined.addAll(classified);
+                    combined.addAll(contacts.buildSurfaces());
+                    return combined;
+                }
+            }
+            return classified;
         }
-        var glassAt = glass ? glassSprites(blockAt, metaAt, optics, null) : null;
+        var glassAt = glass ? glassSprites(blockAt, metaAt, optics, null, null, water) : null;
         return capture(input, water ? still : null, water ? flowing : null, waterAt, glassAt, keepFallback);
     }
 
-    private static GlassAt glassSprites(BlockAt blockAt, MetaAt metaAt, TerrainOptics optics, BlockAt liveNeighbors) {
+    private static GlassAt glassSprites(BlockAt blockAt, MetaAt metaAt, TerrainOptics optics,
+            BlockAt liveNeighbors, MetaAt liveMetas, boolean waterEnabled) {
         var cubes = Blocks.stained_glass == null ? null : new GlassSprite[16];
         var pane = Blocks.stained_glass_pane;
         var panes = pane == null ? null : new GlassSprite[16];
@@ -158,7 +182,8 @@ public final class CeleritasTranslucentCapture {
             if (ice != null && block == Blocks.ice) return ice;
             if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
             if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
-            if (oil != null && block == oilBlock && !TerrainOptics.touchesVanillaWater(liveNeighbors, x, y, z)) return oil;
+            if (oil != null && block == oilBlock
+                    && !optics.touchesUnsupportedVanillaWater(liveNeighbors, liveMetas, waterEnabled, x, y, z)) return oil;
             return null;
         };
     }

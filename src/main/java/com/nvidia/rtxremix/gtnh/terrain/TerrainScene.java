@@ -135,7 +135,7 @@ public final class TerrainScene {
             if (source.layer() == Layer.HOST_CUTOUT || !validSurface(source, length)) continue;
             byte[] data = new byte[length];
             source.vertices().duplicate().get(data);
-            surfaces.add(new TerrainSurface(source.format(), source.layer(), data, false, media));
+            surfaces.add(new TerrainSurface(source.format(), source.layer(), data, false, media, source.synthesized()));
         }
         return surfaces;
     }
@@ -299,8 +299,8 @@ public final class TerrainScene {
 
     private static DepthGeometry uploadTranslucentFallback(TerrainSection section, List<TerrainSurface> surfaces,
             boolean waterFallback, boolean glassFallback) {
-        var fallback = surfaces.stream().filter(surface -> surface.layer() == Layer.TRANSLUCENT_FALLBACK
-                || (waterFallback && surface.layer().isWater()) || (glassFallback && surface.layer().usesVolumePass())).toList();
+        var fallback = surfaces.stream().filter(surface -> !surface.synthesized() && (surface.layer() == Layer.TRANSLUCENT_FALLBACK
+                || (waterFallback && surface.layer().isWater()) || (glassFallback && surface.layer().usesVolumePass()))).toList();
         int quads = fallback.stream().mapToInt(surface -> surface.vertexCount() / 4).sum();
         if (quads == 0) return null;
         var positions = MemoryUtil.memAllocFloat(quads * FALLBACK_TRIANGLES.length * 3);
@@ -379,10 +379,14 @@ public final class TerrainScene {
     private TerrainSectionMeshes.Layer<DepthGeometry> uploadLayer(TerrainSection section, List<TerrainSurface> sources,
             DrawGroup group, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights) {
         var surfaces = new ArrayList<MeshUploader.Source>();
+        boolean hasHostWater = group == DrawGroup.WATER
+                && sources.stream().anyMatch(source -> source.layer().isWater() && !source.synthesized());
         for (var source : sources) {
             if (source.layer().group() != group && !(source.layer().isClearGlass() && group == DrawGroup.CLEAR_CUTOUT)) continue;
-            boolean includeInDepth = (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT && group != DrawGroup.DECAL)
-                    || source.layer() == Layer.MACHINE;
+            boolean includeInDepth = group == DrawGroup.WATER
+                    ? (!source.synthesized() || !hasHostWater)
+                    : (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT && group != DrawGroup.DECAL)
+                            || source.layer() == Layer.MACHINE;
             surfaces.add(new MeshUploader.Source(source.vertexCount(), includeInDepth,
                     vertices -> prepareSurface(vertices, section, source, group, game, atlasCells, meshLights)));
         }
@@ -580,5 +584,9 @@ public final class TerrainScene {
 
     public record DepthGeometry(int buffer, int vertices, int x, int y, int z) {}
 
-    public record RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices) {}
+    public record RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices, boolean synthesized) {
+        public RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices) {
+            this(format, layer, vertices, false);
+        }
+    }
 }
