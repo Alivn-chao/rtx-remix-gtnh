@@ -1,6 +1,8 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
 import net.minecraft.util.IIcon;
 import org.junit.jupiter.api.Test;
 
@@ -163,6 +165,10 @@ class TerrainFaceLayersTest {
                 "gregtech", "iconsets/ITEM_OUT_SIGN", false, atlas, atlasWidth, 48, 0, 64, 16));
         assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/FLUID_IN_SIGN", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_ME_INPUT_HATCH", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_ME_INPUT_HATCH_ACTIVE", false, atlas, atlasWidth, 48, 0, 64, 16));
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/OVERLAY_PIPE_COLOR_NONE", false, atlas, atlasWidth, 0, 16, 16, 32));
         // Fully opaque replacement of a hatch overlay is not alpha-blended as a decal.
@@ -224,8 +230,7 @@ class TerrainFaceLayersTest {
                     .put(outPipe).put(outSign)
                     .put(unmatchedPlane).put(oppositeFacing).put(unrelatedCutout).array();
 
-            var machineData = ByteBuffer.allocate(inputBase.length * 3)
-                    .put(inputBase).put(inPipe).put(inSign).array();
+            var machineData = side(format, 6, 0.71f, false);
 
             var routed = TerrainDecals.split(List.of(
                     new TerrainSurface(format, TerrainScene.Layer.SOLID, solidData),
@@ -247,7 +252,7 @@ class TerrainFaceLayersTest {
                     .put(dyedPipe).put(dyedColor).put(dyedSign)
                     .put(outPipe).put(outSign).array();
             assertArrayEquals(expectedDecals, routed.get(2).data());
-            // Forge Layer.MACHINE keeps its dedicated TerrainFaceLayers.separate path untouched.
+            // An unrelated machine surface keeps its original path.
             assertArrayEquals(machineData, routed.get(3).data());
 
             int vertexCount = 7 * 4;
@@ -283,6 +288,54 @@ class TerrainFaceLayersTest {
             assertEquals(List.of(TerrainScene.Layer.SOLID, TerrainScene.Layer.DECAL),
                     routed.stream().map(TerrainSurface::layer).toList());
             assertArrayEquals(overlayNegZero, routed.get(1).data());
+        }
+    }
+
+    @Test
+    void routesHatchDecalsAfterTerrainCaptureClassifiesTheirBlockAsMachine() {
+        var machine = new Block(Material.iron) {};
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null);
+        var housing = new Sprite(0.10f);
+        var opening = new Sprite(0.20f);
+        var sign = new Sprite(0.30f);
+        var mePanel = new Sprite(0.40f);
+        TerrainDecals.SpriteLookup sprites = (u, v) -> {
+            if (u >= 0.10f && u <= 0.15f) return new AtlasMaterials.DecalSprite(housing, 0, 0, 16, 16, false);
+            if (u >= 0.20f && u <= 0.25f) return new AtlasMaterials.DecalSprite(opening, 16, 0, 32, 16, true);
+            if (u >= 0.30f && u <= 0.35f) return new AtlasMaterials.DecalSprite(sign, 32, 0, 48, 16, true);
+            if (u >= 0.40f && u <= 0.45f) return new AtlasMaterials.DecalSprite(mePanel, 48, 0, 64, 16, true);
+            return null;
+        };
+        for (var format : TerrainVertexFormat.values()) {
+            var lvBase = side(format, 3, 0.11f, false);
+            var lvOpening = side(format, 3, 0.21f, false);
+            var lvSign = side(format, 3, 0.31f, false);
+            var meBase = side(format, 4, 0.11f, false);
+            var meFace = side(format, 4, 0.41f, false);
+            var unrelated = side(format, 5, 0.71f, false);
+            var mesh = ByteBuffer.allocate(lvBase.length * 6)
+                    .put(lvBase).put(lvOpening).put(lvSign).put(meBase).put(meFace).put(unrelated).array();
+            List<TerrainSurface> surfaces;
+            if (format == TerrainVertexFormat.FORGE) {
+                surfaces = List.of(new TerrainSurface(format, TerrainScene.Layer.MACHINE, mesh));
+            } else {
+                var raw = new TerrainScene.RawSurface(format, TerrainScene.Layer.CUTOUT, ByteBuffer.wrap(mesh));
+                surfaces = CeleritasTranslucentCapture.captureOpaque(raw, optics, false,
+                        (x, y, z) -> machine, machine).stream().map(surface -> {
+                            var data = new byte[surface.vertices().remaining()];
+                            surface.vertices().duplicate().get(data);
+                            return new TerrainSurface(surface.format(), surface.layer(), data);
+                        }).toList();
+                assertEquals(List.of(TerrainScene.Layer.MACHINE), surfaces.stream().map(TerrainSurface::layer).toList());
+            }
+
+            var routed = TerrainDecals.split(surfaces, null, null, sprites);
+            assertEquals(List.of(TerrainScene.Layer.MACHINE, TerrainScene.Layer.DECAL),
+                    routed.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(ByteBuffer.allocate(lvBase.length * 3).put(lvBase).put(meBase).put(unrelated).array(),
+                    routed.get(0).data());
+            assertArrayEquals(ByteBuffer.allocate(lvBase.length * 3).put(lvOpening).put(lvSign).put(meFace).array(),
+                    routed.get(1).data());
         }
     }
 

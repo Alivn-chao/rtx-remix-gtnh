@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-04 用户在 GTNH 2.9.0 测试档对照确认 LV 输入总线和高级 ME 输入总线的正面叠层仍缺失。Forge 和 Celeritas 都会把 `gt.blockmachines` 分到 `MACHINE`，上一版贴花筛选遗漏该层。现让匹配到同向共面底图的已识别叠层进入原生贴花，并识别高级 ME 输入总线的闲置和工作贴图。新增回归从 Celeritas 实际机器分类入口验证两种布局，也覆盖 Forge 机器层。发布构建、199 项 JVM 测试和 OpenGL 4.5 离屏合成通过。游戏画面待原机位复验。 [兼容记录](COMPATIBILITY.md#gregtech-输入输出总线前面板贴花)
+
 2026-12-04 将 GregTech 输入/输出总线与仓室的共面管道口、色环及输入/输出标识（`OVERLAY_PIPE*`、`*_SIGN`）按真实图集 RGBA Alpha 接入原生 `DECAL_STATIC` 静态贴花通道，修复 Angelica 下机壳 `SOLID` 与 `OVERLAY_PIPE_IN` `CUTOUT` 共面竞争导致黑色方形输入口消失的问题，同时保持现有草边、矿斑、加热线圈、`_glow` 指示灯、其他机器 Alpha 语义及 Forge `Layer.MACHINE` 路径不变。198 项离线 JVM 测试通过（主模块 117，Renderer Core 81），普通/染色输入总线与输出总线的 Forge 及 Angelica 同机位切换对照待 RTX 5070 实机验收。 [源码映射](UPSTREAM_MAPPING.md#gregtech-输入输出总线与仓室面板静态贴花bc原生贴花扩展) · [验收清单](COMPATIBILITY.md#gregtech-输入输出总线前面板贴花)
 
 2026-12-04 解除 BuildCraft 原油直接接触原版水时的整块回退，按上游 `BlockQuadEmitter#emitFluidQuads` 流体身份规则新增 `WaterOilContactFaces` 在 Forge 与 Angelica/Celeritas 两条路径为相接的原版水补齐朝外边界，结合 1.7.10 角点高度与 `TranslucentMediaBoundary` 分离间隙形成彼此闭合、无重叠的油水 RTX 体积，同时在禁水、关闭来源校验、网格过期或邻格变更时保持安全回退。196 项离线 JVM 测试通过（主模块 115，Renderer Core 81），油水接触画面待 RTX 5070 实机验收。 [源码映射](UPSTREAM_MAPPING.md#buildcraft-原油与原版水直接接触b流体身份边界闭合) · [验收清单](COMPATIBILITY.md#buildcraft-原油实验)

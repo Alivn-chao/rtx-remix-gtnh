@@ -121,7 +121,8 @@ final class TerrainDecals {
 
     private static boolean canHaveDecals(TerrainSurface source) {
         return !source.prepared() && (source.layer() == TerrainScene.Layer.SOLID
-                || source.layer() == TerrainScene.Layer.CUTOUT || source.layer() == TerrainScene.Layer.GRASS_BLOCK);
+                || source.layer() == TerrainScene.Layer.CUTOUT || source.layer() == TerrainScene.Layer.GRASS_BLOCK
+                || source.layer() == TerrainScene.Layer.MACHINE);
     }
 
     private static boolean usesSprite(ByteBuffer bytes, TerrainVertexFormat format, int offset, IIcon icon) {

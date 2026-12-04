@@ -345,6 +345,8 @@ final class AtlasMaterials implements AutoCloseable {
         return name.equals("iconsets/overlay_pipe")
                 || name.equals("iconsets/overlay_pipe_in")
                 || name.equals("iconsets/overlay_pipe_out")
+                || name.equals("iconsets/overlay_me_input_hatch")
+                || name.equals("iconsets/overlay_me_input_hatch_active")
                 || name.startsWith("iconsets/overlay_pipe_color_")
                 || name.endsWith("_sign");
     }
