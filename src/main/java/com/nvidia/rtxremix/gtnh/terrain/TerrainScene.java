@@ -205,7 +205,7 @@ public final class TerrainScene {
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
             return splitCeleritasAtlasLayers(
                     TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay(),
-                            atlas.pbr.hasOreDecals() ? atlas.pbr::decalSpriteAt : null));
+                            atlas.pbr.hasSpriteDecals() ? atlas.pbr::decalSpriteAt : null));
         }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,

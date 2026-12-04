@@ -94,6 +94,223 @@ class TerrainFaceLayersTest {
         }
     }
 
+    @Test
+    void classifiesGregTechHatchOverlaysByActualRgbaPixelsWithoutAffectingOtherMachines() {
+        int atlasWidth = 64, atlasHeight = 32;
+        var atlas = ByteBuffer.allocate(atlasWidth * atlasHeight * 4);
+
+        // Tile (0,0): opaque hull (MACHINE_LV_SIDE / MACHINE_ULV_SIDE with dark opaque pixels)
+        fillTile(atlas, atlasWidth, 0, 0, 140, 140, 140, 255);
+        putRgba(atlas, atlasWidth, 14, 14, 7, 7, 7, 255);
+        putRgba(atlas, atlasWidth, 15, 15, 0, 0, 0, 255);
+
+        // Tile (16,0): OVERLAY_PIPE_IN / OVERLAY_PIPE_OUT (outer A=0, 1px rim A=128, 6x6 dark opening A=255)
+        fillTile(atlas, atlasWidth, 16, 0, 255, 255, 255, 0);
+        for (int y = 4; y <= 11; y++) {
+            for (int x = 4; x <= 11; x++) {
+                boolean rim = x == 4 || x == 11 || y == 4 || y == 11;
+                if (rim) {
+                    putRgba(atlas, atlasWidth, 16 + x, y, 120, 120, 120, 128);
+                } else {
+                    int shade = (x == 5 && y == 5) ? 0 : 34 + (x - 5) * 8;
+                    putRgba(atlas, atlasWidth, 16 + x, y, shade, shade, shade, 255);
+                }
+            }
+        }
+
+        // Tile (32,0): OVERLAY_PIPE_COLOR_RED (28 rim pixels A=128, 228 transparent pixels A=0)
+        fillTile(atlas, atlasWidth, 32, 0, 0, 0, 0, 0);
+        for (int y = 4; y <= 11; y++) {
+            for (int x = 4; x <= 11; x++) {
+                if (x == 4 || x == 11 || y == 4 || y == 11) {
+                    putRgba(atlas, atlasWidth, 32 + x, y, 180, 60, 60, 128);
+                }
+            }
+        }
+
+        // Tile (48,0): ITEM_IN_SIGN / ITEM_OUT_SIGN (24 orange pixels A=255 around empty 8x8 center A=0)
+        fillTile(atlas, atlasWidth, 48, 0, 0, 0, 0, 0);
+        for (int x = 6; x <= 9; x++) putRgba(atlas, atlasWidth, 48 + x, 2, 239, 121, 18, 255);
+        for (int y = 6; y <= 9; y++) {
+            putRgba(atlas, atlasWidth, 48 + 2, y, 239, 121, 18, 255);
+            putRgba(atlas, atlasWidth, 48 + 13, y, 239, 121, 18, 255);
+        }
+
+        // Tile (0,16): invisible placeholder (OVERLAY_PIPE_COLOR_NONE in resource packs, all A=0)
+        fillTile(atlas, atlasWidth, 0, 16, 0, 0, 0, 0);
+
+        assertEquals(AtlasMaterials.DecalKind.OPAQUE_BASE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/MACHINE_LV_SIDE", false, atlas, atlasWidth, 0, 0, 16, 16));
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/MACHINE_LV_SIDE", true, atlas, atlasWidth, 0, 0, 16, 16));
+
+        // Input/output bus black opening & rim (static and animated packs)
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE_IN", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE_IN", true, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE_OUT", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE", false, atlas, atlasWidth, 16, 0, 32, 16));
+
+        // Colored ring, indicator signs, and fully transparent placeholder
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE_COLOR_RED", false, atlas, atlasWidth, 32, 0, 48, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/ITEM_IN_SIGN", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/ITEM_OUT_SIGN", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/FLUID_IN_SIGN", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE_COLOR_NONE", false, atlas, atlasWidth, 0, 16, 16, 32));
+        // Fully opaque replacement of a hatch overlay is not alpha-blended as a decal.
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPE_IN", false, atlas, atlasWidth, 0, 0, 16, 16));
+
+        // Existing ore inlays preserved; other GT machine/coil/glow sprites keep existing alpha semantics.
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "materialicons/METALLIC/ore", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/MACHINE_COIL_CUPRONICKEL_FOREGROUND", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "basicmachines/assembler/OVERLAY_FRONT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_FRONT", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_PIPELINE_ITEM_SIDE_LEFT_RIGHT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
+    }
+
+    @Test
+    void routesInputAndOutputBusOverlaysToOrderedNativeDecalsAcrossFormats() {
+        var hull = new Sprite(0.10f);
+        var pipeIn = new Sprite(0.20f);
+        var pipeColor = new Sprite(0.30f);
+        var itemIn = new Sprite(0.40f);
+        var pipeOut = new Sprite(0.50f);
+        var itemOut = new Sprite(0.60f);
+        TerrainDecals.SpriteLookup lookup = (u, v) -> {
+            if (u >= 0.10f && u <= 0.15f) return new AtlasMaterials.DecalSprite(hull, 0, 0, 16, 16, false);
+            if (u >= 0.20f && u <= 0.25f) return new AtlasMaterials.DecalSprite(pipeIn, 16, 0, 32, 16, true);
+            if (u >= 0.30f && u <= 0.35f) return new AtlasMaterials.DecalSprite(pipeColor, 32, 0, 48, 16, true);
+            if (u >= 0.40f && u <= 0.45f) return new AtlasMaterials.DecalSprite(itemIn, 48, 0, 64, 16, true);
+            if (u >= 0.50f && u <= 0.55f) return new AtlasMaterials.DecalSprite(pipeOut, 64, 0, 80, 16, true);
+            if (u >= 0.60f && u <= 0.65f) return new AtlasMaterials.DecalSprite(itemOut, 80, 0, 96, 16, true);
+            return null;
+        };
+
+        for (var format : TerrainVertexFormat.values()) {
+            // Plain (uncolored) input bus + dyed input bus + output bus + unmatched/opposite quads
+            var inputBase = side(format, 2, 0.11f, false);
+            var coloredBase = side(format, 3, 0.11f, false);
+            var outputBase = side(format, 4, 0.11f, false);
+            var solidData = ByteBuffer.allocate(inputBase.length * 3)
+                    .put(inputBase).put(coloredBase).put(outputBase).array();
+
+            var inPipe = side(format, 2, 0.21f, false);
+            var inSign = side(format, 2, 0.41f, false);
+            var dyedPipe = side(format, 3, 0.21f, false);
+            var dyedColor = side(format, 3, 0.31f, false);
+            var dyedSign = side(format, 3, 0.41f, false);
+            var outPipe = side(format, 4, 0.51f, false);
+            var outSign = side(format, 4, 0.61f, false);
+            var unmatchedPlane = side(format, 5, 0.21f, false);
+            var oppositeFacing = side(format, 2, 0.21f, true);
+            var unrelatedCutout = side(format, 2, 0.71f, false);
+            var cutoutData = ByteBuffer.allocate(inPipe.length * 10)
+                    .put(inPipe).put(inSign)
+                    .put(dyedPipe).put(dyedColor).put(dyedSign)
+                    .put(outPipe).put(outSign)
+                    .put(unmatchedPlane).put(oppositeFacing).put(unrelatedCutout).array();
+
+            var machineData = ByteBuffer.allocate(inputBase.length * 3)
+                    .put(inputBase).put(inPipe).put(inSign).array();
+
+            var routed = TerrainDecals.split(List.of(
+                    new TerrainSurface(format, TerrainScene.Layer.SOLID, solidData),
+                    new TerrainSurface(format, TerrainScene.Layer.CUTOUT, cutoutData),
+                    new TerrainSurface(format, TerrainScene.Layer.MACHINE, machineData)), null, null, lookup);
+
+            assertEquals(List.of(
+                    TerrainScene.Layer.SOLID,
+                    TerrainScene.Layer.CUTOUT,
+                    TerrainScene.Layer.DECAL,
+                    TerrainScene.Layer.MACHINE),
+                    routed.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(solidData, routed.get(0).data());
+            assertArrayEquals(ByteBuffer.allocate(inPipe.length * 3)
+                    .put(unmatchedPlane).put(oppositeFacing).put(unrelatedCutout).array(), routed.get(1).data());
+            // Exact emission order preserved so dxvk-remix primitiveIndex composites bottom-to-top.
+            var expectedDecals = ByteBuffer.allocate(inPipe.length * 7)
+                    .put(inPipe).put(inSign)
+                    .put(dyedPipe).put(dyedColor).put(dyedSign)
+                    .put(outPipe).put(outSign).array();
+            assertArrayEquals(expectedDecals, routed.get(2).data());
+            // Forge Layer.MACHINE keeps its dedicated TerrainFaceLayers.separate path untouched.
+            assertArrayEquals(machineData, routed.get(3).data());
+
+            int vertexCount = 7 * 4;
+            var decoded = ByteBuffer.allocate(vertexCount * HardcodedVertex.STRIDE).order(ByteOrder.LITTLE_ENDIAN);
+            routed.get(2).writeRemixVertices(decoded);
+            TerrainDecals.writeBounds(decoded, vertexCount, null, lookup);
+            float[] expectedMinU = {0.20f, 0.40f, 0.20f, 0.30f, 0.40f, 0.50f, 0.60f};
+            for (int q = 0; q < expectedMinU.length; q++) {
+                int quadOffset = q * 4 * HardcodedVertex.STRIDE;
+                assertEquals(HardcodedVertex.packHalf2x16(expectedMinU[q], 0.25f), decoded.getInt(quadOffset + 36));
+                assertEquals(HardcodedVertex.packHalf2x16(expectedMinU[q] + 0.05f, 0.30f), decoded.getInt(quadOffset + 40));
+            }
+
+            // Render-pass optimization OFF: opaque hull and overlays all arrive in CUTOUT.
+            var sameBuffer = ByteBuffer.allocate(inputBase.length * 3)
+                    .put(inputBase).put(inPipe).put(inSign).array();
+            var singleBatch = TerrainDecals.split(List.of(
+                    new TerrainSurface(format, TerrainScene.Layer.CUTOUT, sameBuffer)), null, null, lookup);
+            assertEquals(List.of(TerrainScene.Layer.CUTOUT, TerrainScene.Layer.DECAL),
+                    singleBatch.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(inputBase, singleBatch.get(0).data());
+            assertArrayEquals(ByteBuffer.allocate(inPipe.length * 2).put(inPipe).put(inSign).array(),
+                    singleBatch.get(1).data());
+        }
+
+        // Negative-zero boundary plane (-0.0f from Math.nextDown(0.0)) still matches +0.0f base.
+        for (var format : List.of(TerrainVertexFormat.VANILLA_LIKE, TerrainVertexFormat.FORGE)) {
+            var baseZero = sideAtFloatZ(format, 0.0f, 0.11f);
+            var overlayNegZero = sideAtFloatZ(format, -0.0f, 0.21f);
+            var routed = TerrainDecals.split(List.of(
+                    new TerrainSurface(format, TerrainScene.Layer.SOLID, baseZero),
+                    new TerrainSurface(format, TerrainScene.Layer.CUTOUT, overlayNegZero)), null, null, lookup);
+            assertEquals(List.of(TerrainScene.Layer.SOLID, TerrainScene.Layer.DECAL),
+                    routed.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(overlayNegZero, routed.get(1).data());
+        }
+    }
+
+    private static void fillTile(ByteBuffer atlas, int atlasWidth, int originX, int originY, int r, int g, int b, int a) {
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                putRgba(atlas, atlasWidth, originX + x, originY + y, r, g, b, a);
+            }
+        }
+    }
+
+    private static void putRgba(ByteBuffer atlas, int atlasWidth, int x, int y, int r, int g, int b, int a) {
+        int offset = (y * atlasWidth + x) * 4;
+        atlas.put(offset, (byte) r).put(offset + 1, (byte) g).put(offset + 2, (byte) b).put(offset + 3, (byte) a);
+    }
+
+    private static byte[] sideAtFloatZ(TerrainVertexFormat format, float z, float u) {
+        var bytes = ByteBuffer.allocate(4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+        int[] x = {0, 1, 1, 0}, y = {0, 0, 1, 1};
+        for (int i = 0; i < 4; i++) {
+            int offset = i * format.stride;
+            int uv = offset + (format == TerrainVertexFormat.FORGE ? 12 : 16);
+            bytes.putFloat(offset, x[i]).putFloat(offset + 4, y[i]).putFloat(offset + 8, z);
+            bytes.putFloat(uv, u).putFloat(uv + 4, 0.26f);
+        }
+        return bytes.array();
+    }
+
     private static byte[] top(TerrainVertexFormat format, int y, float u) {
         var buffer = ByteBuffer.wrap(side(format, y, u, false)).order(ByteOrder.LITTLE_ENDIAN);
         for (int offset = 0; offset < buffer.limit(); offset += format.stride) {

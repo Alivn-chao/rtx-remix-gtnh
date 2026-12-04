@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-04 将 GregTech 输入/输出总线与仓室的共面管道口、色环及输入/输出标识（`OVERLAY_PIPE*`、`*_SIGN`）按真实图集 RGBA Alpha 接入原生 `DECAL_STATIC` 静态贴花通道，修复 Angelica 下机壳 `SOLID` 与 `OVERLAY_PIPE_IN` `CUTOUT` 共面竞争导致黑色方形输入口消失的问题，同时保持现有草边、矿斑、加热线圈、`_glow` 指示灯、其他机器 Alpha 语义及 Forge `Layer.MACHINE` 路径不变。198 项离线 JVM 测试通过（主模块 117，Renderer Core 81），普通/染色输入总线与输出总线的 Forge 及 Angelica 同机位切换对照待 RTX 5070 实机验收。 [源码映射](UPSTREAM_MAPPING.md#gregtech-输入输出总线与仓室面板静态贴花bc原生贴花扩展) · [验收清单](COMPATIBILITY.md#gregtech-输入输出总线前面板贴花)
+
 2026-12-04 解除 BuildCraft 原油直接接触原版水时的整块回退，按上游 `BlockQuadEmitter#emitFluidQuads` 流体身份规则新增 `WaterOilContactFaces` 在 Forge 与 Angelica/Celeritas 两条路径为相接的原版水补齐朝外边界，结合 1.7.10 角点高度与 `TranslucentMediaBoundary` 分离间隙形成彼此闭合、无重叠的油水 RTX 体积，同时在禁水、关闭来源校验、网格过期或邻格变更时保持安全回退。196 项离线 JVM 测试通过（主模块 115，Renderer Core 81），油水接触画面待 RTX 5070 实机验收。 [源码映射](UPSTREAM_MAPPING.md#buildcraft-原油与原版水直接接触b流体身份边界闭合) · [验收清单](COMPATIBILITY.md#buildcraft-原油实验)
 
 2026-12-04 调优 BuildCraft 原油默认光学外观（`gtnh:buildcraft_oil`）：在固定 C API 0.16.1 下将默认 IOR 提高到 1.55、透射色压低至 `0.02/0.016/0.012`、测量距离缩至 `0.12` 方块，并保持平坦几何法线以呈现低穿透漆黑体色与清晰的环境/灯具菲涅尔反射，同时保留 Minecraft 流体几何、用户配置覆写及水与玻璃既有默认参数。187 项离线 JVM 测试通过（主模块 106，Renderer Core 81），实机浅油/深油/上方白灯/直视与掠视角分项验收待 RTX 5070。 [源码映射](UPSTREAM_MAPPING.md#buildcraft-原油光学外观b固定-c-api-0161-介质调优) · [验收清单](COMPATIBILITY.md#buildcraft-原油实验)

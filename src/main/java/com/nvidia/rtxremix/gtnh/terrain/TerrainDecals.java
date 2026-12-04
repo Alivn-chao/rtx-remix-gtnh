@@ -23,7 +23,7 @@ final class TerrainDecals {
         boolean grass = base != null && overlay != null;
         if (!grass && sprites == null) return sources;
         var grassBases = new HashSet<Face>();
-        var oreFaces = new HashSet<Face>();
+        var overlayFaces = new HashSet<Face>();
         var corners = new Vector3f[]{new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
         for (var source : sources) {
             if (!canHaveDecals(source)) continue;
@@ -35,14 +35,14 @@ final class TerrainDecals {
                     var face = face(bytes, format, offset, corners);
                     if (face != null) grassBases.add(face);
                 }
-                if (sprites != null && isOre(bytes, format, offset, sprites)) {
+                if (sprites != null && isOverlay(bytes, format, offset, sprites)) {
                     var face = face(bytes, format, offset, corners);
-                    if (face != null) oreFaces.add(face);
+                    if (face != null) overlayFaces.add(face);
                 }
             }
         }
-        var oreBases = findOreBases(sources, sprites, oreFaces, corners);
-        if (grassBases.isEmpty() && oreBases.isEmpty()) return sources;
+        var overlayBases = findOverlayBases(sources, sprites, overlayFaces, corners);
+        if (grassBases.isEmpty() && overlayBases.isEmpty()) return sources;
 
         var result = new ArrayList<TerrainSurface>(sources.size());
         for (var source : sources) {
@@ -59,9 +59,9 @@ final class TerrainDecals {
                 int offset = quad * quadBytes;
                 boolean grassDecal = !grassBases.isEmpty() && usesSprite(bytes, format, offset, overlay)
                         && grassBases.contains(face(bytes, format, offset, corners));
-                boolean oreDecal = !oreBases.isEmpty() && isOre(bytes, format, offset, sprites)
-                        && oreBases.contains(face(bytes, format, offset, corners));
-                if (grassDecal || oreDecal) {
+                boolean spriteDecal = !overlayBases.isEmpty() && isOverlay(bytes, format, offset, sprites)
+                        && overlayBases.contains(face(bytes, format, offset, corners));
+                if (grassDecal || spriteDecal) {
                     decals.set(quad);
                 }
             }
@@ -89,27 +89,27 @@ final class TerrainDecals {
         return result;
     }
 
-    private static HashSet<Face> findOreBases(List<TerrainSurface> sources, SpriteLookup sprites,
-            HashSet<Face> oreFaces, Vector3f[] corners) {
+    private static HashSet<Face> findOverlayBases(List<TerrainSurface> sources, SpriteLookup sprites,
+            HashSet<Face> overlayFaces, Vector3f[] corners) {
         var bases = new HashSet<Face>();
-        if (oreFaces.isEmpty()) return bases;
+        if (overlayFaces.isEmpty()) return bases;
         for (var source : sources) {
             if (!canHaveDecals(source)) continue;
             var bytes = ByteBuffer.wrap(source.data()).order(ByteOrder.LITTLE_ENDIAN);
             var format = source.format();
             for (int offset = 0; offset < bytes.limit(); offset += 4 * format.stride) {
                 var sprite = spriteAt(bytes, format, offset, sprites);
-                if (sprite == null || sprite.ore() || !usesSprite(bytes, format, offset, sprite.icon())) continue;
+                if (sprite == null || sprite.overlay() || !usesSprite(bytes, format, offset, sprite.icon())) continue;
                 var face = face(bytes, format, offset, corners);
-                if (face != null && oreFaces.contains(face)) bases.add(face);
+                if (face != null && overlayFaces.contains(face)) bases.add(face);
             }
         }
         return bases;
     }
 
-    private static boolean isOre(ByteBuffer bytes, TerrainVertexFormat format, int offset, SpriteLookup sprites) {
+    private static boolean isOverlay(ByteBuffer bytes, TerrainVertexFormat format, int offset, SpriteLookup sprites) {
         var sprite = spriteAt(bytes, format, offset, sprites);
-        return sprite != null && sprite.ore() && usesSprite(bytes, format, offset, sprite.icon());
+        return sprite != null && sprite.overlay() && usesSprite(bytes, format, offset, sprite.icon());
     }
 
     private static AtlasMaterials.DecalSprite spriteAt(ByteBuffer bytes, TerrainVertexFormat format, int first,
@@ -137,7 +137,7 @@ final class TerrainDecals {
 
     private static Face face(ByteBuffer bytes, TerrainVertexFormat format, int offset, Vector3f[] corners) {
         for (int i = 0; i < corners.length; i++) format.readPosition(bytes, offset + i * format.stride, corners[i]);
-        // Grass and GregTech ores use axis-aligned quads with the same bounds as the base.
+        // Grass, GregTech ores, and GregTech hatch overlays use axis-aligned quads with the same bounds as the base.
         for (int axis = 0; axis <= 2; axis++) {
             float plane = corners[0].get(axis);
             if (plane != corners[1].get(axis) || plane != corners[2].get(axis)
@@ -155,7 +155,8 @@ final class TerrainDecals {
             float area = (corners[1].get(a) - corners[0].get(a)) * (corners[2].get(b) - corners[0].get(b))
                     - (corners[2].get(a) - corners[0].get(a)) * (corners[1].get(b) - corners[0].get(b));
             if (area == 0) return null;
-            return new Face(area > 0 ? axis + 1 : -axis - 1, plane, minA, maxA, minB, maxB);
+            return new Face(area > 0 ? axis + 1 : -axis - 1,
+                    plane + 0.0f, minA + 0.0f, maxA + 0.0f, minB + 0.0f, maxB + 0.0f);
         }
         return null;
     }
@@ -170,7 +171,7 @@ final class TerrainDecals {
             int opposite = first + 2 * stride;
             var sprite = sprites.at((vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24)) * 0.5f,
                     (vertices.getFloat(first + 28) + vertices.getFloat(opposite + 28)) * 0.5f);
-            IIcon icon = sprite != null && sprite.ore() ? sprite.icon() : grass;
+            IIcon icon = sprite != null && sprite.overlay() ? sprite.icon() : grass;
             if (icon == null) continue;
             int min = HardcodedVertex.packHalf2x16(icon.getMinU(), icon.getMinV());
             int max = HardcodedVertex.packHalf2x16(icon.getMaxU(), icon.getMaxV());

@@ -42,6 +42,19 @@ GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通�
 
 原油首次实机试倒入染色玻璃池时，日志记录 `Mesh writer returned inconsistent vertex data`。剔除反向液面后返回的顶点数已缩减，缓冲区仍保留原长度，公共上传器拒绝整组体积网格。已修正长度并添加回归断言，修正后的折射和遮挡待同场景复验。
 
+## GregTech 输入/输出总线前面板贴花
+
+GTNH 2.9.0、GregTech `5.09.54.265` 的普通物品输入总线（`MTEHatchInputBus`）正面按序叠加机壳底图、`OVERLAY_PIPE_IN`（中心 6×6 为合法不透明深炭黑 RGB `34..81` / `A=255`，外圈 1 px 边框 `A=128`，其余 `A=0`）、可选染色环 `OVERLAY_PIPE_COLORS[color+1]`（未染色为 `INVISIBLE_ICON` 零绘制；染色时 1 px 边框 `A=128`）与 `ITEM_IN_SIGN`（24 像素橙色箭头 `A=255`，中心 8×8 为 `A=0`）；输出总线（`MTEHatchOutputBus`）使用对应的 `OVERLAY_PIPE_OUT` 与 `ITEM_OUT_SIGN`。Angelica 2.2.43 将不透明机壳降级到 `SOLID` 而把叠层留在 `CUTOUT`，导致原实现中二者在 `Tlas::Opaque` 共面竞争、黑色开口在 RTX 下消失而外围橙色箭头残留。现按上游静态贴花通道将匹配到不透明底面的 GregTech 管道口/色环/仓室标识按原始顺序提交至 `Layer.DECAL`（`DECAL_STATIC`），保持矿斑、草边、加热线圈与 `_glow` 机器指示灯既有行为不变。
+
+- **Forge 与 Angelica 验证范围**：
+  - **Angelica（Compact 与 Vanilla-like，含开启/关闭 `useRenderPassOptimization`）**：机壳底图保留在 `SOLID`（关闭优化时保留在 `CUTOUT`），`OVERLAY_PIPE_IN` / `OVERLAY_PIPE_OUT`、可选 `OVERLAY_PIPE_COLOR_*` 与 `ITEM_IN_SIGN` / `ITEM_OUT_SIGN` 按序进入 `Layer.DECAL` 并写入各自图块 UV 边界。
+  - **Forge**：`WorldRendererMixin` 继续将 `gregtech:gt.blockmachines` 路由至 `Layer.MACHINE`（由 `TerrainFaceLayers.separate` 沿法向偏移 `+1/2048` 格并保留 `visibleMachines` 深度几何），不受 `TerrainDecals` 影响；若其他方块在 `FORGE` 格式的 `SOLID`/`CUTOUT` 批出现同类叠层亦同样支持。
+- **离线验证**：198 项 JVM 测试通过（主模块 117，Renderer Core 81），`TerrainFaceLayersTest` 覆盖真实 RGBA 像素分类（深炭黑与纯黑不透明开口、半透明边框、有色标识、真正透明像素、全透明占位、矿斑/线圈/`_glow`/其他机器隔离）及三格式输入总线、染色输入总线、输出总线、`-0.0f` 区块边界和 Forge `Layer.MACHINE` 隔离。
+- **RTX 5070 实机验收项**：在 Angelica（Compact 与 Vanilla-like）及纯 Forge 下并排放置普通未染色输入总线、染色输入总线（如红色喷漆）与普通输出总线，固定正面机位切换 RTX 开关对照：
+  1. 开启 RTX 后，普通输入总线与输出总线正面同时清晰显示中心深黑方形开口、1 px 倒角边框与外围橙色箭头标识，与关闭 RTX 时几何一致且无共面闪烁。
+  2. 染色输入总线在深黑开口外缘显示对应颜色边框，且不被箭头或机壳吞掉；反射或斜视角下黑色开口与箭头均不缺失。
+  3. 邻近的 GregTech 矿石矿斑、草方块侧面、运行中加热线圈及带 `_glow` 指示灯的机器保持原有显示与矩形光源，无回归。
+
 ## Angelica 透明层仅写深度
 
 GTNH 2.9.0、Angelica 2.2.43 Compact、RTX 5070、OpenGL、RTX 颜色 1280×720、DLSS Performance 深度 640×360。关闭 Iris 光影与帧生成，使用独立 QA 存档副本。共同启动项为 `primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain` 和 `celeritasTranslucentProvenance`。新路径启用 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=true`。
