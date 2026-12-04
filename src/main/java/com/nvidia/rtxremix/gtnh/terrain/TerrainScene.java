@@ -211,7 +211,8 @@ public final class TerrainScene {
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
                 TerrainSection section, List<TerrainSurface> surfaces) {
             var lighting = BlockLights.read(game.theWorld, section, atlas.pbr);
-            return upload(game, section, TerrainFaceLayers.splitDecorativeFaces(surfaces, lighting.decorative()),
+            return upload(game, section, TerrainFaceLayers.splitDecorativeFaces(surfaces, lighting.decorative(),
+                    atlas.pbr.hasTintedEmissives() ? atlas.pbr::tintedEmissiveAt : null),
                     lighting.lamps());
         }
 

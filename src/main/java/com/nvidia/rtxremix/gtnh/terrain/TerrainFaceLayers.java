@@ -27,35 +27,94 @@ final class TerrainFaceLayers {
 
     static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
             Map<Integer, ModLampColors.Fixture> decorative) {
-        if (decorative.isEmpty()) return sources;
+        return splitDecorativeFaces(sources, decorative, null);
+    }
+
+    static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
+            Map<Integer, ModLampColors.Fixture> decorative, TintedEmissiveLookup tintedEmissives) {
+        boolean hasTinted = tintedEmissives != null;
         var result = new ArrayList<TerrainSurface>(sources.size());
         for (var source : sources) {
-            if (source.layer() != TerrainScene.Layer.CUTOUT && source.layer() != TerrainScene.Layer.SOLID) {
+            var layer = source.layer();
+            boolean decorativeLayer = !decorative.isEmpty()
+                    && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID);
+            boolean separateCutout = layer == TerrainScene.Layer.CUTOUT;
+            boolean tintedLayer = hasTinted && (layer == TerrainScene.Layer.CUTOUT
+                    || layer == TerrainScene.Layer.MACHINE || layer == TerrainScene.Layer.DECAL);
+            if (!decorativeLayer && !separateCutout && !tintedLayer) {
                 result.add(source);
                 continue;
             }
             var prepared = source.prepare();
             var vertices = ByteBuffer.wrap(prepared.data()).order(ByteOrder.nativeOrder());
-            var fixtures = new ModLampColors.Fixture[vertices.remaining() / QUAD_BYTES];
+            int count = vertices.remaining() / STRIDE;
+            if (separateCutout) {
+                // Separate coplanar cutout stacks (e.g. AE2 smart cables, terminals, spatial pylons)
+                // before splitting any tinted emissive layers into separate materials.
+                count = removeIdenticalQuads(vertices, count);
+                separate(vertices, count);
+            }
+            int byteLimit = count * STRIDE;
+            int quadCount = count / 4;
+            if (!decorativeLayer && !tintedLayer) {
+                byte[] separated = byteLimit == prepared.data().length
+                        ? prepared.data() : java.util.Arrays.copyOf(prepared.data(), byteLimit);
+                result.add(new TerrainSurface(source.format(), layer, separated, true, source.media(),
+                        source.emission(), source.synthesized()));
+                continue;
+            }
+            var fixtures = new ModLampColors.Fixture[quadCount];
             var sizes = new LinkedHashMap<ModLampColors.Fixture, Integer>();
-            for (int quad = 0; quad < fixtures.length; quad++) {
-                var fixture = decorative.get(blockFaceOwner(vertices, quad * QUAD_BYTES));
+            for (int quad = 0; quad < quadCount; quad++) {
+                int first = quad * QUAD_BYTES;
+                ModLampColors.Fixture fixture = decorativeLayer ? decorative.get(blockFaceOwner(vertices, first)) : null;
+                if (fixture == null && tintedLayer) {
+                    fixture = tintedEmissiveFixture(vertices, first, tintedEmissives);
+                }
                 fixtures[quad] = fixture;
                 sizes.merge(fixture, QUAD_BYTES, Integer::sum);
             }
             if (sizes.size() == 1 && sizes.containsKey(null)) {
-                result.add(source);
+                if (separateCutout) {
+                    byte[] separated = byteLimit == prepared.data().length
+                            ? prepared.data() : java.util.Arrays.copyOf(prepared.data(), byteLimit);
+                    result.add(new TerrainSurface(source.format(), layer, separated, true, source.media(),
+                            source.emission(), source.synthesized()));
+                } else {
+                    result.add(source);
+                }
                 continue;
             }
             var grouped = new LinkedHashMap<ModLampColors.Fixture, ByteBuffer>();
             sizes.forEach((fixture, size) -> grouped.put(fixture, ByteBuffer.allocate(size)));
-            for (int quad = 0; quad < fixtures.length; quad++) {
+            for (int quad = 0; quad < quadCount; quad++) {
                 grouped.get(fixtures[quad]).put(prepared.data(), quad * QUAD_BYTES, QUAD_BYTES);
             }
             grouped.forEach((fixture, buffer) -> result.add(new TerrainSurface(
-                    source.format(), source.layer(), buffer.array(), true, source.media(), fixture)));
+                    source.format(), layer, buffer.array(), true, source.media(), fixture, source.synthesized())));
         }
         return result;
+    }
+
+    private static ModLampColors.Fixture tintedEmissiveFixture(ByteBuffer vertices, int first,
+            TintedEmissiveLookup lookup) {
+        int opposite = first + 2 * STRIDE;
+        float u = 0.5f * (vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24));
+        float v = 0.5f * (vertices.getFloat(first + 28) + vertices.getFloat(opposite + 28));
+        int level = lookup.levelAt(u, v);
+        if (level <= 0) return null;
+        int argb = vertices.getInt(first + 32);
+        int r = (argb >>> 16) & 255;
+        int g = (argb >>> 8) & 255;
+        int b = argb & 255;
+        // Keep unpowered or black-tinted overlays dark.
+        if (Math.max(r, Math.max(g, b)) < 24) return null;
+        return new ModLampColors.Fixture(BlockLightColor.fromSrgb(argb & 0xffffff), level, -1, 0);
+    }
+
+    @FunctionalInterface
+    interface TintedEmissiveLookup {
+        int levelAt(float u, float v);
     }
 
     private static int blockFaceOwner(ByteBuffer vertices, int first) {

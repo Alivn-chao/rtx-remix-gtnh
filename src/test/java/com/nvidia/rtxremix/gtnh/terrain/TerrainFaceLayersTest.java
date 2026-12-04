@@ -498,6 +498,86 @@ class TerrainFaceLayersTest {
         assertEquals(0.5f, vertices.getFloat(8 * stride + 24));
     }
 
+    @Test
+    void separatesCoplanarCutoutStacksAndSplitsTintedAe2Emissives() {
+        int stride = HardcodedVertex.STRIDE;
+        // 3 coplanar cutout quads on the same face (e.g. AE2 smart cable or terminal front):
+        // quad 0 = non-emissive base, quad 1 = bright blue tinted emissive, quad 2 = dark/unpowered black overlay
+        var vertices = ByteBuffer.allocate(12 * stride).order(ByteOrder.nativeOrder());
+        quad(vertices, 0, 2, 3, 1);
+        quad(vertices, 4, 2, 3, 1);
+        quad(vertices, 8, 2, 3, 1);
+        for (int i = 0; i < 4; i++) {
+            vertices.putFloat(i * stride + 24, 0.1f).putFloat(i * stride + 28, 0.1f).putInt(i * stride + 32, 0xffffffff);
+            vertices.putFloat((4 + i) * stride + 24, 0.5f).putFloat((4 + i) * stride + 28, 0.5f)
+                    .putInt((4 + i) * stride + 32, 0xff3090ff);
+            vertices.putFloat((8 + i) * stride + 24, 0.5f).putFloat((8 + i) * stride + 28, 0.5f)
+                    .putInt((8 + i) * stride + 32, 0xff080808);
+        }
+        var surface = new TerrainSurface(TerrainVertexFormat.COMPACT, TerrainScene.Layer.CUTOUT,
+                vertices.array(), true, null);
+
+        var split = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), java.util.Map.of(),
+                (u, v) -> u > 0.4f ? 6 : 0);
+
+        assertEquals(2, split.size());
+        var plain = split.stream().filter(s -> s.emission() == null).findFirst().orElseThrow();
+        var lit = split.stream().filter(s -> s.emission() != null).findFirst().orElseThrow();
+        // Plain keeps quad 0 (z = 3.0) and unpowered quad 2 (z = 3.0 + 2/2048); lit gets quad 1 (z = 3.0 + 1/2048).
+        assertEquals(8, plain.vertexCount());
+        assertEquals(4, lit.vertexCount());
+        var plainBuf = ByteBuffer.wrap(plain.data()).order(ByteOrder.nativeOrder());
+        var litBuf = ByteBuffer.wrap(lit.data()).order(ByteOrder.nativeOrder());
+        assertEquals(3f, plainBuf.getFloat(8));
+        assertTrue(litBuf.getFloat(8) > 3f);
+        assertTrue(plainBuf.getFloat(4 * stride + 8) > litBuf.getFloat(8));
+        assertEquals(6, lit.emission().level());
+        assertTrue(lit.emission().color().blue() > lit.emission().color().red());
+    }
+
+    @Test
+    void classifiesAe2EmissiveMasksAndOpaqueBaseDecalOverlays() {
+        // Pre-colored AE2 emissives
+        assertEquals(AtlasMaterials.EmissionMask.INDICATOR,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockControllerLights"), false));
+        assertEquals(AtlasMaterials.EmissionMask.AE2_SURFACE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockMolecularAssemblerLights"), false));
+        assertEquals(AtlasMaterials.EmissionMask.AE2_SURFACE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockSpatialPylon_red"), false));
+        assertEquals(AtlasMaterials.EmissionMask.AE2_SURFACE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockEnergyCell7"), false));
+        assertEquals(AtlasMaterials.EmissionMask.NONE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockEnergyCell0"), false));
+        // Smart cable channel masks: 01..04 and 11..14 emit white lit bars, 00 and 10 stay off
+        assertEquals(AtlasMaterials.EmissionMask.AE2_CHANNEL,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart02"), false));
+        assertEquals(AtlasMaterials.EmissionMask.AE2_CHANNEL,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart14"), false));
+        assertEquals(AtlasMaterials.EmissionMask.NONE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart00"), false));
+        assertEquals(AtlasMaterials.EmissionMask.NONE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart10"), false));
+        // Authored LabPBR emission always wins
+        assertEquals(AtlasMaterials.EmissionMask.NONE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockSpatialPylon_red"), true));
+        // AE2_CHANNEL emits on white lit bar pixels and stays dark on black unlit bars
+        assertTrue(AtlasMaterials.EmissionMask.AE2_CHANNEL.brightness(255, 255, 255, 255) > 0);
+        assertEquals(0, AtlasMaterials.EmissionMask.AE2_CHANNEL.brightness(0, 0, 0, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.AE2_CHANNEL.brightness(255, 255, 255, 0));
+        // Vertex-tinted AE2 screens and status lights
+        assertTrue(AtlasMaterials.ae2TintedEmissionLevel("appliedenergistics2", "PartMonitor_Bright") > 0);
+        assertTrue(AtlasMaterials.ae2TintedEmissionLevel("appliedenergistics2", "PartTerminal_Bright") > 0);
+        assertTrue(AtlasMaterials.ae2TintedEmissionLevel("appliedenergistics2", "PartMonitorSidesStatusLights") > 0);
+        assertEquals(0, AtlasMaterials.ae2TintedEmissionLevel("appliedenergistics2", "MESmart_Red"));
+        // Opaque-base AE2 overlays (including animated controller lights) classify as DECAL overlays
+        var pixels = ByteBuffer.allocate(4 * 4);
+        pixels.putInt(0, 0x00000000).putInt(4, 0xffffffff);
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY,
+                AtlasMaterials.classifyDecalSprite("appliedenergistics2", "BlockControllerLights", true, pixels, 2, 0, 0, 2, 1));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY,
+                AtlasMaterials.classifyDecalSprite("appliedenergistics2", "PartMonitorSidesStatusLights", false, pixels, 2, 0, 0, 2, 1));
+    }
+
     private static void quad(ByteBuffer vertices, int first, float x, float z, float normalZ) {
         for (int i = 0; i < 4; i++) {
             int offset = (first + i) * HardcodedVertex.STRIDE;

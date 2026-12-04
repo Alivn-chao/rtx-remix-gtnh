@@ -132,9 +132,9 @@ final class TerrainAtlas implements AutoCloseable {
 
     Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission, int dye) {
         if (emission != null) {
-            var key = new DecorativeMaterial(layer != TerrainScene.Layer.SOLID, emission);
+            var key = new DecorativeMaterial(layer != TerrainScene.Layer.SOLID, layer == TerrainScene.Layer.DECAL, emission);
             return decorativeMaterials.computeIfAbsent(key,
-                    material -> createMaterial(material.alphaTest(), false, material.emission()));
+                    material -> createMaterial(material.alphaTest(), material.useDrawAlpha(), material.emission()));
         }
         return switch (layer) {
             case SOLID -> solid;
@@ -183,8 +183,10 @@ final class TerrainAtlas implements AutoCloseable {
             description.emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f);
         } else {
             var color = emission.color();
-            // A uniform emitter on each captured face uses the lamp's linear color and level.
-            description.emissiveColorConstant(color.red(), color.green(), color.blue()).emissiveIntensity(emission.level());
+            // Remix decodes material emission colors in the shader. Analytic lights still use linear RGB.
+            description.emissiveColorConstant(BlockLightColor.encodeSrgb(color.red()),
+                    BlockLightColor.encodeSrgb(color.green()), BlockLightColor.encodeSrgb(color.blue()))
+                    .emissiveIntensity(emission.level());
         }
         return materials.create(description
                 .opaqueExt(MaterialInfoOpaqueEXT.builder().albedoConstant(1f, 1f, 1f).roughnessConstant(0.9f)
@@ -196,7 +198,7 @@ final class TerrainAtlas implements AutoCloseable {
 
     private record GlassMaterial(String profileId, int dye) {}
 
-    private record DecorativeMaterial(boolean alphaTest, ModLampColors.Fixture emission) {}
+    private record DecorativeMaterial(boolean alphaTest, boolean useDrawAlpha, ModLampColors.Fixture emission) {}
 
     @Override
     public void close() {

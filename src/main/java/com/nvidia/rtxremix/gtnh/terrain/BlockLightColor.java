@@ -61,6 +61,11 @@ record BlockLightColor(float red, float green, float blue) {
 
     private static float linear(int channel) { return LINEAR[channel]; }
 
+    static float encodeSrgb(double linear) {
+        double clamped = Math.max(0.0, Math.min(1.0, linear));
+        return (float) (clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1.0 / 2.4) - 0.055);
+    }
+
     private static float[] linearTable() {
         var table = new float[256];
         for (int i = 0; i < table.length; i++) {

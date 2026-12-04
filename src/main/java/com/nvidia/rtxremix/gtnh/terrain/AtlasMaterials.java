@@ -34,9 +34,14 @@ import java.util.regex.Pattern;
 final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
+    private static final int AE2_SURFACE_STRENGTH = 48;
+    private static final int AE2_CHANNEL_STRENGTH = 44;
     private static final int COIL_STRENGTH = 24;
     private static final int ANTIBLOCK_STRENGTH = 40;
     private static final int PROJECT_RED_LAMP_STRENGTH = 56;
+    private static final int AE2_BRIGHT_SCREEN_LEVEL = 6;
+    private static final int AE2_MEDIUM_SCREEN_LEVEL = 3;
+    private static final int AE2_COLORED_SCREEN_LEVEL = 2;
     private static final Pattern PROJECT_RED_LAMP = Pattern.compile("lighting/lamp(?:on|off)/(?:[0-9]|1[0-5])");
     private static final Pattern LIT_COIL_CTM = Pattern.compile("/?mcpatcher/ctm/coils/[^/]+/1[01](?:\\.png)?");
     private static final Pattern BASIC_MACHINE_PANEL =
@@ -47,7 +52,9 @@ final class AtlasMaterials implements AutoCloseable {
     private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
     private final Map<Long, List<FoliageSprite>> foliage = new HashMap<>();
     private final Map<Long, List<DecalSprite>> decalSprites = new HashMap<>();
+    private final Map<Long, List<TintedEmissiveSprite>> tintedEmissives = new HashMap<>();
     private boolean hasSpriteDecals;
+    private boolean hasTintedEmissives;
     private final Map<IIcon, BlockLightColor.Sample> lightColors = new IdentityHashMap<>();
     private int atlasWidth;
     private int atlasHeight;
@@ -85,8 +92,13 @@ final class AtlasMaterials implements AutoCloseable {
                 if (layer != null) indexFoliage(sprite, layer);
                 var normalMap = loadSurfaceDetails ? read(game, id, "_n") : null;
                 var specular = loadSurfaceDetails ? read(game, id, "_s") : null;
+                boolean authoredEmission = hasAuthoredEmission(specular);
+                if (!authoredEmission) {
+                    int tintedLevel = ae2TintedEmissionLevel(id.getResourceDomain(), id.getResourcePath());
+                    if (tintedLevel > 0) indexTintedEmissive(sprite, tintedLevel);
+                }
                 var relief = loadSurfaceDetails || isProjectRedLamp(id) ? fallback(id) : null;
-                var mask = emissionMask(id, specular != null);
+                var mask = emissionMask(id, authoredEmission);
                 boolean hasMask = mask != EmissionMask.NONE;
                 if (normalMap == null && specular == null && relief == null && !hasMask) continue;
                 boolean animated = hasMask && sprite.getFrameCount() > 1;
@@ -179,14 +191,82 @@ final class AtlasMaterials implements AutoCloseable {
         };
     }
 
-    private static EmissionMask emissionMask(ResourceLocation id, boolean authoredSpecular) {
+    static boolean isAe2ColoredEmissive(String domain, String path) {
+        if (!domain.equals("appliedenergistics2")) return false;
+        String name = path.toLowerCase(Locale.ROOT);
+        if (name.startsWith("blockenergycell") || name.startsWith("blockdenseenergycell")) {
+            char last = name.charAt(name.length() - 1);
+            return last >= '1' && last <= '7';
+        }
+        return switch (name) {
+            case "blockcontrollerconflict", "blockcontrollercolumnconflict",
+                    "blockcreativeenergycontrollerconflict", "blockcreativeenergycontrollercolumnconflict",
+                    "blockmolecularassemblerlights",
+                    "blockspatialpylon_red", "blockspatialpylon_end_red", "blockspatialpylon_spanned_red",
+                    "blockspatialpylon_dim", "blockspatialpylon_end_dim", "blockspatialpylon_spanned_dim",
+                    "blockqringcornerlight", "blockqringedgelight",
+                    "blockidentityannihilationplaneon" -> true;
+            default -> false;
+        };
+    }
+
+    static boolean isAe2WhiteMaskEmissive(String domain, String path) {
+        if (!domain.equals("appliedenergistics2")) return false;
+        String name = path.toLowerCase(Locale.ROOT);
+        if (name.equals("blockwirelesson") || name.equals("blockioporttoplights")) return true;
+        if (name.startsWith("mecablesmart") && name.length() == "mecablesmart00".length()) {
+            char group = name.charAt(12), level = name.charAt(13);
+            return (group == '0' || group == '1') && level >= '1' && level <= '4';
+        }
+        return false;
+    }
+
+    static int ae2TintedEmissionLevel(String domain, String path) {
+        if (!domain.equals("appliedenergistics2")) return 0;
+        String name = path.toLowerCase(Locale.ROOT);
+        if (name.equals("partmonitorsidesstatuslights")
+                || name.equals("blockinterfacestatuslights")
+                || name.equals("blockioportsidelights")
+                || name.equals("blockspatialioportsidestatuslights")
+                || name.equals("blockformplaneon")) {
+            return AE2_BRIGHT_SCREEN_LEVEL;
+        }
+        if (name.startsWith("part")) {
+            if (name.endsWith("_bright")) return AE2_BRIGHT_SCREEN_LEVEL;
+            if (name.endsWith("_dark") || name.endsWith("_dark_locked")) return AE2_MEDIUM_SCREEN_LEVEL;
+            if (name.endsWith("_colored") || name.endsWith("_colored_locked")) return AE2_COLORED_SCREEN_LEVEL;
+        }
+        if (name.startsWith("blockmechestitems_") || name.startsWith("blockmesecurityon_")
+                || name.startsWith("blockcraftingmonitorfit_")) {
+            if (name.endsWith("_light")) return AE2_BRIGHT_SCREEN_LEVEL;
+            if (name.endsWith("_medium")) return AE2_MEDIUM_SCREEN_LEVEL;
+            if (name.endsWith("_dark")) return AE2_COLORED_SCREEN_LEVEL;
+        }
+        return 0;
+    }
+
+    private static boolean hasAuthoredEmission(BufferedImage image) {
+        if (image == null) return false;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int alpha = image.getRGB(x, y) >>> 24;
+                if (alpha > 0 && alpha < 255) return true;
+            }
+        }
+        return false;
+    }
+
+    static EmissionMask emissionMask(ResourceLocation id, boolean authoredEmission) {
         String domain = id.getResourceDomain(), path = id.getResourcePath();
         if (isLitHeatingCoil(domain, path)) return EmissionMask.HEATING_COIL;
         if (isLitProjectRedLamp(id)) return EmissionMask.PROJECT_RED_LAMP;
         String name = path.toLowerCase(Locale.ROOT);
         if (domain.equals("chisel") && name.startsWith("antiblock/") && !name.startsWith("antiblock/black-")
                 && (name.endsWith("-antiblock") || name.endsWith("-antiblock-ctm"))) return EmissionMask.ANTIBLOCK;
-        if (authoredSpecular || !isMachineIndicator(domain, path)) return EmissionMask.NONE;
+        if (authoredEmission) return EmissionMask.NONE;
+        if (isAe2WhiteMaskEmissive(domain, path)) return EmissionMask.AE2_CHANNEL;
+        if (isAe2ColoredEmissive(domain, path)) return EmissionMask.AE2_SURFACE;
+        if (!isMachineIndicator(domain, path)) return EmissionMask.NONE;
         return isAssemblerFront(domain, path) ? EmissionMask.ASSEMBLER : EmissionMask.INDICATOR;
     }
 
@@ -314,7 +394,7 @@ final class AtlasMaterials implements AutoCloseable {
             ByteBuffer albedo, int atlasWidth, int left, int top, int right, int bottom) {
         if (left < 0 || top < 0 || left >= right || top >= bottom) return DecalKind.NONE;
         if (isGregTechOreOverlay(domain, path)) return DecalKind.OVERLAY;
-        boolean panelOverlay = isGregTechPanelOverlay(domain, path);
+        boolean panelOverlay = isGregTechPanelOverlay(domain, path) || isAe2Overlay(domain, path);
         if (!panelOverlay && animated) return DecalKind.NONE;
         boolean hasTransparent = false;
         boolean hasVisible = false;
@@ -352,6 +432,57 @@ final class AtlasMaterials implements AutoCloseable {
                 || name.startsWith("iconsets/overlay_pipe_color_")
                 || name.endsWith("_sign");
     }
+
+    private static boolean isAe2Overlay(String domain, String path) {
+        if (!domain.equals("appliedenergistics2")) return false;
+        String name = path.toLowerCase(Locale.ROOT);
+        return switch (name) {
+            case "blockcontrollerlights", "blockcontrollercolumnlights",
+                    "blockcreativeenergycontrollerlights", "blockcreativeenergycontrollercolumnlights",
+                    "blockcontrollerconflict", "blockcontrollercolumnconflict",
+                    "blockcreativeenergycontrollerconflict", "blockcreativeenergycontrollercolumnconflict",
+                    "blockcontrollerpowered", "blockcontrollercolumnpowered",
+                    "blockcreativeenergycontrollerpowered", "blockcreativeenergycontrollercolumnpowered",
+                    "blockmolecularassemblerlights",
+                    "blockioportsidelights", "blockioporttoplights", "blockioportsidestatus",
+                    "blockspatialioportsidestatuslights", "blockinterfacestatuslights",
+                    "blockqringcornerlight", "blockqringedgelight", "blockwirelesson",
+                    "partmonitorsidesstatuslights", "partmonitorsidesstatus" -> true;
+            default -> name.startsWith("blockmechestitems_")
+                    || name.startsWith("blockmesecurityon_")
+                    || name.startsWith("blockcraftingmonitorfit_");
+        };
+    }
+
+    private void indexTintedEmissive(TextureAtlasSprite sprite, int level) {
+        int left = sprite.getOriginX(), top = sprite.getOriginY();
+        int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
+        if (left < 0 || top < 0 || left >= right || top >= bottom || right > atlasWidth || bottom > atlasHeight) return;
+        var entry = new TintedEmissiveSprite(left, top, right, bottom, level);
+        for (int row = top / ATLAS_CELL; row <= (bottom - 1) / ATLAS_CELL; row++) {
+            for (int col = left / ATLAS_CELL; col <= (right - 1) / ATLAS_CELL; col++) {
+                tintedEmissives.computeIfAbsent(tileKey(col, row), ignored -> new ArrayList<>()).add(entry);
+            }
+        }
+        hasTintedEmissives = true;
+    }
+
+    boolean hasTintedEmissives() { return hasTintedEmissives; }
+
+    int tintedEmissiveAt(float u, float v) {
+        if (!hasTintedEmissives) return 0;
+        float x = u * atlasWidth, y = v * atlasHeight;
+        var cell = tintedEmissives.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
+        if (cell == null) return 0;
+        for (var sprite : cell) {
+            if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
+                return sprite.level();
+            }
+        }
+        return 0;
+    }
+
+    private record TintedEmissiveSprite(int left, int top, int right, int bottom, int level) {}
 
     boolean hasSpriteDecals() { return hasSpriteDecals; }
 
@@ -477,16 +608,29 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     enum EmissionMask {
-        NONE, INDICATOR, ASSEMBLER, HEATING_COIL, ANTIBLOCK, PROJECT_RED_LAMP;
+        NONE, INDICATOR, ASSEMBLER, HEATING_COIL, ANTIBLOCK, PROJECT_RED_LAMP, AE2_SURFACE, AE2_CHANNEL;
 
         boolean isLampSurface() {
-            return this == ANTIBLOCK || this == PROJECT_RED_LAMP;
+            return this == ANTIBLOCK || this == PROJECT_RED_LAMP || this == AE2_SURFACE || this == AE2_CHANNEL;
         }
 
         int brightness(int red, int green, int blue, int alpha) {
             if (this == NONE) return 0;
             if (this == INDICATOR || this == ASSEMBLER) return indicatorBrightness(red, green, blue, alpha);
             if (alpha < 26 || (red | green | blue) == 0) return 0;
+            if (this == AE2_SURFACE) {
+                int highest = Math.max(red, Math.max(green, blue));
+                int lowest = Math.min(red, Math.min(green, blue));
+                if (highest < 48 || highest - lowest < Math.max(24, highest / 4)) return 0;
+                return Math.max(1, AE2_SURFACE_STRENGTH * alpha / 255);
+            }
+            if (this == AE2_CHANNEL) {
+                int highest = Math.max(red, Math.max(green, blue));
+                int lowest = Math.min(red, Math.min(green, blue));
+                // Lit smart-cable channel bars and IO port / wireless LEDs are bright white or saturated, while unlit bars are black.
+                if (highest < 128 && (highest < 48 || highest - lowest < Math.max(24, highest / 4))) return 0;
+                return Math.max(1, AE2_CHANNEL_STRENGTH * alpha / 255);
+            }
             int strength = switch (this) {
                 case HEATING_COIL -> COIL_STRENGTH;
                 case ANTIBLOCK -> ANTIBLOCK_STRENGTH;
@@ -635,7 +779,9 @@ final class AtlasMaterials implements AutoCloseable {
         lamps.clear();
         foliage.clear();
         decalSprites.clear();
+        tintedEmissives.clear();
         hasSpriteDecals = false;
+        hasTintedEmissives = false;
         lightColors.clear();
         SceneCleanup.runAll(
                 () -> { if (emission != 0) { textures.destroy(emission); emission = 0; } },
