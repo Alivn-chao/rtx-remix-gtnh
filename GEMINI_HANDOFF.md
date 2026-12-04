@@ -1,5 +1,96 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## GregTech 输入总线黑色开口与 BuildCraft 原油专项：`gemini/gt-input-bus-oil`（基于 `cffa1fe`）
+
+- **基准 Commit**：`cffa1fe`（`cffa1feced9b88b1a352c870353fbbbcd3bbe76c`，含原油上传修复 `1df09a8`、GregTech 矿斑贴花 `be28edf` 及 Angelica 部分区块地形颜色修复 `cffa1fe`；未触碰 Codex 现有分支、工作区与测试存档）
+- **独立分支 / Worktree**：`gemini/gt-input-bus-oil`（`G:/work/rtx-remix-gtnh-gt-bus-oil`）
+- **3 个独立功能提交（按分支顺序，另附本交接文档提交）**：
+  1. **Task 3（原油光学外观）**：`28179f4`（`28179f4f58f97984e86fb1edbc3ea2755f42b252`）— *Tune BuildCraft oil optics for near-black absorption and glossy Fresnel reflections*
+  2. **Task 2（油水直接接触 RTX 体积闭合）**：`158ba7f`（`158ba7fca236221121bec3df7e6589f8c38e0b24`）— *Close vanilla water faces contacting BuildCraft oil in RTX*
+  3. **Task 1（GregTech 输入/输出总线黑色开口与面板贴花）**：`a728384`（`a728384f7fe368b53ece27e0200fa005849f9276`）— *Keep GregTech hatch pipe and sign overlays on native terrain decals*
+- **上游参考源码与配对版本**：
+  - NVIDIA `rtx-remix-minecraft` `main`：`d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`；发行配对 `v0.1.1`：`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`（C API `0.16.1` / Windows x64 Runtime `a00da12a`）
+  - NVIDIA `dxvk-remix` 公开 `main` 参考：`0f4d2788af8667965f3c417c3d79846e632cb53e`（仅用于理解贴花/透明着色器与介质语义；实际 ABI 能力以配对 `v0.1.1` 头文件、JNI 与 Java facade 为准）
+  - GTNH `Angelica` `2.2.43`：`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`（内嵌 `Celeritas` `2.5.14-GTNH`：`6b4f28a7b71a2048cd59c609b32b0131470d9329`）
+  - GTNH `GregTech` `5.09.54.265`：`bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`（结合 `gregtech-5.09.54.265.jar` 字节码与原始 PNG 实测核验）
+  - GTNH `BuildCraft` `7.1.65`：`b711905ffce9867fa1c3d2e6154d95de6597f732` 与 Forge `1.7.10-10.13.4.1614`
+- **离线与离屏验证结果（全栈 `cffa1fe..a728384`）**：
+  - **离线 JVM 测试**（Temurin JDK 25，`cleanTest test :renderer-core:cleanTest :renderer-core:test --offline --no-daemon`）：**198/198 全部通过**（主模块 `117` + `:renderer-core` `81`，`0` failures / `0` errors / `0` skipped）
+  - **正式无 QA 成品 JAR**（`reobfJar --offline --no-daemon`）：
+    - `G:/work/rtx-remix-gtnh-gt-bus-oil/build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`
+    - SHA-256：`50065715917E7E06ECA218F203B0D89CBF68404286696DCB4055EA28C06E4D05`
+    - 共 `375` 条目，`0` QA 类匹配，`META-INF/MANIFEST.MF` 仅包含 `MixinConfigs: mixins.rtxremixgtnh.json`
+  - **离屏 OpenGL 4.5 `RenderOwnershipProbe`**（直连正式 `reobfJar`，`NVIDIA GeForce RTX 3060 Laptop GPU/PCIe/SSE2 / 4.5.0 NVIDIA 621.47`）：**全部通过**（Core Profile 8×21 所有权用例、4 组深度对抗用例、3 组低分辨率物理边缘用例、已覆盖镂空/天空/未写入帧的 RTX 直接输出、部分就绪区块覆盖、未解析区块边界、箱子深度释放，以及 Compatibility Profile `GL_ALPHA_TEST` 与绘制缓冲状态隔离）
+- **游戏内实机状态**：**待 RTX 5070 实机验收（本轮仅执行离线 JVM、发布 JAR 构建与离屏 OpenGL 探针，尚未启动游戏验证截图、折射、反射与 RTX 开关对照）**
+
+### 1. Task 1 — GregTech 输入总线黑色开口与面板贴花（`a728384`）
+
+- **硬证据与根因**：
+  - 经 `gt5-upstream@bb00f3f1` 与 `gregtech-5.09.54.265.jar`（`javap -c`）双核验：`MTEHatch#getTexture` 在正面调用 `MTEHatchInputBus#getTexturesActive/Inactive`，默认 `B:"Hatch Indicators"=true` 时返回 `{ aBaseTexture, OVERLAY_PIPE_IN, OVERLAY_PIPE_COLORS[color+1], ITEM_IN_SIGN }`；`MTEHatchOutputBus` 返回 `{ aBaseTexture, OVERLAY_PIPE_OUT, ITEM_OUT_SIGN }`。
+  - **实测 jar 内 16×16 原始 PNG RGBA 像素**：
+    - 机壳底图（`MACHINE_LV_SIDE.png` / `MACHINE_ULV_SIDE.png` 等）：256/256 像素 `A=255`（`SpriteTransparencyLevel.OPAQUE`）。
+    - `OVERLAY_PIPE_IN.png`（与 `OVERLAY_PIPE_OUT.png`、`OVERLAY_PIPE.png` 相同）：中心 6×6 `(5..10, 5..10)` 为 **36 像素合法不透明深炭黑 RGB `#222222`–`#515050`（34..81）、`A=255`**；外圈 1 px 倒角边框为 **28 像素 `A=128`**（RGB 83..164）；外围 **192 像素 `RGBA(255,255,255,0)`**（Angelica 归类为 `TRANSLUCENT`）。
+    - `OVERLAY_PIPE_COLORS[color+1]`：未染色（`color=-1`）指向可选纹理 `OVERLAY_PIPE_COLOR_NONE`（jar 中无此 PNG，`GTOptionalBlockIconContainer#run` 绑定 `INVISIBLE_ICON`，`GTRenderedTexture` 零绘制）；染色（`color=0..15`，如 `OVERLAY_PIPE_COLOR_RED.png`）仅在 1 px 边框有 28 像素 `A=128`、其余 228 像素 `RGBA(0,0,0,0)`。
+    - `ITEM_IN_SIGN.png` / `ITEM_OUT_SIGN.png`：24 像素橙色箭头 `RGBA(239,121,18,255)`，其余 232 像素（含整个中心 8×8）为 `RGBA(0,0,0,0)`（不遮挡 `OVERLAY_PIPE_IN`）。
+  - **渲染与 RTX 叠层归因**：全部图标在 Pass 0 绘制；`SBRWorldContext#render*Facing` 仅对 `double` 边界做 `Math.nextUp/nextDown`（`~2.22e-16`），在 `float` 及 Celeritas `COMPACT`（`1/65536`）量化后完全共面。Angelica `QuadMaterialSelector#demote` 将不透明机壳降级到 `SOLID_PASS`（`Layer.SOLID`，`FORCE_OPAQUE`），而将叠层留在 `CUTOUT_MIPPED_PASS`（`Layer.CUTOUT`，非不透明 AnyHit）。原 `TerrainDecals` 仅识别草边（`ef5870d`）与 GT 矿斑（`be28edf`），导致机壳与 `OVERLAY_PIPE_IN`/`ITEM_IN_SIGN` 在 `Tlas::Opaque` 同一 `DrawGroup.OPAQUE` 网格中共面竞争，`OVERLAY_PIPE_IN` 在 BVH 平局中丢失而 `ITEM_IN_SIGN` 仍可独立胜出（并非漏采、并非黑色被当透明/色键、并非被箭头遮盖）。
+- **上游映射与最小适配（Strategy B/C）**：
+  - 复用上游 `DirectQuadWriter#detectOverlays,isCoplanarOverlappingDecal` + `ColumnPublicationOrchestrator#installNextPage,blendExtForCategory`（`DECAL_STATIC` + `textureTimesVertexColorAlphaBlend(1)`）及本地 `TerrainDecals` 通道。
+  - `AtlasMaterials#classifyDecalSprite,isGregTechHatchOverlay` 基于图集真实 RGBA 像素校验将 `gregtech:iconsets/{overlay_pipe,overlay_pipe_in,overlay_pipe_out,overlay_pipe_color_*,*_sign}`（需同时存在 `A < 255` 透明像素与 `A > 1` 可见像素）标为 `OVERLAY`，拒绝全透明占位（如资源包中的 `OVERLAY_PIPE_COLOR_NONE`）及纯不透明替换；`TerrainDecals#split,writeBounds` 保持原绘制顺序将匹配到同向、共面、等边界不透明底面的叠层迁入 `Layer.DECAL` 并归一化 `+0.0f` 避免 `-0.0f` 边界失配。
+  - **保护范围**：保持草边、GT 矿斑、加热线圈（`Layer.MACHINE` + `offsetCoilForeground`）、`_glow` 指示灯（`collectLamps` 矩形光源）、其他机器的 `CUTOUT` Alpha 语义及 Forge `WorldRendererMixin` 的 `Layer.MACHINE`（`TerrainFaceLayers.separate` + `visibleMachines` 深度）完全不变。
+- **离线验证与局限/风险**：
+  - `TerrainFaceLayersTest` 新增真实 16×16 RGBA 分类回归（深炭黑/纯黑 `0,0,0,255` 开口、半透明边框、有色环与标识、真正透明区域、全透明占位、动画贴图及矿斑/线圈/`_glow`/通用机器隔离）与三格式（`COMPACT`/`VANILLA_LIKE`/`FORGE`）普通输入总线、染色输入总线、输出总线、关闭 Pass 优化、`-0.0f` 边界及 Forge `Layer.MACHINE` 隔离测试。
+  - 局限：`dxvk-remix` `DECAL_STATIC` 主光线支持最多 4 层按 `primitiveIndex` 精确叠合（输入总线最多 3 层）；次级/反射光线对 `opacity > 0.95f` 的 6×6 开口与箭头确定可见，对 `A=128` 1 px 半透明边框采用蓄水池近似采样。非 `gregtech` 域名插件的自定义仓室叠层未纳入本次最小范围。
+
+### 2. Task 2 — BuildCraft 原油与原版水直接接触 RTX 体积闭合（`158ba7f`）
+
+- **上游与配对 Runtime 证据**：
+  - BuildCraft `7.1.65`（`BuildCraftEnergy.java:242,266`）以 `Material.water` 注册原油，导致 1.7.10 `BlockLiquid#shouldSideBeRendered` 剔除原版水朝向原油的全部 6 个接触面；而 Forge `BlockFluidBase#shouldSideBeRendered` 按方块身份判定，原油本身已正常输出朝向水体的全部外表面（并由 `TerrainFaceLayers.retainOutwardFluidFaces` 剔除宿主反面）。
+  - 核对配对 `v0.1.1` `remix_c.h` 与 `dxvk-remix`（`path_state.slangh`、`translucent_surface_material_interaction.slangh`、`integrator.slangh`）：透明光线仅携带 1-bit `insideMedium` 与单个 `mediumMaterialIndex`，无法安全表达“一侧开口的单共用界面”；但可安全表达**彼此分离的闭合介质体积**（复用已有 `TerrainMediaSnapshot` 与 `TranslucentMediaBoundary.separateMedia`，水平 `0.001+0.001 = 0.002` 格间隙、垂直 `1.0 - MEDIA_GAP` 与 `1.001` / `0.999` 与 `1.0 + MEDIA_GAP` 形成 `0.001244` 格间隙）。
+- **上游映射与最小适配（Strategy B）**：
+  - 复用上游 `BlockQuadEmitter#emitFluidQuads` 的流体身份邻面剔除（`!neighborFluid.isSame(fluid)`），保持宿主 `BlockLiquid#shouldSideBeRendered` 不变。
+  - 新增纯逻辑 `WaterOilContactFaces`（`FORGE` 顶点格式），仅为接触 BuildCraft 原油的原版水方块补发缺失的单面朝外水侧边界，且水平侧面角点严格对齐 1.7.10 `RenderBlocks#getLiquidHeight`（避免与宿主水顶面产生裂缝）。
+  - 收窄 `TerrainOptics` 回退守卫为 `touchesUnsupportedVanillaWater`（仅当接触的原版水被禁用、配置为 `host_raster`、Celeritas 未开启来源校验、或 `buildTime`/3×3×3 邻域校验失败时回退宿主）。
+  - `TerrainSurface`/`TerrainScene` 为合成面增加 `synthesized=true` 标志：在 `RemixClient` 透明缓冲字节完整性校验中排除合成面；在 `TerrainScene#uploadLayer` 中当区块存在宿主水几何时将合成面设为 `includeInDepth=false`（防止高水面露边在 `GeometryDepthMask`/`TerrainComposite` 触发深度失配黑洞），而对 100% 被原油/实心块包围（0 宿主水四边形）的区块仍由 `CeleritasTranslucentMeshingMixin` / `WorldRendererMixin` 保留来源并允许 `includeInDepth=true` 满足 `ChunkManager` 深度契约；在 `uploadTranslucentFallback` 中跳过合成面。
+- **离线验证与局限/风险**：
+  - 新增 `WaterOilContactTest`（7 组跨 `FORGE`/`COMPACT`/`VANILLA_LIKE` 回归：静油+静水四向与开阔/池岸水高、流油+流水角点焊接、油在水上与水在油上双向上下堆叠、隔玻璃对照、水平与垂直跨区块边界、全包围 0 宿主面水体，以及禁水/配置禁水/禁油/关闭 provenance/过期 `buildTime`/邻格变更/未知油图块 7 种回退，均经 `TranslucentGeometryValidator` 校验零重叠与闭合）及 `TerrainOpticsTest` 守卫测试。
+  - 局限/风险：Celeritas 在关闭 `celeritasTranslucentProvenance` 时保持油水接触回退宿主（启用 `-Drtxremix.gtnh.modFluids=true` 时会自动开启 provenance）；若第三方模组流体也以 `Material.water` 与原版水直接接触，当前仅覆盖 BuildCraft 原油。
+
+### 3. Task 3 — BuildCraft 原油光学外观调优（`28179f4`）
+
+- **配对 C API 0.16.1 与 Runtime 光学分析**：
+  - 核对 `v0.1.1` `remix_c.h`、`remixbridge.cpp` 与 `MaterialInfoTranslucentEXT.java`：固定 C API `0.16.1` 仅支持 `refractiveIndex`、`transmittanceColor`、`transmittanceMeasurementDistance`、`transmittanceTexture`、`thinWallThickness_{hasvalue,value}`、`useDiffuseLayer` 与 `MaterialInfo.normalTexture` / `filterMode`，**无独立粗糙度字段**（`TranslucentRuntimeCapabilities.PINNED_0_16_1.roughTransmission() == false`）。
+  - `dxvk-remix` 透明反射叶始终为狄拉克镜面（等效粗糙度 0），且厚体积透明材质在直接光 NEE 阴影射线上不做吸收（`visibility.slangh:215-234`），导致旧默认值（`IOR 1.46`、`RGB 0.22/0.16/0.10`、`d0=0.65`，$\sigma \approx 2.33/2.82/3.54\ \text{block}^{-1}$）在浅油池出现明显琥珀色透底。
+- **参数修改与保留项（Strategy B）**：
+  - `TranslucentMaterialProfile` 新增 `CRUDE_OIL_IOR = 1.55f`（重质原油区间，法向菲涅尔 $F_0 \approx 4.65\%$，较水 `2.01%` 提升约 2.31 倍，掠视角 75°→85°→90° 单调升至 ~26%→~65%→100%）。
+  - `TranslucentMaterialRegistry` 将 `gtnh:buildcraft_oil` 默认值调整为 `IOR=1.55`、常量透射 `RGB 0.02/0.016/0.012`、测量距离 `0.12` 方块（$\sigma \approx 32.6/34.5/36.9\ \text{block}^{-1}$：最薄流动边缘 `0.125` 格透射 `1.0%–1.7%`，`0.25` 格 `< 0.03%`，1 格池 `0.875` 格 `< 1e-12`；且各通道 `>= 0.012` 远离 fp16 次正规数与 `log(0)` 风险），并保持平坦几何法线（`sampleAtlasNormal=false`、`normalTexture=0`）以输出锐利连贯的环境/灯具镜面反射（区别于 `WaterWaveNormals` 的波纹打散）。
+  - 完整保留 Minecraft 流体几何、`TranslucentMaterialConfig` 用户配置覆写（含 `profile.gtnh:buildcraft_oil.*` 与 `fluid.oil=host_raster`）及水与玻璃的既有默认参数。
+- **离线验证与局限**：
+  - `TranslucentMaterialProfileTest`、`TranslucentMaterialRegistryTest`、`TerrainOpticsTest` 覆盖默认光学参数、浅/深油 Beer-Lambert 衰减、法向与掠视角菲涅尔对比、平坦法线封送及部分/十六进制/非法值配置覆写。
+  - 局限：受固定 C API `0.16.1` 限制，无法独立调节透明材质镜面粗糙度或引入双瓣清漆/体散射；若需微弱非镜面柔化反射，只能等待后续升级 Runtime/JNI 或通过用户配置开启法线贴图权衡清晰度。
+
+### 4. 待 RTX 5070 实机验收清单（均未运行游戏，交由 Codex / 实机测试执行）
+
+共同前提：GTNH 2.9.0 测试实例独立复制存档，分别测试 **Angelica 2.2.43（Compact 与 Vanilla-like）** 与 **纯 Forge**，启动项包含 `-Drtxremix.gtnh.primaryScene=true -Drtxremix.gtnh.physicalGlass=true -Drtxremix.gtnh.modFluids=true`（并在纯 Forge / 关闭水实验对照时按项调整）。
+
+1. **GregTech 输入/输出总线前面板（Task 1）**：
+   - 并排放置普通未染色物品输入总线、染色物品输入总线（如红色喷漆）与普通物品输出总线，正面固定机位切换 RTX 开关：
+     - 核对开启 RTX 后普通输入总线与输出总线正面同时清晰可见深黑方形开口、1 px 边框与外围橙色箭头，无共面闪烁或黑色开口消失。
+     - 核对染色输入总线在黑色开口外缘可见对应色环，斜视角及反射中黑色开口与箭头均不缺失。
+     - 核对邻近 GregTech 矿斑、草方块侧面、运行中加热线圈及带 `_glow` 指示灯机器无显示或光源回归。
+2. **BuildCraft 油水直接接触（Task 2）**：
+   - 同机位检查静油+静水水平四向接触、流动油+流动水斜坡接触、油在水上、水在油上、隔玻璃对照、跨水平/垂直区块接缝及被完全包围的水体：
+     - 核对油与水均保持 RTX 物理体积折射/反射，无共面 Z-fighting、无开口黑洞或介质反转。
+     - 禁用原版水（`-Drtxremix.gtnh.disableWater=true` 或 `rule.minecraft:water=host_raster`）或关闭 `celeritasTranslucentProvenance` 时，核对相接油体干净回退宿主且无孤立合成水面残留。
+3. **BuildCraft 原油光学外观（Task 3，低穿透与高光泽分项验收）**：
+   - 与旧默认值（IOR `1.46` / `0.22,0.16,0.10` / `0.65`）同机位对照：
+     - **浅油层（低穿透）**：1 格深静油池与流动浅坡（下方铺浅色亮面方块及水下白色光源），核对 1 格池无底面/光源透出、无琥珀茶色透底。
+     - **深油层（低穿透）**：≥2 格深油池，核对均匀漆黑体色、无池底透出或深度断层。
+     - **上方白灯/反射物直视（高光泽，~0–20°）**：核对漆黑油面上可见清晰、轮廓锐利的白灯反射，亮度明显高于同机位水面。
+     - **掠视角（高光泽，~75–85°）**：核对斜视角反光强度显著高于直视、环境与灯具轮廓清晰且无 DLSS 闪烁。
+     - **配置覆写与无回归**：修改 `config/rtxremixgtnh-translucent.properties` 中 `profile.gtnh:buildcraft_oil.*` 后 `F3+T` 验证生效，且原版水波纹与玻璃折射未受影响。
+
+---
+
 ## Angelica 物理透明归属、CTM 玻璃与水体背面专项：`gemini/angelica-translucent-ownership`（基于 `29fc06c`）
 
 - **基准 Commit**：`29fc06c`（未修改 `D:/workmain`、`F:/prism/290` 或用户正式存档）
