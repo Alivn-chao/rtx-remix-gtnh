@@ -1,15 +1,23 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockGlowstone;
+import net.minecraft.block.material.Material;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.IBlockAccess;
+import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -98,6 +106,59 @@ class BlockLightsTest {
         var lava = new BlockLights.Source(16, 65, 0, 15, BlockLights.Emitter.LAVA, 0, false);
         assertEquals(wallTorch.key(), floorTorch.key());
         assertNotEquals(wallTorch.key(), lava.key());
+    }
+
+    @Test
+    void usesOutwardRectanglesOnExposedGlowstoneFacesInTheBlockLightBudget() {
+        var glowstone = new BlockGlowstone(Material.glass);
+        var stone = new Block(Material.rock) {};
+        var air = new Block(Material.air) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        var neighbors = new EnumMap<ForgeDirection, Block>(ForgeDirection.class);
+        var world = (IBlockAccess) Proxy.newProxyInstance(IBlockAccess.class.getClassLoader(),
+                new Class<?>[]{IBlockAccess.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("getBlock")) throw new AssertionError(method);
+                    for (var side : ForgeDirection.VALID_DIRECTIONS) {
+                        if ((int) args[0] == 15 + side.offsetX && (int) args[1] == 64 + side.offsetY
+                                && (int) args[2] == -16 + side.offsetZ) return neighbors.getOrDefault(side, air);
+                    }
+                    throw new AssertionError("Expected a neighboring block coordinate");
+                });
+        var sources = new ArrayList<BlockLights.Source>();
+        var color = new BlockLightColor(1f, 0.6f, 0.25f);
+        BlockLights.addGlowstoneFaces(sources, world, glowstone, 15, 64, -16, 15, color);
+        assertEquals(6, sources.size());
+        assertEquals(6, sources.stream().map(BlockLights.Source::key).distinct().count());
+        double power = 0;
+        for (var source : sources) {
+            var info = BlockLights.describe(source, 0, -16);
+            assertNull(info.sphereExt);
+            assertNotNull(info.rectExt);
+            power += info.radiance.x * info.rectExt.xSize * info.rectExt.ySize;
+        }
+        assertEquals(375 * 4 * Math.PI * 0.18 * 0.18, power, 0.001);
+
+        neighbors.put(ForgeDirection.EAST, glowstone);
+        neighbors.put(ForgeDirection.DOWN, stone);
+        sources.clear();
+        BlockLights.addGlowstoneFaces(sources, world, glowstone, 15, 64, -16, 15, color);
+        assertEquals(4, sources.size());
+        assertFalse(sources.stream().anyMatch(source -> source.orientation() == ForgeDirection.EAST.ordinal()
+                || source.orientation() == ForgeDirection.DOWN.ordinal()));
+
+        var top = sources.stream().filter(source -> source.orientation() == ForgeDirection.UP.ordinal()).findFirst().orElseThrow();
+        var info = BlockLights.describe(top, 0, -16);
+        assertEquals(65.008f, info.rectExt.position.y, 0.0001f);
+        assertEquals(0.5f, info.rectExt.position.z);
+        assertEquals(1f, info.rectExt.direction.y);
+        assertEquals(info.radiance.x * 0.6f, info.radiance.y, 0.001f);
+
+        var candidates = new ArrayList<BlockLights.Candidate>();
+        candidates.add(new BlockLights.Candidate(top, 30 * 30));
+        var selected = new HashSet<BlockLights.Source>();
+        BlockLights.chooseLights(candidates, selected);
+        assertTrue(selected.contains(top));
     }
 
     @Test

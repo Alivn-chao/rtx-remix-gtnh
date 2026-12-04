@@ -278,3 +278,11 @@
 - **Porting Strategy** B/C。继续使用 `MaterialInfoTranslucentEXT` 的原生体积和纹理。`StainedGlassVolumes` 从活跃图集读取各染色块及薄板正面的线性透射色，由 `TerrainMediaSnapshot` 找回顶点所属的染色元数据。`TerrainAtlas` 按染色和厚度复用体积材质。模组光屏接触处复用现有介质边界分离。
 - **Required Differences** GTNH 1.7.10 的实体积路径需要颜色进入常量。图集中的 Alpha 用于取样权重，衰减距离和折射率仍由已有配置控制。用户关闭图集透射时继续使用配置中的常量。Extra Utilities `BlockGreenScreen#isOpaqueCube` 返回 false，`RenderBlockFullBright#renderWorldBlock` 使用 `Block#shouldSideBeRendered` 并提交整个方块面。相邻实心染色玻璃可在同一平面提交朝向相反的退出面。只内收染色玻璃的接触边界，给透射光线留下到光屏的距离。
 - **Tests** 203 项 JVM 与 OpenGL 4.5 离屏合成通过。JVM 覆盖染色图集像素、原生材质常量、方块与玻璃板按元数据分批，以及跨区块光屏接触。原生 Runtime 在 RTX 3060 Laptop 上验证相邻及隔空光屏。 [实机记录](COMPATIBILITY.md#染色玻璃与白色光屏)
+
+### 原版萤石矩形灯
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、公开 Runtime `cfb378d93f35559a31fcb076961565f4c20342d6`、发行 JNI/Runtime `v0.1.1` / `a00da12a`。宿主为 Forge 1.7.10 和 Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA `BlockLightInfoFactory#build` 的 `RECT` 分支使用两条切线、尺寸及朝向构造 `LightInfoRectEXT`。高版本 `BlockLightDefaults#create` 没有萤石的独立解析规则，默认资源包提供 `glowstone_s.png`。公开 Runtime `rtx_remix_api.cpp#toRtLight` 将矩形扩展交给 `RtRectLight::tryCreate`。 [官方矩形灯工厂](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/light/BlockLightInfoFactory.java#L49)
+- **Porting Strategy** B。`BlockLights#read,addGlowstoneFaces,describe` 共用现有矩形灯、图集取色和灯光驻留。方块方向作为光源槽位。同类接触面及被实心邻块挡住的面不提交。萤石矩形使用常规世界照明预算。
+- **Required Differences** 旧版原版萤石没有每面灯位字段。由 1.7.10 的方块位置与相邻面可见性得到六个候选灯面。每面辐射强度按六个无遮挡矩形的总面积换算，使孤立萤石的标称总发光功率与旧球灯一致。
+- **Tests** 204 项 JVM 通过，覆盖遮挡、面身份、朝向、旧功率标定和常规距离预算。RTX 3060 Laptop 的离屏原生探针成功创建和销毁六面的矩形灯。游戏内亮度与阴影对照见 [灯具记录](LIGHT_SOURCES.md#rtx-5070-对照)。

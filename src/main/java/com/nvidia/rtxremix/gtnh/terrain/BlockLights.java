@@ -10,6 +10,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
+import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.joml.Vector3f;
@@ -29,6 +30,13 @@ final class BlockLights {
     private static final int MAX_LAMP_FACES = 64;
     private static final int INDICATOR_RANGE = 20;
     private static final int LIGHTS_PER_CELL = 4;
+    private static final float GENERIC_LIGHT_RADIUS = 0.18f;
+    private static final float GENERIC_RADIANCE_PER_LEVEL = 25f;
+    private static final float GLOWSTONE_FACE_SIZE = 0.98f;
+    // Match the former sphere's total emitted power when all six faces are exposed.
+    private static final float GLOWSTONE_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
+            * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
+            / (6 * GLOWSTONE_FACE_SIZE * GLOWSTONE_FACE_SIZE);
     private static final Comparator<Candidate> BY_DISTANCE = Comparator.comparingDouble(Candidate::distance)
             .thenComparingInt(candidate -> candidate.source().x())
             .thenComparingInt(candidate -> candidate.source().y())
@@ -91,6 +99,10 @@ final class BlockLights {
                     }
                     int level = Math.min(15, block.getLightValue(world, wx, wy, wz));
                     if (level <= 0) continue;
+                    if (block == Blocks.glowstone) {
+                        addGlowstoneFaces(lights, world, block, wx, wy, wz, level, atlas.lightColor(block, world, wx, wy, wz));
+                        continue;
+                    }
                     var type = block instanceof BlockTorch ? Emitter.TORCH
                             : block.getMaterial() == Material.lava ? Emitter.LAVA : Emitter.GENERIC;
                     if (type == Emitter.LAVA && world.getBlock(wx, wy + 1, wz).getMaterial() == Material.lava) continue;
@@ -110,8 +122,19 @@ final class BlockLights {
 
     private static void addLampFaces(List<Source> lights, World world, Block block,
             int x, int y, int z, ModLampColors.Fixture fixture) {
-        float colorScale = fixture.level() * 3f;
-        var color = fixture.color();
+        addBlockFaces(lights, world, block, x, y, z, Emitter.LAMP_FACE,
+                fixture.level(), fixture.color(), fixture.level() * 3f, 0.875f);
+    }
+
+    static void addGlowstoneFaces(List<Source> lights, IBlockAccess world, Block block,
+            int x, int y, int z, int level, BlockLightColor color) {
+        addBlockFaces(lights, world, block, x, y, z, Emitter.GLOWSTONE_FACE,
+                level, color == null ? BlockLightColor.NEUTRAL : color,
+                level * GLOWSTONE_RADIANCE_PER_LEVEL, GLOWSTONE_FACE_SIZE);
+    }
+
+    private static void addBlockFaces(List<Source> lights, IBlockAccess world, Block block,
+            int x, int y, int z, Emitter type, int level, BlockLightColor color, float radiance, float size) {
         for (var side : ForgeDirection.VALID_DIRECTIONS) {
             int nx = x + side.offsetX, ny = y + side.offsetY, nz = z + side.offsetZ;
             var neighbor = world.getBlock(nx, ny, nz);
@@ -120,11 +143,11 @@ final class BlockLights {
             var direction = new Vector3f(side.offsetX, side.offsetY, side.offsetZ);
             var u = side.offsetX == 0 ? new Vector3f(1, 0, 0) : new Vector3f(0, 0, 1);
             var v = direction.cross(u, new Vector3f());
-            // Put a one-sided emitter just beyond the lit inset, facing away from the block.
+            // Put a one-sided emitter just beyond the block face, pointing outward.
             var panel = new Lamp(x + 0.5 + 0.508 * side.offsetX, y + 0.5 + 0.508 * side.offsetY,
-                    z + 0.5 + 0.508 * side.offsetZ, 0.875f, 0.875f, u, v, direction,
-                    color.red() * colorScale, color.green() * colorScale, color.blue() * colorScale);
-            lights.add(new Source(x, y, z, fixture.level(), Emitter.LAMP_FACE, side.ordinal(),
+                    z + 0.5 + 0.508 * side.offsetZ, size, size, u, v, direction,
+                    color.red() * radiance, color.green() * radiance, color.blue() * radiance);
+            lights.add(new Source(x, y, z, level, type, side.ordinal(),
                     true, panel, null, side.ordinal()));
         }
     }
@@ -170,7 +193,7 @@ final class BlockLights {
             placements.clear();
             for (var source : selected) placements.put(source.key(), new Placement(source, originX, originZ));
             active.reconcile(placements);
-            indicatorCount = (int) selected.stream().filter(source -> source.lamp() != null && source.type() != Emitter.LAMP_FACE).count();
+            indicatorCount = (int) selected.stream().filter(source -> source.lamp() != null && !source.type().isBlockFace()).count();
             dirty = false;
         }
         active.drawAll();
@@ -181,7 +204,7 @@ final class BlockLights {
         selected.clear();
         for (var candidate : candidates) {
             if (selected.size() >= LOCAL_LIGHTS || candidate.distance() >= LOCAL_RADIUS * LOCAL_RADIUS) break;
-            if (candidate.source().lamp() != null) continue;
+            if (!candidate.source().usesBlockLightBudget()) continue;
             selected.add(candidate.source());
         }
         var counts = new HashMap<Cell, Integer>();
@@ -190,7 +213,7 @@ final class BlockLights {
             for (var candidate : candidates) {
                 if (selected.size() >= MAX_LIGHTS) break;
                 var source = candidate.source();
-                if (source.lamp() != null || selected.contains(source)) continue;
+                if (!source.usesBlockLightBudget() || selected.contains(source)) continue;
                 var cell = new Cell(source.x() >> 5, source.y() >> 5, source.z() >> 5);
                 int count = counts.getOrDefault(cell, 0);
                 if (count < quota) {
@@ -205,7 +228,7 @@ final class BlockLights {
             if (candidate.distance() >= INDICATOR_RANGE * INDICATOR_RANGE) break;
             if (indicators >= MAX_INDICATORS && lampFaces >= MAX_LAMP_FACES) break;
             var source = candidate.source();
-            if (source.lamp() == null) continue;
+            if (source.usesBlockLightBudget()) continue;
             if (source.type() == Emitter.LAMP_FACE) {
                 if (lampFaces < MAX_LAMP_FACES && selected.add(source)) lampFaces++;
             } else if (indicators < MAX_INDICATORS && selected.add(source)) {
@@ -254,12 +277,12 @@ final class BlockLights {
                 case 5 -> x += 0.20f;
             }
         }
-        float intensity = source.level() * (torch ? 5f * 7.5f * 3f : 5f * 5f);
+        float intensity = source.level() * (torch ? 5f * 7.5f * 3f : GENERIC_RADIANCE_PER_LEVEL);
         var color = source.color() != null ? source.color()
                 : torch || source.type() == Emitter.LAVA ? BlockLightColor.WARM : BlockLightColor.NEUTRAL;
         var shape = LightInfoSphereEXT.builder()
                 .position(x, y, z)
-                .radius(torch ? 0.08f : source.type() == Emitter.MULTIPART ? 0.11f : 0.18f)
+                .radius(torch ? 0.08f : source.type() == Emitter.MULTIPART ? 0.11f : GENERIC_LIGHT_RADIUS)
                 .build();
         return LightInfo.builder()
                 .radiance(intensity * color.red(), intensity * color.green(), intensity * color.blue())
@@ -277,14 +300,20 @@ final class BlockLights {
         invalidate();
     }
 
-    enum Emitter { TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE }
+    enum Emitter {
+        TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE, GLOWSTONE_FACE;
+
+        boolean isBlockFace() { return this == LAMP_FACE || this == GLOWSTONE_FACE; }
+    }
     record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
                   BlockLightColor color, int slot) {
         Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {
             this(x, y, z, level, type, orientation, opaque, null, null, 0);
         }
 
-        EmitterKey key() { return new EmitterKey(x, y, z, type, type == Emitter.LAMP_FACE ? null : lamp, slot); }
+        boolean usesBlockLightBudget() { return lamp == null || type == Emitter.GLOWSTONE_FACE; }
+
+        EmitterKey key() { return new EmitterKey(x, y, z, type, type.isBlockFace() ? null : lamp, slot); }
     }
     record Lamp(double x, double y, double z, float width, float height, Vector3f directionU, Vector3f directionV,
                 Vector3f outward, float red, float green, float blue) {
