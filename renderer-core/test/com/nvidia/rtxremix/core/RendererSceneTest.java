@@ -217,8 +217,12 @@ class RendererSceneTest {
         assertEquals(List.of("water depth", "glass depth"), translucentGeometry);
         assertEquals(List.of(newer, missing), unresolved);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 2));
+        assertTrue(manager.hasLiveOpaque(160, 64, -48, section.owner(), 2));
+        assertFalse(manager.hasLiveOpaque(160, 64, -48, section.owner(), 0));
         assertFalse(manager.coversOpaque(160, 64, -48, new Object(), 1));
+        assertFalse(manager.hasLiveOpaque(160, 64, -48, new Object(), 1));
         assertFalse(manager.coversOpaque(144, 64, -48, section.owner(), 1));
+        assertFalse(manager.hasLiveOpaque(144, 64, -48, section.owner(), 1));
         var far = new ChunkManager.DrawState(32, 72, -40, 128, -64, true, true, 17, 29);
         assertEquals(3, manager.draw(far, (metadata, usesAtlas, machines, leaves, water) -> {
             assertEquals("section data", metadata);
@@ -242,6 +246,7 @@ class RendererSceneTest {
 
         disposed.set(true);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 1));
+        assertFalse(manager.hasLiveOpaque(160, 64, -48, section.owner(), 1));
         assertFalse(manager.coversTranslucent(translucentBuild));
         manager.update("world", 110, 72, -40);
         assertEquals(0, manager.residentCount());

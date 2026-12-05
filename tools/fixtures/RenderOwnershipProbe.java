@@ -756,6 +756,48 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null), "fresh unverified checkpoint");
             require(readColor(6) == HOST_BACKGROUND && readColor(9) == HOST_BACKGROUND,
                     "unverified terrain has no stale section ownership");
+
+            // Coarse/jittered RTX depth bleeding from a solid silhouette onto host sky must keep host sky.
+            Arrays.fill(background, HOST_BACKGROUND);
+            Arrays.fill(raster, 1f);
+            raster[4] = OPAQUE; // Pixel 4 is solid, pixel 5 is sky inside the same 2x1 coarse ray texel (ray 2).
+            raster[11] = OPAQUE; // Pixel 11 is solid (ray 5), pixel 12 is sky (ray 6) with jittered hit onto OPAQUE, ray 7 is open sky.
+            Arrays.fill(rays, 1f);
+            rays[2] = OPAQUE;
+            rays[5] = OPAQUE;
+            rays[6] = OPAQUE;
+            colors(hostColor, background);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            composite.captureTerrainPreview(target, true);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "sky silhouette bleed guard");
+            require(readColor(4) == RTX && readColor(11) == RTX, "solid silhouette pixels keep RTX color");
+            require(readColor(5) == HOST_BACKGROUND, "coarse ray texel shared with solid edge must not overwrite host sky");
+            require(readColor(12) == HOST_BACKGROUND, "jittered ray hitting adjacent solid edge next to open sky must keep host sky");
+
+            // Distant section boundary with 24-bit depth quantization landing slightly short of Z=160 still resolves its section.
+            float near = 0.05f, far = 256f;
+            float quantizedZ = 159.95f; // 5cm short of the Z=160 section boundary due to 24-bit depth quantization at 160m.
+            float distantDepth = far * (quantizedZ - near) / (quantizedZ * (far - near));
+            Arrays.fill(background, HOST_BACKGROUND);
+            Arrays.fill(raster, distantDepth);
+            Arrays.fill(rays, distantDepth);
+            colors(hostColor, background);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            camera.position.x = 8f;
+            camera.position.y = 8f;
+            camera.position.z = 0f;
+            sections.reset(8d, 0d);
+            sections.mark(0, 0, 160);
+            composite.captureTerrainPreview(target, false);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null), "distant section boundary draw");
+            require(readColor(10) == RTX && readColor(11) == RTX,
+                    "distant section boundary with 24-bit quantization keeps RTX color");
+
             require(glGetError() == GL_NO_ERROR, "partial coverage OpenGL error");
             System.out.println("PASS ready terrain keeps its color while an adjacent section is unresolved");
         } finally {

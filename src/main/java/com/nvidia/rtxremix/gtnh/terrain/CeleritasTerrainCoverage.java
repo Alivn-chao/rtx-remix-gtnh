@@ -38,9 +38,14 @@ public final class CeleritasTerrainCoverage {
                 int index = Byte.toUnsignedInt(sections[i]);
                 if (!hasOpaqueData(region, passes, index)) continue;
                 var section = region.getSection(index);
-                if (!(section instanceof CeleritasTerrainBuild version) || section.isDisposed()
-                        || !coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
-                                section, version.remixGtnh$meshVersion())) return false;
+                if (!(section instanceof CeleritasTerrainBuild version)) return false;
+                if (section.isDisposed()) {
+                    if (!coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
+                            null, Integer.MIN_VALUE)) return false;
+                    continue;
+                }
+                if (!coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
+                        section, version.remixGtnh$meshVersion())) return false;
                 hasOpaque = true;
             }
         }

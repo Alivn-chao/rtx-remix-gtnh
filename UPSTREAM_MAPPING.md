@@ -342,3 +342,13 @@
   2. **驱动器**：将 `DirectQuadWriter#isCoplanarOverlappingDecal` 的局部投影重叠判定移植并限定在 AE2 `TileDrive` 所有者：在 `TerrainFaceLayers#splitDecorativeFaces` 跨层匹配 `DRIVE_CHASSIS`（`BlockDriveFront`）、`DRIVE_SLOT`（`MEStorageCellTextures`）与 `DRIVE`（`White` 状态灯），保持 `机箱 (0) < 槽位 (+1/2048) < LED (+2/2048)` 顺序，兼顾空槽、有盘、断电/复电及多朝向，不改变普通草叶、矿石、GT 面板与玻璃的判定。
 - **Required Differences** 1.7.10 区块上传按 `SOLID`/`CUTOUT` 拆批，需在 `TerrainFaceLayers#splitDecorativeFaces` 跨批预扫同一区块的控制器底图与驱动器机箱/槽位，并通过 `Ae2FaceLighting#state` 将 `DRIVE_CHASSIS`/`DRIVE_SLOT`/`DRIVE` 限定到真实 `TileDrive`（非 `TileDrive` 返回 `UNRELATED`）。
 - **Tests** 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 全量通过（`TerrainFaceLayersTest` 新增控制器动画/染色分类与跨层偏移、驱动器三层局部重叠分离及非驱动器 `White` 隔离用例）。RTX 5070 实机（GTNH 2.9.0 / Angelica 2.2.43 Compact / Native 1280×720 / `captureAe2=false`）前后对照确认：控制器通电/列/自定义 `WAVE` 蓝色动画/断复电的 `rayFarther` 由 4,289（`raySky=1,621`）降至 13（`raySky=0`），深度匹配率 100.00%；驱动器 South/West 朝向与 `F3+T` 重载后 `rayFarther` 由 52,238（`raySky=17,701`）降至 2（`raySky=0`），深度匹配率 100.00%。
+
+### 服务器远距区块稳定与天空剪影边缘去白边
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。宿主为 Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** 本地 `TerrainComposite#sectionOwnsColor,skyEdgeBleed`、`ChunkManager#coversOpaque,hasLiveOpaque`、`TerrainScene#hasLiveOpaque`、`RemixSession#compositeOpaque`、`CeleritasTerrainCoverage#covers`。
+- **Porting Strategy** B/C。
+  1. **远距区块闪烁**：多人服务器区块持续重建与卸载时，`primaryTerrainCovered` 会频繁降级为 `partialTerrain`。原 `sectionOwnsColor` 沿射线固定前进 `0.004` 格，远低于 100～256 格处的 24-bit 深度量化误差，且在 `Y=64` 等水平区块边界的掠射角下几乎不改变 `Y`，导致远距区块误落入空气段并回退丢弃至天空；同时 `SectionColorCoverage` 沿用严格 `resident.buildTime() == buildTime` 并在遇到单个 `isDisposed()` 段时中止整帧采集，使已常驻 RTX 的远距区块在重建排队期间闪烁。现改用随距离平方缩放的 24-bit 量化步进与 `sign(ray)` 边界微移，在 `SectionColorCoverage` 中对同所有者已常驻的 `hasLiveOpaque` 区块保持着色并跳过已卸载段（`primaryTerrainCovered` 仍保持严格 `coversOpaque`）。
+  2. **天空边界白边/橙边**：在 DLSS Performance（半分辨率 `remixDepth`）+ 高夜间 `skyFillPercent` 下，建筑与树木剪影外侧 1～2px 天空像素（`hostSurface=false`）会因共享低分辨率 `remixDepth` 像素或子像素射线抖动得到 `tracedSurface=true`，进而在 `directTerrain` 分支把 RTX 的高增益环境穹顶直接覆盖到宿主星空上。新增 `TerrainComposite#skyEdgeBleed`，仅当同低分辨率深度像素内已有匹配深度的宿主实体、或紧邻开阔天空射线且邻域存在匹配深度的宿主剪影时保留宿主天空，同时保留真实镂空树冠空洞的 RTX 补色。
+- **Required Differences** 1.7.10 仍由宿主绘制可见天空与星空，合成分界需区分真实镂空穿透与低分辨率/抖动深度的剪影外溢；远距局部区块所有权需补偿 24-bit 深度重建精度。
+- **Tests** `test :renderer-core:test reobfJar --offline --no-daemon` 与 RTX 5070 OpenGL 4.5 离屏 `RenderOwnershipProbe` 全套通过（新增 `ChunkManager#hasLiveOpaque` 单测，以及低分辨率粗像素外溢、抖动剪影外溢和 160 格远距量化边界离屏用例）。

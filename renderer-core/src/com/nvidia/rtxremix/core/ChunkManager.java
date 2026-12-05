@@ -68,7 +68,17 @@ public final class ChunkManager<F, S, D, M> {
     /** Requires the current loader build and at least one live native opaque or cutout mesh. */
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
         var resident = sections.resident(TerrainSection.key(x, y, z));
-        if (resident == null || resident.buildTime() != buildTime) return false;
+        return resident != null && resident.buildTime() == buildTime && hasLiveOpaqueAssets(resident, owner);
+    }
+
+    /** True when the same host section already has a live, opaque-complete native mesh at or before buildTime. */
+    public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        return resident != null && resident.buildTime() <= buildTime && hasLiveOpaqueAssets(resident, owner);
+    }
+
+    private static <D, M> boolean hasLiveOpaqueAssets(TerrainSectionStore.Resident<TerrainSectionMeshes<D, M>> resident,
+            Object owner) {
         var section = resident.section();
         var assets = resident.assets();
         return section.owner() == owner && section.opaqueComplete() && !section.isDisposed()

@@ -152,6 +152,10 @@ public final class TerrainScene {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }
 
+    public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
+        return chunks.hasLiveOpaque(x, y, z, owner, buildTime);
+    }
+
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
         return chunks.ownsTranslucentColor(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
     }

@@ -525,9 +525,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var params = camera.parameters();
         if (angelicaTerrainCoverage != null && composite.terrainPreviewDepth(target) != 0) {
             sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
-            // Validate versions after publishing the scene that produced this frame.
+            // Validate live residents after publishing the scene that produced this frame.
+            // Keeping already-rendered sections colored while a server block update queues a
+            // newer build avoids flashing distant chunks to host sky during rebuilds.
             boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
-                if (terrain.coversOpaque(x, y, z, owner, buildTime)) sectionColorCoverage.mark(x, y, z);
+                if (terrain.hasLiveOpaque(x, y, z, owner, buildTime)) sectionColorCoverage.mark(x, y, z);
                 return true;
             });
             if (recognized && !sectionColorCoverage.isEmpty()) {

@@ -86,18 +86,27 @@ final class TerrainComposite implements AutoCloseable {
             bool surface(float depth) {
                 return depth > 0.0 && depth < 1.0;
             }
-            bool sectionOwnsColor(float depth, vec2 screenUv) {
-                if (!surface(depth)) return false;
-                vec2 plane = (screenUv * 2.0 - 1.0) * projectionSpread;
-                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
-                // Advance just inside the boundary face before selecting its owning section.
-                ivec3 section = ivec3(floor((sectionEye + ray * (viewDepth(depth) + 0.004)) / 16.0));
+            bool sectionCovered(ivec3 section) {
                 ivec2 cell = section.xz - sectionGrid.xy;
                 int size = sectionGrid.z;
                 if (section.y < 0 || section.y >= 16 || any(lessThan(cell, ivec2(0)))
                         || any(greaterThanEqual(cell, ivec2(size)))) return false;
                 uint column = texelFetch(terrainSections, cell.y * size + cell.x).r;
                 return (column & (1u << uint(section.y))) != 0u;
+            }
+            bool sectionOwnsColor(float depth, vec2 screenUv) {
+                if (!surface(depth)) return false;
+                vec2 plane = (screenUv * 2.0 - 1.0) * projectionSpread;
+                vec3 ray = worldForward + worldRight * plane.x + worldUp * plane.y;
+                float distance = viewDepth(depth);
+                // Compensate for 24-bit depth quantization along the ray on distant section boundaries.
+                float step = min(0.35, max(0.008, 3.0 * distance * distance / (clipPlanes.x * 16777216.0)));
+                vec3 pos = sectionEye + ray * (distance + step);
+                if (sectionCovered(ivec3(floor(pos / 16.0)))) return true;
+                // Grazing rays against axis-aligned section planes (such as Y=64 flat ground)
+                // can still land a few millimeters on the air side of the boundary.
+                vec3 nudged = pos + sign(ray) * min(0.06, max(0.004, 0.0004 * distance));
+                return sectionCovered(ivec3(floor(nudged / 16.0)));
             }
             float terrainAt(vec2 point) {
                 float depth = texture(terrainDepth, point).r;
@@ -249,6 +258,48 @@ final class TerrainComposite implements AutoCloseable {
                         } else if (surface(h) && depthMatches(depthSample, h, 0.0)) {
                             return true;
                         }
+                    }
+                }
+                return false;
+            }
+            bool skyEdgeBleed(ivec2 pixel, vec2 rayUv, float traced) {
+                ivec2 size = textureSize(terrainPreviewDepth, 0);
+                ivec2 raySize = textureSize(remixDepth, 0);
+                ivec2 cell = clamp(ivec2(floor(rayUv * vec2(raySize))), ivec2(0), raySize - 1);
+                if (any(lessThan(raySize, size))) {
+                    // Screen-Y is inverted relative to Remix-Y (rayUv.y = 1.0 - uv.y).
+                    ivec2 minPx = clamp(ivec2(floor(vec2(cell.x, raySize.y - 1 - cell.y) * vec2(size) / vec2(raySize))),
+                            ivec2(0), size - 1);
+                    ivec2 maxPx = clamp(ivec2(ceil(vec2(cell.x + 1, raySize.y - cell.y) * vec2(size) / vec2(raySize))) - 1,
+                            minPx, size - 1);
+                    for (int y = minPx.y; y <= maxPx.y; y++) {
+                        for (int x = minPx.x; x <= maxPx.x; x++) {
+                            if (x == pixel.x && y == pixel.y) continue;
+                            float h = texelFetch(terrainPreviewDepth, ivec2(x, y), 0).r;
+                            if (surface(h) && depthMatches(traced, h, 0.0)) return true;
+                        }
+                    }
+                }
+                bool adjacentSkyRay = false;
+                for (int dy = -1; dy <= 1 && !adjacentSkyRay; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        ivec2 neighborCell = cell + ivec2(dx, dy);
+                        if (any(lessThan(neighborCell, ivec2(0))) || any(greaterThanEqual(neighborCell, raySize))) continue;
+                        if (!surface(texelFetch(remixDepth, neighborCell, 0).r)) {
+                            adjacentSkyRay = true;
+                            break;
+                        }
+                    }
+                }
+                if (!adjacentSkyRay) return false;
+                ivec2 radius = clamp(ivec2(ceil(vec2(size) / vec2(raySize))), ivec2(1), ivec2(2));
+                for (int dy = -radius.y; dy <= radius.y; dy++) {
+                    for (int dx = -radius.x; dx <= radius.x; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        ivec2 p = clamp(pixel + ivec2(dx, dy), ivec2(0), size - 1);
+                        float h = texelFetch(terrainPreviewDepth, p, 0).r;
+                        if (surface(h) && depthMatches(traced, h, 0.0)) return true;
                     }
                 }
                 return false;
@@ -421,19 +472,20 @@ final class TerrainComposite implements AutoCloseable {
                 if (requireTerrainCoverage && !coveredTerrain) discard;
                 bool hostSurface = surface(rasterDepth);
                 bool tracedSurface = surface(traced);
+                bool rtxCutoutOverSky = !hostSurface && tracedSurface && !skyEdgeBleed(pixel, tracedUv, traced);
                 bool directTerrain = hostTerrainDepthOnly;
                 if (partialTerrain && coveredTerrain && !legacyDepthCut) {
                     if (hostSurface) {
                         directTerrain = sectionOwnsColor(rasterDepth, uv);
-                    } else if (tracedSurface) {
+                    } else if (rtxCutoutOverSky) {
                         vec2 size = vec2(textureSize(remixDepth, 0));
                         vec2 screenRay = (floor(tracedUv * size) + 0.5) / size;
                         directTerrain = sectionOwnsColor(traced, vec2(screenRay.x, 1.0 - screenRay.y));
                     }
                 }
                 // Verified surfaces use the reconstructed RTX color. Keep the separate
-                // host sky where both renderers miss, including real openings in foliage.
-                if (directTerrain && coveredTerrain && !legacyDepthCut && (hostSurface || tracedSurface)) {
+                // host sky where both renderers miss or a coarse/jittered ray bleeds across a solid silhouette.
+                if (directTerrain && coveredTerrain && !legacyDepthCut && (hostSurface || rtxCutoutOverSky)) {
                     if (traced <= 0.0) discard;
                     vec3 rgb = texture(remixColor, tracedUv).rgb;
                     color = vec4(tracedSurface ? applyAerialPerspective(rgb, viewDepth(hostSurface ? rasterDepth : traced)) : rgb, 1.0);
