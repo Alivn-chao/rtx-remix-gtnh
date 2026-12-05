@@ -29,6 +29,13 @@ final class WorldCamera {
         return camera.update(modelView, projection, x, y, z);
     }
 
+    void captureMatrices(Matrix4f model, Matrix4f projection) {
+        readModelView();
+        readProjection();
+        model.set(modelView);
+        projection.set(this.projection);
+    }
+
     boolean captureHandProjection() {
         readProjection();
         handProjectionX = projection.m00();

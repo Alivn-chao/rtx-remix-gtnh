@@ -46,6 +46,18 @@ public final class TerrainSectionMeshes<D, M> {
 
     D translucentFallback() { return translucentFallback; }
 
+    void hideInstances() {
+        if (opaque != null) opaque.mesh.hide();
+        if (decal != null) decal.mesh.hide();
+        if (leaves != null) leaves.mesh.hide();
+        if (water != null) water.mesh.hide();
+        if (glass != null) glass.mesh.hide();
+        if (clearGlass != null) {
+            clearGlass.cutout().mesh.hide();
+            if (clearGlass.translucent() != null) clearGlass.translucent().mesh.hide();
+        }
+    }
+
     void retire(Consumer<D> releaseDepth) {
         SceneCleanup.runAll(
                 () -> { if (opaque != null) opaque.retire(releaseDepth); },

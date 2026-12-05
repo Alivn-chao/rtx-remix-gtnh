@@ -75,6 +75,7 @@ final class RenderOwnershipProbe {
                 verifyReducedPhysicalEdges(true, true);
                 verifyTerrainColorOwnership();
                 verifyPartialTerrainColorOwnership();
+                verifyWeatherRefraction();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
                 require(failures.isEmpty(), String.join(System.lineSeparator(), failures));
@@ -734,7 +735,8 @@ final class RenderOwnershipProbe {
             var sections = new SectionColorCoverage();
             // A rebased camera is on the boundary of two columns. Only the left column is current.
             sections.reset(1024d, -1024d);
-            sections.mark(1008, 0, -1024);
+            sections.mark(1008, 0, -1024, true);
+            sections.mark(1024, 0, -1024, false);
             composite.captureTerrainPreview(target, false);
             composite.setSectionColorCoverage(sections, camera, 1024, -1024);
             background[4] = HOST_OVERLAY;
@@ -776,27 +778,97 @@ final class RenderOwnershipProbe {
             require(readColor(5) == HOST_BACKGROUND, "coarse ray texel shared with solid edge must not overwrite host sky");
             require(readColor(12) == HOST_BACKGROUND, "jittered ray hitting adjacent solid edge next to open sky must keep host sky");
 
+            Arrays.fill(raster, OPAQUE);
+            raster[5] = 1f;
+            Arrays.fill(rays, OPAQUE);
+            colors(hostColor, background);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            composite.captureTerrainPreview(target, true);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "interior cutout draw");
+            require(readColor(5) == RTX, "shared depth texel must not suppress an interior cutout without open sky");
+
+            Arrays.fill(raster, 1f);
+            raster[2] = raster[3] = raster[4] = OPAQUE;
+            Arrays.fill(rays, 1f);
+            rays[1] = OPAQUE;
+            rtx[4] = SHORE; // The upscaled horizon color on the solid side of the silhouette.
+            colors(hostColor, background);
+            colors(rtxColor, rtx);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            composite.captureTerrainPreview(target, true);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "inner silhouette draw");
+            require(readColor(4) == RTX, "inner silhouette uses a neighboring ray on the same foreground");
+            colors(hostColor, background);
+            rays[1] = 1f;
+            depths(rtxDepth, rays);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null), "inner silhouette without a foreground ray");
+            require(readColor(4) == HOST_BACKGROUND, "inner silhouette must not use dome color without a matching ray");
+
             // Distant section boundary with 24-bit depth quantization landing slightly short of Z=160 still resolves its section.
             float near = 0.05f, far = 256f;
             float quantizedZ = 159.95f; // 5cm short of the Z=160 section boundary due to 24-bit depth quantization at 160m.
             float distantDepth = far * (quantizedZ - near) / (quantizedZ * (far - near));
             Arrays.fill(background, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
             Arrays.fill(raster, distantDepth);
             Arrays.fill(rays, distantDepth);
             colors(hostColor, background);
+            colors(rtxColor, rtx);
             depths(hostDepth, raster);
             depths(rtxDepth, rays);
             camera.position.x = 8f;
             camera.position.y = 8f;
             camera.position.z = 0f;
             sections.reset(8d, 0d);
-            sections.mark(0, 0, 160);
+            sections.mark(0, 0, 160, true);
             composite.captureTerrainPreview(target, false);
             composite.setSectionColorCoverage(sections, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
                     0, 0, null, false, true, null), "distant section boundary draw");
-            require(readColor(10) == RTX && readColor(11) == RTX,
-                    "distant section boundary with 24-bit quantization keeps RTX color");
+            require(readColor(10) == RTX, "distant section boundary with 24-bit quantization keeps RTX color");
+            require(readColor(11) == HOST_BACKGROUND, "matching depth alone does not grant an unmarked section ownership");
+
+            sections.mark(0, 0, 144, false);
+            colors(hostColor, background);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null), "pending foreground at a section boundary");
+            require(readColor(10) == HOST_BACKGROUND,
+                    "the ready section behind a pending foreground must not supply its color");
+
+            sections.reset(8d, 0d);
+            sections.mark(0, 0, 160, true);
+            colors(hostColor, background);
+            Arrays.fill(rays, 1f);
+            depths(rtxDepth, rays);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null), "unconfirmed section boundary");
+            require(readColor(10) == HOST_BACKGROUND, "an ambiguous boundary without a matching RTX hit stays empty");
+
+            // Quantization at a horizontal section boundary can put a grazing ray just over the ground.
+            camera.position.y = 64.03f;
+            Arrays.fill(rays, distantDepth);
+            depths(rtxDepth, rays);
+            sections.reset(8d, 0d);
+            sections.mark(0, 48, 144, true);
+            sections.mark(0, 48, 160, true);
+            colors(hostColor, background);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null), "grazing horizontal section boundary");
+            require(readColor(10) == RTX, "matching ray recovers the ready ground below Y=64");
+            sections.mark(0, 64, 144, false);
+            colors(hostColor, background);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null), "pending foreground at a horizontal boundary");
+            require(readColor(10) == HOST_BACKGROUND, "pending geometry at Y=64 cannot borrow the ground below");
 
             require(glGetError() == GL_NO_ERROR, "partial coverage OpenGL error");
             System.out.println("PASS ready terrain keeps its color while an adjacent section is unresolved");
@@ -804,6 +876,93 @@ final class RenderOwnershipProbe {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(framebuffer);
             glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth});
+        }
+    }
+
+    private static void verifyWeatherRefraction() {
+        String fragment;
+        try (var source = RenderOwnershipProbe.class.getResourceAsStream("/assets/rtxremixgtnh/shaders/rain_refraction.fsh")) {
+            require(source != null, "rain shader resource");
+            fragment = new String(source.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException error) {
+            throw new java.io.UncheckedIOException(error);
+        }
+        int program = GlProgram.graphics("""
+                #version 330 core
+                out vec2 texCoord;
+                out vec4 vertexColor;
+                out vec3 viewPosition;
+                out vec2 lightmapUv;
+                void main() {
+                    texCoord = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+                    vec2 position = texCoord * 2.0 - 1.0;
+                    viewPosition = vec3(position, -2.0);
+                    vertexColor = vec4(1.0);
+                    lightmapUv = texCoord;
+                    gl_Position = vec4(position, 0.0, 1.0);
+                }
+                """, fragment);
+        int[] inputs = {texture(GL_RGBA8), texture(GL_RGBA8), texture(GL_R32F),
+                texture(GL_RGBA8), texture(GL_R32F), texture(GL_RGBA8)};
+        int color = texture(GL_RGBA8);
+        int framebuffer = glCreateFramebuffers(), vao = glCreateVertexArrays();
+        try {
+            glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, color, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glBindVertexArray(vao);
+            glViewport(0, 0, WIDTH, 1);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glUseProgram(program);
+            String[] names = {"Sampler0", "Sampler1", "RemixDepth", "Lightmap", "HostDepth", "HostColor"};
+            for (int i = 0; i < inputs.length; i++) {
+                glBindTextureUnit(i, inputs[i]);
+                glProgramUniform1i(program, glGetUniformLocation(program, names[i]), i);
+            }
+            glUniformMatrix4fv(glGetUniformLocation(program, "ProjMat"), false,
+                    new org.joml.Matrix4f().get(new float[16]));
+            glUniform2f(glGetUniformLocation(program, "FramebufferSize"), WIDTH, 1);
+            for (String flag : new String[] {"HasRemixImage", "HasHostDepth", "HasHostColor"}) {
+                glUniform1i(glGetUniformLocation(program, flag), 1);
+            }
+            glClearTexImage(inputs[0], 0, GL_RGBA, GL_FLOAT, new float[] {1, 1, 1, 1});
+            glClearTexImage(inputs[1], 0, GL_RGBA, GL_FLOAT, new float[] {1, 1, 1, 1});
+            glClearTexImage(inputs[2], 0, GL_RED, GL_FLOAT, new float[] {1});
+            glClearTexImage(inputs[4], 0, GL_RED, GL_FLOAT, new float[] {1});
+            glClearTexImage(inputs[5], 0, GL_RGBA, GL_FLOAT, new float[] {0.08f, 0.1f, 0.12f, 1});
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            int sky = readColor(10);
+            require(sky != 0 && (sky & 0xff) < 60, "rain refracts visible host sky without exposing the bright dome");
+
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClearTexImage(inputs[2], 0, GL_RED, GL_FLOAT, new float[] {0.3f});
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            require(readColor(10) == 0, "RTX foreground occludes rain");
+            glUniform1i(glGetUniformLocation(program, "Snow"), 1);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            require(readColor(10) == 0, "RTX foreground occludes snow");
+            glClearTexImage(inputs[2], 0, GL_RED, GL_FLOAT, new float[] {1});
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            require(readColor(10) == 0xffffff, "foreground snow draws its own texture");
+
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUniform1i(glGetUniformLocation(program, "Snow"), 0);
+            glClearTexImage(inputs[1], 0, GL_RGBA, GL_FLOAT, new float[] {1, 1, 1, 0});
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            require(readColor(10) == 0, "rain leaves an unwritten RTX frame alone");
+            require(glGetError() == GL_NO_ERROR, "weather OpenGL error");
+            System.out.println("PASS weather refraction uses visible sky, occludes rain and snow, and skips unwritten frames");
+        } finally {
+            glUseProgram(0);
+            glBindVertexArray(0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteVertexArrays(vao);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(color);
+            glDeleteTextures(inputs);
+            glDeleteProgram(program);
         }
     }
 

@@ -346,9 +346,26 @@
 ### 服务器远距区块稳定与天空剪影边缘去白边
 
 - **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。宿主为 Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
-- **Reference Files** 本地 `TerrainComposite#sectionOwnsColor,skyEdgeBleed`、`ChunkManager#coversOpaque,hasLiveOpaque`、`TerrainScene#hasLiveOpaque`、`RemixSession#compositeOpaque`、`CeleritasTerrainCoverage#covers`。
-- **Porting Strategy** B/C。
-  1. **远距区块闪烁**：多人服务器区块持续重建与卸载时，`primaryTerrainCovered` 会频繁降级为 `partialTerrain`。原 `sectionOwnsColor` 沿射线固定前进 `0.004` 格，远低于 100～256 格处的 24-bit 深度量化误差，且在 `Y=64` 等水平区块边界的掠射角下几乎不改变 `Y`，导致远距区块误落入空气段并回退丢弃至天空；同时 `SectionColorCoverage` 沿用严格 `resident.buildTime() == buildTime` 并在遇到单个 `isDisposed()` 段时中止整帧采集，使已常驻 RTX 的远距区块在重建排队期间闪烁。现改用随距离平方缩放的 24-bit 量化步进与 `sign(ray)` 边界微移，在 `SectionColorCoverage` 中对同所有者已常驻的 `hasLiveOpaque` 区块保持着色并跳过已卸载段（`primaryTerrainCovered` 仍保持严格 `coversOpaque`）。
-  2. **天空边界白边/橙边**：在 DLSS Performance（半分辨率 `remixDepth`）+ 高夜间 `skyFillPercent` 下，建筑与树木剪影外侧 1～2px 天空像素（`hostSurface=false`）会因共享低分辨率 `remixDepth` 像素或子像素射线抖动得到 `tracedSurface=true`，进而在 `directTerrain` 分支把 RTX 的高增益环境穹顶直接覆盖到宿主星空上。新增 `TerrainComposite#skyEdgeBleed`，仅当同低分辨率深度像素内已有匹配深度的宿主实体、或紧邻开阔天空射线且邻域存在匹配深度的宿主剪影时保留宿主天空，同时保留真实镂空树冠空洞的 RTX 补色。
-- **Required Differences** 1.7.10 仍由宿主绘制可见天空与星空，合成分界需区分真实镂空穿透与低分辨率/抖动深度的剪影外溢；远距局部区块所有权需补偿 24-bit 深度重建精度。
-- **Tests** `test :renderer-core:test reobfJar --offline --no-daemon` 与 RTX 5070 OpenGL 4.5 离屏 `RenderOwnershipProbe` 全套通过（新增 `ChunkManager#hasLiveOpaque` 单测，以及低分辨率粗像素外溢、抖动剪影外溢和 160 格远距量化边界离屏用例）。
+- **Reference Files** NVIDIA [`ColumnPublicationOrchestrator#submitDirtyBuilds,removeColumn`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java)、[`MinecraftOpenGlGraphicsIntegration#compositeOutput`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java) 与 `TextureOverlay#render`。本地 `ChunkManager#coversOpaque`、`RemixSession#compositeOpaque`、`CeleritasTerrainCoverage#covers`、`TerrainComposite#sectionOwnsColor,skyEdgeBleed,recoverEdge`。
+- **Porting Strategy** C。沿用按世代发布和整幅 RTX 输出的设计，局部颜色归属由旧版宿主桥接处理。
+  1. **远距区块**。全景和局部覆盖都核对当帧宿主与 RTX 已发布的同一构建世代。局部区块表记录已就绪和待更新两种状态。深度重建在边界附近检查双向量化区间，可能属于待更新区块的前景保留原缓冲，跨到已就绪区块需要匹配的 RTX 表面深度。局部接管遇到覆盖不足直接保留背景。
+  2. **天空剪影**。外侧抑制需同时看到开阔天空射线和邻近匹配的宿主表面。剪影内侧在低分辨率 RTX 射线打到天空时复用本地 `recoverEdge`，接受深度和宿主地形检查点都匹配的邻近样本。没有可信表面时保留背景。邻域采样只在候选边缘运行。
+- **Required Differences** 发行配对提供重建颜色与可降分辨率的光追深度。1.7.10 的 Angelica 保留地形深度、宿主星空和特效，RTX 区块与宿主网格异步发布，因此需要相同世代与量化边界检查。完成世界、天空和后期叠层的上游式整帧接管后可移除此桥接。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 和 RTX 5070 OpenGL 4.5 离屏通过。覆盖低分辨率剪影内外侧、树冠内部补色、160 格垂直边界、`Y=64` 掠射地面和待更新前景隔离。另保留物理水、清玻璃及染色玻璃的离屏回归。
+- **Runtime verification** GTNH 2.9.0、Angelica 2.2.43 Compact、`captureAe2=false`、DLSS Performance（原始深度 640×360，输出 1280×720）和 `skyFillPercent=300`。隔离存档完成河岸、夜间剪影及 317 tick 的墙面与地面反复更新。18 张抽样图的未修改远墙区域平均 RGB 在 128.288–128.802 / 255，抽样未见整片闪烁。树冠仍可见少量蓝色细边。合成前的 RTX 重建颜色也有该现象，匹配深度的像素可保留边缘染色。真实多人服务器待同场景复测。
+
+### 雨雪折射、遮挡与天气观感
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1`、Runtime `a00da12a`、C API `0.16.1`。Angelica `2.2.43` 对照 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA `WorldRendererMixin#rtxremix$beginWeatherCapture,rtxremix$captureWeatherDraw`、`RemixRenderer#renderAdditionalHostPasses`、`RemixWeatherRenderer#render,renderDeferredDraws`、`rain_refraction.fsh`、`RainRefractionShaderTest`。天气参数来自 `packaging/rtx-remix/mods/minecraft-logic/confs/weather/{rain,thunder}.conf`。Angelica `WeatherRenderer#drawRange` 与 `InstancedGlslHelpers#weatherPrologue` 给出实例缓冲和顶点逻辑。
+- **Porting Strategy** B/C。复用 NVIDIA 雨滴屏幕空间折射、反射及未写入帧检查，将宿主的雨雪批次在同帧地形合成之后绘制。复用 Angelica 实例位置、VAO 和顶点展开代码，Forge 的旧版四边形从 Tessellator 取值。雪沿用雪贴图与光照贴图混合。按雨与雷暴强度依次叠加上游雾和曝光配置，晴天恢复基准。
+- **Required Differences** 1.7.10 的雨雪调用出现在主地形合成前，且 Angelica 会接管天气并使用实例绘制。桥接同时测试宿主与 RTX 深度。双方都看见天空时使用已有宿主颜色检查点，保留玩家真正看到的天空；其它折射样本使用 RTX 颜色。复用已有的世界深度副本。维度自定义天气和 Iris 的绘制留给宿主。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`。RTX 5070 OpenGL 4.5 探针验证天空取色、雨雪遮挡、未写入帧及已有地形/玻璃覆盖回归。GTNH 2.9.0、Angelica 2.2.43 Compact 隔离副本实测晴天、雨、雷暴及 RTX 关闭。DLSS Performance 光追深度为 1280×696，输出 2560×1392。Forge-only 和降雪场景待实机验证。
+
+### Angelica 视距与 RTX 地形实例退场
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。宿主为 Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）和内置 Celeritas `2.5.14-GTNH`（`6b4f28a7b71a2048cd59c609b32b0131470d9329`）。
+- **Reference Files** NVIDIA [`ChunkManager#onChunkUnloaded,removeColumnDeferred`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java) 与 `ColumnPublicationOrchestrator#removeColumn`。Angelica `CeleritasWorldRenderer#drawChunkLayer`、Celeritas [`RenderSectionManager#createTerrainRenderList`](https://github.com/GTNewHorizons/Celeritas/blob/6b4f28a7b71a2048cd59c609b32b0131470d9329/common/src/main/java/org/embeddedt/embeddium/impl/render/chunk/RenderSectionManager.java) 和 [`OcclusionCuller#isWithinRenderDistance`](https://github.com/GTNewHorizons/Celeritas/blob/6b4f28a7b71a2048cd59c609b32b0131470d9329/common/src/main/java/org/embeddedt/embeddium/impl/render/chunk/occlusion/OcclusionCuller.java)。
+- **Porting Strategy** B/C。复用 Celeritas 在构造地形可见列表时传入的搜索距离、遮挡相机和区块距离判断。保留宿主当前列表和距离以内视锥外的居民网格。超出范围且宿主当前列表已剔除的区块，通过现有 `RemixMeshStore.Mesh#hide` 撤下全部地形实例及对应合成深度输入。重新入围时复用缓存，真正卸载时沿用既有退休流程。
+- **Required Differences** Angelica 可先隐藏区块，再释放同一区块的构建结果。保留网格资源期间，RTX 主场景也需要撤下该实例。桥接仅处理 Angelica 的搜索距离，独立灯源预算沿用现有策略。全场景和局部地形共用同一提交入口。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`。JVM 验证区块退场即撤下不透明、贴花、草叶、水、玻璃及清玻璃实例，连续越界帧不会重复撤下，重新入围复用网格，真正卸载才释放深度资源。多人服务器实机由用户复测。

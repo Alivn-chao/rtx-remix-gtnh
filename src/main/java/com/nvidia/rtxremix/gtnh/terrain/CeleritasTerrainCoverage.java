@@ -18,7 +18,8 @@ public final class CeleritasTerrainCoverage {
         return pass.name().equals("solid") || pass.name().equals("cutout_mipped");
     }
 
-    public static boolean covers(AngelicaRenderSectionManager manager, TerrainSection.OpaqueCoverage coverage) {
+    public static boolean covers(AngelicaRenderSectionManager manager, TerrainSection.OpaqueCoverage coverage,
+            boolean requireAll) {
         var stages = manager.getRenderPassConfiguration().vanillaRenderStages();
         var passes = new ArrayList<>(stages.getOrDefault(BlockRenderLayer.SOLID, List.of()));
         passes.addAll(stages.getOrDefault(BlockRenderLayer.CUTOUT_MIPPED, List.of()));
@@ -39,13 +40,10 @@ public final class CeleritasTerrainCoverage {
                 if (!hasOpaqueData(region, passes, index)) continue;
                 var section = region.getSection(index);
                 if (!(section instanceof CeleritasTerrainBuild version)) return false;
-                if (section.isDisposed()) {
-                    if (!coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
-                            null, Integer.MIN_VALUE)) return false;
-                    continue;
-                }
-                if (!coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
-                        section, version.remixGtnh$meshVersion())) return false;
+                if (requireAll && section.isDisposed()) return false;
+                boolean ready = coverage.covers(section.getOriginX(), section.getOriginY(), section.getOriginZ(),
+                        section, version.remixGtnh$meshVersion());
+                if (requireAll && !ready) return false;
                 hasOpaque = true;
             }
         }

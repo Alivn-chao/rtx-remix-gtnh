@@ -382,10 +382,13 @@ public final class RemixClient {
         }
     }
 
-    public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered, Runnable draw) {
+    public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered,
+            Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
+            Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1) {
             try {
-                session.assessAngelicaTerrain(Minecraft.getMinecraft(), covered, terrainReload.pending());
+                session.assessAngelicaTerrain(Minecraft.getMinecraft(), covered, collectCoverage, withinRange,
+                        terrainReload.pending());
             } catch (RuntimeException | LinkageError error) {
                 fail(error);
             }
@@ -462,8 +465,24 @@ public final class RemixClient {
     }
 
     public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {
+        if (worldRenderDepth == 1 && wantsTerrain()) {
+            int captured = session.captureWeatherTessellator(batch);
+            if (captured >= 0) return captured;
+        }
         var owner = currentWorldEntity();
         return owner == null ? draw.getAsInt() : session.drawWorldTessellator(owner, batch, draw);
+    }
+
+    public static void captureWeather(float partialTicks, Runnable draw) {
+        if (worldRenderDepth == 1 && wantsTerrain() && canCheckpointWorldRaster()) {
+            session.captureWeather(Minecraft.getMinecraft(), partialTicks, draw);
+        } else {
+            draw.run();
+        }
+    }
+
+    public static boolean captureInstancedWeather(ResourceLocation texture, int buffer, int first, int count) {
+        return worldRenderDepth == 1 && wantsTerrain() && session.captureInstancedWeather(texture, buffer, first, count);
     }
 
     private static Object currentWorldEntity() {

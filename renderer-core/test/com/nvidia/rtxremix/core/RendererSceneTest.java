@@ -217,12 +217,9 @@ class RendererSceneTest {
         assertEquals(List.of("water depth", "glass depth"), translucentGeometry);
         assertEquals(List.of(newer, missing), unresolved);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 2));
-        assertTrue(manager.hasLiveOpaque(160, 64, -48, section.owner(), 2));
-        assertFalse(manager.hasLiveOpaque(160, 64, -48, section.owner(), 0));
+        assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 0));
         assertFalse(manager.coversOpaque(160, 64, -48, new Object(), 1));
-        assertFalse(manager.hasLiveOpaque(160, 64, -48, new Object(), 1));
         assertFalse(manager.coversOpaque(144, 64, -48, section.owner(), 1));
-        assertFalse(manager.hasLiveOpaque(144, 64, -48, section.owner(), 1));
         var far = new ChunkManager.DrawState(32, 72, -40, 128, -64, true, true, 17, 29);
         assertEquals(3, manager.draw(far, (metadata, usesAtlas, machines, leaves, water) -> {
             assertEquals("section data", metadata);
@@ -246,7 +243,6 @@ class RendererSceneTest {
 
         disposed.set(true);
         assertFalse(manager.coversOpaque(160, 64, -48, section.owner(), 1));
-        assertFalse(manager.hasLiveOpaque(160, 64, -48, section.owner(), 1));
         assertFalse(manager.coversTranslucent(translucentBuild));
         manager.update("world", 110, 72, -40);
         assertEquals(0, manager.residentCount());
@@ -377,6 +373,66 @@ class RendererSceneTest {
         assertFalse(manager.coversOpaque(16, 0, 0, section.owner(), 1));
         assertEquals(0, manager.draw(view, (data, usesAtlas, opaque, leaves, water) -> fail("Disposed section")));
         assertEquals(List.of("create", "create", "add", "add", "remove", "remove"), fixture.calls);
+    }
+
+    @Test
+    void distanceExitHidesAllTerrainInstancesBeforeTheHostDisposesTheSection() {
+        var fixture = new Fixture(true);
+        var disposed = new java.util.concurrent.atomic.AtomicBoolean();
+        var inRange = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var section = new TerrainSection(160, 64, -16, new Object(), disposed::get, true, false);
+        var releasedDepth = new ArrayList<String>();
+        var host = new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
+                return new TerrainSectionMeshes<>(layer("opaque"), layer("decal"), layer("leaves"), layer("water"),
+                        layer("glass"), new TerrainSectionMeshes.ClearGlass<>(layer("frame"), layer("clear")),
+                        null, "section");
+            }
+            private TerrainSectionMeshes.Layer<String> layer(String depth) {
+                return new TerrainSectionMeshes.Layer<>(fixture.createMesh(), depth);
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("Unexpected rebuild"); }
+            @Override public void releaseDepth(String depth) { releasedDepth.add(depth); }
+            @Override public void sectionChanged(String before, String after) {}
+        };
+        var manager = fixture.scene.attachTerrain(host, false, value -> value);
+        manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
+        assertTrue(manager.update("world", 0, 64, 0));
+        var view = new ChunkManager.DrawState(0, 64, 0, 0, 0, true, true, true, true, 23, 0, 41);
+        var color = new ArrayList<String>();
+        ChunkManager.SubmittedSection<String, String> submitted = (data, usesAtlas, opaque, leaves, water) -> {
+            assertEquals(inRange.get(), usesAtlas);
+            if (opaque != null) color.add(opaque);
+            if (leaves != null) color.add(leaves);
+            if (water != null) color.add(water);
+        };
+        assertEquals(6, manager.draw(view, ignored -> inRange.get(), submitted, color::add));
+        var initialColor = List.copyOf(color);
+        assertEquals(List.of("clear", "opaque", "leaves", "water"), initialColor);
+
+        color.clear();
+        fixture.calls.clear();
+        inRange.set(false);
+        assertEquals(0, manager.draw(view, ignored -> inRange.get(), submitted, color::add));
+        assertEquals(0, manager.draw(view, ignored -> inRange.get(), submitted, color::add));
+        assertEquals(java.util.Collections.nCopies(6, "remove"), fixture.calls);
+        assertTrue(color.isEmpty());
+        assertTrue(releasedDepth.isEmpty());
+        assertEquals(0, manager.submittedDistance());
+
+        fixture.calls.clear();
+        inRange.set(true);
+        assertEquals(6, manager.draw(view, ignored -> inRange.get(), submitted, color::add));
+        assertEquals(java.util.Collections.nCopies(6, "add"), fixture.calls);
+        assertEquals(initialColor, color);
+
+        disposed.set(true);
+        assertTrue(manager.update("world", 0, 64, 0));
+        assertEquals(0, manager.draw(view, ignored -> inRange.get(), submitted, color::add));
+        assertEquals(7, releasedDepth.size());
     }
 
     @Test

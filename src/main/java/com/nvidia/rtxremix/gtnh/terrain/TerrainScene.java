@@ -28,6 +28,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.function.Predicate;
 
 
 import static org.lwjgl.opengl.GL45C.*;
@@ -152,10 +153,6 @@ public final class TerrainScene {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }
 
-    public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
-        return chunks.hasLiveOpaque(x, y, z, owner, buildTime);
-    }
-
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
         return chunks.ownsTranslucentColor(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
     }
@@ -171,7 +168,8 @@ public final class TerrainScene {
     }
 
     public int drawPrepared(double cameraX, double cameraY, double cameraZ, int originX, int originZ,
-            boolean drawWater, boolean drawGlass, boolean drawClearGlass, boolean solidDistantLeaves) {
+            boolean drawWater, boolean drawGlass, boolean drawClearGlass, boolean solidDistantLeaves,
+            Predicate<TerrainSection> withinRange) {
         visibleWater.clear();
         visibleClearGlass.clear();
         visibleMachines.clear();
@@ -181,7 +179,7 @@ public final class TerrainScene {
         int drawn = chunks.draw(new ChunkManager.DrawState(cameraX, cameraY, cameraZ, originX, originZ,
                 drawWater && !waterUploadFailed, drawGlass && !glassUploadFailed,
                 drawClearGlass && !clearGlassUploadFailed, solidDistantLeaves,
-                terrainBlend.nativePtr, distantLeafBlend.nativePtr, decalBlend.nativePtr),
+                terrainBlend.nativePtr, distantLeafBlend.nativePtr, decalBlend.nativePtr), withinRange,
                 (data, usesAtlas, machines, solidLeaves, water) -> {
                     if (usesAtlas) atlas.animations.use(data.atlasCells());
                     if (machines != null) visibleMachines.add(machines);

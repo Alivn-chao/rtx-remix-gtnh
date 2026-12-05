@@ -17,7 +17,8 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
     public List<String> getMixins(Set<String> loadedMods) {
         if (!FMLLaunchHandler.side().isClient() || !loadedMods.contains("angelica")) return List.of();
         var mixins = new ArrayList<>(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
-                "CeleritasSectionVersionMixin", "AngelicaChestMeshMixin", "AngelicaModelPartMixin", "AngelicaTesrBatchMixin"));
+                "CeleritasSectionVersionMixin", "AngelicaChestMeshMixin", "AngelicaModelPartMixin", "AngelicaTesrBatchMixin",
+                "AngelicaWeatherMixin", "CeleritasTerrainRangeMixin", "CeleritasOcclusionCullerInvoker"));
         if (Boolean.getBoolean("rtxremix.gtnh.captureAe2") && loadedMods.contains("appliedenergistics2")) {
             mixins.addAll(List.of("CeleritasAe2BuildMixin", "CeleritasAe2MeshingMixin", "CeleritasAe2ThreadingMixin"));
         }

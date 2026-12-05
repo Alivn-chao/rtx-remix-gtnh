@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.Transform;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -68,17 +69,7 @@ public final class ChunkManager<F, S, D, M> {
     /** Requires the current loader build and at least one live native opaque or cutout mesh. */
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
         var resident = sections.resident(TerrainSection.key(x, y, z));
-        return resident != null && resident.buildTime() == buildTime && hasLiveOpaqueAssets(resident, owner);
-    }
-
-    /** True when the same host section already has a live, opaque-complete native mesh at or before buildTime. */
-    public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
-        var resident = sections.resident(TerrainSection.key(x, y, z));
-        return resident != null && resident.buildTime() <= buildTime && hasLiveOpaqueAssets(resident, owner);
-    }
-
-    private static <D, M> boolean hasLiveOpaqueAssets(TerrainSectionStore.Resident<TerrainSectionMeshes<D, M>> resident,
-            Object owner) {
+        if (resident == null || resident.buildTime() != buildTime) return false;
         var section = resident.section();
         var assets = resident.assets();
         return section.owner() == owner && section.opaqueComplete() && !section.isDisposed()
@@ -164,15 +155,26 @@ public final class ChunkManager<F, S, D, M> {
     }
 
     public int draw(DrawState state, SubmittedSection<D, M> onSubmitted) {
-        return draw(state, onSubmitted, ignored -> {});
+        return draw(state, null, onSubmitted, ignored -> {});
     }
 
     public int draw(DrawState state, SubmittedSection<D, M> onSubmitted, Consumer<D> onClearGlass) {
+        return draw(state, null, onSubmitted, onClearGlass);
+    }
+
+    public int draw(DrawState state, Predicate<TerrainSection> withinRange, SubmittedSection<D, M> onSubmitted,
+            Consumer<D> onClearGlass) {
         int drawn = 0;
         double farthestSquared = 0;
         for (var resident : sections.residents()) {
             var section = resident.section();
             var assets = resident.assets();
+            if (withinRange != null && !withinRange.test(section)) {
+                assets.hideInstances();
+                // Light selection has its own distance budget and also visits sections with no mesh.
+                onSubmitted.accept(assets.metadata, false, null, null, null);
+                continue;
+            }
             boolean opaque = available(assets.opaque);
             boolean leaves = available(assets.leaves);
             boolean water = state.water() && available(assets.water);

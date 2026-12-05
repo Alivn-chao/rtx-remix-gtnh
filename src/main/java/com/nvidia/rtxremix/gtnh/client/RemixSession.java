@@ -126,6 +126,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean primaryTerrainCovered;
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
+    private Predicate<TerrainSection> angelicaTerrainRange;
     private final SectionColorCoverage sectionColorCoverage = new SectionColorCoverage();
     private int outputWidth;
     private int outputHeight;
@@ -140,6 +141,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean loggedTranslucent;
     private boolean loggedUnavailableFrame;
     private boolean waterComposited;
+    private final RemixWeather weather = new RemixWeather();
+    private WeatherLook weatherLook;
     private boolean chestCaptureReady;
     private boolean chestFailed;
     private int chestParts;
@@ -289,8 +292,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void beginWorldFrame() {
         worldFrame.beginWorld();
+        weather.reset();
         composite.discardTerrainPreview();
         angelicaTerrainCoverage = null;
+        angelicaTerrainRange = null;
         primaryTerrainCovered = false;
         waterComposited = false;
         deferredTranslucencyAttempted = false;
@@ -330,10 +335,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainCovered = worldFrame.beginPrimaryTerrainCapture(this, input, () -> covered.test(terrain::coversOpaque));
     }
 
-    void assessAngelicaTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered, boolean reloadPending) {
+    void assessAngelicaTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered,
+            Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
+            boolean reloadPending) {
+        angelicaTerrainRange = withinRange;
         if (!reloadPending) {
             assessPrimaryTerrain(game, covered);
-            if (!primaryTerrainCovered && angelicaDepthOnlyTarget != null) angelicaTerrainCoverage = covered;
+            if (!primaryTerrainCovered && angelicaDepthOnlyTarget != null) angelicaTerrainCoverage = collectCoverage;
             return;
         }
         if (!beginTerrainAssessment(game)) return;
@@ -443,7 +451,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
-                enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed);
+                enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed, angelicaTerrainRange);
     }
 
     private boolean waterAllowed(Minecraft game) {
@@ -484,6 +492,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void prepareEnvironment(OpaqueInput frame, CompositeDepthFrame.Target target) {
+        if (pendingGraphics.isEmpty()) {
+            if (weatherLook == null) weatherLook = new WeatherLook(api);
+            var world = frame.minecraft().theWorld;
+            weatherLook.update(world.getRainStrength(frame.partialTicks()), world.getWeightedThunderStrength(frame.partialTicks()));
+        }
         if (resizeWindow != null) {
             try {
                 offscreenResizePending |= resizeWindow.resize(target.width(), target.height());
@@ -525,22 +538,23 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var params = camera.parameters();
         if (angelicaTerrainCoverage != null && composite.terrainPreviewDepth(target) != 0) {
             sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
-            // Validate live residents after publishing the scene that produced this frame.
-            // Keeping already-rendered sections colored while a server block update queues a
-            // newer build avoids flashing distant chunks to host sky during rebuilds.
+            // Compare the host build to the resident that produced this frame. Pending
+            // geometry also matters: it must not borrow a ready section across an uncertain edge.
             boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
-                if (terrain.hasLiveOpaque(x, y, z, owner, buildTime)) sectionColorCoverage.mark(x, y, z);
-                return true;
+                boolean ready = terrain.coversOpaque(x, y, z, owner, buildTime);
+                sectionColorCoverage.mark(x, y, z, ready);
+                return ready;
             });
-            if (recognized && !sectionColorCoverage.isEmpty()) {
-                composite.setSectionColorCoverage(sectionColorCoverage, params, camera.originX(), camera.originZ());
-            }
+            if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+            composite.setSectionColorCoverage(sectionColorCoverage, params, camera.originX(), camera.originZ());
         }
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
         var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target) : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff, preserveLaterRaster,
                 requireTerrainCoverage, deferred)) return false;
+        weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
+                composite.weatherWorldDepth(), composite.weatherHostColor());
         if (deferred != null) {
             if (deferred.hostDepthOnly() && deferred.hostDrawCaptured()) translucentDepthOnlyFrames++;
             if (!deferredWaterGeometry.isEmpty()) deferredWaterFrames++;
@@ -1052,10 +1066,33 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 framebuffer.framebufferWidth, framebuffer.framebufferHeight);
     }
 
+    void captureWeather(Minecraft game, float partialTicks, Runnable draw) {
+        if (worldFrame.hasLateOpaqueCapture() && game.theWorld != null && !game.gameSettings.anaglyph
+                && game.theWorld.provider.getWeatherRenderer() == null && game.theWorld.getRainStrength(partialTicks) > 0) {
+            var target = currentCompositeTarget(game.getFramebuffer());
+            if (target != null) {
+                weather.capture(target, cameraCapture, draw);
+                return;
+            }
+        }
+        draw.run();
+    }
+
+    int captureWeatherTessellator(TessellatorAccessor batch) { return weather.captureTessellator(batch); }
+
+    boolean captureInstancedWeather(ResourceLocation texture, int buffer, int first, int count) {
+        return weather.captureInstanced(texture, buffer, first, count);
+    }
+
     void finishWorldFrame(boolean completed) {
         try {
             if (completed && hasHandBackground()) submitCapturedScene(true);
+            if (completed && weather.hasPendingDraws()) {
+                var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
+                if (target != null) weather.draw(target, 0, 0, 0, 0);
+            }
         } finally {
+            weather.reset();
             chestCaptureReady = false;
             if (SAME_FRAME_SCENE) {
                 composite.discardLateRasterCheckpoint();
@@ -1418,6 +1455,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void resetWorldCoverage() {
+        weather.reset();
+        if (weatherLook != null) weatherLook.restore();
         compositedFrames = 0;
         primaryTerrainFrames = 0;
         sameFrameComposites = 0;
@@ -1488,6 +1527,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private void applyGraphicsSettings() {
         if (pendingGraphics.isEmpty()) return;
+        if (weatherLook != null) weatherLook.restore();
         var presetOption = GraphicsSettings.Option.PRESET;
         var frameGeneration = GraphicsSettings.Option.FRAME_GENERATION;
         var pathBounces = GraphicsSettings.Option.INDIRECT_BOUNCES;
@@ -1659,6 +1699,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },
                 () -> { if (atmosphere != null) atmosphere.close(); },
+                weather::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.
                 () -> { if (nativePresent) MainThreadExec.runOnMainThread(api::shutdown); });

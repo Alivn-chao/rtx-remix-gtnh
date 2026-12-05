@@ -21,6 +21,11 @@ public abstract class EntityRendererMixin {
     @Shadow private double cameraZoom;
     @Shadow private int debugViewDirection;
 
+    @WrapMethod(method = "renderRainSnow")
+    private void remixGtnh$captureWeather(float partialTicks, Operation<Void> original) {
+        RemixClient.captureWeather(partialTicks, () -> original.call(partialTicks));
+    }
+
     @WrapMethod(method = "renderWorld")
     private void remixGtnh$worldFrame(float partialTicks, long finishTimeNano, Operation<Void> original) {
         RemixClient.beginWorldFrame();
