@@ -205,10 +205,37 @@ final class AtlasMaterials implements AutoCloseable {
             return (name.startsWith("basicmachines/") || name.startsWith("iconsets/")) && name.endsWith("_glow");
         }
         if (!domain.equals("appliedenergistics2")) return false;
+        return isAe2ControllerLight(name);
+    }
+
+    private static boolean isAe2ControllerLight(String name) {
         return switch (name) {
             case "blockcontrollerlights", "blockcontrollercolumnlights", "blockcreativeenergycontrollerlights",
                     "blockcreativeenergycontrollercolumnlights" -> true;
+            default -> name.startsWith("blockcontrollerlights_")
+                    || name.startsWith("blockcontrollercolumnlights_")
+                    || name.startsWith("blockcreativeenergycontrollerlights_")
+                    || name.startsWith("blockcreativeenergycontrollercolumnlights_");
+        };
+    }
+
+    private static boolean isAe2ControllerConflict(String name) {
+        return switch (name) {
+            case "blockcontrollerconflict", "blockcontrollercolumnconflict",
+                    "blockcreativeenergycontrollerconflict", "blockcreativeenergycontrollercolumnconflict" -> true;
             default -> false;
+        };
+    }
+
+    private static boolean isAe2ControllerPoweredBase(String name) {
+        String base = name.startsWith("controller/") ? name.substring("controller/".length()) : name;
+        return switch (base) {
+            case "blockcontrollerpowered", "blockcontrollercolumnpowered",
+                    "blockcreativeenergycontrollerpowered", "blockcreativeenergycontrollercolumnpowered" -> true;
+            default -> base.startsWith("blockcontrollerpowered_")
+                    || base.startsWith("blockcontrollercolumnpowered_")
+                    || base.startsWith("blockcreativeenergycontrollerpowered_")
+                    || base.startsWith("blockcreativeenergycontrollercolumnpowered_");
         };
     }
 
@@ -466,14 +493,9 @@ final class AtlasMaterials implements AutoCloseable {
     private static boolean isAe2Overlay(String domain, String path) {
         if (!domain.equals("appliedenergistics2")) return false;
         String name = path.toLowerCase(Locale.ROOT);
+        if (isAe2ControllerLight(name) || isAe2ControllerConflict(name)) return true;
         return switch (name) {
-            case "blockcontrollerlights", "blockcontrollercolumnlights",
-                    "blockcreativeenergycontrollerlights", "blockcreativeenergycontrollercolumnlights",
-                    "blockcontrollerconflict", "blockcontrollercolumnconflict",
-                    "blockcreativeenergycontrollerconflict", "blockcreativeenergycontrollercolumnconflict",
-                    "blockcontrollerpowered", "blockcontrollercolumnpowered",
-                    "blockcreativeenergycontrollerpowered", "blockcreativeenergycontrollercolumnpowered",
-                    "blockmolecularassemblerlights",
+            case "blockmolecularassemblerlights",
                     "blockioportsidelights", "blockioporttoplights", "blockioportsidestatus",
                     "blockspatialioportsidestatuslights", "blockinterfacestatuslights",
                     "blockqringcornerlight", "blockqringedgelight", "blockwirelesson",
@@ -487,6 +509,18 @@ final class AtlasMaterials implements AutoCloseable {
     static Ae2Face ae2Face(String domain, String path, boolean authored) {
         if (!domain.equals("appliedenergistics2")) return null;
         String name = path.toLowerCase(Locale.ROOT);
+        if (isAe2ControllerPoweredBase(name)) {
+            return new Ae2Face(false, 0, authored, Ae2FaceLighting.Power.CONTROLLER_BASE);
+        }
+        if (isAe2ControllerLight(name) || isAe2ControllerConflict(name)) {
+            return new Ae2Face(false, 0, authored, Ae2FaceLighting.Power.CONTROLLER_OVERLAY);
+        }
+        if (name.equals("blockdrivefront")) {
+            return new Ae2Face(false, 0, authored, Ae2FaceLighting.Power.DRIVE_CHASSIS);
+        }
+        if (name.equals("mestoragecelltextures")) {
+            return new Ae2Face(false, 0, authored, Ae2FaceLighting.Power.DRIVE_SLOT);
+        }
         int level = ae2TintedEmissionLevel(domain, name);
         // Cable-bus parts use their ItemPart sprite for the base front in the block atlas.
         boolean stack = name.startsWith("mesmart_") || name.startsWith("medense_")

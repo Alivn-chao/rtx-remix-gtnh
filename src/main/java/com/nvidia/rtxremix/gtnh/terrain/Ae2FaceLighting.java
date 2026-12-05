@@ -14,7 +14,7 @@ import java.util.Map;
 
 /** Resolves the client-side AE2 render state for a captured face while publishing its section. */
 final class Ae2FaceLighting {
-    enum Power { SPRITE, DISPLAY, DISPLAY_SIDE, DRIVE }
+    enum Power { SPRITE, DISPLAY, DISPLAY_SIDE, DRIVE, DRIVE_CHASSIS, DRIVE_SLOT, CONTROLLER_BASE, CONTROLLER_OVERLAY }
     enum State { ON, OFF, UNRELATED }
 
     private static final ClassValue<Method> PART = method("getPart", ForgeDirection.class);
@@ -32,13 +32,16 @@ final class Ae2FaceLighting {
     }
 
     State state(Power power, ByteBuffer vertices, int first) {
-        if (power == Power.SPRITE) return State.ON;
+        if (power == Power.SPRITE || power == Power.CONTROLLER_BASE || power == Power.CONTROLLER_OVERLAY) {
+            return State.ON;
+        }
+        boolean drivePart = power == Power.DRIVE || power == Power.DRIVE_CHASSIS || power == Power.DRIVE_SLOT;
         int x = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 0);
         int y = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 4);
         int z = TranslucentMediaBoundary.ownerCoordinate(vertices, first, 8);
-        if ((x | y | z) >>> 4 != 0) return power == Power.DRIVE ? State.UNRELATED : State.OFF;
+        if ((x | y | z) >>> 4 != 0) return drivePart ? State.UNRELATED : State.OFF;
         int cell = x | y << 4 | z << 8;
-        var side = power == Power.DRIVE ? ForgeDirection.UNKNOWN : mountSide(vertices, first, x, y, z);
+        var side = drivePart ? ForgeDirection.UNKNOWN : mountSide(vertices, first, x, y, z);
         int key = cell | side.ordinal() << 12 | power.ordinal() << 15;
         return powered.computeIfAbsent(key, ignored -> {
             if (!tiles.containsKey(cell)) {
@@ -48,7 +51,7 @@ final class Ae2FaceLighting {
                 tiles.put(cell, chunk.chunkExists(wx >> 4, wz >> 4) ? world.getTileEntity(wx, wy, wz) : null);
             }
             var tile = tiles.get(cell);
-            if (power == Power.DRIVE) {
+            if (drivePart) {
                 if (tile == null || !isClass(tile, "appeng.tile.storage.TileDrive")) return State.UNRELATED;
                 return Boolean.TRUE.equals(invoke(POWERED, tile)) ? State.ON : State.OFF;
             }

@@ -706,7 +706,90 @@ class TerrainFaceLayersTest {
         assertEquals(AtlasMaterials.DecalKind.OVERLAY,
                 AtlasMaterials.classifyDecalSprite("appliedenergistics2", "BlockControllerLights", true, pixels, 2, 0, 0, 2, 1));
         assertEquals(AtlasMaterials.DecalKind.OVERLAY,
+                AtlasMaterials.classifyDecalSprite("appliedenergistics2", "BlockControllerLights_1_Blue", true, pixels, 2, 0, 0, 2, 1));
+        assertEquals(AtlasMaterials.DecalKind.NONE,
+                AtlasMaterials.classifyDecalSprite("appliedenergistics2", "BlockControllerPowered", false, pixels, 2, 0, 0, 2, 1));
+        assertEquals(AtlasMaterials.DecalKind.NONE,
+                AtlasMaterials.classifyDecalSprite("appliedenergistics2", "controller/BlockControllerColumnPowered_Blue", false, pixels, 2, 0, 0, 2, 1));
+        assertTrue(AtlasMaterials.isMachineIndicator("appliedenergistics2", "BlockControllerLights_1_Blue"));
+        assertTrue(AtlasMaterials.isMachineIndicator("appliedenergistics2", "BlockControllerColumnLights_2_Transparent"));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY,
                 AtlasMaterials.classifyDecalSprite("appliedenergistics2", "PartMonitorSidesStatusLights", false, pixels, 2, 0, 0, 2, 1));
+    }
+
+    @Test
+    void separatesAe2ControllerAndDriveCoplanarOverlappingLayers() {
+        var ctrlBase = AtlasMaterials.ae2Face("appliedenergistics2", "controller/BlockControllerPowered_Blue", false);
+        var ctrlLight = AtlasMaterials.ae2Face("appliedenergistics2", "BlockControllerLights_1_Blue", false);
+        var driveChassis = AtlasMaterials.ae2Face("appliedenergistics2", "BlockDriveFront", false);
+        var driveSlot = AtlasMaterials.ae2Face("appliedenergistics2", "MEStorageCellTextures", false);
+        var driveLed = AtlasMaterials.ae2Face("appliedenergistics2", "White", false);
+        assertEquals(Ae2FaceLighting.Power.CONTROLLER_BASE, ctrlBase.power());
+        assertEquals(Ae2FaceLighting.Power.CONTROLLER_OVERLAY, ctrlLight.power());
+        assertEquals(Ae2FaceLighting.Power.DRIVE_CHASSIS, driveChassis.power());
+        assertEquals(Ae2FaceLighting.Power.DRIVE_SLOT, driveSlot.power());
+        assertEquals(Ae2FaceLighting.Power.DRIVE, driveLed.power());
+
+        // Cross-layer controller: base in CUTOUT (u=0.1), light overlay in SOLID (u=0.2)
+        var ctrlCutout = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        quadBounds(ctrlCutout, 0, 1f, 2f, 0f, 1f, 1f, 1f, 0.1f);
+        var ctrlSolid = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        quadBounds(ctrlSolid, 0, 1f, 2f, 0f, 1f, 1f, 1f, 0.2f);
+        TerrainFaceLayers.Ae2FaceLookup ctrlLookup = (u, v) -> u < 0.15f ? ctrlBase : ctrlLight;
+        var ctrlSplit = TerrainFaceLayers.splitDecorativeFaces(List.of(
+                new TerrainSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.CUTOUT, ctrlCutout.array(), true, null),
+                new TerrainSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.SOLID, ctrlSolid.array(), true, null)),
+                Map.of(), ctrlLookup, (power, data, first) -> Ae2FaceLighting.State.ON);
+        var baseOut = ByteBuffer.wrap(ctrlSplit.get(0).data()).order(ByteOrder.nativeOrder());
+        var lightOut = ByteBuffer.wrap(ctrlSplit.get(1).data()).order(ByteOrder.nativeOrder());
+        assertEquals(1f, baseOut.getFloat(8), 1e-6f);
+        assertEquals(1f + 1f / 2048f, lightOut.getFloat(8), 1e-6f);
+
+        // 3-layer Drive: chassis (u=0.3) in CUTOUT, slot (u=0.4) & LED (u=0.5) + unrelated White (u=0.5, x=3) in SOLID
+        var dCutout = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        quadBounds(dCutout, 0, 2f, 3f, 0f, 1f, 1f, 1f, 0.3f);
+        var dSolid = ByteBuffer.allocate(3 * 4 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        quadBounds(dSolid, 0, 2.125f, 2.4375f, 0.625f, 0.875f, 1f, 1f, 0.4f);
+        quadBounds(dSolid, 4, 2.3125f, 2.375f, 0.6875f, 0.75f, 1f, 1f, 0.5f);
+        quadBounds(dSolid, 8, 3.1f, 3.9f, 0.1f, 0.9f, 1f, 1f, 0.5f); // non-drive block at x=3
+        TerrainFaceLayers.Ae2FaceLookup driveLookup = (u, v) -> u < 0.35f ? driveChassis : (u < 0.45f ? driveSlot : driveLed);
+        TerrainFaceLayers.Ae2PowerLookup drivePower = (power, data, first) ->
+                data.getFloat(first) >= 3f ? Ae2FaceLighting.State.UNRELATED : Ae2FaceLighting.State.ON;
+        var driveSplit = TerrainFaceLayers.splitDecorativeFaces(List.of(
+                new TerrainSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.CUTOUT, dCutout.array(), true, null),
+                new TerrainSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.SOLID, dSolid.array(), true, null)),
+                Map.of(), driveLookup, drivePower);
+        var chassisOut = ByteBuffer.wrap(driveSplit.get(0).data()).order(ByteOrder.nativeOrder());
+        assertEquals(1f, chassisOut.getFloat(8), 1e-6f);
+        // Find slot, LED, and unrelated White across split SOLID surfaces
+        float slotZ = -1f, ledZ = -1f, unrelatedZ = -1f;
+        for (int s = 1; s < driveSplit.size(); s++) {
+            var buf = ByteBuffer.wrap(driveSplit.get(s).data()).order(ByteOrder.nativeOrder());
+            for (int off = 0; off < buf.limit(); off += 4 * HardcodedVertex.STRIDE) {
+                float u = buf.getFloat(off + 24);
+                float x = buf.getFloat(off);
+                float z = buf.getFloat(off + 8);
+                if (u < 0.45f) slotZ = z;
+                else if (x < 3f) ledZ = z;
+                else unrelatedZ = z;
+            }
+        }
+        assertEquals(1f + 1f / 2048f, slotZ, 1e-6f);
+        assertEquals(1f + 2f / 2048f, ledZ, 1e-6f);
+        assertEquals(1f, unrelatedZ, 1e-6f);
+    }
+
+    private static void quadBounds(ByteBuffer vertices, int first, float x0, float x1, float y0, float y1,
+            float z, float normalZ, float u) {
+        for (int i = 0; i < 4; i++) {
+            int offset = (first + i) * HardcodedVertex.STRIDE;
+            vertices.putFloat(offset, (i & 1) == 0 ? x0 : x1);
+            vertices.putFloat(offset + 4, (i >> 1) == 0 ? y0 : y1);
+            vertices.putFloat(offset + 8, z);
+            vertices.putFloat(offset + 20, normalZ);
+            vertices.putFloat(offset + 24, u);
+            vertices.putInt(offset + 32, 0xffffffff);
+        }
     }
 
     private static void quad(ByteBuffer vertices, int first, float x, float z, float normalZ) {

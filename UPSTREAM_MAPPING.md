@@ -332,3 +332,13 @@
 - **Required Differences** Forge 的两个自定义 Pass 1 渲染器限定注册 ID、类型与 UV 范围后复用现有捕获。Angelica 从已捕获的区块读取同一组连接图块和端盖。匠魂板的端盖由模组按段剔除，沿用原网格。所有表面保留原始 RGB、Alpha 和 UV。
 - **Tests** 本轮仅构建发布 JAR。跳过单测、离屏探针及游戏实测。
 - **Tests** JVM 覆盖两族 32 种变体的材质和贴图绑定、按染色体积分批、半透明色样与法线。实机验收见兼容性记录。
+
+### AE2 控制器互补叠层与驱动器三层局部匹配
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。GTNH AE2 `b61ed2ce5254b4608d365ebf62dfbd54ad13f760`（`rv3-beta-1095-GTNH`），Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files** NVIDIA `DirectQuadWriter#detectOverlays,isCoplanarOverlappingDecal`（同向、共面、2D 投影范围重叠判定）；AE2 `RenderBlockController#renderInWorld`、`ControllerLightTexture`、`RenderDrive#renderInWorld`；本地 `AtlasMaterials#isMachineIndicator,isAe2Overlay,ae2Face`、`Ae2FaceLighting#state`、`TerrainFaceLayers#splitDecorativeFaces,overlapsAny`。
+- **Porting Strategy** B/C。保留 `captureAe2=false` 默认路径与已有玻璃/灯光改动：
+  1. **控制器**：将 `BlockController*Powered`（含单块、直列、创意及染色 `controller/*Powered*`）从 `isAe2Overlay` 移出，标为 `CONTROLLER_BASE`；将静态及 `ControllerLightTexture` 运行时注册的 `BlockController*Lights_<ordinal>_<AEColor>` 与 `Conflict` 标为 `CONTROLLER_OVERLAY` 并纳入 `isMachineIndicator`（同步驱动颜色与发光动画图集，保留资源包 LabPBR `_s` 优先）。在 `TerrainFaceLayers#splitDecorativeFaces` 跨 `SOLID`/`CUTOUT` 预扫描后，对同方块、同向、共面、投影重叠的 `CONTROLLER_OVERLAY` 沿外法线偏移 `+1/2048` 格，彻底消除互补镂空面的 BVH 共面丢层与透视孔洞。
+  2. **驱动器**：将 `DirectQuadWriter#isCoplanarOverlappingDecal` 的局部投影重叠判定移植并限定在 AE2 `TileDrive` 所有者：在 `TerrainFaceLayers#splitDecorativeFaces` 跨层匹配 `DRIVE_CHASSIS`（`BlockDriveFront`）、`DRIVE_SLOT`（`MEStorageCellTextures`）与 `DRIVE`（`White` 状态灯），保持 `机箱 (0) < 槽位 (+1/2048) < LED (+2/2048)` 顺序，兼顾空槽、有盘、断电/复电及多朝向，不改变普通草叶、矿石、GT 面板与玻璃的判定。
+- **Required Differences** 1.7.10 区块上传按 `SOLID`/`CUTOUT` 拆批，需在 `TerrainFaceLayers#splitDecorativeFaces` 跨批预扫同一区块的控制器底图与驱动器机箱/槽位，并通过 `Ae2FaceLighting#state` 将 `DRIVE_CHASSIS`/`DRIVE_SLOT`/`DRIVE` 限定到真实 `TileDrive`（非 `TileDrive` 返回 `UNRELATED`）。
+- **Tests** 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 全量通过（`TerrainFaceLayersTest` 新增控制器动画/染色分类与跨层偏移、驱动器三层局部重叠分离及非驱动器 `White` 隔离用例）。RTX 5070 实机（GTNH 2.9.0 / Angelica 2.2.43 Compact / Native 1280×720 / `captureAe2=false`）前后对照确认：控制器通电/列/自定义 `WAVE` 蓝色动画/断复电的 `rayFarther` 由 4,289（`raySky=1,621`）降至 13（`raySky=0`），深度匹配率 100.00%；驱动器 South/West 朝向与 `F3+T` 重载后 `rayFarther` 由 52,238（`raySky=17,701`）降至 2（`raySky=0`），深度匹配率 100.00%。

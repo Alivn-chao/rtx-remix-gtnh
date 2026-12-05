@@ -48,13 +48,56 @@ final class TerrainFaceLayers {
         var result = new ArrayList<TerrainSurface>(sources.size());
         var emittedFaces = new HashSet<Face>();
         var nextSlot = new HashMap<Integer, Integer>();
-        for (var source : sources) {
+        var precomputedFaces = ae2Faces != null ? new AtlasMaterials.Ae2Face[sources.size()][] : null;
+        Map<PlaneKey, List<Face>> controllerBases = null;
+        Map<PlaneKey, List<Face>> driveChassis = null;
+        Map<PlaneKey, List<Face>> driveSlots = null;
+        if (ae2Faces != null) {
+            for (int i = 0; i < sources.size(); i++) {
+                var source = sources.get(i);
+                var layer = source.layer();
+                if (!(layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID
+                        || layer == TerrainScene.Layer.MACHINE || layer == TerrainScene.Layer.DECAL)) continue;
+                var faces = findAe2Faces(source, ae2Faces);
+                precomputedFaces[i] = faces;
+                if (faces == null) continue;
+                ByteBuffer original = null;
+                for (int quad = 0; quad < faces.length; quad++) {
+                    var ae2 = faces[quad];
+                    if (ae2 == null) continue;
+                    var power = ae2.power();
+                    if (power != Ae2FaceLighting.Power.CONTROLLER_BASE
+                            && power != Ae2FaceLighting.Power.DRIVE_CHASSIS
+                            && power != Ae2FaceLighting.Power.DRIVE_SLOT) continue;
+                    if (original == null) {
+                        original = ByteBuffer.wrap(source.prepare().data()).order(ByteOrder.nativeOrder());
+                    }
+                    int first = quad * QUAD_BYTES;
+                    if (power != Ae2FaceLighting.Power.CONTROLLER_BASE
+                            && ae2Power.state(power, original, first) == Ae2FaceLighting.State.UNRELATED) continue;
+                    var face = face(original, first);
+                    int owner = faceOwner(face);
+                    if (owner < 0) continue;
+                    var key = new PlaneKey(owner, face.direction(), face.plane());
+                    if (power == Ae2FaceLighting.Power.CONTROLLER_BASE) {
+                        if (controllerBases == null) controllerBases = new HashMap<>();
+                        controllerBases.computeIfAbsent(key, ignored -> new ArrayList<>(1)).add(face);
+                    } else if (power == Ae2FaceLighting.Power.DRIVE_CHASSIS) {
+                        if (driveChassis == null) driveChassis = new HashMap<>();
+                        driveChassis.computeIfAbsent(key, ignored -> new ArrayList<>(1)).add(face);
+                    } else {
+                        if (driveSlots == null) driveSlots = new HashMap<>();
+                        driveSlots.computeIfAbsent(key, ignored -> new ArrayList<>(4)).add(face);
+                    }
+                }
+            }
+        }
+        for (int sourceIndex = 0; sourceIndex < sources.size(); sourceIndex++) {
+            var source = sources.get(sourceIndex);
             var layer = source.layer();
             boolean lampLayer = (!decorative.isEmpty() || !microblocks.isEmpty())
                     && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID);
-            boolean ae2Layer = ae2Faces != null && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID
-                    || layer == TerrainScene.Layer.MACHINE || layer == TerrainScene.Layer.DECAL);
-            var faces = ae2Layer ? findAe2Faces(source, ae2Faces) : null;
+            var faces = precomputedFaces != null ? precomputedFaces[sourceIndex] : null;
             if (!lampLayer && faces == null) {
                 result.add(source);
                 continue;
@@ -101,17 +144,32 @@ final class TerrainFaceLayers {
                     var ae2 = faces[quad];
                     if (ae2 == null) continue;
                     int first = quad * QUAD_BYTES;
-                    boolean driveLed = ae2.power() == Ae2FaceLighting.Power.DRIVE
-                            && ae2Power.state(ae2.power(), original, first) != Ae2FaceLighting.State.UNRELATED;
-                    if (!driveLed && !(layer == TerrainScene.Layer.CUTOUT && ae2.stack())) continue;
+                    var power = ae2.power();
+                    boolean controllerOverlay = power == Ae2FaceLighting.Power.CONTROLLER_OVERLAY;
+                    boolean driveSlot = power == Ae2FaceLighting.Power.DRIVE_SLOT
+                            && ae2Power.state(power, original, first) != Ae2FaceLighting.State.UNRELATED;
+                    boolean driveLed = power == Ae2FaceLighting.Power.DRIVE
+                            && ae2Power.state(power, original, first) != Ae2FaceLighting.State.UNRELATED;
+                    if (!controllerOverlay && !driveSlot && !driveLed
+                            && !(layer == TerrainScene.Layer.CUTOUT && ae2.stack())) continue;
                     if (!seen.add(original.slice(first, QUAD_BYTES))) {
                         quads.clear(quad);
                         continue;
                     }
                     var face = face(original, first);
                     if (face == null) continue;
-                    // RenderDrive draws its LED on the same plane as the larger disk slot underneath.
-                    int index = stacks.merge(face, 1, Integer::sum) - (driveLed ? 0 : 1);
+                    int index;
+                    if (controllerOverlay) {
+                        index = overlapsAny(controllerBases, face) ? 1 : 0;
+                    } else if (driveSlot) {
+                        index = overlapsAny(driveChassis, face) ? 1 : 0;
+                    } else if (driveLed) {
+                        if (overlapsAny(driveSlots, face)) index = 2;
+                        else if (overlapsAny(driveChassis, face)) index = 1;
+                        else index = stacks.merge(face, 1, Integer::sum);
+                    } else {
+                        index = stacks.merge(face, 1, Integer::sum) - 1;
+                    }
                     if (index == 0) continue;
                     if (moved == null) {
                         data = data.clone();
@@ -462,6 +520,23 @@ final class TerrainFaceLayers {
     private static int grid(float position) {
         return Math.round(position * 4096);
     }
+
+    private static boolean overlapsAny(Map<PlaneKey, List<Face>> bases, Face candidate) {
+        if (bases == null) return false;
+        int owner = faceOwner(candidate);
+        if (owner < 0) return false;
+        var list = bases.get(new PlaneKey(owner, candidate.direction(), candidate.plane()));
+        if (list == null) return false;
+        for (var base : list) {
+            if (candidate.minimumA() < base.maximumA() && base.minimumA() < candidate.maximumA()
+                    && candidate.minimumB() < base.maximumB() && base.minimumB() < candidate.maximumB()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private record PlaneKey(int owner, int direction, int plane) {}
 
     record Face(int direction, int plane, int minimumA, int minimumB, int maximumA, int maximumB) {}
 }
