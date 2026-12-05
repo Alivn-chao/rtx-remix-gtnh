@@ -3,6 +3,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture.SpriteBounds;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import net.minecraft.block.Block;
+import net.minecraft.util.IIcon;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -97,9 +98,15 @@ public final class ForgeGlassCapture {
     }
 
     private static List<SpriteBounds> blockSprites(Block block, int meta) {
-        var sprites = new ArrayList<SpriteBounds>(6);
+        var icons = new ArrayList<IIcon>(6);
         for (int side = 0; side < 6; side++) {
-            var bounds = SpriteBounds.of(block.getIcon(side, meta));
+            var icon = block.getIcon(side, meta);
+            if (icon != null) icons.add(icon);
+        }
+        TinkersGlassSprites.append(block, meta, icons);
+        var sprites = new ArrayList<SpriteBounds>(icons.size());
+        for (var icon : icons) {
+            var bounds = SpriteBounds.of(icon);
             if (bounds != null && !sprites.contains(bounds)) sprites.add(bounds);
         }
         return sprites;

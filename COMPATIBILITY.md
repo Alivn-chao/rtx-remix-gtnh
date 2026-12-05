@@ -2,6 +2,12 @@
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
 
+## 未来玻璃与匠魂染色玻璃
+
+匠魂 `TConstruct:GlassPaneClearStained` 和 Chisel 染色玻璃完整方块已接入物理玻璃路径。本轮材质和连接边的游戏效果待验证。下段实机结果对应先前的未来玻璃和匠魂玻璃完整方块。
+
+GTNH 2.9.0 / Angelica 2.2.43 Compact / RTX 5070 的独立存档对照中，左侧淡蓝未来玻璃的深色纹路和中间淡灰匠魂玻璃的外框均在 RTX 开启后保留。匠魂 2×2 拼接横跨 `X=15|16`，后方黑白墙及金块仍透出轮廓，资源重载后材质和边框恢复。日志记录了 GalaxySpace 元数据 12 和匠魂元数据 8 的原生 RTX 材质。截图与日志在 `.local/angelica-terrain-lighting/frosted-glass-refined-compact/`。其他颜色的绑定经过单测，纯 Forge 路径尚未实机对照。
+
 ## Angelica 地形直接输出 RTX 颜色
 
 2026-12-04 在同一主世界河岸存档副本和机位运行转头序列，RTX 5070、Angelica 2.2.43 Compact、2560×1361、DLSS Performance。新构建共记录 9 帧部分区块就绪，其中第 02 和 04 帧的同一树冠抽样区域内，合成新增亮像素分别由 6,709 降至 35、由 2,234 降至 72。指标比较每帧 RTX 原图和最终画面，包含少量剩余亮点。它反映本次轨迹的变化，其他机位和存档仍需验证。原图、日志与 CSV 在 `.local/physical-edge/river-rtx-per-section-color/`，旧构建抓帧在 `.local/physical-edge/river-foliage-sweep-qa/`。

@@ -54,19 +54,28 @@ final class StainedGlassVolumes {
     private static int dyeForGroup(int i) { return i == UNKNOWN_DYE ? -1 : i; }
 
     static Tint sample(ByteBuffer pixels, int atlasWidth, int atlasHeight, IIcon icon) {
+        return sample(pixels, atlasWidth, atlasHeight, icon, 255);
+    }
+
+    static Tint sample(ByteBuffer pixels, int atlasWidth, int atlasHeight, IIcon icon, int maxAlpha) {
         if (!(icon instanceof TextureAtlasSprite sprite) || "missingno".equals(sprite.getIconName())) return null;
         return sample(pixels, atlasWidth, atlasHeight, sprite.getOriginX(), sprite.getOriginY(),
-                sprite.getIconWidth(), sprite.getIconHeight());
+                sprite.getIconWidth(), sprite.getIconHeight(), maxAlpha);
     }
 
     static Tint sample(ByteBuffer pixels, int atlasWidth, int atlasHeight, int x, int y, int width, int height) {
+        return sample(pixels, atlasWidth, atlasHeight, x, y, width, height, 255);
+    }
+
+    static Tint sample(ByteBuffer pixels, int atlasWidth, int atlasHeight, int x, int y, int width, int height,
+            int maxAlpha) {
         if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > atlasWidth || y + height > atlasHeight) return null;
         double red = 0, green = 0, blue = 0, weight = 0;
         for (int row = y; row < y + height; row++) {
             for (int col = x; col < x + width; col++) {
                 int offset = (row * atlasWidth + col) * 4;
                 int alpha = pixels.get(offset + 3) & 255;
-                if (alpha == 0) continue;
+                if (alpha == 0 || alpha > maxAlpha) continue;
                 // Atlas alpha describes the raster compositing coverage. Only the RGB describes the dye.
                 red += alpha * linear(pixels.get(offset));
                 green += alpha * linear(pixels.get(offset + 1));

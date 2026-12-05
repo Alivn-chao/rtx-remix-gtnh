@@ -105,7 +105,6 @@ final class ModLampColors {
             return switch (kind) {
                 case PROJECT_RED -> projectRedTile(tile, methods);
                 case COMPUTRONICS -> computronicsTile(tile, methods);
-                case MULTIPART -> multipart(tile, methods);
                 default -> null;
             };
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
@@ -126,26 +125,42 @@ final class ModLampColors {
         return value == 0 ? List.of() : List.of(new Fixture(BlockLightColor.fromRgb555(value), 15, -1, 0));
     }
 
-    private static List<Fixture> multipart(TileEntity tile, Methods methods) throws ReflectiveOperationException {
-        if (methods.parts() == null || !(methods.parts().invoke(tile) instanceof List<?> parts)) return null;
+    static List<?> parts(TileEntity tile) {
+        if (tile == null || tile.isInvalid()) return null;
+        try {
+            var method = METHODS.get(tile.getClass()).parts();
+            return method != null && method.invoke(tile) instanceof List<?> parts ? parts : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    static List<Fixture> multipart(List<?> parts, List<MicroblockLights.Part> areaLights) {
+        if (parts == null) return null;
         var lights = new ArrayList<Fixture>();
-        boolean foundProjectRed = false;
+        boolean handled = !areaLights.isEmpty();
         for (int index = 0; index < parts.size(); index++) {
             var part = parts.get(index);
             if (part == null) continue;
-            var api = METHODS.get(part.getClass());
-            boolean projectRed = part.getClass().getName().startsWith("mrtjp.projectred.illumination.")
-                    && api.color() != null && api.on() != null;
-            foundProjectRed |= projectRed;
-            if (projectRed && !Boolean.TRUE.equals(api.on().invoke(part))) continue;
-            if (api.level() == null) continue;
-            int level = Math.min(15, ((Number) api.level().invoke(part)).intValue());
-            if (level <= 0) continue;
-            var color = projectRed ? projectRed(((Number) api.color().invoke(part)).intValue()) : BlockLightColor.NEUTRAL;
-            int side = api.side() == null ? -1 : ((Number) api.side().invoke(part)).intValue();
-            lights.add(new Fixture(color == null ? BlockLightColor.NEUTRAL : color, level, side, index + 1));
+            int slot = index + 1;
+            if (areaLights.stream().anyMatch(light -> light.partSlot() == slot)) continue;
+            try {
+                var api = METHODS.get(part.getClass());
+                boolean projectRed = part.getClass().getName().startsWith("mrtjp.projectred.illumination.")
+                        && api.color() != null && api.on() != null;
+                handled |= projectRed;
+                if (projectRed && !Boolean.TRUE.equals(api.on().invoke(part))) continue;
+                if (api.level() == null) continue;
+                int level = Math.min(15, ((Number) api.level().invoke(part)).intValue());
+                if (level <= 0) continue;
+                var color = projectRed ? projectRed(((Number) api.color().invoke(part)).intValue()) : BlockLightColor.NEUTRAL;
+                int side = api.side() == null ? -1 : ((Number) api.side().invoke(part)).intValue();
+                lights.add(new Fixture(color == null ? BlockLightColor.NEUTRAL : color, level, side, slot));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                if (!handled) return null;
+            }
         }
-        return foundProjectRed ? lights : null;
+        return handled ? lights : null;
     }
 
     private static Method method(Class<?> type, String name) {

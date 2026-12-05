@@ -7,11 +7,12 @@
 | ProjectRed Illumination | 16 色普通及反相方块灯、Fallout Light、笼灯、嵌入灯、吊灯和发光按钮 | 普通和反相方块灯使用原模组亮灯贴图的内区做面发光，灰框和外层光晕保留。ForgeMultipart 同一格的发光部件按各自状态和颜色提交。 |
 | Computronics | 可由 OpenComputers 等控制的 Colorful Lamp | 读取每盏灯的 RGB555 值。三个通道均为零时移除其光源。 |
 | Thaumic Horizons | Wand Focus of Illumination 放置的 16 色光点及太阳变体 | 按世界方块元数据读取与原模组一致的染料色表。 |
-| Extra Utilities | 16 色纯色光屏 `ExtraUtilities:greenscreen` | 按模组亮度和世界染色提交整面自发光材质。白色最亮，黑色关闭。 |
-| Extra Utilities | 16 色染色红石灯 `ExtraUtilities:color_redstoneLight` | 这个版本的染色红石灯常亮。整面材质使用摆放位置的模组调色板和方块发光等级。纯黑关闭。 |
+| Extra Utilities | 16 色纯色光屏 `ExtraUtilities:greenscreen` | 整面按实际染色自发光，朝外露面提交矩形灯。白色最亮，黑色关闭。 |
+| Extra Utilities | 16 色染色红石灯 `ExtraUtilities:color_redstoneLight` | 这个版本的染色红石灯常亮。整面材质与外露矩形灯使用摆放位置的模组调色板和发光等级。纯黑关闭。 |
+| Forge Microblocks | 发光方块的切割件 | 复用已捕获矩形的尺寸和朝向。切割光屏按原材料元数据取色和发光，黑色切割片不发光。 |
 | Chisel | 16 色纯色方块 `chisel:antiBlock` | 按当前资源包贴图取色，贴图无法采样时按 Chisel 使用的元数据顺序读取染料色。普通和连接贴图用同一发光规则，黑边保留，彩色部分自发光并带有随面朝外的照明。全黑变体关闭。 |
 | GregTech | 加热线圈 `gregtech:gt.blockcasings5`，包括白铜、坎塔尔、镍铬到永恒线圈 | 现代线圈外观在工作时绘制发光前景。RTX 按该前景生成带颜色的自发光材质，并在光源预算内为近处的线圈表面提交面光源。停机后的区块网格没有发光前景。 |
-| 原版和 Et Futurum | 火把、红石火把、萤石、南瓜灯、红石灯、提灯、灵魂提灯、灵魂火把、海晶灯 | 原版火把和熔岩保留暖色，红石火把使用红光。原版萤石从方块图集取色，在露出的面提交朝外的矩形灯。其余在点亮时从方块图集估色。 |
+| 原版和 Et Futurum | 火把、红石火把、萤石、南瓜灯、红石灯、提灯、灵魂提灯、灵魂火把、海晶灯 | 原版火把和熔岩保留暖色，红石火把使用红光。原版萤石表面按纹理自发光，外露面提交朝外的矩形灯。其余在点亮时从方块图集估色。 |
 | Chisel、Ztones、RandomThings | Chisel 六种提灯及萤石变体、Ztones 灯和薄灯板、青金石灯 | 在方块有发光值且能识别贴图时，从对应的点亮面和顶点染色估色。 |
 | Botania、Blood Arsenal、Extra Utilities | 烈焰灯、海晶灯、血灯、血火把、注血萤石、水晶吊灯、发光玻璃 | 使用方块图集估色。没有有效灯面贴图时使用现有的通用照明。 |
 | AE2、IC2 Nuclear Control | 充能石英灯、活力石英玻璃，白色和橙色 Nuclear Control 灯 | 使用能识别的方块贴图。AE2 机器灯和 GregTech 指示灯继续使用已有的材质自发光与面光源。 |
@@ -25,6 +26,10 @@
 通用取色在方块图集加载时缓存较亮且可见的像素，后续区块上传按当前方块图标选用对应颜色。资源包重载时重算图集颜色。通用规则按世界方块现有的发光等级提交。纯色光屏和染色红石灯的可见面通过方块坐标和世界调色选择整面发光材质。Chisel 纯色方块及 ProjectRed 亮灯使用随图集采样的发光遮罩。Chisel 黑色像素和 ProjectRed 图块外缘保留底材。ProjectRed 两种开关贴图使用平滑粗糙度和弱法线细节表现罩面，外层光晕继续由原模组绘制。Chisel 和已识别的 ProjectRed 亮灯还会为朝外的可见面提交矩形光源，用独立的近景额度为周围方块提供彩色照明。机器指示灯、火把及有专属形状的灯具沿用其各自的材质和光源。手持灯、掉落物、实体灯、发光粒子和自定义光束留待后续验证与接入。
 
 ## RTX 5070 对照
+
+2026-12-04 沿用测试端的曝光和辉光配置，同机位对照旧包与萤石校正包。最终版的萤石亮斑清楚可见，石底保留较低亮度。灰色整块、深绿色整块及深绿色半高光屏均比旧包亮，黑色半高光屏仍无光源。资源重载前后各亮块的 5 个外露矩形灯保持一致。截图和日志在 `.local/angelica-terrain-lighting/surface-brightness-previous/` 与 `.local/angelica-terrain-lighting/surface-brightness-balanced/`。
+
+2026-12-04 在 GTNH 2.9.0 / Angelica 2.2.43 Compact 的夜间石英墙场景，分别放置灰色整块光屏、原版萤石、绿色半高光屏和黑色半高光屏。RTX 开启及资源重载后前三个各选中 5 个外露矩形灯，地面盖住的底面未加灯。黑色切割件无光源。截图中可见绿色照墙和萤石原纹理。该场景和日志在 `.local/angelica-terrain-lighting/surface-lamps-compact-3/`。纯 Forge 和其他切法待实机复核。
 
 分别用 Forge 与 Angelica，在白墙前并排摆放红、绿、蓝三色 ProjectRed 灯、灵魂提灯和可编程 RGB 灯。核对开关、配色变化、多部件同格、区块卸载及资源包重载。另用只发光的纹理与真实灯具对照，确认材质自发光和场景照明的区别。
 

@@ -33,7 +33,8 @@ class StainedGlassVolumesTest {
     @Test
     void keepsDyesAndUnidentifiedFacesInSeparateMaterialBatches() {
         var section = new TerrainSection(32, 0, 0, new Object(), () -> false, true);
-        for (var layer : new Layer[]{Layer.STAINED_GLASS, Layer.STAINED_GLASS_PANE}) {
+        for (var layer : new Layer[]{Layer.STAINED_GLASS, Layer.STAINED_GLASS_PANE, Layer.FUTURE_GLASS,
+                Layer.TINKERS_STAINED_GLASS}) {
             var media = TerrainMediaSnapshot.capture(section, (x, y, z) -> {
                 if (y != 0 || z != 0) return 0;
                 return switch (x) {
@@ -46,7 +47,7 @@ class StainedGlassVolumesTest {
             for (int quad = 0; quad < 3; quad++) {
                 for (int corner = 0; corner < 4; corner++) {
                     int offset = (quad * 4 + corner) * HardcodedVertex.STRIDE;
-                    vertices.putFloat(offset, quad + (layer == Layer.STAINED_GLASS ? 1f : 0.5625f))
+                    vertices.putFloat(offset, quad + (layer == Layer.STAINED_GLASS_PANE ? 0.5625f : 1f))
                             .putFloat(offset + 4, corner % 2).putFloat(offset + 8, corner / 2)
                             .putFloat(offset + 12, 1f);
                 }
@@ -62,5 +63,22 @@ class StainedGlassVolumesTest {
                 assertSame(media, batch.surface().media());
             }
         }
+    }
+
+    @Test
+    void translucentTexelsDriveTheFrostAndTintWhileOpaquePrintingKeepsItsTexture() {
+        var pixels = ByteBuffer.wrap(new byte[]{0, (byte) 170, (byte) 229, (byte) 140, 35, 51, 56, (byte) 251});
+        var tint = StainedGlassVolumes.sample(pixels, 2, 1, 0, 0, 2, 1, 224);
+        assertNotNull(tint);
+        assertEquals(0f, tint.red());
+        var softened = GlassFinish.volumeTint(tint, 0.36f);
+        assertTrue(softened.blue() > softened.green() && softened.green() > softened.red());
+        assertTrue(softened.red() > 0.79f);
+        var normals = ByteBuffer.allocate(8);
+        GlassFinish.SATIN.writeNormal(normals, 0, 3, 2, 255, 0, 0);
+        GlassFinish.SATIN.writeNormal(normals, 4, 3, 2, 140, 0, 0);
+        assertEquals(128, Byte.toUnsignedInt(normals.get(0)));
+        assertEquals(128, Byte.toUnsignedInt(normals.get(1)));
+        assertNotEquals(normals.getInt(0), normals.getInt(4));
     }
 }

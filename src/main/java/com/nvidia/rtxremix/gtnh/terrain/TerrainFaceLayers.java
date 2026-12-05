@@ -3,6 +3,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.HardcodedVertex;
 import net.minecraft.init.Blocks;
+import net.minecraft.util.IIcon;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.IBlockAccess;
 import org.joml.Vector3f;
@@ -28,17 +29,29 @@ final class TerrainFaceLayers {
     static final ModLampColors.Fixture UNLIT_AE2 = new ModLampColors.Fixture(BlockLightColor.fromSrgb(0), 0, -1, 0);
 
     static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
-            Map<Integer, ModLampColors.Fixture> decorative) {
-        return splitDecorativeFaces(sources, decorative, null, null);
+            Map<Integer, ModLampColors.Fixture> decorative, Ae2FaceLookup ae2Faces, Ae2PowerLookup ae2Power) {
+        var lighting = new BlockLights.SectionLighting(List.of(), decorative, Map.of());
+        return splitDecorativeFaces(sources, lighting, null, null, ae2Faces, ae2Power);
     }
 
     static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
-            Map<Integer, ModLampColors.Fixture> decorative, Ae2FaceLookup ae2Faces, Ae2PowerLookup ae2Power) {
-        if (decorative.isEmpty() && ae2Faces == null) return sources;
+            BlockLights.SectionLighting lighting, TerrainSection section, IBlockAccess world) {
+        return splitDecorativeFaces(sources, lighting, section, world, null, null);
+    }
+
+    static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
+            BlockLights.SectionLighting lighting, TerrainSection section, IBlockAccess world,
+            Ae2FaceLookup ae2Faces, Ae2PowerLookup ae2Power) {
+        var decorative = lighting.decorative();
+        var microblocks = lighting.microblocks();
+        if (decorative.isEmpty() && microblocks.isEmpty() && ae2Faces == null) return sources;
         var result = new ArrayList<TerrainSurface>(sources.size());
+        var emittedFaces = new HashSet<Face>();
+        var nextSlot = new HashMap<Integer, Integer>();
         for (var source : sources) {
             var layer = source.layer();
-            boolean lampLayer = !decorative.isEmpty() && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID);
+            boolean lampLayer = (!decorative.isEmpty() || !microblocks.isEmpty())
+                    && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID);
             boolean ae2Layer = ae2Faces != null && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID
                     || layer == TerrainScene.Layer.MACHINE || layer == TerrainScene.Layer.DECAL);
             var faces = ae2Layer ? findAe2Faces(source, ae2Faces) : null;
@@ -52,7 +65,25 @@ final class TerrainFaceLayers {
             var fixtures = new ModLampColors.Fixture[quadCount];
             for (int quad = 0; quad < quadCount; quad++) {
                 int first = quad * QUAD_BYTES;
-                var fixture = lampLayer ? decorative.get(blockFaceOwner(original, first)) : null;
+                ModLampColors.Fixture fixture = null;
+                if (lampLayer) {
+                    var face = face(original, first);
+                    int owner = faceOwner(face);
+                    if (owner >= 0) {
+                        if (face.plane() % 4096 == 0) fixture = decorative.get(owner);
+                        var part = matchMicroblock(microblocks.get(owner), face, original, first, owner);
+                        if (part != null) {
+                            int x = section.x() + (owner & 15);
+                            int y = section.y() + (owner >> 4 & 15);
+                            int z = section.z() + (owner >> 8 & 15);
+                            if (exposed(world, x, y, z, face) && emittedFaces.add(face)) {
+                                lighting.lamps().add(BlockLights.microblockFace(x, y, z, face,
+                                        nextSlot.merge(owner, 1, Integer::sum), part.fixture(), section));
+                            }
+                            if (part.screen()) fixture = part.fixture();
+                        }
+                    }
+                }
                 if (fixture == null && faces != null && faces[quad] != null) {
                     fixture = ae2Fixture(original, first, faces[quad], ae2Power);
                 }
@@ -152,17 +183,65 @@ final class TerrainFaceLayers {
 
     @FunctionalInterface
     interface Ae2PowerLookup { Ae2FaceLighting.State state(Ae2FaceLighting.Power power, ByteBuffer vertices, int first); }
-    private static int blockFaceOwner(ByteBuffer vertices, int first) {
-        var face = face(vertices, first);
-        if (face == null || face.plane() % 4096 != 0) return -1;
+
+    private static int faceOwner(Face face) {
+        if (face == null || face.maximumA() <= face.minimumA() || face.maximumB() <= face.minimumB()) return -1;
         int a = Math.floorDiv(face.minimumA(), 4096);
         int b = Math.floorDiv(face.minimumB(), 4096);
         if (face.maximumA() > (a + 1) * 4096 || face.maximumB() > (b + 1) * 4096) return -1;
         // At a block boundary the owner is on the inward side of the captured normal.
-        int normal = face.plane() / 4096 - (face.direction() > 0 ? 1 : 0);
+        int normal = Math.floorDiv(face.plane() - (face.direction() > 0 ? 1 : 0), 4096);
         if ((normal | a | b) >>> 4 != 0) return -1;
         int axis = Math.abs(face.direction()) - 1;
         return normal << (4 * axis) | a << (4 * ((axis + 1) % 3)) | b << (4 * ((axis + 2) % 3));
+    }
+
+    private static MicroblockLights.Part matchMicroblock(List<MicroblockLights.Part> parts, Face face,
+            ByteBuffer vertices, int first, int owner) {
+        if (parts == null || !rectangle(face, vertices, first)) return null;
+        MicroblockLights.Part match = null;
+        for (var part : parts) {
+            if (!part.matches(face, vertices, first, owner)) continue;
+            // Overlapping bounds alone cannot assign a face shared by differently colored pieces.
+            if (match != null && (match.screen() != part.screen() || !match.fixture().equals(part.fixture()))) {
+                return null;
+            }
+            match = part;
+        }
+        return match;
+    }
+
+    private static boolean rectangle(Face face, ByteBuffer vertices, int first) {
+        int axis = Math.abs(face.direction()) - 1;
+        int a = (axis + 1) % 3, b = (axis + 2) % 3;
+        int corners = 0;
+        for (int vertex = first; vertex < first + QUAD_BYTES; vertex += STRIDE) {
+            if (grid(vertices.getFloat(vertex + axis * Float.BYTES)) != face.plane()) return false;
+            int u = grid(vertices.getFloat(vertex + a * Float.BYTES));
+            int v = grid(vertices.getFloat(vertex + b * Float.BYTES));
+            if ((u != face.minimumA() && u != face.maximumA())
+                    || (v != face.minimumB() && v != face.maximumB())) return false;
+            corners |= 1 << ((u == face.maximumA() ? 1 : 0) | (v == face.maximumB() ? 2 : 0));
+        }
+        return corners == 15;
+    }
+
+    private static boolean exposed(IBlockAccess world, int x, int y, int z, Face face) {
+        if (face.plane() % 4096 != 0) return true;
+        var side = MicroblockLights.direction(face.direction());
+        int nx = x + side.offsetX, ny = y + side.offsetY, nz = z + side.offsetZ;
+        return !world.getBlock(nx, ny, nz).isNormalCube(world, nx, ny, nz);
+    }
+
+    static boolean usesIcon(ByteBuffer vertices, int first, IIcon icon) {
+        if (icon == null) return false;
+        float tolerance = 1f / 131072;
+        for (int vertex = first; vertex < first + QUAD_BYTES; vertex += STRIDE) {
+            float u = vertices.getFloat(vertex + 24), v = vertices.getFloat(vertex + 28);
+            if (!(u >= icon.getMinU() - tolerance && u <= icon.getMaxU() + tolerance
+                    && v >= icon.getMinV() - tolerance && v <= icon.getMaxV() + tolerance)) return false;
+        }
+        return true;
     }
 
     static void restoreGrassTint(ByteBuffer vertices, int count, TerrainSection section, IBlockAccess world) {
@@ -384,5 +463,5 @@ final class TerrainFaceLayers {
         return Math.round(position * 4096);
     }
 
-    private record Face(int direction, int plane, int minimumA, int minimumB, int maximumA, int maximumB) {}
+    record Face(int direction, int plane, int minimumA, int minimumB, int maximumA, int maximumB) {}
 }

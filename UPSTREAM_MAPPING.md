@@ -307,3 +307,28 @@
 - **Required Differences** 旧网格没有现代渲染层语义，从已捕获的图集坐标和单格内几何恢复灯面与部件关系，在区块发布期间缓存查询。顶点染色经每通道 4 位量化，限制旧版常量材质键的变化。现有发光图集格式和配对 Runtime 中贴图与常量的定量标定另行验证。
 - **Tests** 207 项 JVM 单测通过，新增同平面非 AE2 几何保持、断电时内置及资源包发光关闭、通电资源包优先的检查。RTX 5070 OpenGL 离屏 `RenderOwnershipProbe` 通过。
 - **Game QA** RTX 5070、GTNH 2.9.0、Angelica 2.2.43 Compact、`captureAe2=false`。三个 1280×720 稳定机位与初版匹配率一致，分别为 99.85%、99.90%、99.89%。资源重载后的首张抓帧仍在预热，后续完整展台恢复至 99.89%。拆除和放回创意能源元件后，同机位红色终端区域的显示亮度均值为 122.4 → 96.3 → 122.0（满量程 255）。装盘的驱动器、第三方资源包和发光贴图与常量的定量对照尚待独立实机验证。
+
+### 光屏、切割件与萤石表面发光
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`、公开 `dxvk-remix` `cfb378d93f35559a31fcb076961565f4c20342d6`、Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）、ForgeMultipart 1.7.18（`b42613eca8fe16a30e4a4d27bfcf23decf40be59`）与实际安装的 Extra Utilities 1.2.12。
+- **Reference Files** NVIDIA `BlockLightInfoFactory#build`、`TerrainLightReconciler#create,update`、`BlockTextureManager#buildAtlasMaterials` 和 `BuiltinEmissionPolicy`，以及 1.21.1 内置 `assets/minecraft/textures/block/glowstone_s.png`。公开 Runtime 的 `rtx_remix_api.cpp#toRtLight` 将尺寸、朝向和辐射值传给 `RtRectLight::tryCreate`。ForgeMultipart `TileMultipart#jPartList`、`Microblock#getIMaterial`、`BlockMicroMaterial#getLightValue,renderMicroFace`、`MicroblockRender#renderCuboid` 给出旧版宿主的切割件材质和四边形来源。 [原生矩形灯](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/light/BlockLightInfoFactory.java#L49) · [切割件绘制](https://github.com/GTNewHorizons/ForgeMultipart/blob/b42613eca8fe16a30e4a4d27bfcf23decf40be59/src/main/scala/codechicken/microblock/MicroblockRender.scala#L62)
+- **Porting Strategy** B/C。整块光屏和染色红石灯与萤石共用 `BlockLights#addBlockFaces,rectangle,describe`、世界灯预算和区块驻留生命周期。`MicroblockLights` 读取实际切割材质，`TerrainFaceLayers#splitDecorativeFaces` 用已捕获的矩形、局部形状和图集 UV 确定面归属，提交按实际长宽缩放的原生矩形灯。光屏取回自身染色后复用原有面发光材质。萤石在现有图集通道按纹理发光，优先采用资源包已有的 LabPBR 发光。
+- **Required Differences** Extra Utilities `FullBrightMicroMaterial#getLightValue,getColour` 用切割件元数据覆盖 ForgeMultipart 的通用材质逻辑。兼容层读取实际材质的发光值以及 `BlockGreenScreen#getRenderColor`，只为已捕获且可确认归属的矩形加灯。现有通用多部件点灯跳过已接入的部件。无新增宿主绘制或 GPU 查询。若以后能从宿主网格直接取得材质元数据，可移除反射与图集归属匹配。
+- **表面亮度校正** 同一上游版本的 `BlockTextureManager#buildAtlasMaterials` 以 UNORM 图集传递发光颜色，`LabPBRConverter#blitEmissive` 读入 `glowstone_s.png` 的 Alpha 120。公开 Runtime `opaque_surface_material_interaction.slangh` 还会对取样或常量发光颜色调用 `gammaToLinear`。旧版 `TerrainAtlas#createMaterial` 据此用 sRGB 提交光屏的材质颜色，解析矩形灯继续用线性颜色。萤石按 1.7.10 贴图的亮度从石底 Alpha 36 过渡到亮斑 Alpha 120，保留纹理明暗。在写入旧版共享 sRGB 图集时抵消其额外的硬件解码。这个转换只用于萤石的默认发光，在共享发光图集统一迁为上游 UNORM 格式后可移除。
+- **Tests** 发布构建、206 项 JVM 与 RTX 5070 离屏合成通过。JVM 回归覆盖三种捕获格式的半高矩形尺寸、实际放置位置、染色、相邻实心遮挡、重复四边形与其他图块隔离，以及萤石的贴图发光和资源包优先级。Angelica Compact 实机验证整块灰光屏、原版萤石、绿色半高光屏和黑色半高光屏。 [灯具记录](LIGHT_SOURCES.md#rtx-5070-对照)
+
+### 未来玻璃与匠魂染色玻璃
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`、公开 `dxvk-remix` `cfb378d93f35559a31fcb076961565f4c20342d6`、配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。核对 GTNH 2.9.0 的 GalaxySpace `1.1.144-GTNH` 安装 JAR、匠魂 `1.14.123-GTNH`（`73e2f7b15d54a5cf2bd6390ca0e490ce5f6380f7`）与 Angelica 2.2.43。
+- **Reference Files** NVIDIA `BlockTextureManager#buildAtlasTransMaterialInfo,createAtlasGlassMaterial` 绑定原图集、法线、透射色和漫反射表层。Runtime `translucent_surface_material_interaction.slangh` 使用原贴图 RGB 和 Alpha 作为漫反射表层的颜色和覆盖率。GalaxySpace `GSBlocks`、`BlockStainedFutureGlass#getIcon` 与匠魂 `TinkerSmeltery`、`GlassBlockConnectedMeta#getIcon`、`GlassBlockConnected#getConnectedBlockTexture,shouldSideBeRendered` 确定方块身份、Pass 1 与连接图块。 [NVIDIA 材质入口](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#L591) · [匠魂连接玻璃源码](https://github.com/GTNewHorizons/TinkersConstruct/blob/73e2f7b15d54a5cf2bd6390ca0e490ce5f6380f7/src/main/java/tconstruct/smeltery/blocks/GlassBlockConnectedMeta.java)
+- **Porting Strategy** B/C。沿用现有玻璃合成、按染色分批和介质边界路径。图集 RGB 和 Alpha 继续负责可见纹路与接缝，体积由同一染色变体的半透明像素估色，以较浅吸收保留玻璃后方轮廓。匠魂每个元数据的 16 张连接图块纳入现有 UV 校验。同族相邻方块沿用宿主剔除后的闭合边界。
+- **Required Differences** 配对 Runtime 不提供独立的透明粗糙度参数。原生漫反射表层和法线采样用于近似表现雾面。`GlassFinish#writeNormal` 在缺少资源包法线时按原贴图覆盖率生成表面起伏，保留原贴图颜色和透明度。未来玻璃淡蓝中心 Alpha 140、深纹 Alpha 251，匠魂淡灰中心 Alpha 130、边框 Alpha 204。
+
+### 匠魂染色连接板与 Chisel 同色玻璃表面
+
+- **Upstream Reference** 沿用上节 NVIDIA Minecraft、公开 Runtime 和发行配对。Chisel `2.17.34-GTNH` 为 `d08e48b73ba53d50817cccd9e655be659373be24`，匠魂 `1.14.123-GTNH` 为 `73e2f7b15d54a5cf2bd6390ca0e490ce5f6380f7`。
+- **Reference Files** Chisel `Features#GLASS_STAINED.addBlocks` 注册每种染色下的气泡、普通边框、花边、无边框和 Forestry 样式，`BlockCarvableGlass#shouldSideBeRendered` 按方块及元数据剔除相邻面，`CTMRenderer#renderWorldBlock` 提交原始方块几何。匠魂 `TinkerSmeltery`、`GlassPaneConnectedMeta#getPaneConnectedTexture,getTopIcon,getBottomIcon` 与 `PaneConnectedRender#renderWorldBlock,renderTopOrBottom` 定义薄板的纹样、分段端盖与连接关系。 [Chisel 样式注册](https://github.com/GTNewHorizons/Chisel/blob/d08e48b73ba53d50817cccd9e655be659373be24/src/main/java/team/chisel/Features.java) · [匠魂玻璃板绘制](https://github.com/GTNewHorizons/TinkersConstruct/blob/73e2f7b15d54a5cf2bd6390ca0e490ce5f6380f7/src/main/java/tconstruct/smeltery/model/PaneConnectedRender.java)
+- **Porting Strategy** B/C。继承上游 `createAtlasGlassMaterial` 的原图集漫反射表层和原生透射。Chisel 的同色变体共用染色及折射率，分别以吸收距离和法线表现透光、起伏和原纹样，区块内继续按介质分批。匠魂方块和板共用染色，玻璃板沿用宿主实际几何及厚度。资源包法线优先。
+- **Required Differences** Forge 的两个自定义 Pass 1 渲染器限定注册 ID、类型与 UV 范围后复用现有捕获。Angelica 从已捕获的区块读取同一组连接图块和端盖。匠魂板的端盖由模组按段剔除，沿用原网格。所有表面保留原始 RGB、Alpha 和 UV。
+- **Tests** 本轮仅构建发布 JAR。跳过单测、离屏探针及游戏实测。
+- **Tests** JVM 覆盖两族 32 种变体的材质和贴图绑定、按染色体积分批、半透明色样与法线。实机验收见兼容性记录。

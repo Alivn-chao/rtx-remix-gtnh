@@ -15,6 +15,10 @@ final class TerrainMediaSnapshot {
     private static final int SIDE = 18;
     static final int BYTE_COUNT = SIDE * SIDE * SIDE;
     static final int GREEN_SCREEN_CONTACT = 41;
+    private static final int FUTURE_GLASS_START = 42;
+    private static final int TINKERS_GLASS_START = 58;
+    private static final int TINKERS_PANE_START = 74;
+    private static final int CHISEL_GLASS_START = 90;
     private final TerrainSection section;
     private final byte[] media = new byte[BYTE_COUNT];
 
@@ -51,7 +55,8 @@ final class TerrainMediaSnapshot {
         var fluid = optics.modFluidLayer(block);
         if (fluid != null) return mediumId(fluid, meta);
         var glass = optics.glassLayer(block, meta);
-        return glass == null ? TranslucentMediaBoundary.NO_MEDIUM : mediumId(glass, meta);
+        if (glass == null) return TranslucentMediaBoundary.NO_MEDIUM;
+        return mediumId(glass, glass.isChiselGlass() ? optics.chiselGlassDye(block, meta) : meta);
     }
 
     static TerrainMediaSnapshot capture(TerrainSection section, TranslucentMediaBoundary.MediumAt mediumAt) {
@@ -83,6 +88,11 @@ final class TerrainMediaSnapshot {
             // BWBlocksGlass2 culls across metas 0..5 (shared IOR 1.47) but does not cull against BWBlocksGlass.
             case BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS -> 39;
             case BUILDCRAFT_OIL -> 40;
+            case FUTURE_GLASS -> FUTURE_GLASS_START + (meta & 15);
+            case TINKERS_STAINED_GLASS -> TINKERS_GLASS_START + (meta & 15);
+            case TINKERS_STAINED_GLASS_PANE -> TINKERS_PANE_START + (meta & 15);
+            case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
+                    CHISEL_FORESTRY_GLASS -> CHISEL_GLASS_START + 16 * ChiselGlass.STYLES.indexOf(layer) + (meta & 15);
             default -> TranslucentMediaBoundary.NO_MEDIUM;
         };
     }
@@ -110,7 +120,14 @@ final class TerrainMediaSnapshot {
 
     void separate(ByteBuffer vertices, int count, int expectedMedium) {
         TranslucentMediaBoundary.separateMedia(vertices, count, section.x(), section.y(), section.z(),
-                (x, y, z) -> mediumAt(x, y, z, false), expectedMedium);
+                (x, y, z) -> sharedGlassMedium(mediumAt(x, y, z, false)), expectedMedium);
+    }
+
+    private static int sharedGlassMedium(int medium) {
+        // Both mod cubes cull their internal faces across dyes.
+        if (medium >= FUTURE_GLASS_START && medium < TINKERS_GLASS_START) return FUTURE_GLASS_START;
+        if (medium >= TINKERS_GLASS_START && medium < TINKERS_GLASS_START + 16) return TINKERS_GLASS_START;
+        return medium;
     }
 
     void separateStainedGlass(ByteBuffer vertices, int count) {

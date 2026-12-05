@@ -16,6 +16,24 @@ import static org.junit.jupiter.api.Assertions.*;
 class TranslucentMaterialRegistryTest {
 
     @Test
+    void routesFrostedGlassThroughTheNativeVolumeAndBindsItsOriginalTexture() {
+        var registry = TranslucentMaterialRegistry.defaults();
+        for (String block : new String[]{TerrainOptics.FUTURE_GLASS, TerrainOptics.TINKERS_STAINED_GLASS}) {
+            for (int dye = 0; dye < 16; dye++) {
+                var match = registry.resolve(block, dye);
+                assertNotNull(match);
+                assertTrue(match.isEligibleForNativeCapture());
+                assertEquals(1, match.expectedRenderPass());
+                var material = match.profile().toMaterialInfo(90L, 123L, 456L, 0L, 0f);
+                assertEquals(123L, material.albedoTexture);
+                assertEquals(123L, material.translucentExt.transmittanceTexture);
+                assertEquals(456L, material.normalTexture);
+                assertEquals(1, material.translucentExt.useDiffuseLayer);
+            }
+        }
+    }
+
+    @Test
     void classifiesAllSixVanillaTranslucentMaterialFamilies() {
         var registry = TranslucentMaterialRegistry.defaults();
 

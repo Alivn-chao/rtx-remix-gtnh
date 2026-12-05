@@ -132,12 +132,14 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         boolean validateIndustrialGlass = false;
         if (waterPass) {
             remixGtnh$trackedTranslucentBlocks = true;
-            if (RemixClient.wantsDeferredTranslucency() && modFluid == null && !remixGtnh$standardDraw(block.getRenderType())) {
+            boolean customGlass = glass != null && glass.isCustomPassOneGlass();
+            if (RemixClient.wantsDeferredTranslucency() && modFluid == null && !customGlass
+                    && !remixGtnh$standardDraw(block.getRenderType())) {
                 remixGtnh$translucentSupported = false;
             }
             if (glass != null && glass.isGlass()) {
                 layer = glass;
-                validateIndustrialGlass = glass.isIndustrialGlass();
+                validateIndustrialGlass = glass.isIndustrialGlass() || glass.isTexturedStainedGlass();
                 captureAlbedo = validateIndustrialGlass && optics.usesDiffuseLayer(glass);
             } else if (modFluid != null) {
                 layer = modFluid;

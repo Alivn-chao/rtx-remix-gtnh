@@ -42,7 +42,7 @@ final class TerrainAtlas implements AutoCloseable {
     private Material decal;
     private Material foliage;
     private final Map<GlassMaterial, Material> glassMaterials = new HashMap<>();
-    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[2][16];
+    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[5][16];
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
@@ -120,14 +120,30 @@ final class TerrainAtlas implements AutoCloseable {
         for (int dye = 0; dye < 16; dye++) {
             glassTints[0][dye] = StainedGlassVolumes.sample(pixels, width, height, Blocks.stained_glass.getIcon(2, dye));
             glassTints[1][dye] = StainedGlassVolumes.sample(pixels, width, height, Blocks.stained_glass_pane.getIcon(2, dye));
+            if (glassTints[0][dye] != null) glassTints[4][dye] = GlassFinish.volumeTint(glassTints[0][dye], 0.32f);
+        }
+        loadTexturedGlassTints(pixels, width, height, optics.futureGlassBlock(), 0.36f, glassTints[2]);
+        var tinkers = optics.tinkersStainedGlassBlock();
+        loadTexturedGlassTints(pixels, width, height, tinkers == null ? optics.tinkersStainedPaneBlock() : tinkers,
+                0.30f, glassTints[3]);
+    }
+
+    private static void loadTexturedGlassTints(ByteBuffer pixels, int width, int height, net.minecraft.block.Block block,
+            float tintStrength, StainedGlassVolumes.Tint[] tints) {
+        if (block == null) return;
+        for (int dye = 0; dye < tints.length; dye++) {
+            // The printed frame belongs to the diffuse layer. Estimate bulk tint from translucent texels.
+            var tint = StainedGlassVolumes.sample(pixels, width, height, block.getIcon(2, dye), 224);
+            if (tint != null) tints[dye] = GlassFinish.volumeTint(tint, tintStrength);
         }
     }
 
-    boolean usesStainedGlassDyes(TerrainScene.Layer layer) {
-        if (layer != TerrainScene.Layer.STAINED_GLASS && layer != TerrainScene.Layer.STAINED_GLASS_PANE) return false;
+    boolean usesGlassDyes(TerrainScene.Layer layer) {
+        if (layer != TerrainScene.Layer.STAINED_GLASS && layer != TerrainScene.Layer.STAINED_GLASS_PANE
+                && !layer.isTexturedStainedGlass()) return false;
         var profile = optics.volumeProfile(layer);
         return profile.sampleAtlasTransmittance() && profile.surface().thinWallThickness() == 0f
-                && !profile.surface().diffuseLayer();
+                && profile.surface().diffuseLayer() == layer.isTexturedStainedGlass();
     }
 
     Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission, int dye) {
@@ -144,7 +160,10 @@ final class TerrainAtlas implements AutoCloseable {
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
                     IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
-                    BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS, BUILDCRAFT_OIL ->
+                    BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS, BUILDCRAFT_OIL,
+                    FUTURE_GLASS, TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE,
+                    CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
+                    CHISEL_FORESTRY_GLASS ->
                     glassMaterials.computeIfAbsent(new GlassMaterial(layer.profileId(), dye),
                             ignored -> createGlassMaterial(layer, dye));
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
@@ -156,7 +175,14 @@ final class TerrainAtlas implements AutoCloseable {
         var profile = optics.volumeProfile(layer);
         var info = profile.toMaterialInfo(nextHash.getAsLong(), texture, pbr.normal(), pbr.emission(), 100f);
         if (dye >= 0) {
-            int shape = layer == TerrainScene.Layer.STAINED_GLASS_PANE ? 1 : 0;
+            int shape = switch (layer) {
+                case STAINED_GLASS_PANE -> 1;
+                case FUTURE_GLASS -> 2;
+                case TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE -> 3;
+                case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
+                        CHISEL_FORESTRY_GLASS -> 4;
+                default -> 0;
+            };
             var tint = glassTints[shape][dye];
             if (tint != null) tint.apply(info.translucentExt);
         }

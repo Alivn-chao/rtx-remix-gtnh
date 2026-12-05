@@ -82,6 +82,18 @@ class BlockLightsTest {
     }
 
     @Test
+    void encodesDarkScreenColorsForMaterialEmissionWithoutChangingAnalyticColors() {
+        var gray = ModLampColors.tintedBlock(7, 0x7f7f7f).color();
+        assertEquals(0.212f, gray.red(), 0.001f);
+        assertEquals(127f / 255, BlockLightColor.encodeSrgb(gray.red()), 0.00001f);
+        var green = ModLampColors.tintedBlock(3, 0x009900).color();
+        assertEquals(0.319f, green.green(), 0.001f);
+        assertEquals(0.6f, BlockLightColor.encodeSrgb(green.green()), 0.00001f);
+        assertEquals(0f, BlockLightColor.encodeSrgb(green.red()));
+        assertNull(ModLampColors.tintedBlock(0, 0));
+    }
+
+    @Test
     void samplesTheBrightLampFaceWithoutTintingItWithTheDarkFrameOrTransparentPixels() {
         var pixels = ByteBuffer.allocate(4 * 5);
         pixels.putInt(0x292929ff).putInt(0x2060ffff).putInt(0x2560ffff).putInt(0xffff0000).putInt(0xff0000ff);

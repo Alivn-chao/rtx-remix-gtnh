@@ -212,7 +212,7 @@ public final class TerrainScene {
                 TerrainSection section, List<TerrainSurface> surfaces) {
             var lighting = BlockLights.read(game.theWorld, section, atlas.pbr);
             var ae2 = atlas.pbr.hasAe2Sprites() ? new Ae2FaceLighting(game.theWorld, section) : null;
-            return upload(game, section, TerrainFaceLayers.splitDecorativeFaces(surfaces, lighting.decorative(),
+            return upload(game, section, TerrainFaceLayers.splitDecorativeFaces(surfaces, lighting, section, game.theWorld,
                     ae2 == null ? null : atlas.pbr::ae2FaceAt, ae2 == null ? null : ae2::state),
                     lighting.lamps());
         }
@@ -389,7 +389,7 @@ public final class TerrainScene {
                     ? (!source.synthesized() || !hasHostWater)
                     : (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT && group != DrawGroup.DECAL)
                             || source.layer() == Layer.MACHINE;
-            if (atlas.usesStainedGlassDyes(source.layer()) && source.media() != null) {
+            if (atlas.usesGlassDyes(source.layer()) && source.media() != null) {
                 for (var batch : StainedGlassVolumes.split(source)) {
                     var part = batch.surface();
                     surfaces.add(new MeshUploader.Source(part.vertexCount(), includeInDepth, vertices ->
@@ -554,6 +554,11 @@ public final class TerrainScene {
         BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
         BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass"),
+        FUTURE_GLASS("gtnh:future_glass"), TINKERS_STAINED_GLASS("gtnh:tinkers_stained_glass"),
+        TINKERS_STAINED_GLASS_PANE("gtnh:tinkers_stained_glass_pane"),
+        CHISEL_BUBBLE_GLASS("gtnh:chisel_bubble_glass"), CHISEL_PANEL_GLASS("gtnh:chisel_panel_glass"),
+        CHISEL_FANCY_GLASS("gtnh:chisel_fancy_glass"), CHISEL_BORDERLESS_GLASS("gtnh:chisel_borderless_glass"),
+        CHISEL_FORESTRY_GLASS("gtnh:chisel_forestry_glass"),
         DECAL, BUILDCRAFT_OIL("gtnh:buildcraft_oil");
 
         private final String profileId;
@@ -568,7 +573,8 @@ public final class TerrainScene {
         public boolean isGlass() {
             return this == STAINED_GLASS || this == STAINED_GLASS_PANE || this == ICE
                     || this == BW_BOROSILICATE_GLASS || this == BW_HIGH_TIER_BOROSILICATE_GLASS
-                    || this == BW_EXTRA_BOROSILICATE_GLASS || this == BW_TRANSPARENT_BOROSILICATE_GLASS;
+                    || this == BW_EXTRA_BOROSILICATE_GLASS || this == BW_TRANSPARENT_BOROSILICATE_GLASS
+                    || isTexturedStainedGlass();
         }
         public boolean isClearGlass() {
             return this == CLEAR_GLASS || this == CLEAR_GLASS_PANE || this == IC2_REINFORCED_GLASS;
@@ -578,6 +584,18 @@ public final class TerrainScene {
                     || this == BW_HIGH_TIER_BOROSILICATE_GLASS || this == BW_EXTRA_BOROSILICATE_GLASS
                     || this == BW_TRANSPARENT_BOROSILICATE_GLASS;
         }
+        public boolean isTexturedStainedGlass() {
+            return this == FUTURE_GLASS || this == TINKERS_STAINED_GLASS || this == TINKERS_STAINED_GLASS_PANE
+                    || isChiselGlass();
+        }
+        boolean isChiselGlass() {
+            return switch (this) {
+                case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
+                        CHISEL_FORESTRY_GLASS -> true;
+                default -> false;
+            };
+        }
+        public boolean isCustomPassOneGlass() { return this == TINKERS_STAINED_GLASS_PANE || isChiselGlass(); }
         boolean usesVolumePass() { return isGlass() || this == BUILDCRAFT_OIL; }
 
         public boolean isTranslucent() { return isWater() || usesVolumePass() || this == TRANSLUCENT_FALLBACK; }

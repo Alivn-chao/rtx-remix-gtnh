@@ -1,14 +1,22 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.HardcodedVertex;
+import com.nvidia.rtxremix.core.TerrainSection;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.util.IIcon;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.IBlockAccess;
 import org.junit.jupiter.api.Test;
 
+import java.awt.image.BufferedImage;
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -17,6 +25,78 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
 class TerrainFaceLayersTest {
+    @Test
+    void cutScreenLightsFollowCapturedHalfHeightFacesAndKeepThePartsDye() {
+        var icon = new Sprite(0.5f);
+        var icons = new IIcon[6];
+        Arrays.fill(icons, icon);
+        var fixture = ModLampColors.tintedBlock(5, 0x00ff00);
+        var part = new MicroblockLights.Part(1, new MicroblockLights.Point(0, 0, 0),
+                new MicroblockLights.Point(4096, 2048, 4096), icons, fixture, true);
+        var air = new Block(Material.air) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        var stone = new Block(Material.rock) {};
+        var section = new TerrainSection(-16, 64, 16, new Object(), () -> false);
+        boolean[] obstructed = {false};
+        var world = (IBlockAccess) Proxy.newProxyInstance(IBlockAccess.class.getClassLoader(),
+                new Class<?>[]{IBlockAccess.class}, (proxy, method, args) -> obstructed[0] ? stone : air);
+        for (var format : TerrainVertexFormat.values()) {
+            var face = halfHeightSide(format, 0.52f);
+            var unrelated = halfHeightSide(format, 0.72f);
+            var input = ByteBuffer.allocate(face.length * 3).put(face).put(face).put(unrelated).array();
+            var surface = new TerrainSurface(format, TerrainScene.Layer.CUTOUT, input);
+            var lamps = new ArrayList<BlockLights.Source>();
+            var lighting = new BlockLights.SectionLighting(lamps, Map.of(), Map.of(0, List.of(part)));
+            obstructed[0] = false;
+            var surfaces = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), lighting, section, world);
+            assertEquals(2, surfaces.size());
+            var emissive = surfaces.stream().filter(value -> fixture.equals(value.emission())).findFirst().orElseThrow();
+            assertEquals(8, emissive.vertexCount());
+            assertEquals(1, lamps.size());
+            var rectangle = BlockLights.describe(lamps.get(0), -16, 16).rectExt;
+            assertEquals(0.5f, rectangle.position.x);
+            assertEquals(64.25f, rectangle.position.y);
+            assertEquals(1.008f, rectangle.position.z, 0.0001f);
+            assertEquals(0.98f, rectangle.xSize, 0.0001f);
+            assertEquals(0.49f, rectangle.ySize, 0.0001f);
+            assertEquals(1f, rectangle.direction.z);
+            assertTrue(BlockLights.describe(lamps.get(0), -16, 16).radiance.y > 0);
+            assertNull(BlockLights.describe(lamps.get(0), -16, 16).sphereExt);
+
+            lamps.clear();
+            obstructed[0] = true;
+            TerrainFaceLayers.splitDecorativeFaces(List.of(surface), lighting, section, world);
+            assertTrue(lamps.isEmpty());
+        }
+    }
+
+    @Test
+    void glowstoneUsesTexturedSurfaceEmissionWithAuthoredEmissionPriority() {
+        var id = new ResourceLocation("minecraft:glowstone");
+        assertEquals(AtlasMaterials.EmissionMask.GLOWSTONE, AtlasMaterials.emissionMask(id, null));
+        var specular = new BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB);
+        specular.setRGB(0, 0, 0xff352500);
+        assertEquals(AtlasMaterials.EmissionMask.GLOWSTONE, AtlasMaterials.emissionMask(id, specular));
+        specular.setRGB(1, 0, 0x80352500);
+        assertEquals(AtlasMaterials.EmissionMask.NONE, AtlasMaterials.emissionMask(id, specular));
+        var pixels = ByteBuffer.allocate(8);
+        var mask = AtlasMaterials.EmissionMask.GLOWSTONE;
+        AtlasMaterials.writeAnimatedIndicator(pixels, 0xffc08030, mask);
+        AtlasMaterials.writeAnimatedIndicator(pixels, 0xff946940, mask);
+        assertTrue(Byte.toUnsignedInt(pixels.get(0)) > Byte.toUnsignedInt(pixels.get(4)));
+        assertTrue(Byte.toUnsignedInt(pixels.get(4)) > 0);
+        assertEquals(120, mask.brightness(255, 255, 255, 255));
+        var brightest = ByteBuffer.allocate(4);
+        AtlasMaterials.writeAnimatedIndicator(brightest, 0xffffffff, mask);
+        int encoded = Byte.toUnsignedInt(brightest.get(0));
+        int afterTextureDecode = Math.round(255 * BlockLightColor.fromSrgb(encoded << 16).red());
+        assertEquals(120f / 254, BlockLightColor.fromSrgb(afterTextureDecode << 16).red(), 0.008f);
+        assertEquals(36, mask.brightness(122, 91, 44, 255));
+        assertEquals(0, mask.brightness(0, 0, 0, 255));
+        assertEquals(0, mask.brightness(255, 255, 255, 0));
+    }
+
     @Test
     void transfersOnlyGrassOverlaysWithMatchingBaseFacesAcrossCaptureBatches() {
         var base = new Sprite(0.25f);
@@ -63,6 +143,16 @@ class TerrainFaceLayersTest {
                 bytes.putFloat(offset, x[corner]).putFloat(offset + 4, y[corner]).putFloat(offset + 8, z);
                 bytes.putFloat(uv, u).putFloat(uv + 4, 0.26f);
             }
+        }
+        return bytes.array();
+    }
+
+    private static byte[] halfHeightSide(TerrainVertexFormat format, float u) {
+        var bytes = ByteBuffer.wrap(side(format, 1, u, false)).order(ByteOrder.LITTLE_ENDIAN);
+        for (int corner = 2; corner < 4; corner++) {
+            int offset = corner * format.stride;
+            if (format == TerrainVertexFormat.COMPACT) bytes.putShort(offset + 2, (short) (8.5f * 2048));
+            else bytes.putFloat(offset + 4, 0.5f);
         }
         return bytes.array();
     }

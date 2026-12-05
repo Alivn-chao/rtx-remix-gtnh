@@ -13,17 +13,26 @@ import net.minecraftforge.fluids.BlockFluidClassic;
 import net.minecraftforge.fluids.FluidRegistry;
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Optical rules shared by capture and the atlas for the lifetime of a terrain build. */
 public final class TerrainOptics {
     static final String IC2_REINFORCED_GLASS = "IC2:blockAlloyGlass";
     static final String BW_TIERED_GLASS = "bartworks:BW_TieredGlass";
     static final String BW_EXTRA_GLASS = "bartworks:BW_ExtraGlass";
+    static final String FUTURE_GLASS = "GalaxySpace:futureglasses";
+    static final String TINKERS_STAINED_GLASS = "TConstruct:GlassBlock.StainedClear";
+    static final String TINKERS_STAINED_GLASS_PANE = "TConstruct:GlassPaneClearStained";
 
     private final TranslucentMaterialRegistry registry;
     private final Block ic2GlassBlock;
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
+    private final Block futureGlassBlock;
+    private final Block tinkersStainedGlassBlock;
+    private final Block tinkersStainedPaneBlock;
+    private final Map<Block, ChiselVariants> chiselGlass;
     private final Block oilBlock;
     private final Block waterBlock;
     private final Block flowingWaterBlock;
@@ -38,6 +47,9 @@ public final class TerrainOptics {
     private final boolean[] stainedPanes = new boolean[16];
     private final Layer[] bwTieredGlass = new Layer[16];
     private final Layer[] bwExtraGlass = new Layer[16];
+    private final Layer[] futureGlass = new Layer[16];
+    private final Layer[] tinkersStainedGlass = new Layer[16];
+    private final Layer[] tinkersStainedPanes = new Layer[16];
 
     TerrainOptics(TranslucentMaterialRegistry registry) {
         this(registry, false);
@@ -63,6 +75,11 @@ public final class TerrainOptics {
         this.ic2GlassBlock = ic2GlassBlock;
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
+        this.futureGlassBlock = findBlock(FUTURE_GLASS);
+        this.tinkersStainedGlassBlock = findBlock(TINKERS_STAINED_GLASS);
+        var tinkersPane = findBlock(TINKERS_STAINED_GLASS_PANE);
+        tinkersStainedPaneBlock = TinkersGlassSprites.isPane(tinkersPane) ? tinkersPane : null;
+        chiselGlass = loadChiselGlass();
         this.waterBlock = waterBlock;
         this.flowingWaterBlock = flowingWaterBlock;
         oilProfile = registry.resolveFluid("oil");
@@ -77,6 +94,15 @@ public final class TerrainOptics {
             stainedPanes[meta] = supports("minecraft:stained_glass_pane", meta, Layer.STAINED_GLASS_PANE, GeometryKind.CONNECTED_PANE, 1);
             water[meta] = supports("minecraft:water", meta, Layer.WATER, GeometryKind.FLUID_SURFACE, 1);
             flowingWater[meta] = supports("minecraft:flowing_water", meta, Layer.WATER, GeometryKind.FLUID_SURFACE, 1);
+            if (supports(FUTURE_GLASS, meta, Layer.FUTURE_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                futureGlass[meta] = Layer.FUTURE_GLASS;
+            }
+            if (supports(TINKERS_STAINED_GLASS, meta, Layer.TINKERS_STAINED_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                tinkersStainedGlass[meta] = Layer.TINKERS_STAINED_GLASS;
+            }
+            if (supports(TINKERS_STAINED_GLASS_PANE, meta, Layer.TINKERS_STAINED_GLASS_PANE, GeometryKind.CONNECTED_PANE, 1)) {
+                tinkersStainedPanes[meta] = Layer.TINKERS_STAINED_GLASS_PANE;
+            }
             if (supports(BW_TIERED_GLASS, meta, Layer.BW_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
                 bwTieredGlass[meta] = Layer.BW_BOROSILICATE_GLASS;
             } else if (supports(BW_TIERED_GLASS, meta, Layer.BW_HIGH_TIER_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
@@ -90,7 +116,28 @@ public final class TerrainOptics {
         }
         requireCompleteCullFamily(bwTieredGlass, 11);
         requireCompleteCullFamily(bwExtraGlass, 6);
+        requireCompleteCullFamily(futureGlass, 16);
+        requireCompleteCullFamily(tinkersStainedGlass, 16);
+        requireCompleteCullFamily(tinkersStainedPanes, 16);
     }
+
+    private Map<Block, ChiselVariants> loadChiselGlass() {
+        var result = new HashMap<Block, ChiselVariants>();
+        for (int family = 0; family < ChiselGlass.BLOCKS.size(); family++) {
+            String id = ChiselGlass.BLOCKS.get(family);
+            var block = findBlock(id);
+            if (block == null || !block.getClass().getName().equals(ChiselGlass.BLOCK_CLASS)) continue;
+            var variants = new Layer[16];
+            for (int meta = 0; meta < variants.length; meta++) {
+                var layer = ChiselGlass.layer(family, meta);
+                if (supports(id, meta, layer, GeometryKind.FULL_CUBE, 1)) variants[meta] = layer;
+            }
+            result.put(block, new ChiselVariants(family, variants));
+        }
+        return Map.copyOf(result);
+    }
+
+    private record ChiselVariants(int family, Layer[] layers) {}
 
     private static void requireCompleteCullFamily(Layer[] layers, int validVariants) {
         // BartWorks culls shared faces across variants of the same block. A host-only variant would leave
@@ -119,6 +166,11 @@ public final class TerrainOptics {
     Block ic2GlassBlock() { return ic2GlassBlock; }
     Block bwTieredBlock() { return bwTieredBlock; }
     Block bwExtraBlock() { return bwExtraBlock; }
+    Block futureGlassBlock() { return futureGlassBlock; }
+    Block tinkersStainedGlassBlock() { return tinkersStainedGlassBlock; }
+    Block tinkersStainedPaneBlock() { return tinkersStainedPaneBlock; }
+    boolean isChiselGlass(Block block) { return chiselGlass.containsKey(block); }
+    int chiselGlassDye(Block block, int meta) { return ChiselGlass.dye(chiselGlass.get(block).family(), meta); }
 
     public boolean usesDiffuseLayer(Layer layer) {
         return layer != null && layer.profileId() != null && volumeProfile(layer).surface().diffuseLayer();
@@ -209,6 +261,10 @@ public final class TerrainOptics {
         if (block == Blocks.stained_glass_pane) return stainedPanes[m] ? Layer.STAINED_GLASS_PANE : null;
         if (block == bwTieredBlock) return bwTieredGlass[m];
         if (block == bwExtraBlock) return bwExtraGlass[m];
-        return null;
+        if (block == futureGlassBlock) return futureGlass[m];
+        if (block == tinkersStainedGlassBlock) return tinkersStainedGlass[m];
+        if (block == tinkersStainedPaneBlock) return tinkersStainedPanes[m];
+        var chisel = chiselGlass.get(block);
+        return chisel == null ? null : chisel.layers()[m];
     }
 }

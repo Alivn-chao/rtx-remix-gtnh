@@ -10,6 +10,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
+import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
@@ -64,13 +65,15 @@ final class BlockLights {
 
         var lights = new ArrayList<Source>();
         var decorative = new HashMap<Integer, ModLampColors.Fixture>();
+        var microblocks = new HashMap<Integer, List<MicroblockLights.Part>>();
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     var block = storage[cy].getBlockByExtId(x, y, z);
                     if (block == Blocks.air) continue;
                     var lampKind = ModLampColors.kind(block);
-                    if (lampKind == ModLampColors.Kind.OTHER && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
+                    if (lampKind == ModLampColors.Kind.OTHER && block != Blocks.glowstone
+                            && storage[cy].getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
                     if (lampKind == ModLampColors.Kind.ANTI_BLOCK) {
                         int meta = storage[cy].getExtBlockMetadata(x, y, z);
@@ -81,12 +84,21 @@ final class BlockLights {
                     if (lampKind.isDecorative()) {
                         var fixture = ModLampColors.decorative(lampKind, block, world, wx, wy, wz,
                                 storage[cy].getExtBlockMetadata(x, y, z));
-                        if (fixture != null) decorative.put(x | y << 4 | z << 8, fixture);
+                        if (fixture != null) {
+                            decorative.put(x | y << 4 | z << 8, fixture);
+                            addBlockFaces(lights, world, block, wx, wy, wz, Emitter.DECORATIVE_FACE,
+                                    fixture.level(), fixture.color(), fixture.level() * GLOWSTONE_RADIANCE_PER_LEVEL,
+                                    GLOWSTONE_FACE_SIZE);
+                        }
                         continue;
                     }
                     if (lampKind != ModLampColors.Kind.OTHER) {
-                        var fixtures = ModLampColors.read(lampKind, world.getTileEntity(wx, wy, wz),
-                                storage[cy].getExtBlockMetadata(x, y, z));
+                        TileEntity tile = world.getTileEntity(wx, wy, wz);
+                        List<?> parts = lampKind == ModLampColors.Kind.MULTIPART ? ModLampColors.parts(tile) : null;
+                        var emitters = parts == null ? List.<MicroblockLights.Part>of() : MicroblockLights.read(parts, atlas);
+                        if (!emitters.isEmpty()) microblocks.put(x | y << 4 | z << 8, emitters);
+                        var fixtures = lampKind == ModLampColors.Kind.MULTIPART ? ModLampColors.multipart(parts, emitters)
+                                : ModLampColors.read(lampKind, tile, storage[cy].getExtBlockMetadata(x, y, z));
                         if (fixtures != null) {
                             boolean lampFaces = !fixtures.isEmpty() && lampKind == ModLampColors.Kind.PROJECT_RED
                                     && atlas.hasProjectRedEmission(block, world, wx, wy, wz);
@@ -113,11 +125,12 @@ final class BlockLights {
                 }
             }
         }
-        return new SectionLighting(lights, decorative);
+        return new SectionLighting(lights, decorative, microblocks);
     }
 
-    record SectionLighting(List<Source> lamps, Map<Integer, ModLampColors.Fixture> decorative) {
-        private static final SectionLighting EMPTY = new SectionLighting(List.of(), Map.of());
+    record SectionLighting(List<Source> lamps, Map<Integer, ModLampColors.Fixture> decorative,
+                           Map<Integer, List<MicroblockLights.Part>> microblocks) {
+        private static final SectionLighting EMPTY = new SectionLighting(List.of(), Map.of(), Map.of());
     }
 
     private static void addLampFaces(List<Source> lights, World world, Block block,
@@ -140,16 +153,41 @@ final class BlockLights {
             var neighbor = world.getBlock(nx, ny, nz);
             if (neighbor == block || neighbor.isNormalCube(world, nx, ny, nz)
                     || !block.shouldSideBeRendered(world, nx, ny, nz, side.ordinal())) continue;
-            var direction = new Vector3f(side.offsetX, side.offsetY, side.offsetZ);
-            var u = side.offsetX == 0 ? new Vector3f(1, 0, 0) : new Vector3f(0, 0, 1);
-            var v = direction.cross(u, new Vector3f());
-            // Put a one-sided emitter just beyond the block face, pointing outward.
-            var panel = new Lamp(x + 0.5 + 0.508 * side.offsetX, y + 0.5 + 0.508 * side.offsetY,
-                    z + 0.5 + 0.508 * side.offsetZ, size, size, u, v, direction,
-                    color.red() * radiance, color.green() * radiance, color.blue() * radiance);
-            lights.add(new Source(x, y, z, level, type, side.ordinal(),
-                    true, panel, null, side.ordinal()));
+            lights.add(rectangle(x, y, z, level, type, side, side.ordinal(),
+                    x + 0.5 + 0.5 * side.offsetX, y + 0.5 + 0.5 * side.offsetY,
+                    z + 0.5 + 0.5 * side.offsetZ, size, size, color, radiance));
         }
+    }
+
+    static Source microblockFace(int x, int y, int z, TerrainFaceLayers.Face face, int slot,
+            ModLampColors.Fixture fixture, TerrainSection section) {
+        int axis = Math.abs(face.direction()) - 1;
+        var side = MicroblockLights.direction(face.direction());
+        double plane = face.plane() / 4096.0;
+        double a = (face.minimumA() + face.maximumA()) / 8192.0;
+        double b = (face.minimumB() + face.maximumB()) / 8192.0;
+        float sizeA = (face.maximumA() - face.minimumA()) * (0.98f / 4096);
+        float sizeB = (face.maximumB() - face.minimumB()) * (0.98f / 4096);
+        return rectangle(x, y, z, fixture.level(), Emitter.MICROBLOCK_FACE, side, slot,
+                section.x() + (axis == 0 ? plane : axis == 1 ? b : a),
+                section.y() + (axis == 0 ? a : axis == 1 ? plane : b),
+                section.z() + (axis == 0 ? b : axis == 1 ? a : plane),
+                sizeA, sizeB, fixture.color(), fixture.level() * GLOWSTONE_RADIANCE_PER_LEVEL);
+    }
+
+    private static Source rectangle(int x, int y, int z, int level, Emitter type, ForgeDirection side, int slot,
+            double centerX, double centerY, double centerZ, float sizeA, float sizeB, BlockLightColor color,
+            float radiance) {
+        var normal = new Vector3f(side.offsetX, side.offsetY, side.offsetZ);
+        // Cyclic tangents match the face dimensions provided by the captured mesh.
+        var u = side.offsetX != 0 ? new Vector3f(0, 1, 0)
+                : side.offsetY != 0 ? new Vector3f(0, 0, 1) : new Vector3f(1, 0, 0);
+        var v = normal.cross(u, new Vector3f());
+        // Keep the one-sided emitter just outside the rendered surface.
+        var lamp = new Lamp(centerX + 0.008 * side.offsetX, centerY + 0.008 * side.offsetY,
+                centerZ + 0.008 * side.offsetZ, sizeA, sizeB, u, v, normal,
+                color.red() * radiance, color.green() * radiance, color.blue() * radiance);
+        return new Source(x, y, z, level, type, side.ordinal(), true, lamp, null, slot);
     }
 
     private static Source fromFixture(int x, int y, int z, boolean opaque, ModLampColors.Fixture fixture) {
@@ -301,9 +339,11 @@ final class BlockLights {
     }
 
     enum Emitter {
-        TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE, GLOWSTONE_FACE;
+        TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE, GLOWSTONE_FACE, DECORATIVE_FACE, MICROBLOCK_FACE;
 
-        boolean isBlockFace() { return this == LAMP_FACE || this == GLOWSTONE_FACE; }
+        boolean isBlockFace() {
+            return this == LAMP_FACE || this == GLOWSTONE_FACE || this == DECORATIVE_FACE || this == MICROBLOCK_FACE;
+        }
     }
     record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
                   BlockLightColor color, int slot) {
@@ -311,7 +351,7 @@ final class BlockLights {
             this(x, y, z, level, type, orientation, opaque, null, null, 0);
         }
 
-        boolean usesBlockLightBudget() { return lamp == null || type == Emitter.GLOWSTONE_FACE; }
+        boolean usesBlockLightBudget() { return lamp == null || type.isBlockFace() && type != Emitter.LAMP_FACE; }
 
         EmitterKey key() { return new EmitterKey(x, y, z, type, type.isBlockFace() ? null : lamp, slot); }
     }

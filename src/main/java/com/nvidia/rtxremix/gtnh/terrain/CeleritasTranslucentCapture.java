@@ -13,6 +13,7 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 
@@ -30,6 +31,10 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.IC2_REINFORCED_GLASS,
             TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
             TerrainScene.Layer.BW_EXTRA_BOROSILICATE_GLASS, TerrainScene.Layer.BW_TRANSPARENT_BOROSILICATE_GLASS,
+            TerrainScene.Layer.FUTURE_GLASS, TerrainScene.Layer.TINKERS_STAINED_GLASS,
+            TerrainScene.Layer.TINKERS_STAINED_GLASS_PANE, TerrainScene.Layer.CHISEL_BUBBLE_GLASS,
+            TerrainScene.Layer.CHISEL_PANEL_GLASS, TerrainScene.Layer.CHISEL_FANCY_GLASS,
+            TerrainScene.Layer.CHISEL_BORDERLESS_GLASS, TerrainScene.Layer.CHISEL_FORESTRY_GLASS,
             TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.MACHINE, TerrainScene.Layer.GRASS_BLOCK
     };
     private static final int HOST_CUTOUT = Arrays.asList(PROFILES).indexOf(TerrainScene.Layer.HOST_CUTOUT);
@@ -171,6 +176,13 @@ public final class CeleritasTranslucentCapture {
         var bwTiered = bwTieredBlock == null ? null : blockSprites(optics, bwTieredBlock);
         var bwExtraBlock = optics.bwExtraBlock();
         var bwExtra = bwExtraBlock == null ? null : blockSprites(optics, bwExtraBlock);
+        var futureBlock = optics.futureGlassBlock();
+        var future = futureBlock == null ? null : blockSprites(optics, futureBlock);
+        var tinkersBlock = optics.tinkersStainedGlassBlock();
+        var tinkers = tinkersBlock == null ? null : blockSprites(optics, tinkersBlock);
+        var tinkersPaneBlock = optics.tinkersStainedPaneBlock();
+        var tinkersPanes = tinkersPaneBlock == null ? null : blockSprites(optics, tinkersPaneBlock);
+        var chisel = new HashMap<Block, GlassSprite[]>();
         var oilBlock = optics.oilBlock();
         var oil = liveNeighbors != null && oilBlock != null
                 ? GlassSprite.sides(optics.modFluidLayer(oilBlock), oilBlock, 0, null) : null;
@@ -182,6 +194,12 @@ public final class CeleritasTranslucentCapture {
             if (ice != null && block == Blocks.ice) return ice;
             if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
             if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
+            if (future != null && block == futureBlock) return future[metaAt.at(x, y, z) & 15];
+            if (tinkers != null && block == tinkersBlock) return tinkers[metaAt.at(x, y, z) & 15];
+            if (tinkersPanes != null && block == tinkersPaneBlock) return tinkersPanes[metaAt.at(x, y, z) & 15];
+            if (optics.isChiselGlass(block)) {
+                return chisel.computeIfAbsent(block, key -> blockSprites(optics, key))[metaAt.at(x, y, z) & 15];
+            }
             if (oil != null && block == oilBlock
                     && !optics.touchesUnsupportedVanillaWater(liveNeighbors, liveMetas, waterEnabled, x, y, z)) return oil;
             return null;
@@ -386,12 +404,15 @@ public final class CeleritasTranslucentCapture {
             for (int side = 0; side < 6; side++) {
                 var icon = block.getIcon(side, meta);
                 if (icon != null) baseIcons.add(icon);
+            }
+            if (edge != null) baseIcons.add(edge);
+            if (layer == TerrainScene.Layer.TINKERS_STAINED_GLASS || layer == TerrainScene.Layer.TINKERS_STAINED_GLASS_PANE) {
+                TinkersGlassSprites.append(block, meta, baseIcons);
+            }
+            for (var icon : baseIcons) {
                 var sprite = SpriteBounds.of(icon);
                 if (sprite != null) bounds.add(sprite);
             }
-            if (edge != null) baseIcons.add(edge);
-            var edgeBounds = SpriteBounds.of(edge);
-            if (edgeBounds != null) bounds.add(edgeBounds);
             if (layer != TerrainScene.Layer.BUILDCRAFT_OIL) {
                 for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons, layer.isGlass())) {
                     var sprite = SpriteBounds.of(ctmIcon);
