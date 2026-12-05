@@ -369,3 +369,9 @@
 - **Porting Strategy** B/C。复用 Celeritas 在构造地形可见列表时传入的搜索距离、遮挡相机和区块距离判断。保留宿主当前列表和距离以内视锥外的居民网格。超出范围且宿主当前列表已剔除的区块，通过现有 `RemixMeshStore.Mesh#hide` 撤下全部地形实例及对应合成深度输入。重新入围时复用缓存，真正卸载时沿用既有退休流程。
 - **Required Differences** Angelica 可先隐藏区块，再释放同一区块的构建结果。保留网格资源期间，RTX 主场景也需要撤下该实例。桥接仅处理 Angelica 的搜索距离，独立灯源预算沿用现有策略。全场景和局部地形共用同一提交入口。
 - **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`。JVM 验证区块退场即撤下不透明、贴花、草叶、水、玻璃及清玻璃实例，连续越界帧不会重复撤下，重新入围复用网格，真正卸载才释放深度资源。多人服务器实机由用户复测。
+
+### 体积云后大气照明穹顶程序重绑
+
+- **Reference Files** 本地 `SkyAtmosphere#generate,composeClouds`、`SkyCloudDome#render`。
+- **Porting Strategy** B。`SkyCloudDome#render` 在云合成期间切换 GL compute program 且按约定由 `SkyAtmosphere` 负责恢复。修复 `SkyAtmosphere#generate` 在 Pass 3（`LightingDomeImage`）前显式重绑 `computeProgram`、`GL_TEXTURE0` / `lightingTexture` / sampler 0 及 image unit 4，并缓存 `DomeGain` uniform 位置，解决开启体积云与云影后照明穹顶冻结在进图初期白天天空的问题。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 通过；RTX 5070 OpenGL 4.5 离屏探针验证体积云 + `cloudsLightScene=true` 下白天→黑夜照明穹顶亮度由 `2.0358` 降至 `0.0546`（`37.30×`，`glErr=0`）。

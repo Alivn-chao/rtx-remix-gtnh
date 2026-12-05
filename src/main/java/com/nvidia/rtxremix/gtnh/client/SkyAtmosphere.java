@@ -92,6 +92,7 @@ final class SkyAtmosphere implements AutoCloseable {
     private int backgroundProgram;
     private int vao;
     private int pass;
+    private int domeGain;
     private int forward;
     private int right;
     private int up;
@@ -117,6 +118,7 @@ final class SkyAtmosphere implements AutoCloseable {
                 computeProgram = GlProgram.compute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
             }
             pass = glGetUniformLocation(computeProgram, "Pass");
+            domeGain = glGetUniformLocation(computeProgram, "DomeGain");
             uniform(computeProgram, "AtmosphereParameters", 0.76f, 0, 0, 0);
             backgroundProgram = GlProgram.fullscreen(BACKGROUND);
             forward = glGetUniformLocation(backgroundProgram, "forward");
@@ -181,8 +183,13 @@ final class SkyAtmosphere implements AutoCloseable {
             if (refreshLighting) {
                 // Scale the lighting copy only. The visible sky and aerial perspective
                 // continue to sample the unscaled texture.
+                // composeClouds binds SkyCloudDome's compute program and image units 0..3.
+                glUseProgram(computeProgram);
+                glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, lightingTexture);
-                glProgramUniform1f(computeProgram, glGetUniformLocation(computeProgram, "DomeGain"), lightingGain);
+                glBindSampler(0, 0);
+                glBindImageTexture(4, images[4], 0, false, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                glProgramUniform1f(computeProgram, domeGain, lightingGain);
                 glProgramUniform1i(computeProgram, pass, 3);
                 glDispatchCompute(WIDTH / 8, HEIGHT / 8, 1);
                 glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
