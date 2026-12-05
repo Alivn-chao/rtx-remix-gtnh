@@ -52,9 +52,8 @@ final class AtlasMaterials implements AutoCloseable {
     private final Map<Long, List<LampSprite>> lamps = new HashMap<>();
     private final Map<Long, List<FoliageSprite>> foliage = new HashMap<>();
     private final Map<Long, List<DecalSprite>> decalSprites = new HashMap<>();
-    private final Map<Long, List<TintedEmissiveSprite>> tintedEmissives = new HashMap<>();
+    private final Map<Long, List<Ae2Sprite>> ae2Sprites = new HashMap<>();
     private boolean hasSpriteDecals;
-    private boolean hasTintedEmissives;
     private final Map<IIcon, BlockLightColor.Sample> lightColors = new IdentityHashMap<>();
     private int atlasWidth;
     private int atlasHeight;
@@ -91,12 +90,11 @@ final class AtlasMaterials implements AutoCloseable {
                 var layer = foliageLayer(id.getResourceDomain(), id.getResourcePath());
                 if (layer != null) indexFoliage(sprite, layer);
                 var normalMap = loadSurfaceDetails ? read(game, id, "_n") : null;
-                var specular = loadSurfaceDetails ? read(game, id, "_s") : null;
+                var specular = loadSurfaceDetails || id.getResourceDomain().equals("appliedenergistics2")
+                        ? read(game, id, "_s") : null;
                 boolean authoredEmission = hasAuthoredEmission(specular);
-                if (!authoredEmission) {
-                    int tintedLevel = ae2TintedEmissionLevel(id.getResourceDomain(), id.getResourcePath());
-                    if (tintedLevel > 0) indexTintedEmissive(sprite, tintedLevel);
-                }
+                var ae2 = ae2Face(id.getResourceDomain(), id.getResourcePath(), authoredEmission);
+                if (ae2 != null) indexAe2Sprite(sprite, ae2);
                 var relief = loadSurfaceDetails || isProjectRedLamp(id) ? fallback(id) : null;
                 var mask = emissionMask(id, authoredEmission);
                 boolean hasMask = mask != EmissionMask.NONE;
@@ -104,7 +102,8 @@ final class AtlasMaterials implements AutoCloseable {
                 boolean animated = hasMask && sprite.getFrameCount() > 1;
                 BufferedImage indicatorImage = hasMask && !animated && !mask.isLampSurface()
                         && mask != EmissionMask.HEATING_COIL ? read(game, id, "") : null;
-                paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, albedo, relief, mask,
+                paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, loadSurfaceDetails,
+                        albedo, relief, mask,
                         indicatorImage);
                 if (hasMask) {
                     indicators++;
@@ -454,35 +453,51 @@ final class AtlasMaterials implements AutoCloseable {
         };
     }
 
-    private void indexTintedEmissive(TextureAtlasSprite sprite, int level) {
+    static Ae2Face ae2Face(String domain, String path, boolean authored) {
+        if (!domain.equals("appliedenergistics2")) return null;
+        String name = path.toLowerCase(Locale.ROOT);
+        int level = ae2TintedEmissionLevel(domain, name);
+        // Cable-bus parts use their ItemPart sprite for the base front in the block atlas.
+        boolean stack = name.startsWith("mesmart_") || name.startsWith("medense_")
+                || name.startsWith("mecablesmart") || name.startsWith("part") || name.startsWith("itempart.")
+                || name.startsWith("blockspatialpylon") || name.startsWith("blockcrafting");
+        if (name.equals("white")) return new Ae2Face(false, AE2_BRIGHT_SCREEN_LEVEL, authored, Ae2FaceLighting.Power.DRIVE);
+        if (!stack && level == 0) return null;
+        var power = Ae2FaceLighting.Power.SPRITE;
+        if (level != 0 && name.startsWith("part")) {
+            power = name.equals("partmonitorsidesstatuslights") ? Ae2FaceLighting.Power.DISPLAY_SIDE : Ae2FaceLighting.Power.DISPLAY;
+        }
+        return new Ae2Face(stack, level, authored, power);
+    }
+
+    private void indexAe2Sprite(TextureAtlasSprite sprite, Ae2Face face) {
         int left = sprite.getOriginX(), top = sprite.getOriginY();
         int right = left + sprite.getIconWidth(), bottom = top + sprite.getIconHeight();
         if (left < 0 || top < 0 || left >= right || top >= bottom || right > atlasWidth || bottom > atlasHeight) return;
-        var entry = new TintedEmissiveSprite(left, top, right, bottom, level);
+        var entry = new Ae2Sprite(left, top, right, bottom, face);
         for (int row = top / ATLAS_CELL; row <= (bottom - 1) / ATLAS_CELL; row++) {
             for (int col = left / ATLAS_CELL; col <= (right - 1) / ATLAS_CELL; col++) {
-                tintedEmissives.computeIfAbsent(tileKey(col, row), ignored -> new ArrayList<>()).add(entry);
+                ae2Sprites.computeIfAbsent(tileKey(col, row), ignored -> new ArrayList<>()).add(entry);
             }
         }
-        hasTintedEmissives = true;
     }
 
-    boolean hasTintedEmissives() { return hasTintedEmissives; }
+    boolean hasAe2Sprites() { return !ae2Sprites.isEmpty(); }
 
-    int tintedEmissiveAt(float u, float v) {
-        if (!hasTintedEmissives) return 0;
+    Ae2Face ae2FaceAt(float u, float v) {
         float x = u * atlasWidth, y = v * atlasHeight;
-        var cell = tintedEmissives.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
-        if (cell == null) return 0;
+        var cell = ae2Sprites.get(tileKey((int) (x / ATLAS_CELL), (int) (y / ATLAS_CELL)));
+        if (cell == null) return null;
         for (var sprite : cell) {
             if (x >= sprite.left() && x < sprite.right() && y >= sprite.top() && y < sprite.bottom()) {
-                return sprite.level();
+                return sprite.face();
             }
         }
-        return 0;
+        return null;
     }
 
-    private record TintedEmissiveSprite(int left, int top, int right, int bottom, int level) {}
+    record Ae2Face(boolean stack, int level, boolean authored, Ae2FaceLighting.Power power) {}
+    private record Ae2Sprite(int left, int top, int right, int bottom, Ae2Face face) {}
 
     boolean hasSpriteDecals() { return hasSpriteDecals; }
 
@@ -779,9 +794,8 @@ final class AtlasMaterials implements AutoCloseable {
         lamps.clear();
         foliage.clear();
         decalSprites.clear();
-        tintedEmissives.clear();
+        ae2Sprites.clear();
         hasSpriteDecals = false;
-        hasTintedEmissives = false;
         lightColors.clear();
         SceneCleanup.runAll(
                 () -> { if (emission != 0) { textures.destroy(emission); emission = 0; } },
@@ -804,7 +818,7 @@ final class AtlasMaterials implements AutoCloseable {
             this.height = height;
         }
 
-        int blit(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
+        int blit(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s, boolean surfaceDetails,
                 ByteBuffer albedo, SurfaceRelief relief, EmissionMask mask,
                 BufferedImage indicatorImage) {
             boolean indicator = mask != EmissionMask.NONE;
@@ -827,7 +841,7 @@ final class AtlasMaterials implements AutoCloseable {
                 }
                 normal.flip();
             }
-            if ((s != null || relief != null) && roughness == null) {
+            if ((s != null && surfaceDetails || relief != null) && roughness == null) {
                 roughness = MemoryUtil.memAlloc(width * height);
                 metallic = MemoryUtil.memCalloc(width * height);
                 MemoryUtil.memSet(roughness, 230);
@@ -848,8 +862,10 @@ final class AtlasMaterials implements AutoCloseable {
                     }
                     if (s != null) {
                         int argb = sample(s, x - left, y - top, right - left, bottom - top);
-                        roughness.put(offset, SurfaceRelief.authoredRoughness(argb));
-                        metallic.put(offset, (byte) (((argb >>> 8) & 255) >= 230 ? 255 : 0));
+                        if (surfaceDetails) {
+                            roughness.put(offset, SurfaceRelief.authoredRoughness(argb));
+                            metallic.put(offset, (byte) (((argb >>> 8) & 255) >= 230 ? 255 : 0));
+                        }
                         brightness = argb >>> 24;
                     } else if (relief != null) {
                         roughness.put(offset, (byte) Math.round(relief.roughness() * 255f));

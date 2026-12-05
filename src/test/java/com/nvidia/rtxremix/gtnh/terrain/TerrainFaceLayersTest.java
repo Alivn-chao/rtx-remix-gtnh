@@ -12,6 +12,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
@@ -502,37 +503,77 @@ class TerrainFaceLayersTest {
     void separatesCoplanarCutoutStacksAndSplitsTintedAe2Emissives() {
         int stride = HardcodedVertex.STRIDE;
         // 3 coplanar cutout quads on the same face (e.g. AE2 smart cable or terminal front):
-        // quad 0 = non-emissive base, quad 1 = bright blue tinted emissive, quad 2 = dark/unpowered black overlay
-        var vertices = ByteBuffer.allocate(12 * stride).order(ByteOrder.nativeOrder());
+        // Three AE2 layers and an unrelated overlay on the same plane.
+        var vertices = ByteBuffer.allocate(16 * stride).order(ByteOrder.nativeOrder());
         quad(vertices, 0, 2, 3, 1);
         quad(vertices, 4, 2, 3, 1);
         quad(vertices, 8, 2, 3, 1);
+        quad(vertices, 12, 2, 3, 1);
         for (int i = 0; i < 4; i++) {
             vertices.putFloat(i * stride + 24, 0.1f).putFloat(i * stride + 28, 0.1f).putInt(i * stride + 32, 0xffffffff);
             vertices.putFloat((4 + i) * stride + 24, 0.5f).putFloat((4 + i) * stride + 28, 0.5f)
                     .putInt((4 + i) * stride + 32, 0xff3090ff);
             vertices.putFloat((8 + i) * stride + 24, 0.5f).putFloat((8 + i) * stride + 28, 0.5f)
                     .putInt((8 + i) * stride + 32, 0xff080808);
+            vertices.putFloat((12 + i) * stride + 24, 0.9f).putFloat((12 + i) * stride + 28, 0.9f);
         }
         var surface = new TerrainSurface(TerrainVertexFormat.COMPACT, TerrainScene.Layer.CUTOUT,
                 vertices.array(), true, null);
 
+        var base = new AtlasMaterials.Ae2Face(true, 0, false, Ae2FaceLighting.Power.SPRITE);
+        var overlay = AtlasMaterials.ae2Face("appliedenergistics2", "PartTerminal_Bright", false);
         var split = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), java.util.Map.of(),
-                (u, v) -> u > 0.4f ? 6 : 0);
+                (u, v) -> u > 0.8f ? null : u > 0.4f ? overlay : base,
+                (power, data, first) -> Ae2FaceLighting.State.ON);
 
         assertEquals(2, split.size());
         var plain = split.stream().filter(s -> s.emission() == null).findFirst().orElseThrow();
         var lit = split.stream().filter(s -> s.emission() != null).findFirst().orElseThrow();
         // Plain keeps quad 0 (z = 3.0) and unpowered quad 2 (z = 3.0 + 2/2048); lit gets quad 1 (z = 3.0 + 1/2048).
-        assertEquals(8, plain.vertexCount());
+        assertEquals(12, plain.vertexCount());
         assertEquals(4, lit.vertexCount());
         var plainBuf = ByteBuffer.wrap(plain.data()).order(ByteOrder.nativeOrder());
         var litBuf = ByteBuffer.wrap(lit.data()).order(ByteOrder.nativeOrder());
         assertEquals(3f, plainBuf.getFloat(8));
         assertTrue(litBuf.getFloat(8) > 3f);
         assertTrue(plainBuf.getFloat(4 * stride + 8) > litBuf.getFloat(8));
+        assertEquals(3f, plainBuf.getFloat(8 * stride + 8));
+        assertEquals(3f, vertices.getFloat(4 * stride + 8), "published source bytes stay immutable");
         assertEquals(6, lit.emission().level());
         assertTrue(lit.emission().color().blue() > lit.emission().color().red());
+    }
+
+    @Test
+    void terminalPowerGatesBothDefaultAndAuthoredEmission() {
+        int stride = HardcodedVertex.STRIDE;
+        var vertices = ByteBuffer.allocate(4 * stride).order(ByteOrder.nativeOrder());
+        quad(vertices, 0, 2, 3, 1);
+        for (int i = 0; i < 4; i++) vertices.putInt(i * stride + 32, 0xffffffff);
+        var surface = new TerrainSurface(TerrainVertexFormat.COMPACT, TerrainScene.Layer.CUTOUT, vertices.array(), true, null);
+
+        var defaultFace = AtlasMaterials.ae2Face("appliedenergistics2", "PartTerminal_Bright", false);
+        var base = AtlasMaterials.ae2Face("appliedenergistics2", "ItemPart.Terminal", false);
+        assertTrue(base.stack());
+        assertEquals(0, base.level());
+        assertTrue(AtlasMaterials.ae2Face("appliedenergistics2", "BlockCraftingFitSolid", false).stack());
+        var authoredFace = AtlasMaterials.ae2Face("appliedenergistics2", "PartTerminal_Bright", true);
+        TerrainFaceLayers.Ae2PowerLookup off = (power, data, first) -> {
+            assertEquals(Ae2FaceLighting.Power.DISPLAY, power);
+            return Ae2FaceLighting.State.OFF;
+        };
+        TerrainFaceLayers.Ae2PowerLookup on = (power, data, first) -> Ae2FaceLighting.State.ON;
+        var offDefault = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), java.util.Map.of(), (u, v) -> defaultFace, off);
+        assertSame(surface, offDefault.get(0));
+        var offAuthored = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), java.util.Map.of(), (u, v) -> authoredFace, off);
+        assertSame(TerrainFaceLayers.UNLIT_AE2, offAuthored.get(0).emission());
+        var onAuthored = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), java.util.Map.of(), (u, v) -> authoredFace, on);
+        assertSame(surface, onAuthored.get(0));
+
+        var white = AtlasMaterials.ae2Face("appliedenergistics2", "White", true);
+        assertEquals(Ae2FaceLighting.Power.DRIVE, white.power());
+        var unrelated = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), java.util.Map.of(), (u, v) -> white,
+                (power, data, first) -> Ae2FaceLighting.State.UNRELATED);
+        assertSame(surface, unrelated.get(0));
     }
 
     @Test

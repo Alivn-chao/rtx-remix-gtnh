@@ -25,70 +25,84 @@ final class TerrainFaceLayers {
 
     private TerrainFaceLayers() {}
 
+    static final ModLampColors.Fixture UNLIT_AE2 = new ModLampColors.Fixture(BlockLightColor.fromSrgb(0), 0, -1, 0);
+
     static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
             Map<Integer, ModLampColors.Fixture> decorative) {
-        return splitDecorativeFaces(sources, decorative, null);
+        return splitDecorativeFaces(sources, decorative, null, null);
     }
 
     static List<TerrainSurface> splitDecorativeFaces(List<TerrainSurface> sources,
-            Map<Integer, ModLampColors.Fixture> decorative, TintedEmissiveLookup tintedEmissives) {
-        boolean hasTinted = tintedEmissives != null;
+            Map<Integer, ModLampColors.Fixture> decorative, Ae2FaceLookup ae2Faces, Ae2PowerLookup ae2Power) {
+        if (decorative.isEmpty() && ae2Faces == null) return sources;
         var result = new ArrayList<TerrainSurface>(sources.size());
         for (var source : sources) {
             var layer = source.layer();
-            boolean decorativeLayer = !decorative.isEmpty()
-                    && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID);
-            boolean separateCutout = layer == TerrainScene.Layer.CUTOUT;
-            boolean tintedLayer = hasTinted && (layer == TerrainScene.Layer.CUTOUT
+            boolean lampLayer = !decorative.isEmpty() && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID);
+            boolean ae2Layer = ae2Faces != null && (layer == TerrainScene.Layer.CUTOUT || layer == TerrainScene.Layer.SOLID
                     || layer == TerrainScene.Layer.MACHINE || layer == TerrainScene.Layer.DECAL);
-            if (!decorativeLayer && !separateCutout && !tintedLayer) {
+            var faces = ae2Layer ? findAe2Faces(source, ae2Faces) : null;
+            if (!lampLayer && faces == null) {
                 result.add(source);
                 continue;
             }
             var prepared = source.prepare();
-            var vertices = ByteBuffer.wrap(prepared.data()).order(ByteOrder.nativeOrder());
-            int count = vertices.remaining() / STRIDE;
-            if (separateCutout) {
-                // Separate coplanar cutout stacks (e.g. AE2 smart cables, terminals, spatial pylons)
-                // before splitting any tinted emissive layers into separate materials.
-                count = removeIdenticalQuads(vertices, count);
-                separate(vertices, count);
-            }
-            int byteLimit = count * STRIDE;
-            int quadCount = count / 4;
-            if (!decorativeLayer && !tintedLayer) {
-                byte[] separated = byteLimit == prepared.data().length
-                        ? prepared.data() : java.util.Arrays.copyOf(prepared.data(), byteLimit);
-                result.add(new TerrainSurface(source.format(), layer, separated, true, source.media(),
-                        source.emission(), source.synthesized()));
-                continue;
-            }
+            var original = ByteBuffer.wrap(prepared.data()).order(ByteOrder.nativeOrder());
+            int quadCount = original.remaining() / QUAD_BYTES;
             var fixtures = new ModLampColors.Fixture[quadCount];
-            var sizes = new LinkedHashMap<ModLampColors.Fixture, Integer>();
             for (int quad = 0; quad < quadCount; quad++) {
                 int first = quad * QUAD_BYTES;
-                ModLampColors.Fixture fixture = decorativeLayer ? decorative.get(blockFaceOwner(vertices, first)) : null;
-                if (fixture == null && tintedLayer) {
-                    fixture = tintedEmissiveFixture(vertices, first, tintedEmissives);
+                var fixture = lampLayer ? decorative.get(blockFaceOwner(original, first)) : null;
+                if (fixture == null && faces != null && faces[quad] != null) {
+                    fixture = ae2Fixture(original, first, faces[quad], ae2Power);
                 }
-                fixtures[quad] = fixture;
-                sizes.merge(fixture, QUAD_BYTES, Integer::sum);
+                fixtures[quad] = fixture == null ? source.emission() : fixture;
             }
-            if (sizes.size() == 1 && sizes.containsKey(null)) {
-                if (separateCutout) {
-                    byte[] separated = byteLimit == prepared.data().length
-                            ? prepared.data() : java.util.Arrays.copyOf(prepared.data(), byteLimit);
-                    result.add(new TerrainSurface(source.format(), layer, separated, true, source.media(),
-                            source.emission(), source.synthesized()));
-                } else {
-                    result.add(source);
+
+            var quads = new BitSet(quadCount);
+            quads.set(0, quadCount);
+            var data = prepared.data();
+            if (faces != null) {
+                var seen = new HashSet<ByteBuffer>();
+                var stacks = new HashMap<Face, Integer>();
+                ByteBuffer moved = null;
+                for (int quad = 0; quad < quadCount; quad++) {
+                    var ae2 = faces[quad];
+                    if (ae2 == null) continue;
+                    int first = quad * QUAD_BYTES;
+                    boolean driveLed = ae2.power() == Ae2FaceLighting.Power.DRIVE
+                            && ae2Power.state(ae2.power(), original, first) != Ae2FaceLighting.State.UNRELATED;
+                    if (!driveLed && !(layer == TerrainScene.Layer.CUTOUT && ae2.stack())) continue;
+                    if (!seen.add(original.slice(first, QUAD_BYTES))) {
+                        quads.clear(quad);
+                        continue;
+                    }
+                    var face = face(original, first);
+                    if (face == null) continue;
+                    // RenderDrive draws its LED on the same plane as the larger disk slot underneath.
+                    int index = stacks.merge(face, 1, Integer::sum) - (driveLed ? 0 : 1);
+                    if (index == 0) continue;
+                    if (moved == null) {
+                        data = data.clone();
+                        moved = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder());
+                    }
+                    offsetFace(moved, first, face, index);
                 }
+            }
+
+            var sizes = new LinkedHashMap<ModLampColors.Fixture, Integer>();
+            for (int quad = quads.nextSetBit(0); quad >= 0; quad = quads.nextSetBit(quad + 1)) {
+                sizes.merge(fixtures[quad], QUAD_BYTES, Integer::sum);
+            }
+            if (data == prepared.data() && quads.cardinality() == quadCount && sizes.size() == 1
+                    && sizes.containsKey(source.emission())) {
+                result.add(source);
                 continue;
             }
             var grouped = new LinkedHashMap<ModLampColors.Fixture, ByteBuffer>();
             sizes.forEach((fixture, size) -> grouped.put(fixture, ByteBuffer.allocate(size)));
-            for (int quad = 0; quad < quadCount; quad++) {
-                grouped.get(fixtures[quad]).put(prepared.data(), quad * QUAD_BYTES, QUAD_BYTES);
+            for (int quad = quads.nextSetBit(0); quad >= 0; quad = quads.nextSetBit(quad + 1)) {
+                grouped.get(fixtures[quad]).put(data, quad * QUAD_BYTES, QUAD_BYTES);
             }
             grouped.forEach((fixture, buffer) -> result.add(new TerrainSurface(
                     source.format(), layer, buffer.array(), true, source.media(), fixture, source.synthesized())));
@@ -96,27 +110,48 @@ final class TerrainFaceLayers {
         return result;
     }
 
-    private static ModLampColors.Fixture tintedEmissiveFixture(ByteBuffer vertices, int first,
-            TintedEmissiveLookup lookup) {
-        int opposite = first + 2 * STRIDE;
-        float u = 0.5f * (vertices.getFloat(first + 24) + vertices.getFloat(opposite + 24));
-        float v = 0.5f * (vertices.getFloat(first + 28) + vertices.getFloat(opposite + 28));
-        int level = lookup.levelAt(u, v);
-        if (level <= 0) return null;
-        int argb = vertices.getInt(first + 32);
-        int r = (argb >>> 16) & 255;
-        int g = (argb >>> 8) & 255;
-        int b = argb & 255;
-        // Keep unpowered or black-tinted overlays dark.
-        if (Math.max(r, Math.max(g, b)) < 24) return null;
-        return new ModLampColors.Fixture(BlockLightColor.fromSrgb(argb & 0xffffff), level, -1, 0);
+    private static AtlasMaterials.Ae2Face[] findAe2Faces(TerrainSurface source, Ae2FaceLookup lookup) {
+        var format = source.format();
+        boolean prepared = source.prepared();
+        var bytes = ByteBuffer.wrap(source.data()).order(prepared ? ByteOrder.nativeOrder() : ByteOrder.LITTLE_ENDIAN);
+        int stride = prepared ? STRIDE : format.stride;
+        int quads = source.vertexCount() / 4;
+        AtlasMaterials.Ae2Face[] faces = null;
+        for (int quad = 0; quad < quads; quad++) {
+            int first = 4 * quad * stride;
+            int opposite = first + 2 * stride;
+            float u = prepared ? (bytes.getFloat(first + 24) + bytes.getFloat(opposite + 24)) * 0.5f
+                    : (format.readUv(bytes, first, 0) + format.readUv(bytes, opposite, 0)) * 0.5f;
+            float v = prepared ? (bytes.getFloat(first + 28) + bytes.getFloat(opposite + 28)) * 0.5f
+                    : (format.readUv(bytes, first, 1) + format.readUv(bytes, opposite, 1)) * 0.5f;
+            var face = lookup.at(u, v);
+            if (face == null) continue;
+            if (faces == null) faces = new AtlasMaterials.Ae2Face[quads];
+            faces[quad] = face;
+        }
+        return faces;
+    }
+
+    private static ModLampColors.Fixture ae2Fixture(ByteBuffer vertices, int first, AtlasMaterials.Ae2Face face,
+            Ae2PowerLookup power) {
+        if (face.level() <= 0) return null;
+        var state = power.state(face.power(), vertices, first);
+        if (state == Ae2FaceLighting.State.UNRELATED) return null;
+        if (state == Ae2FaceLighting.State.OFF) return face.authored() ? UNLIT_AE2 : null;
+        if (face.authored()) return null;
+        int rgb = vertices.getInt(first + 32) & 0xffffff;
+        if (rgb == 0) return null;
+        // AE2 uses a finite color palette. Round off small shading differences before keying native materials.
+        int quantized = ((rgb >>> 20) << 16 | (rgb >>> 12 & 15) << 8 | (rgb >>> 4 & 15)) * 17;
+        if (quantized == 0) return null;
+        return new ModLampColors.Fixture(BlockLightColor.fromSrgb(quantized), face.level(), -1, 0);
     }
 
     @FunctionalInterface
-    interface TintedEmissiveLookup {
-        int levelAt(float u, float v);
-    }
+    interface Ae2FaceLookup { AtlasMaterials.Ae2Face at(float u, float v); }
 
+    @FunctionalInterface
+    interface Ae2PowerLookup { Ae2FaceLighting.State state(Ae2FaceLighting.Power power, ByteBuffer vertices, int first); }
     private static int blockFaceOwner(ByteBuffer vertices, int first) {
         var face = face(vertices, first);
         if (face == null || face.plane() % 4096 != 0) return -1;
@@ -237,11 +272,15 @@ final class TerrainFaceLayers {
             if (face == null) continue;
             int layer = layers.merge(face, 1, Integer::sum) - 1;
             if (layer == 0) continue;
-            int axis = (Math.abs(face.direction()) - 1) * Float.BYTES;
-            float bias = Math.copySign(Math.min(layer, 8) * LAYER_STEP, face.direction());
-            for (int vertex = first; vertex < first + 4 * STRIDE; vertex += STRIDE) {
-                vertices.putFloat(vertex + axis, vertices.getFloat(vertex + axis) + bias);
-            }
+            offsetFace(vertices, first, face, layer);
+        }
+    }
+
+    private static void offsetFace(ByteBuffer vertices, int first, Face face, int layer) {
+        int axis = (Math.abs(face.direction()) - 1) * Float.BYTES;
+        float bias = Math.copySign(Math.min(layer, 8) * LAYER_STEP, face.direction());
+        for (int vertex = first; vertex < first + QUAD_BYTES; vertex += STRIDE) {
+            vertices.putFloat(vertex + axis, vertices.getFloat(vertex + axis) + bias);
         }
     }
 
