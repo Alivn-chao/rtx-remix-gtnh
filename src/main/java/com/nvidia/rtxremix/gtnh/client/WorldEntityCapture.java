@@ -8,7 +8,9 @@ import com.gtnewhorizon.gtnhlib.client.renderer.TessellatorManager;
 import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.InstanceCategoryBit;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
+import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
+import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.MeshUploader;
@@ -31,11 +33,13 @@ import net.minecraft.entity.Entity;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
+import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -55,9 +59,9 @@ import static org.lwjgl.opengl.GL45C.*;
 final class WorldEntityCapture {
     enum BatchCapture { NONE, DEPTH_WRITING, BLENDED }
 
-    private static final int MAX_TEXTURES = 128;
-    private static final int MAX_MATERIALS = 256;
-    private static final int MAX_TEXTURE_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_TEXTURES = 256;
+    private static final int MAX_MATERIALS = 512;
+    private static final int MAX_TEXTURE_BYTES = 64 * 1024 * 1024;
     private static final int MAX_ITEM_ATLAS_BYTES = 64 * 1024 * 1024;
     private static final AtomicLong NEXT_HASH = new AtomicLong(1L << 54);
     private final RendererScene scene;
@@ -68,6 +72,7 @@ final class WorldEntityCapture {
     private final Map<Integer, Texture> textures = new HashMap<>();
     private final Map<Surface, SurfaceBinding> materials = new HashMap<>();
     private final Map<EntitySurface, InstanceInfoBlendEXT> blends = new HashMap<>();
+    private final Matrix4f partToClip = new Matrix4f();
     private int textureBytes;
     private int itemAtlasSource;
     private long itemAtlas;
@@ -76,6 +81,7 @@ final class WorldEntityCapture {
     private int instancedTemplateParts;
     private final Object viewModelOwner = new Object();
     private int viewModelParts;
+    private boolean loggedSubmission;
     private final Runnable countCachedTesrPart = () -> cachedTesrParts++;
     private final Runnable countInstancedTemplatePart = () -> instancedTemplateParts++;
 
@@ -83,11 +89,28 @@ final class WorldEntityCapture {
         this.scene = scene;
         this.captureBlended = captureBlended;
         this.blockAtlasAlbedo = blockAtlasAlbedo;
-        submitter = scene.attachEntities(uploader);
+        submitter = scene.attachEntities(uploader, new RemixEntitySubmitter.DepthHost<>() {
+            @Override
+            public boolean includeInDepth(Surface surface) {
+                return !surface.state().blended();
+            }
+
+            @Override
+            public Object uploadDepth(FloatBuffer positions) {
+                return uploadDepthGeometry(positions);
+            }
+
+            @Override
+            public void releaseDepth(Object depth) {
+                releaseDepthGeometry(depth);
+            }
+        });
     }
 
     void captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera) {
         if (model.cubeList.isEmpty() || !submitter.hasCaptureRoom()) return;
+        boolean angelica = RemixClient.angelicaLoaded();
+        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return;
         var surface = currentSurface();
         if (surface == null) return;
         var geometry = models.get(model);
@@ -97,7 +120,7 @@ final class WorldEntityCapture {
         }
         var vertices = geometry.geometry();
         if (vertices == null) return;
-        int color = currentColor(RemixClient.angelicaLoaded());
+        int color = currentColor(angelica);
         if (color != -1) vertices = vertices.withUniformColor(color);
         capturePart(owner, surface, vertices, source, camera, null);
     }
@@ -207,6 +230,16 @@ final class WorldEntityCapture {
         }
     }
 
+    static int currentColorAbgr(boolean angelica) {
+        try (var stack = MemoryStack.stackPush()) {
+            var color = stack.mallocFloat(4);
+            if (angelica) GLSMQueries.glGetFloat(GL_CURRENT_COLOR, color);
+            else glGetFloatv(GL_CURRENT_COLOR, color);
+            return colorByte(color.get(3)) << 24 | colorByte(color.get(2)) << 16
+                    | colorByte(color.get(1)) << 8 | colorByte(color.get(0));
+        }
+    }
+
     static int colorByte(float value) {
         return Math.round(255f * Math.max(0f, Math.min(1f, value)));
     }
@@ -236,8 +269,44 @@ final class WorldEntityCapture {
 
     int publish(World world, SceneCamera camera) {
         resetPartCounts();
-        return submitter.publish(owner -> owner == viewModelOwner || isPresent(owner, world), this::bindSurface,
+        int parts = submitter.publish(owner -> owner == viewModelOwner || isPresent(owner, world), this::bindSurface,
                 camera.originX(), camera.originZ());
+        if (parts != 0 && !loggedSubmission) {
+            RemixClient.LOG.info("RTX Remix submitted {} world entity parts ({} depth parts).",
+                    parts, submitter.submittedDepth().size());
+            loggedSubmission = true;
+        }
+        return parts;
+    }
+
+    boolean hasSubmittedDepth() { return !submitter.submittedDepth().isEmpty(); }
+
+    void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
+        for (var part : submitter.submittedDepth()) {
+            var mesh = (DepthMesh) part.geometry();
+            mask.setTransform(camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip));
+            mask.draw(mesh.buffer(), mesh.vertices());
+        }
+    }
+
+    private static DepthMesh uploadDepthGeometry(FloatBuffer positions) {
+        int buffer = glCreateBuffers();
+        if (buffer == 0) throw new IllegalStateException("Unable to allocate entity depth geometry");
+        try {
+            glNamedBufferData(buffer, positions, GL_STATIC_DRAW);
+            return new DepthMesh(buffer, positions.remaining() / 3);
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                glDeleteBuffers(buffer);
+            } catch (RuntimeException | LinkageError cleanup) {
+                if (cleanup != error) error.addSuppressed(cleanup);
+            }
+            throw error;
+        }
+    }
+
+    private static void releaseDepthGeometry(Object depth) {
+        if (depth instanceof DepthMesh mesh && mesh.buffer() != 0) glDeleteBuffers(mesh.buffer());
     }
 
     int blendedParts() { return blendedParts; }
@@ -344,8 +413,9 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             return scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
-                    .size(width, height).pixelData(pixels).build());
+                    .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
         } finally {
             glPixelStorei(GL_PACK_ALIGNMENT, alignment);
             glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
@@ -390,4 +460,5 @@ final class WorldEntityCapture {
     private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
     private record Texture(long handle, int bytes) {}
     private record ModelGeometry(float scale, CapturedEntityGeometry geometry) {}
+    private record DepthMesh(int buffer, int vertices) {}
 }

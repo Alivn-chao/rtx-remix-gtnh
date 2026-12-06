@@ -24,13 +24,14 @@ import java.util.List;
 import java.util.Map;
 
 final class BlockLights {
-    private static final int LOCAL_RADIUS = 28;
-    private static final int LOCAL_LIGHTS = 64;
-    private static final int MAX_LIGHTS = 256;
+    private static final int LOCAL_RADIUS = 48;
+    private static final int LOCAL_LIGHTS = 192;
+    static final int MAX_LIGHTS = Math.max(256, Math.min(2048, Integer.getInteger("rtxremix.gtnh.maxBlockLights", 768)));
     private static final int MAX_INDICATORS = 20;
-    private static final int MAX_LAMP_FACES = 64;
+    private static final int MAX_LAMP_FACES = 256;
     private static final int INDICATOR_RANGE = 20;
-    private static final int LIGHTS_PER_CELL = 4;
+    private static final int LAMP_FACE_RANGE = 64;
+    private static final int LIGHTS_PER_CELL = 8;
     private static final float GENERIC_LIGHT_RADIUS = 0.18f;
     private static final float GENERIC_RADIANCE_PER_LEVEL = 25f;
     private static final float GLOWSTONE_FACE_SIZE = 0.98f;
@@ -260,16 +261,27 @@ final class BlockLights {
                 }
             }
         }
+        // Fill any remaining unused budget nearest-first so dense corridors do not cut off early.
+        if (selected.size() < MAX_LIGHTS) {
+            for (var candidate : candidates) {
+                if (selected.size() >= MAX_LIGHTS) break;
+                var source = candidate.source();
+                if (!source.usesBlockLightBudget()) continue;
+                selected.add(source);
+            }
+        }
         int indicators = 0;
         int lampFaces = 0;
+        double indicatorLimit = INDICATOR_RANGE * INDICATOR_RANGE;
+        double lampFaceLimit = LAMP_FACE_RANGE * LAMP_FACE_RANGE;
         for (var candidate : candidates) {
-            if (candidate.distance() >= INDICATOR_RANGE * INDICATOR_RANGE) break;
+            if (candidate.distance() >= lampFaceLimit) break;
             if (indicators >= MAX_INDICATORS && lampFaces >= MAX_LAMP_FACES) break;
             var source = candidate.source();
             if (source.usesBlockLightBudget()) continue;
             if (source.type() == Emitter.LAMP_FACE) {
                 if (lampFaces < MAX_LAMP_FACES && selected.add(source)) lampFaces++;
-            } else if (indicators < MAX_INDICATORS && selected.add(source)) {
+            } else if (candidate.distance() < indicatorLimit && indicators < MAX_INDICATORS && selected.add(source)) {
                 indicators++;
             }
         }

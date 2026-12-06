@@ -7,5 +7,5 @@
   "client": ["EntityRendererMixin", "MinecraftMixin", "RenderGlobalMixin", "TextureMapAccessor", "TextureMapMixin",
     "TextureUtilMixin", "TessellatorAccessor", "WorldRendererMixin", "ModelBoxAccessor", "ModelChestMixin",
     "TileEntityRendererDispatcherMixin", "RenderManagerMixin", "ModelRendererMixin", "TessellatorDrawMixin",
-    "IrisShaderLoadMixin"]
+    "IrisShaderLoadMixin", "AngelicaModelPartMixin", "AngelicaTesrBatchMixin"]
 }

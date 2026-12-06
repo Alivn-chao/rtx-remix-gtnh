@@ -129,7 +129,7 @@ public final class CeleritasTranslucentProvenance {
                 return;
             }
             Entry observed = (beforeOverride || afterOverride || beforeBlock == null
-                    || beforeBlock != afterBlock || beforeMeta < 0 || beforeMeta > 15 || beforeMeta != afterMeta)
+                    || beforeBlock != afterBlock || beforeMeta < 0 || beforeMeta != afterMeta)
                     ? Entry.AMBIGUOUS : new Entry(beforeBlock, beforeMeta, true);
             int key = SectionSnapshot.cellKey(localX, localY, localZ);
             entries.merge(key, observed, (prev, next) ->
@@ -150,17 +150,18 @@ public final class CeleritasTranslucentProvenance {
     private static final class Neighborhood {
         private static final int SIDE = 18;
         private final Block[] blocks = new Block[SIDE * SIDE * SIDE];
-        private final byte[] metadata = new byte[blocks.length];
+        // Match WorldSlice's full metadata. GT frames use extra bits for material and covers.
+        private final int[] metadata = new int[blocks.length];
 
         Neighborhood(CeleritasTranslucentCapture.BlockAt blockAt, CeleritasTranslucentCapture.MetaAt metaAt) {
             for (int z = -1; z <= 16; z++) {
                 for (int y = -1; y <= 16; y++) {
                     for (int x = -1; x <= 16; x++) {
                         int meta = metaAt.at(x, y, z);
-                        if (meta < 0 || meta > 15) continue;
+                        if (meta < 0) continue;
                         int index = index(x, y, z);
                         blocks[index] = blockAt.at(x, y, z);
-                        metadata[index] = (byte) meta;
+                        metadata[index] = meta;
                     }
                 }
             }

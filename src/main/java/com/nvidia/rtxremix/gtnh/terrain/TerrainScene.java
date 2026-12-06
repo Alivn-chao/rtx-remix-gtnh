@@ -169,7 +169,7 @@ public final class TerrainScene {
 
     public int drawPrepared(double cameraX, double cameraY, double cameraZ, int originX, int originZ,
             boolean drawWater, boolean drawGlass, boolean drawClearGlass, boolean solidDistantLeaves,
-            Predicate<TerrainSection> withinRange) {
+            Predicate<TerrainSection> withinRange, Predicate<TerrainSection> clearGlassReady) {
         visibleWater.clear();
         visibleClearGlass.clear();
         visibleMachines.clear();
@@ -179,7 +179,7 @@ public final class TerrainScene {
         int drawn = chunks.draw(new ChunkManager.DrawState(cameraX, cameraY, cameraZ, originX, originZ,
                 drawWater && !waterUploadFailed, drawGlass && !glassUploadFailed,
                 drawClearGlass && !clearGlassUploadFailed, solidDistantLeaves,
-                terrainBlend.nativePtr, distantLeafBlend.nativePtr, decalBlend.nativePtr), withinRange,
+                terrainBlend.nativePtr, distantLeafBlend.nativePtr, decalBlend.nativePtr), withinRange, clearGlassReady,
                 (data, usesAtlas, machines, solidLeaves, water) -> {
                     if (usesAtlas) atlas.animations.use(data.atlasCells());
                     if (machines != null) visibleMachines.add(machines);
@@ -205,9 +205,9 @@ public final class TerrainScene {
         }
 
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
-            return splitCeleritasAtlasLayers(
+            return mergeMachineSurfaces(splitCeleritasAtlasLayers(
                     TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay(),
-                            atlas.pbr.hasSpriteDecals() ? atlas.pbr::decalSpriteAt : null));
+                            atlas.pbr.hasSpriteDecals() ? atlas.pbr::decalSpriteAt : null)));
         }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
@@ -380,6 +380,54 @@ public final class TerrainScene {
         return surfaces;
     }
 
+    static List<TerrainSurface> mergeMachineSurfaces(List<TerrainSurface> sources) {
+        int machineCount = 0;
+        for (var source : sources) {
+            if (isMergeableMachine(source)) machineCount++;
+        }
+        if (machineCount <= 1) return sources;
+        var consumed = new boolean[sources.size()];
+        var result = new ArrayList<TerrainSurface>(sources.size());
+        for (int i = 0; i < sources.size(); i++) {
+            if (consumed[i]) continue;
+            var source = sources.get(i);
+            if (!isMergeableMachine(source)) {
+                result.add(source);
+                continue;
+            }
+            var format = source.format();
+            int total = source.data().length;
+            var group = new ArrayList<TerrainSurface>(2);
+            group.add(source);
+            for (int j = i + 1; j < sources.size(); j++) {
+                if (consumed[j]) continue;
+                var candidate = sources.get(j);
+                if (!isMergeableMachine(candidate) || candidate.format() != format) continue;
+                if (total + candidate.data().length > MAX_MESH_BYTES) break;
+                total += candidate.data().length;
+                group.add(candidate);
+                consumed[j] = true;
+            }
+            if (group.size() == 1) {
+                result.add(source);
+                continue;
+            }
+            byte[] combined = new byte[total];
+            int offset = 0;
+            for (var part : group) {
+                System.arraycopy(part.data(), 0, combined, offset, part.data().length);
+                offset += part.data().length;
+            }
+            result.add(new TerrainSurface(format, Layer.MACHINE, combined));
+        }
+        return result;
+    }
+
+    private static boolean isMergeableMachine(TerrainSurface source) {
+        return !source.prepared() && source.layer() == Layer.MACHINE
+                && source.media() == null && source.emission() == null && !source.synthesized();
+    }
+
     private TerrainSectionMeshes.Layer<DepthGeometry> uploadLayer(TerrainSection section, List<TerrainSurface> sources,
             DrawGroup group, Minecraft game, BitSet atlasCells, List<BlockLights.Source> meshLights) {
         var surfaces = new ArrayList<MeshUploader.Source>();
@@ -424,7 +472,8 @@ public final class TerrainScene {
             applyWaterTexcoords(vertices, count, section);
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }
-        if (layer == Layer.STAINED_GLASS_PANE || (layer == Layer.CLEAR_GLASS_PANE && group == DrawGroup.CLEAR_VOLUME)) {
+        if (layer == Layer.STAINED_GLASS_PANE || layer == Layer.CHISEL_STAINED_GLASS_PANE
+                || (layer == Layer.CLEAR_GLASS_PANE && group == DrawGroup.CLEAR_VOLUME)) {
             count = StainedGlassPaneFaces.removeOverlappingCaps(vertices);
         }
         if (layer == Layer.BUILDCRAFT_OIL) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
@@ -557,10 +606,12 @@ public final class TerrainScene {
         BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass"),
         FUTURE_GLASS("gtnh:future_glass"), TINKERS_STAINED_GLASS("gtnh:tinkers_stained_glass"),
+        ZTONES_GLASS("gtnh:ztones_glass"),
         TINKERS_STAINED_GLASS_PANE("gtnh:tinkers_stained_glass_pane"),
         CHISEL_BUBBLE_GLASS("gtnh:chisel_bubble_glass"), CHISEL_PANEL_GLASS("gtnh:chisel_panel_glass"),
         CHISEL_FANCY_GLASS("gtnh:chisel_fancy_glass"), CHISEL_BORDERLESS_GLASS("gtnh:chisel_borderless_glass"),
         CHISEL_FORESTRY_GLASS("gtnh:chisel_forestry_glass"),
+        CHISEL_STAINED_GLASS_PANE("gtnh:chisel_stained_glass_pane"),
         DECAL, BUILDCRAFT_OIL("gtnh:buildcraft_oil");
 
         private final String profileId;
@@ -588,12 +639,12 @@ public final class TerrainScene {
         }
         public boolean isTexturedStainedGlass() {
             return this == FUTURE_GLASS || this == TINKERS_STAINED_GLASS || this == TINKERS_STAINED_GLASS_PANE
-                    || isChiselGlass();
+                    || this == ZTONES_GLASS || isChiselGlass();
         }
         boolean isChiselGlass() {
             return switch (this) {
                 case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
-                        CHISEL_FORESTRY_GLASS -> true;
+                        CHISEL_FORESTRY_GLASS, CHISEL_STAINED_GLASS_PANE -> true;
                 default -> false;
             };
         }

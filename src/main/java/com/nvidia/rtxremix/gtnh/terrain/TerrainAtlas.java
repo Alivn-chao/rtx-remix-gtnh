@@ -15,6 +15,7 @@ import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
+import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -29,6 +30,8 @@ import static org.lwjgl.opengl.GL45C.*;
 @Lwjgl3Aware
 final class TerrainAtlas implements AutoCloseable {
     static final int CUTOUT_ALPHA_THRESHOLD = 26;
+    static final long MAX_ATLAS_BYTES = 1024L * 1024 * 1024;
+    private static final int FALLBACK_MAX_SIDE = 8192;
     private final TerrainOptics optics;
     private final RemixTextureStore textures;
     private final RemixMaterialStore materials;
@@ -42,7 +45,7 @@ final class TerrainAtlas implements AutoCloseable {
     private Material decal;
     private Material foliage;
     private final Map<GlassMaterial, Material> glassMaterials = new HashMap<>();
-    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[5][16];
+    private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[6][16];
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
 
     private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
@@ -63,26 +66,66 @@ final class TerrainAtlas implements AutoCloseable {
         int width = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_WIDTH);
         int height = glGetTextureLevelParameteri(atlas, 0, GL_TEXTURE_HEIGHT);
         if (width == 0 || height == 0) return null;
-        long size = (long) width * height * 4;
-        if (width < 0 || height < 0 || size > 256L * 1024 * 1024) {
+        int mipLevel = 0;
+        int readWidth = width;
+        int readHeight = height;
+        while ((long) readWidth * readHeight * 4 > MAX_ATLAS_BYTES) {
+            int nextWidth = glGetTextureLevelParameteri(atlas, mipLevel + 1, GL_TEXTURE_WIDTH);
+            int nextHeight = glGetTextureLevelParameteri(atlas, mipLevel + 1, GL_TEXTURE_HEIGHT);
+            if (nextWidth <= 0 || nextHeight <= 0 || nextWidth >= readWidth && nextHeight >= readHeight) break;
+            mipLevel++;
+            readWidth = nextWidth;
+            readHeight = nextHeight;
+        }
+        long size = (long) readWidth * readHeight * 4;
+        if (readWidth <= 0 || readHeight <= 0 || size > MAX_ATLAS_BYTES) {
             throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
         }
 
         var resource = new TerrainAtlas(api, scene, nextHash, atlas, optics);
         var pixels = MemoryUtil.memAlloc((int) size);
         try {
-            readPixels(atlas, pixels);
-            long atlasHash = nextHash.getAsLong();
+            readPixels(atlas, mipLevel, pixels);
             boolean angelica = RemixClient.angelicaLoaded();
-            resource.pbr.load(game, width, height, nextHash, pixels, !angelica);
-            resource.loadGlassTints(pixels, width, height);
+            if (mipLevel == 0) {
+                resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, !angelica);
+                resource.loadGlassTints(pixels, readWidth, readHeight);
+            } else {
+                LogManager.getLogger("RTXRemixGTNH").info(
+                        "RTX Remix sampled terrain atlas {}x{} from mip level {} ({}x{}).",
+                        width, height, mipLevel, readWidth, readHeight);
+            }
             // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
             int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
-            resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder().hash(atlasHash)
-                    .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+            int uploadWidth = readWidth;
+            int uploadHeight = readHeight;
+            try {
+                resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder()
+                        .hash(nextHash.getAsLong()).size(uploadWidth, uploadHeight).format(albedoFormat)
+                        .purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+            } catch (RuntimeException | LinkageError uploadError) {
+                if (uploadWidth <= FALLBACK_MAX_SIDE && uploadHeight <= FALLBACK_MAX_SIDE) throw uploadError;
+                int scaledWidth = Math.max(1, uploadWidth / 2);
+                int scaledHeight = Math.max(1, uploadHeight / 2);
+                var downsampled = MemoryUtil.memAlloc(scaledWidth * scaledHeight * 4);
+                try {
+                    downsample2x(pixels, uploadWidth, uploadHeight, downsampled, scaledWidth, scaledHeight);
+                    resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder()
+                            .hash(nextHash.getAsLong()).size(scaledWidth, scaledHeight).format(albedoFormat)
+                            .purpose(TexturePurpose.COLOR).pixelData(downsampled).build());
+                    uploadWidth = scaledWidth;
+                    uploadHeight = scaledHeight;
+                    LogManager.getLogger("RTXRemixGTNH").warn(
+                            "RTX Remix downsampled {}x{} terrain atlas to {}x{} after full-size upload failed.",
+                            readWidth, readHeight, uploadWidth, uploadHeight, uploadError);
+                } finally {
+                    MemoryUtil.memFree(downsampled);
+                }
+            }
             resource.solid = resource.createMaterial(false, false);
             resource.cutout = resource.createMaterial(true, false);
-            resource.animations.bind(atlas, resource.texture, width, height, albedoFormat, resource.pbr);
+            resource.animations.bind(atlas, resource.texture, width, height, uploadWidth, uploadHeight,
+                    albedoFormat, resource.pbr);
             return resource;
         } catch (RuntimeException | LinkageError error) {
             try {
@@ -98,7 +141,7 @@ final class TerrainAtlas implements AutoCloseable {
 
     long albedoFor(int hostTexture) { return hostTexture == sourceTexture ? texture : 0; }
 
-    private static void readPixels(int atlas, ByteBuffer pixels) {
+    private static void readPixels(int atlas, int level, ByteBuffer pixels) {
         try (var stack = MemoryStack.stackPush()) {
             int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
             var packState = stack.ints(GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS);
@@ -108,10 +151,34 @@ final class TerrainAtlas implements AutoCloseable {
             try {
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 for (int i = 1; i < packState.capacity(); i++) glPixelStorei(packState.get(i), 0);
-                glGetTextureImage(atlas, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                glGetTextureImage(atlas, level, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             } finally {
                 for (int i = 0; i < packState.capacity(); i++) glPixelStorei(packState.get(i), values.get(i));
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+            }
+        }
+    }
+
+    static void downsample2x(ByteBuffer src, int srcWidth, int srcHeight,
+            ByteBuffer dst, int dstWidth, int dstHeight) {
+        for (int y = 0; y < dstHeight; y++) {
+            int sy0 = Math.min(srcHeight - 1, y * 2);
+            int sy1 = Math.min(srcHeight - 1, sy0 + 1);
+            int row0 = sy0 * srcWidth;
+            int row1 = sy1 * srcWidth;
+            for (int x = 0; x < dstWidth; x++) {
+                int sx0 = Math.min(srcWidth - 1, x * 2);
+                int sx1 = Math.min(srcWidth - 1, sx0 + 1);
+                int o00 = (row0 + sx0) * 4;
+                int o10 = (row0 + sx1) * 4;
+                int o01 = (row1 + sx0) * 4;
+                int o11 = (row1 + sx1) * 4;
+                int out = (y * dstWidth + x) * 4;
+                for (int c = 0; c < 4; c++) {
+                    int sum = (src.get(o00 + c) & 255) + (src.get(o10 + c) & 255)
+                            + (src.get(o01 + c) & 255) + (src.get(o11 + c) & 255);
+                    dst.put(out + c, (byte) ((sum + 2) >>> 2));
+                }
             }
         }
     }
@@ -123,6 +190,7 @@ final class TerrainAtlas implements AutoCloseable {
             if (glassTints[0][dye] != null) glassTints[4][dye] = GlassFinish.volumeTint(glassTints[0][dye], 0.32f);
         }
         loadTexturedGlassTints(pixels, width, height, optics.futureGlassBlock(), 0.36f, glassTints[2]);
+        loadTexturedGlassTints(pixels, width, height, optics.ztonesGlassBlock(), 0.32f, glassTints[5]);
         var tinkers = optics.tinkersStainedGlassBlock();
         loadTexturedGlassTints(pixels, width, height, tinkers == null ? optics.tinkersStainedPaneBlock() : tinkers,
                 0.30f, glassTints[3]);
@@ -161,9 +229,9 @@ final class TerrainAtlas implements AutoCloseable {
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
                     IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
                     BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS, BUILDCRAFT_OIL,
-                    FUTURE_GLASS, TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE,
+                    FUTURE_GLASS, ZTONES_GLASS, TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE,
                     CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
-                    CHISEL_FORESTRY_GLASS ->
+                    CHISEL_FORESTRY_GLASS, CHISEL_STAINED_GLASS_PANE ->
                     glassMaterials.computeIfAbsent(new GlassMaterial(layer.profileId(), dye),
                             ignored -> createGlassMaterial(layer, dye));
             case WATER, WATER_COLD, WATER_SWAMP -> throw new IllegalArgumentException("Water has its own materials");
@@ -178,9 +246,10 @@ final class TerrainAtlas implements AutoCloseable {
             int shape = switch (layer) {
                 case STAINED_GLASS_PANE -> 1;
                 case FUTURE_GLASS -> 2;
+                case ZTONES_GLASS -> 5;
                 case TINKERS_STAINED_GLASS, TINKERS_STAINED_GLASS_PANE -> 3;
                 case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
-                        CHISEL_FORESTRY_GLASS -> 4;
+                        CHISEL_FORESTRY_GLASS, CHISEL_STAINED_GLASS_PANE -> 4;
                 default -> 0;
             };
             var tint = glassTints[shape][dye];

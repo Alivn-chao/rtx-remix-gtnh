@@ -22,6 +22,7 @@ import java.util.Objects;
  * were verified directly against the GTNH 2.9.0 mod JARs rather than guessed.
  */
 public final class TranslucentMaterialRegistry {
+    static final float BARTWORKS_GLASS_IOR = 1.42f;
 
     /** How the block's geometry interacts with the physical translucent pipeline. */
     public enum GeometryKind {
@@ -282,6 +283,10 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(1.50f, 0.99f, 0.99f, 0.99f, 1.3f, 0f, true),
                     true, true, false, 0.20f, 0, TranslucentFallbackPolicy.HOST_RASTER));
             putProfile(new TranslucentMaterialProfile(
+                    "gtnh:ztones_glass", MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(TranslucentMaterialProfile.GLASS_IOR, 0.99f, 0.99f, 0.99f, 1.60f, 0f, true),
+                    true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
                     "gtnh:tinkers_stained_glass", MaterialClass.PHYSICAL_TRANSLUCENT,
                     new TranslucentSurface(1.50f, 0.99f, 0.99f, 0.99f, 1.3f, 0f, true),
                     true, true, false, 0.17f, 0, TranslucentFallbackPolicy.HOST_RASTER));
@@ -301,6 +306,10 @@ public final class TranslucentMaterialRegistry {
                         new TranslucentSurface(1.50f, 0.99f, 0.99f, 0.99f, distance, 0f, true),
                         true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
             }
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:chisel_stained_glass_pane", MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.50f, 0.99f, 0.99f, 0.99f, 0.85f, 0f, true),
+                    true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             // Ice: physical water-ice IOR 1.31 with slight blue-cyan absorption and atlas transmittance
             putProfile(new TranslucentMaterialProfile(
@@ -383,24 +392,24 @@ public final class TranslucentMaterialRegistry {
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             // BWBlocksGlass.shouldSideBeRendered culls against ANY BWBlocksGlass regardless of tier metadata,
-            // so all BW_TieredGlass tiers share the same borosilicate IOR (1.47) to avoid open-seam IOR mismatches.
+            // Keep one lower IOR across the tiers, including where a shared face is culled.
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:bw_borosilicate_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.BOROSILICATE_IOR, 0.95f, 0.97f, 0.97f, 0.45f, 0f, false),
+                    new TranslucentSurface(BARTWORKS_GLASS_IOR, 0.95f, 0.97f, 0.97f, 1.25f, 0f, true),
                     true, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:bw_high_tier_borosilicate_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.BOROSILICATE_IOR, 0.94f, 0.96f, 0.98f, 0.45f, 0f, false),
+                    new TranslucentSurface(BARTWORKS_GLASS_IOR, 0.94f, 0.96f, 0.98f, 1.25f, 0f, true),
                     true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             // BW_ExtraGlass metas 1..5 (*Transparent.png): a0=77% (Universium has a0rgb=0,0,0), a255=23% -> diffuse overlay
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:bw_transparent_borosilicate_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.BOROSILICATE_IOR, 0.96f, 0.97f, 0.98f, 0.50f, 0f, true),
+                    new TranslucentSurface(BARTWORKS_GLASS_IOR, 0.96f, 0.97f, 0.98f, 1.50f, 0f, true),
                     false, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
             // IC2:blockAlloyGlass (blockAlloyGlass.png): Pass 0, a0=59%, a255=41% -> clear volume + diffuse frame overlay
@@ -427,6 +436,8 @@ public final class TranslucentMaterialRegistry {
                     "vanilla:stained_glass_pane", GeometryKind.CONNECTED_PANE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule(TerrainOptics.FUTURE_GLASS, 0, 15, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:future_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule(TerrainOptics.ZTONES_GLASS, 0, 15, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:ztones_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule(TerrainOptics.TINKERS_STAINED_GLASS, 0, 15, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:tinkers_stained_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule(TerrainOptics.TINKERS_STAINED_GLASS_PANE, 0, 15, MaterialClass.PHYSICAL_TRANSLUCENT,
@@ -439,6 +450,14 @@ public final class TranslucentMaterialRegistry {
                             ChiselGlass.layer(family, meta).profileId(), GeometryKind.FULL_CUBE, 1,
                             TranslucentFallbackPolicy.HOST_RASTER, true));
                 }
+            }
+            for (String id : ChiselGlass.PANE_BLOCKS) {
+                addRule(new BlockRule(id, 0, ChiselGlass.PANE_STYLES - 1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                        "gtnh:chisel_stained_glass_pane", GeometryKind.CONNECTED_PANE, 1,
+                        TranslucentFallbackPolicy.HOST_RASTER, true));
+                addRule(new BlockRule(id, 8, 8 + ChiselGlass.PANE_STYLES - 1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                        "gtnh:chisel_stained_glass_pane", GeometryKind.CONNECTED_PANE, 1,
+                        TranslucentFallbackPolicy.HOST_RASTER, true));
             }
             addRule(new BlockRule("minecraft:ice", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "vanilla:ice", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));

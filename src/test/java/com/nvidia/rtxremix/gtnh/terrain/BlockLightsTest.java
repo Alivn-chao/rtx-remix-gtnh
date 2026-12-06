@@ -176,19 +176,51 @@ class BlockLightsTest {
     @Test
     void reservesNearbyLightsWithoutCrowdingOutTheDistantScene() {
         var candidates = new ArrayList<BlockLights.Candidate>();
-        for (int i = 0; i < 80; i++) candidates.add(light(i % 16, 64, i / 16, i));
-        for (int column = 0; column < 50; column++) {
-            for (int i = 0; i < 10; i++) candidates.add(light(96 + column * 32 + i, 64, 0, 900 + column * 100 + i));
+        for (int i = 0; i < 240; i++) candidates.add(light(i % 16, 64, i / 16, i));
+        for (int column = 0; column < 80; column++) {
+            for (int i = 0; i < 12; i++) candidates.add(light(96 + column * 32 + i, 64, 0, 900 + column * 100 + i));
         }
         var selected = new HashSet<BlockLights.Source>();
         BlockLights.chooseLights(candidates, selected);
 
-        assertEquals(256, selected.size());
-        for (int i = 0; i < 64; i++) assertTrue(selected.contains(candidates.get(i).source()));
-        for (int column = 0; column < 50; column++) {
+        assertEquals(BlockLights.MAX_LIGHTS, selected.size());
+        for (int i = 0; i < 192; i++) assertTrue(selected.contains(candidates.get(i).source()));
+        for (int column = 0; column < 80; column++) {
             assertTrue(selected.contains(light(96 + column * 32, 64, 0, 0).source()));
-            assertFalse(selected.contains(light(105 + column * 32, 64, 0, 0).source()));
+            assertFalse(selected.contains(light(96 + column * 32 + 11, 64, 0, 0).source()));
         }
+    }
+
+    @Test
+    void backfillsDenseCorridorLightsAndKeepsDistantLampFacesLit() {
+        var candidates = new ArrayList<BlockLights.Candidate>();
+        var corridor = new ArrayList<BlockLights.Source>();
+        // 300 dense corridor block-face lights in a single 32x32x32 cell must all stay lit when under MAX_LIGHTS.
+        for (int i = 0; i < 300; i++) {
+            var candidate = light(i % 16, 64 + (i / 16) % 4, i / 64, (i * 0.25) * (i * 0.25));
+            candidates.add(candidate);
+            corridor.add(candidate.source());
+        }
+        // Lamp panel faces (e.g. Chisel antiblocks / ProjectRed lamps) stay lit up to 64 blocks away,
+        // while tiny machine indicators stay bounded to 20 blocks.
+        var farLampFace = new BlockLights.Source(40, 65, 0, 15, BlockLights.Emitter.LAMP_FACE, 2, true,
+                new BlockLights.Lamp(40.5, 65.5, 0.0, 0.875f, 0.875f,
+                        new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 1, 0), new org.joml.Vector3f(0, 0, -1),
+                        45f, 45f, 45f), null, 2);
+        var farIndicator = new BlockLights.Lamp(30.5, 65.5, 0.0, 0.2f, 0.2f,
+                new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 1, 0), new org.joml.Vector3f(0, 0, -1),
+                10f, 10f, 10f).source();
+        candidates.add(new BlockLights.Candidate(farLampFace, 40 * 40));
+        candidates.add(new BlockLights.Candidate(farIndicator, 30 * 30));
+
+        var selected = new HashSet<BlockLights.Source>();
+        BlockLights.chooseLights(candidates, selected);
+
+        for (int i = 0; i < corridor.size(); i++) {
+            assertTrue(selected.contains(corridor.get(i)), "Corridor light " + i + " should be selected");
+        }
+        assertTrue(selected.contains(farLampFace));
+        assertFalse(selected.contains(farIndicator));
     }
 
     @Test

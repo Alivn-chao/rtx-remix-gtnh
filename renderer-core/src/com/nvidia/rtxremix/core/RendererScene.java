@@ -80,8 +80,12 @@ public final class RendererScene {
     }
 
     public <S> RemixEntitySubmitter<S> attachEntities(MeshUploader uploader) {
+        return attachEntities(uploader, null);
+    }
+
+    public <S> RemixEntitySubmitter<S> attachEntities(MeshUploader uploader, RemixEntitySubmitter.DepthHost<S> depthHost) {
         if (closed || worldEntities != null) throw new IllegalStateException("Entities can only attach once to an open scene");
-        var submitter = new RemixEntitySubmitter<S>(uploader, entities);
+        var submitter = new RemixEntitySubmitter<S>(uploader, entities, depthHost);
         worldEntities = submitter;
         return submitter;
     }

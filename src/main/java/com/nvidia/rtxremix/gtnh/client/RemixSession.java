@@ -184,8 +184,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean leafMaskFailed;
     private String[] roomBloomBaseline;
     private static final boolean DIAGNOSTICS = Boolean.getBoolean("rtxremix.gtnh.diagnostics");
-    private static final boolean ANGELICA_CHESTS = Boolean.getBoolean("rtxremix.gtnh.angelicaChests");
     private static final boolean PRIMARY_SCENE = RemixClient.primarySceneEnabled();
+    private static final boolean ANGELICA_CHESTS = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.angelicaChests", PRIMARY_SCENE ? "true" : "false"));
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             Boolean.getBoolean("rtxremix.gtnh.angelicaTranslucentDepthOnly");
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
@@ -445,13 +446,27 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         boolean deferredWater = coveredHostTranslucency && !deferredWaterGeometry.isEmpty();
         boolean deferredGlass = coveredHostTranslucency && !deferredGlassGeometry.isEmpty();
-        boolean clearGlass = canUseGlass && primaryTerrainCovered && submittingLateScene
-                && composite.terrainPreviewDepth(currentCompositeTarget(minecraft.getFramebuffer())) != 0
-                && !deferredTranslucencyFailed && (coveredHostTranslucency || unresolvedTranslucency.isEmpty());
+        boolean terrainPreview = composite.terrainPreviewDepth(currentCompositeTarget(minecraft.getFramebuffer())) != 0;
+        boolean partialAngelica = terrainPreview && angelicaTerrainCoverage != null;
+        if (partialAngelica) collectSectionColorCoverage();
+        boolean clearGlass = canUseGlass && submittingLateScene && terrainPreview && !deferredTranslucencyFailed
+                && (partialAngelica || (primaryTerrainCovered
+                        && (RemixClient.angelicaLoaded() || coveredHostTranslucency || unresolvedTranslucency.isEmpty())));
         boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
-                enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed, angelicaTerrainRange);
+                enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed, angelicaTerrainRange,
+                partialAngelica ? section -> sectionColorCoverage.ready(section.x(), section.y(), section.z()) : null);
+    }
+
+    private void collectSectionColorCoverage() {
+        sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+        boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
+            boolean ready = terrain.coversOpaque(x, y, z, owner, buildTime);
+            sectionColorCoverage.mark(x, y, z, ready);
+            return ready;
+        });
+        if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
     }
 
     private boolean waterAllowed(Minecraft game) {
@@ -485,7 +500,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     disableWorldEntityCapture(error);
                 }
             }
-            if (entityCaptureFailed) worldEntities.clearWorld();
+            if (!entityCaptureReady || entityCaptureFailed) worldEntities.clearWorld();
         }
         return chestParts + entityParts;
     }
@@ -519,11 +534,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
-        int machineDepth = 0;
-        if (!requireTerrainCoverage && !terrain.visibleMachines().isEmpty()) {
+        var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
+        boolean hasChestDepth = chests.hasSubmittedDepth();
+        boolean hasEntityDepth = worldEntities != null && worldEntities.hasSubmittedDepth();
+        int shapeDepth = 0;
+        if (!machines.isEmpty() || hasChestDepth || hasEntityDepth) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
-            machineDepth = machineMask.render(target.width(), target.height(), camera, terrain.visibleMachines(),
-                    !RemixClient.angelicaLoaded());
+            shapeDepth = machineMask.renderShapes(target.width(), target.height(), camera, machines,
+                    !RemixClient.angelicaLoaded(), hasChestDepth || hasEntityDepth ? () -> {
+                        if (hasChestDepth) chests.drawSubmittedDepth(machineMask, camera);
+                        if (hasEntityDepth) worldEntities.drawSubmittedDepth(machineMask, camera);
+                    } : null);
         }
         int leafDepth = 0;
         if (!composite.hasHandBackground() && !terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
@@ -537,21 +558,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         var params = camera.parameters();
         if (angelicaTerrainCoverage != null && composite.terrainPreviewDepth(target) != 0) {
-            sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
-            // Compare the host build to the resident that produced this frame. Pending
-            // geometry also matters: it must not borrow a ready section across an uncertain edge.
-            boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
-                boolean ready = terrain.coversOpaque(x, y, z, owner, buildTime);
-                sectionColorCoverage.mark(x, y, z, ready);
-                return ready;
-            });
-            if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
             composite.setSectionColorCoverage(sectionColorCoverage, params, camera.originX(), camera.originZ());
         }
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
         var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target) : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
-                params.farPlane, keepHostDepth, machineDepth, leafDepth, handoff, preserveLaterRaster,
+                params.farPlane, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
                 requireTerrainCoverage, deferred)) return false;
         weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
                 composite.weatherWorldDepth(), composite.weatherHostColor());

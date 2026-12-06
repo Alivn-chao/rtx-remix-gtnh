@@ -19,6 +19,8 @@ final class TerrainMediaSnapshot {
     private static final int TINKERS_GLASS_START = 58;
     private static final int TINKERS_PANE_START = 74;
     private static final int CHISEL_GLASS_START = 90;
+    private static final int ZTONES_GLASS_START = 170;
+    private static final int CHISEL_PANE_START = 186;
     private final TerrainSection section;
     private final byte[] media = new byte[BYTE_COUNT];
 
@@ -89,10 +91,12 @@ final class TerrainMediaSnapshot {
             case BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS -> 39;
             case BUILDCRAFT_OIL -> 40;
             case FUTURE_GLASS -> FUTURE_GLASS_START + (meta & 15);
+            case ZTONES_GLASS -> ZTONES_GLASS_START + (meta & 15);
             case TINKERS_STAINED_GLASS -> TINKERS_GLASS_START + (meta & 15);
             case TINKERS_STAINED_GLASS_PANE -> TINKERS_PANE_START + (meta & 15);
             case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
                     CHISEL_FORESTRY_GLASS -> CHISEL_GLASS_START + 16 * ChiselGlass.STYLES.indexOf(layer) + (meta & 15);
+            case CHISEL_STAINED_GLASS_PANE -> CHISEL_PANE_START + (meta & 15);
             default -> TranslucentMediaBoundary.NO_MEDIUM;
         };
     }
@@ -124,9 +128,10 @@ final class TerrainMediaSnapshot {
     }
 
     private static int sharedGlassMedium(int medium) {
-        // Both mod cubes cull their internal faces across dyes.
+        // These mod cubes cull their internal faces across dyes.
         if (medium >= FUTURE_GLASS_START && medium < TINKERS_GLASS_START) return FUTURE_GLASS_START;
         if (medium >= TINKERS_GLASS_START && medium < TINKERS_GLASS_START + 16) return TINKERS_GLASS_START;
+        if (medium >= ZTONES_GLASS_START && medium < ZTONES_GLASS_START + 16) return ZTONES_GLASS_START;
         return medium;
     }
 

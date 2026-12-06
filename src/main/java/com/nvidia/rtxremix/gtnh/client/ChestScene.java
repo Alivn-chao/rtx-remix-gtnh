@@ -43,13 +43,14 @@ import static org.lwjgl.opengl.GL45C.*;
 @Lwjgl3Aware
 final class ChestScene {
     private static final float SCALE = 1f / 16;
-    private static final int MAX_PARTS = 384;
-    private static final int MAX_TEXTURES = 24;
+    private static final int MAX_PARTS = 1024;
+    private static final int MAX_TEXTURES = 64;
     private final MeshUploader meshUploader;
     private final RendererScene scene;
     private final RetainedEntityPartRegistry<TileEntity, RemixMeshStore.Instance> retained;
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
+    private final ArrayList<Part> submitted = new ArrayList<>();
     private final Matrix4f partToClip = new Matrix4f();
     private final Transform nativeTransform = new Transform();
     private long nextHash = 1L << 55;
@@ -85,6 +86,7 @@ final class ChestScene {
 
     int submit(World world, int originX, int originZ) {
         int parts = 0;
+        submitted.clear();
         if (retained != null) retained.beginFrame();
         for (var part : captured) {
             var chest = part.chest();
@@ -97,6 +99,7 @@ final class ChestScene {
             } else {
                 retained.retain(chest, part.slot(), scene.entities()::newInstance).show(mesh, nativeTransform, 0, 0);
             }
+            submitted.add(part);
             parts++;
         }
         if (retained != null) retained.endFrame();
@@ -129,13 +132,24 @@ final class ChestScene {
 
     void clearWorld() {
         discardCapture();
+        submitted.clear();
         if (retained != null) retained.clear();
     }
 
+    boolean hasSubmittedDepth() { return !submitted.isEmpty(); }
+
+    void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
+        for (var part : submitted) {
+            mask.setTransform(camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip));
+            mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
+        }
+    }
+
     int drawDepth(GeometryDepthMask mask, SceneCamera camera, int width, int height) {
-        if (captured.isEmpty()) return 0;
+        var source = !captured.isEmpty() ? captured : submitted;
+        if (source.isEmpty()) return 0;
         return mask.render(width, height, false, () -> {
-            for (var part : captured) {
+            for (var part : source) {
                 mask.setTransform(camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip));
                 mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
             }
@@ -170,9 +184,11 @@ final class ChestScene {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(textureId, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             texture = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(nextHash++)
-                    .size(width, height).pixelData(pixels).build());
-            var opaque = MaterialInfoOpaqueEXT.builder().alphaTestType(4).alphaReferenceValue(26);
+                    .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+            var opaque = MaterialInfoOpaqueEXT.builder().roughnessConstant(0.70f)
+                    .alphaTestType(4).alphaReferenceValue(26);
             if (relief != null) {
                 var normals = MemoryUtil.memAlloc(pixels.capacity());
                 try {
@@ -257,6 +273,7 @@ final class ChestScene {
     }
 
     void releaseTextures() {
+        submitted.clear();
         var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {
             entry.getValue().release();
             textures.remove(entry.getKey());

@@ -7,7 +7,9 @@ import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -19,15 +21,25 @@ import java.util.function.Predicate;
 public final class RemixEntitySubmitter<T> {
     public record SurfaceBinding(Material material, long blend) {}
 
-    private static final int MAX_PARTS = 768;
-    private static final int MAX_CAPTURE_VERTICES = 96 * 1024;
-    private static final int MAX_MESHES = 1024;
-    private static final long MAX_MESH_VERTICES = 192 * 1024;
+    public interface DepthHost<T> {
+        boolean includeInDepth(T surface);
+        Object uploadDepth(FloatBuffer positions);
+        void releaseDepth(Object depth);
+    }
+
+    public record DepthPart(Object geometry, Matrix4fc pose, int originX, int originZ) {}
+
+    private static final int MAX_PARTS = 2048;
+    private static final int MAX_CAPTURE_VERTICES = 256 * 1024;
+    private static final int MAX_MESHES = 2048;
+    private static final long MAX_MESH_VERTICES = 384 * 1024;
     private final MeshUploader uploader;
     private final RemixMeshStore store;
+    private final DepthHost<T> depthHost;
     private final RetainedEntityPartRegistry<Object, Instance> instances = new RetainedEntityPartRegistry<>(Instance::close);
     private final IdentityHashMap<Object, Integer> slots = new IdentityHashMap<>();
     private final List<Part<T>> captured = new ArrayList<>();
+    private final List<DepthPart> submittedDepth = new ArrayList<>();
     private final Map<MeshKey<T>, Resident> meshes = new HashMap<>();
     private final Transform nativePose = new Transform();
     private int capturedVertices;
@@ -35,8 +47,13 @@ public final class RemixEntitySubmitter<T> {
     private long frame;
 
     RemixEntitySubmitter(MeshUploader uploader, RemixMeshStore store) {
+        this(uploader, store, null);
+    }
+
+    RemixEntitySubmitter(MeshUploader uploader, RemixMeshStore store, DepthHost<T> depthHost) {
         this.uploader = uploader;
         this.store = store;
+        this.depthHost = depthHost;
     }
 
     public boolean hasCaptureRoom() { return captured.size() < MAX_PARTS && capturedVertices < MAX_CAPTURE_VERTICES; }
@@ -64,6 +81,7 @@ public final class RemixEntitySubmitter<T> {
 
     public int publish(Predicate<Object> isPresent, Function<T, SurfaceBinding> resolveSurface, int originX, int originZ) {
         frame++;
+        submittedDepth.clear();
         instances.beginFrame();
         int submitted = 0;
         try {
@@ -74,6 +92,9 @@ public final class RemixEntitySubmitter<T> {
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner(), part.slot(), store::newInstance)
                         .show(resident.mesh, nativePose, part.category(), resident.blend);
+                if (part.category() == 0 && resident.depth != null) {
+                    submittedDepth.add(new DepthPart(resident.depth, part.pose(), part.originX(), part.originZ()));
+                }
                 if (part.onPublished() != null) part.onPublished().run();
                 resident.frame = frame;
                 submitted++;
@@ -86,6 +107,8 @@ public final class RemixEntitySubmitter<T> {
         }
     }
 
+    public List<DepthPart> submittedDepth() { return Collections.unmodifiableList(submittedDepth); }
+
     private Resident mesh(MeshKey<T> key, Function<T, SurfaceBinding> resolveSurface) {
         var existing = meshes.get(key);
         if (existing != null) return existing;
@@ -94,12 +117,14 @@ public final class RemixEntitySubmitter<T> {
         if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
         var surface = resolveSurface.apply(key.material());
         if (surface == null) return null;
-        var source = new MeshUploader.Source(vertices, false, geometry.topology(), output -> {
+        boolean includeDepth = depthHost != null && depthHost.includeInDepth(key.material());
+        var source = new MeshUploader.Source(vertices, includeDepth, geometry.topology(), output -> {
             geometry.write(output);
             return new MeshUploader.WrittenSurface(vertices, surface.material());
         });
-        var mesh = uploader.upload(store, List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
-        var resident = new Resident(mesh, surface.blend(), frame);
+        var upload = uploader.upload(store, List.of(source), MeshUploader.DepthWinding.REMIX,
+                includeDepth ? depthHost::uploadDepth : null);
+        var resident = new Resident(upload.mesh(), surface.blend(), upload.depthGeometry(), frame);
         meshes.put(key, resident);
         meshVertices += vertices;
         return resident;
@@ -110,10 +135,15 @@ public final class RemixEntitySubmitter<T> {
         while (iterator.hasNext()) {
             var entry = iterator.next();
             if (frame - entry.getValue().frame < 2) continue;
-            entry.getValue().mesh.retire();
+            var resident = entry.getValue();
             meshVertices -= entry.getKey().geometry().vertexCount();
             iterator.remove();
+            SceneCleanup.runAll(resident.mesh::retire, () -> releaseDepth(resident.depth));
         }
+    }
+
+    private void releaseDepth(Object depth) {
+        if (depth != null && depthHost != null) depthHost.releaseDepth(depth);
     }
 
     private static void writePose(Part<?> part, int originX, int originZ, float[] matrix) {
@@ -140,13 +170,23 @@ public final class RemixEntitySubmitter<T> {
 
     public void clearWorld() {
         discardCapture();
+        submittedDepth.clear();
         instances.clear();
     }
 
     /** Called after the shared mesh store has released its assets during a resource reload. */
     void forgetMeshes() {
+        submittedDepth.clear();
+        var depths = meshes.values().stream()
+                .map(resident -> resident.depth)
+                .filter(depth -> depth != null)
+                .toList();
         meshes.clear();
         meshVertices = 0;
+        if (!depths.isEmpty() && depthHost != null) {
+            SceneCleanup.runAll(depths.stream().map(depth -> (Runnable) () -> depthHost.releaseDepth(depth))
+                    .toArray(Runnable[]::new));
+        }
     }
 
     private record MeshKey<T>(T material, CapturedEntityGeometry geometry) {}
@@ -156,11 +196,13 @@ public final class RemixEntitySubmitter<T> {
     private static final class Resident {
         final Mesh mesh;
         final long blend;
+        final Object depth;
         long frame;
 
-        Resident(Mesh mesh, long blend, long frame) {
+        Resident(Mesh mesh, long blend, Object depth, long frame) {
             this.mesh = mesh;
             this.blend = blend;
+            this.depth = depth;
             this.frame = frame;
         }
     }

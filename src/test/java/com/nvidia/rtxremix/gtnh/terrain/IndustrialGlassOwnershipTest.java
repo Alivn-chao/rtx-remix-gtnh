@@ -285,20 +285,20 @@ class IndustrialGlassOwnershipTest {
         // Verify exact tier-to-layer & profile bindings across all BW metas.
         for (int meta = 0; meta <= 5; meta++) {
             assertEquals(Layer.BW_BOROSILICATE_GLASS, optics.glassLayer(bwTiered, meta));
-            assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR,
+            assertEquals(TranslucentMaterialRegistry.BARTWORKS_GLASS_IOR,
                     optics.volumeProfile(Layer.BW_BOROSILICATE_GLASS).surface().refractiveIndex());
-            assertFalse(optics.usesDiffuseLayer(Layer.BW_BOROSILICATE_GLASS));
+            assertTrue(optics.usesDiffuseLayer(Layer.BW_BOROSILICATE_GLASS));
         }
         for (int meta = 6; meta <= 10; meta++) {
             assertEquals(Layer.BW_HIGH_TIER_BOROSILICATE_GLASS, optics.glassLayer(bwTiered, meta));
-            assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR,
+            assertEquals(TranslucentMaterialRegistry.BARTWORKS_GLASS_IOR,
                     optics.volumeProfile(Layer.BW_HIGH_TIER_BOROSILICATE_GLASS).surface().refractiveIndex());
             assertTrue(optics.volumeProfile(Layer.BW_HIGH_TIER_BOROSILICATE_GLASS).sampleAtlasEmission());
         }
         for (int meta = 11; meta <= 15; meta++) assertNull(optics.glassLayer(bwTiered, meta));
 
         assertEquals(Layer.BW_EXTRA_BOROSILICATE_GLASS, optics.glassLayer(bwExtra, 0));
-        assertFalse(optics.usesDiffuseLayer(Layer.BW_EXTRA_BOROSILICATE_GLASS));
+        assertTrue(optics.usesDiffuseLayer(Layer.BW_EXTRA_BOROSILICATE_GLASS));
         for (int meta = 1; meta <= 5; meta++) {
             assertEquals(Layer.BW_TRANSPARENT_BOROSILICATE_GLASS, optics.glassLayer(bwExtra, meta));
             assertTrue(optics.usesDiffuseLayer(Layer.BW_TRANSPARENT_BOROSILICATE_GLASS));
@@ -376,7 +376,7 @@ class IndustrialGlassOwnershipTest {
                 hvInts, 0, hvInts.length, FORGE_QUADS, true);
         assertEquals(ForgeGlassCapture.Status.CAPTURED, forgeHv.status());
         assertEquals(Layer.BW_BOROSILICATE_GLASS, forgeHv.layer());
-        assertFalse(forgeHv.restoreAlbedo());
+        assertTrue(forgeHv.restoreAlbedo());
 
         int[] transInts = forgeFullCubeInts(4, 1, 4, bwExtraSprite(2));
         var forgeTrans = ForgeGlassCapture.classifyPass1(optics, true, false, bwExtra, 2,

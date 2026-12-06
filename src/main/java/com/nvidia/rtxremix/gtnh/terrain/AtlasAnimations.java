@@ -36,6 +36,8 @@ final class AtlasAnimations {
     private int atlas;
     private int width;
     private int height;
+    private int targetWidth;
+    private int targetHeight;
     private int columns;
     private int pendingBytes;
     private long updates;
@@ -46,6 +48,11 @@ final class AtlasAnimations {
     }
 
     void bind(int atlas, long texture, int width, int height, int albedoFormat, AtlasMaterials materials) {
+        bind(atlas, texture, width, height, width, height, albedoFormat, materials);
+    }
+
+    void bind(int atlas, long texture, int width, int height, int targetWidth, int targetHeight,
+            int albedoFormat, AtlasMaterials materials) {
         invalidate();
         this.atlas = atlas;
         this.texture = texture;
@@ -54,6 +61,8 @@ final class AtlasAnimations {
         indicators = materials.animatedIndicators();
         this.width = width;
         this.height = height;
+        this.targetWidth = targetWidth;
+        this.targetHeight = targetHeight;
         columns = (width + CELL - 1) / CELL;
         failed = false;
     }
@@ -111,18 +120,34 @@ final class AtlasAnimations {
             int emissionOffset = 0;
             for (var item : pending.entrySet()) {
                 var region = item.getValue();
-                int bytes = region.argb().length * Integer.BYTES;
+                int dstX = (int) ((long) region.x() * targetWidth / width);
+                int dstY = (int) ((long) region.y() * targetHeight / height);
+                int dstWidth = targetWidth == width ? region.width()
+                        : Math.max(1, (int) ((long) (region.x() + region.width()) * targetWidth / width) - dstX);
+                int dstHeight = targetHeight == height ? region.height()
+                        : Math.max(1, (int) ((long) (region.y() + region.height()) * targetHeight / height) - dstY);
+                int bytes = dstWidth * dstHeight * Integer.BYTES;
                 var patch = new TexturePatch();
-                patch.dstX = region.x();
-                patch.dstY = region.y();
-                patch.width = region.width();
-                patch.height = region.height();
+                patch.dstX = dstX;
+                patch.dstY = dstY;
+                patch.width = dstWidth;
+                patch.height = dstHeight;
                 patch.format = albedoFormat;
-                patch.rowPitch = region.width() * Integer.BYTES;
+                patch.rowPitch = dstWidth * Integer.BYTES;
                 patch.pixelData = pixels.slice(offset, bytes).order(ByteOrder.LITTLE_ENDIAN);
-                for (int argb : region.argb()) {
-                    // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
-                    patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                if (dstWidth == region.width() && dstHeight == region.height()) {
+                    for (int argb : region.argb()) {
+                        // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
+                        patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                    }
+                } else {
+                    for (int y = 0; y < dstHeight; y++) {
+                        int srcRow = y * region.height() / dstHeight * region.width();
+                        for (int x = 0; x < dstWidth; x++) {
+                            int argb = region.argb()[srcRow + x * region.width() / dstWidth];
+                            patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                        }
+                    }
                 }
                 patch.pixelData.flip();
                 patches.add(patch);

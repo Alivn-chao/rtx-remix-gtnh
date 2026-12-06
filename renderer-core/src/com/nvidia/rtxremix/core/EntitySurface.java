@@ -13,7 +13,7 @@ public record EntitySurface(int alphaReference, boolean blended) {
     }
 
     public MaterialInfo material(long hash, long texture) {
-        var opaque = MaterialInfoOpaqueEXT.builder().roughnessConstant(0.85f)
+        var opaque = MaterialInfoOpaqueEXT.builder().roughnessConstant(0.70f)
                 .alphaTestType(compareOp()).alphaReferenceValue(Math.max(0, alphaReference));
         if (blended) opaque.blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_ALPHA);
         return MaterialInfo.builder().hash(hash).albedoTexture(texture).filterMode(0).opaqueExt(opaque.build()).build();

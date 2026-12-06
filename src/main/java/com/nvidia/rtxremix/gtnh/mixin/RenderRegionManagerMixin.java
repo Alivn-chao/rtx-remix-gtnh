@@ -75,6 +75,8 @@ public abstract class RenderRegionManagerMixin {
                     var surface = new TerrainScene.RawSurface(format, layer, vertices.getDirectBuffer());
                     if (captureAe2 && layer == TerrainScene.Layer.CUTOUT) {
                         buffers.addAll(Ae2ModelCapture.captureCeleritasCutout(surface, build.buildTime, ae2Snapshot));
+                    } else if (layer == TerrainScene.Layer.SOLID) {
+                        buffers.add(0, surface);
                     } else {
                         buffers.add(surface);
                     }

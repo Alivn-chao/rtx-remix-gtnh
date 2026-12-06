@@ -337,6 +337,13 @@ class RendererSceneTest {
         assertEquals(List.of(new Placement(16, 0, 0, 0, 23), new Placement(16, 0, 0, 0, 0),
                 new Placement(16, 0, 0, 0, 23)), fixture.placements);
         assertEquals(List.of("create", "create", "add", "remove", "add", "remove", "add"), fixture.calls);
+        fixture.calls.clear();
+        assertEquals(0, manager.draw(full, null,
+                resident -> manager.coversOpaque(resident.x(), resident.y(), resident.z(), section.owner(), 2),
+                (data, atlas, opaque, leaf, water) -> assertFalse(atlas), depth -> fail("Stale glass mask")));
+        assertEquals(1, manager.draw(full, null, resident -> resident == section, submitted, depths::add));
+        assertEquals(List.of("remove", "add"), fixture.calls);
+        assertEquals(List.of("clear", "clear"), depths);
         fixture.scene.clearTerrain();
         assertEquals(List.of("clear"), releasedDepth);
     }

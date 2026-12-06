@@ -72,6 +72,35 @@ class TerrainFaceLayersTest {
     }
 
     @Test
+    void glowstoneAndOtherLuminousMicroblocksEmitSelfLitFaceMaterials() {
+        var glowstone = new Block(Material.glass) {};
+        var fixture = MicroblockLights.fixtureFor(glowstone, 0, 15, null);
+        assertTrue(fixture != null && fixture.level() == 15);
+        assertEquals(BlockLightColor.NEUTRAL, fixture.color());
+        assertNull(MicroblockLights.fixtureFor(glowstone, 0, 0, null));
+
+        var icon = new Sprite(0.5f);
+        var icons = new IIcon[6];
+        Arrays.fill(icons, icon);
+        var pillar = new MicroblockLights.Part(1, new MicroblockLights.Point(0, 0, 0),
+                new MicroblockLights.Point(4096, 2048, 4096), icons, fixture, true);
+        var air = new Block(Material.air) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        var section = new TerrainSection(0, 64, 0, new Object(), () -> false);
+        var world = (IBlockAccess) Proxy.newProxyInstance(IBlockAccess.class.getClassLoader(),
+                new Class<?>[]{IBlockAccess.class}, (proxy, method, args) -> air);
+        var surface = new TerrainSurface(TerrainVertexFormat.COMPACT, TerrainScene.Layer.SOLID,
+                halfHeightSide(TerrainVertexFormat.COMPACT, 0.52f));
+        var lamps = new ArrayList<BlockLights.Source>();
+        var split = TerrainFaceLayers.splitDecorativeFaces(List.of(surface),
+                new BlockLights.SectionLighting(lamps, Map.of(), Map.of(0, List.of(pillar))), section, world);
+        assertEquals(1, split.size());
+        assertEquals(fixture, split.get(0).emission());
+        assertEquals(1, lamps.size());
+    }
+
+    @Test
     void glowstoneUsesTexturedSurfaceEmissionWithAuthoredEmissionPriority() {
         var id = new ResourceLocation("minecraft:glowstone");
         assertEquals(AtlasMaterials.EmissionMask.GLOWSTONE, AtlasMaterials.emissionMask(id, null));
@@ -266,17 +295,94 @@ class TerrainFaceLayersTest {
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/OVERLAY_PIPE_IN", false, atlas, atlasWidth, 0, 0, 16, 16));
 
-        // Existing ore inlays preserved; other GT machine/coil/glow sprites keep existing alpha semantics.
+        // Existing ore inlays preserved; heating coils and non-GT paths keep existing alpha semantics,
+        // while GT hatch/controller/panel overlays (and their _glow layers) classify as OVERLAY.
         assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "materialicons/METALLIC/ore", false, atlas, atlasWidth, 16, 0, 32, 16));
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/MACHINE_COIL_CUPRONICKEL_FOREGROUND", false, atlas, atlasWidth, 16, 0, 32, 16));
         assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "advancedmachines/assembler/OVERLAY_FRONT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
-        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/OVERLAY_FRONT", false, atlas, atlasWidth, 16, 0, 32, 16));
-        assertEquals(AtlasMaterials.DecalKind.NONE, AtlasMaterials.classifyDecalSprite(
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
                 "gregtech", "iconsets/OVERLAY_PIPELINE_ITEM_SIDE_LEFT_RIGHT_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_ENERGY_ON_WIRELESS_UV", true, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_AUTOMAINTENANCE", true, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_AUTOMAINTENANCE_GLOW", true, atlas, atlasWidth, 48, 0, 64, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_MUFFLER", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/BOILER_FRONT", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "miscutils", "iconsets/OVERLAY_MUFFLER_ADV", false, atlas, atlasWidth, 16, 0, 32, 16));
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "ggfab", "iconsets/OVERLAY_FRONT_ADV_ASSLINE_GLOW", false, atlas, atlasWidth, 48, 0, 64, 16));
+        // Animated _glow overlay whose frame 0 is completely blank still routes to OVERLAY.
+        assertEquals(AtlasMaterials.DecalKind.OVERLAY, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/OVERLAY_MAGLEV_ACTIVE_GLOW", true, atlas, atlasWidth, 0, 16, 16, 32));
+        // Near-opaque PTFE casings (min alpha 250) remain opaque base casings rather than decals.
+        fillTile(atlas, atlasWidth, 16, 16, 220, 220, 220, 255);
+        putRgba(atlas, atlasWidth, 17, 17, 210, 210, 210, 250);
+        assertEquals(AtlasMaterials.DecalKind.OPAQUE_BASE, AtlasMaterials.classifyDecalSprite(
+                "gregtech", "iconsets/MACHINE_CASING_CHEMICALLY_INERT", false, atlas, atlasWidth, 16, 16, 32, 32));
+    }
+
+    @Test
+    void routesWirelessMaintenanceAndMufflerHatchesAndMergesUnmatchedMachineBatches() {
+        var casing = new Sprite(0.10f);
+        var wireless = new Sprite(0.20f);
+        var maint = new Sprite(0.30f);
+        var maintGlow = new Sprite(0.40f);
+        var muffler = new Sprite(0.50f);
+        TerrainDecals.SpriteLookup sprites = (u, v) -> {
+            if (u >= 0.10f && u <= 0.15f) return new AtlasMaterials.DecalSprite(casing, 0, 0, 16, 16, false);
+            if (u >= 0.20f && u <= 0.25f) return new AtlasMaterials.DecalSprite(wireless, 16, 0, 32, 16, true);
+            if (u >= 0.30f && u <= 0.35f) return new AtlasMaterials.DecalSprite(maint, 32, 0, 48, 16, true);
+            if (u >= 0.40f && u <= 0.45f) return new AtlasMaterials.DecalSprite(maintGlow, 48, 0, 64, 16, true);
+            if (u >= 0.50f && u <= 0.55f) return new AtlasMaterials.DecalSprite(muffler, 64, 0, 80, 16, true);
+            return null;
+        };
+
+        for (var format : TerrainVertexFormat.values()) {
+            // SOLID-origin machine batch holds opaque hatch casings; CUTOUT-origin machine batch holds overlays.
+            var topBase = side(format, 2, 0.11f, false);
+            var midBase = side(format, 3, 0.11f, false);
+            var botBase = side(format, 4, 0.11f, false);
+            var customBase = side(format, 5, 0.11f, false);
+            var solidMachine = ByteBuffer.allocate(topBase.length * 4)
+                    .put(topBase).put(midBase).put(botBase).put(customBase).array();
+
+            var topOverlay = side(format, 2, 0.21f, false);
+            var midOverlay = side(format, 3, 0.31f, false);
+            var midGlow = side(format, 3, 0.41f, false);
+            var botOverlay = side(format, 4, 0.51f, false);
+            var unmatchedOverlay = side(format, 5, 0.71f, false);
+            var cutoutMachine = ByteBuffer.allocate(topBase.length * 5)
+                    .put(topOverlay).put(midOverlay).put(midGlow).put(botOverlay).put(unmatchedOverlay).array();
+
+            var routed = TerrainDecals.split(List.of(
+                    new TerrainSurface(format, TerrainScene.Layer.MACHINE, solidMachine),
+                    new TerrainSurface(format, TerrainScene.Layer.MACHINE, cutoutMachine)), null, null, sprites);
+            var merged = TerrainScene.mergeMachineSurfaces(routed);
+
+            assertEquals(List.of(TerrainScene.Layer.MACHINE, TerrainScene.Layer.DECAL),
+                    merged.stream().map(TerrainSurface::layer).toList());
+            assertArrayEquals(ByteBuffer.allocate(topBase.length * 4)
+                    .put(topOverlay).put(midOverlay).put(midGlow).put(botOverlay).array(), merged.get(1).data());
+
+            // Defense-in-depth: the unmatched overlay in CUTOUT-origin MACHINE merges behind the SOLID-origin base
+            // so TerrainFaceLayers.separate pushes it outward instead of colliding coplanarly in Tlas::Opaque.
+            var prepared = merged.get(0).prepare();
+            var vertices = ByteBuffer.wrap(prepared.data()).order(ByteOrder.nativeOrder());
+            TerrainFaceLayers.separate(vertices, prepared.vertexCount());
+            int quadBytes = 4 * HardcodedVertex.STRIDE;
+            assertEquals(5f, vertices.getFloat(3 * quadBytes + 8), 1e-6f);
+            assertEquals(5f + 1f / 2048f, vertices.getFloat(4 * quadBytes + 8), 1e-6f);
+        }
     }
 
     @Test
@@ -680,9 +786,9 @@ class TerrainFaceLayersTest {
         assertEquals(AtlasMaterials.EmissionMask.NONE,
                 AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockEnergyCell0"), false));
         // Smart cable channel masks: 01..04 and 11..14 emit white lit bars, 00 and 10 stay off
-        assertEquals(AtlasMaterials.EmissionMask.AE2_CHANNEL,
+        assertEquals(AtlasMaterials.EmissionMask.AE2_CABLE,
                 AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart02"), false));
-        assertEquals(AtlasMaterials.EmissionMask.AE2_CHANNEL,
+        assertEquals(AtlasMaterials.EmissionMask.AE2_CABLE,
                 AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart14"), false));
         assertEquals(AtlasMaterials.EmissionMask.NONE,
                 AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "MECableSmart00"), false));
@@ -691,10 +797,9 @@ class TerrainFaceLayersTest {
         // Authored LabPBR emission always wins
         assertEquals(AtlasMaterials.EmissionMask.NONE,
                 AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("appliedenergistics2", "BlockSpatialPylon_red"), true));
-        // AE2_CHANNEL emits on white lit bar pixels and stays dark on black unlit bars
-        assertTrue(AtlasMaterials.EmissionMask.AE2_CHANNEL.brightness(255, 255, 255, 255) > 0);
-        assertEquals(0, AtlasMaterials.EmissionMask.AE2_CHANNEL.brightness(0, 0, 0, 255));
-        assertEquals(0, AtlasMaterials.EmissionMask.AE2_CHANNEL.brightness(255, 255, 255, 0));
+        assertEquals(24, AtlasMaterials.EmissionMask.AE2_CABLE.brightness(255, 255, 255, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.AE2_CABLE.brightness(0, 0, 0, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.AE2_CABLE.brightness(255, 255, 255, 0));
         // Vertex-tinted AE2 screens and status lights
         assertTrue(AtlasMaterials.ae2TintedEmissionLevel("appliedenergistics2", "PartMonitor_Bright") > 0);
         assertTrue(AtlasMaterials.ae2TintedEmissionLevel("appliedenergistics2", "PartTerminal_Bright") > 0);
@@ -715,6 +820,28 @@ class TerrainFaceLayersTest {
         assertTrue(AtlasMaterials.isMachineIndicator("appliedenergistics2", "BlockControllerColumnLights_2_Transparent"));
         assertEquals(AtlasMaterials.DecalKind.OVERLAY,
                 AtlasMaterials.classifyDecalSprite("appliedenergistics2", "PartMonitorSidesStatusLights", false, pixels, 2, 0, 0, 2, 1));
+    }
+
+    @Test
+    void separatesBothSmartCableChannelLayersAcrossSolidAndCutout() {
+        var off = AtlasMaterials.ae2Face("appliedenergistics2", "MECableSmart00", false);
+        var lit = AtlasMaterials.ae2Face("appliedenergistics2", "MECableSmart14", false);
+        int quadBytes = 4 * HardcodedVertex.STRIDE;
+        var solid = ByteBuffer.allocate(2 * quadBytes).order(ByteOrder.nativeOrder());
+        var cutout = ByteBuffer.allocate(quadBytes).order(ByteOrder.nativeOrder());
+        quadBounds(solid, 0, 1f, 2f, 0f, 1f, 1f, 1f, 0.1f);
+        quadBounds(solid, 4, 1f, 2f, 0f, 1f, 1f, 1f, 0.2f);
+        quadBounds(cutout, 0, 1f, 2f, 0f, 1f, 1f, 1f, 0.3f);
+        var split = TerrainFaceLayers.splitDecorativeFaces(List.of(
+                new TerrainSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.SOLID, solid.array(), true, null),
+                new TerrainSurface(TerrainVertexFormat.FORGE, TerrainScene.Layer.CUTOUT, cutout.array(), true, null)),
+                Map.of(), (u, v) -> u < 0.15f ? null : u < 0.25f ? off : lit,
+                (power, data, first) -> Ae2FaceLighting.State.ON);
+        var solidFaces = ByteBuffer.wrap(split.get(0).data()).order(ByteOrder.nativeOrder());
+        var cutoutFaces = ByteBuffer.wrap(split.get(1).data()).order(ByteOrder.nativeOrder());
+        assertEquals(1f, solidFaces.getFloat(8));
+        assertEquals(1f + 1f / 2048f, solidFaces.getFloat(quadBytes + 8));
+        assertEquals(1f + 2f / 2048f, cutoutFaces.getFloat(8));
     }
 
     @Test

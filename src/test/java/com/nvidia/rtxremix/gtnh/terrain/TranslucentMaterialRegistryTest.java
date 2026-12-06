@@ -16,6 +16,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class TranslucentMaterialRegistryTest {
 
     @Test
+    void givesAllGlaxxColorsSmoothTexturedTransmission() {
+        var registry = TranslucentMaterialRegistry.defaults();
+        for (int meta = 0; meta < 16; meta++) {
+            var match = registry.resolve("Ztones:tile.glaxx", meta);
+            assertNotNull(match);
+            assertTrue(match.isEligibleForNativeCapture());
+            assertEquals(1, match.expectedRenderPass());
+            assertEquals(TranslucentMaterialRegistry.GeometryKind.FULL_CUBE, match.geometryKind());
+            assertTrue(match.profile().sampleAtlasTransmittance());
+            assertEquals(1.60f, match.profile().surface().measurementDistance());
+            var material = match.profile().toMaterialInfo(1L, 2L, 3L, 0L, 0f);
+            assertEquals(2L, material.albedoTexture);
+            assertEquals(1, material.translucentExt.useDiffuseLayer);
+        }
+    }
+
+    @Test
     void routesFrostedGlassThroughTheNativeVolumeAndBindsItsOriginalTexture() {
         var registry = TranslucentMaterialRegistry.defaults();
         for (String block : new String[]{TerrainOptics.FUTURE_GLASS, TerrainOptics.TINKERS_STAINED_GLASS}) {
@@ -153,7 +170,7 @@ class TranslucentMaterialRegistryTest {
             assertTrue(bw.isEligibleForNativeCapture());
             assertEquals(1, bw.expectedRenderPass());
         }
-        assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR,
+        assertEquals(TranslucentMaterialRegistry.BARTWORKS_GLASS_IOR,
                 registry.resolve("bartworks:BW_TieredGlass", 0).profile().surface().refractiveIndex());
 
         // bartworks:BW_ExtraGlass 0..5
@@ -270,21 +287,23 @@ class TranslucentMaterialRegistryTest {
         assertTrue(gtChemical.profile().sampleAtlasTransmittance());
         assertEquals(99L, gtChemical.profile().toMaterialInfo(2L, 99L, 0L, 0L, 0f).translucentExt.transmittanceTexture);
 
-        // BartWorks BW_TieredGlass culls across all metas (0..10), so every tier shares uniform borosilicate IOR 1.47
+        assertTrue(TranslucentMaterialRegistry.BARTWORKS_GLASS_IOR < TranslucentMaterialProfile.GLASS_IOR);
+        // BartWorks BW_TieredGlass culls across all metas (0..10), so every tier shares the same IOR.
         for (int tier = 0; tier <= 10; tier++) {
             var bw = registry.resolve("bartworks:BW_TieredGlass", tier);
-            assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR, bw.profile().surface().refractiveIndex(),
+            assertEquals(TranslucentMaterialRegistry.BARTWORKS_GLASS_IOR, bw.profile().surface().refractiveIndex(),
                     "Tier " + tier + " must share borosilicate IOR to avoid open-seam IOR mismatch");
             assertTrue(bw.profile().sampleAtlasTransmittance());
-            assertFalse(bw.profile().surface().diffuseLayer());
+            assertTrue(bw.profile().surface().diffuseLayer());
             assertEquals(0f, bw.profile().surface().thinWallThickness());
         }
 
         // BartWorks BW_ExtraGlass transparent variants (meta 1..5, e.g. Universium a0rgb=0,0,0) must use diffuse overlay
-        for (int meta = 1; meta <= 5; meta++) {
+        for (int meta = 0; meta <= 5; meta++) {
             var extra = registry.resolve("bartworks:BW_ExtraGlass", meta);
-            assertTrue(extra.profile().isClearDiffuseOverlay());
-            assertEquals(TranslucentMaterialProfile.BOROSILICATE_IOR, extra.profile().surface().refractiveIndex());
+            assertTrue(extra.isEligibleForNativeCapture());
+            assertEquals(meta != 0, extra.profile().isClearDiffuseOverlay());
+            assertEquals(TranslucentMaterialRegistry.BARTWORKS_GLASS_IOR, extra.profile().surface().refractiveIndex());
         }
 
         // IC2 Reinforced Glass: Pass 0 standard cube, binary alpha -> diffuse overlay + CUTOUT fallback

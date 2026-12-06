@@ -41,11 +41,8 @@ final class MicroblockLights {
                 var type = material.getClass();
                 var block = (Block) type.getMethod("block").invoke(material);
                 int meta = ((Number) type.getMethod("meta").invoke(material)).intValue();
-                boolean screen = ModLampColors.kind(block) == ModLampColors.Kind.GREEN_SCREEN;
                 int level = Math.min(15, ((Number) type.getMethod("getLightValue").invoke(material)).intValue());
-                if (level <= 0) continue;
-                var fixture = screen ? ModLampColors.tintedBlock(level, block.getRenderColor(meta & 15))
-                        : texturedFixture(level, block, meta, atlas);
+                var fixture = fixtureFor(block, meta, level, atlas);
                 if (fixture == null) continue;
 
                 var bounds = access.bounds().invoke(part);
@@ -56,7 +53,7 @@ final class MicroblockLights {
                 if (!min.validMinimum(max)) continue;
                 var icons = new IIcon[6];
                 for (int side = 0; side < icons.length; side++) icons[side] = block.getIcon(side, meta);
-                lights.add(new Part(index + 1, min, max, icons, fixture, screen));
+                lights.add(new Part(index + 1, min, max, icons, fixture, true));
             } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
                 // Unknown parts keep their ordinary lighting path.
             }
@@ -64,8 +61,22 @@ final class MicroblockLights {
         return lights;
     }
 
+    static ModLampColors.Fixture fixtureFor(Block block, int meta, int level, AtlasMaterials atlas) {
+        if (block == null) return null;
+        var kind = ModLampColors.kind(block);
+        if (kind == ModLampColors.Kind.ANTI_BLOCK) {
+            return ModLampColors.antiBlockPanel(meta, meta == 0 || atlas == null ? null : atlas.lightColor(block, meta));
+        }
+        int clamped = Math.min(15, level);
+        if (clamped <= 0) return null;
+        if (kind.isDecorative()) {
+            return ModLampColors.tintedBlock(clamped, block.getRenderColor(meta & 15));
+        }
+        return texturedFixture(clamped, block, meta, atlas);
+    }
+
     private static ModLampColors.Fixture texturedFixture(int level, Block block, int meta, AtlasMaterials atlas) {
-        var color = atlas.lightColor(block, meta);
+        var color = atlas == null ? null : atlas.lightColor(block, meta);
         return new ModLampColors.Fixture(color == null ? BlockLightColor.NEUTRAL : color, level, -1, 0);
     }
 

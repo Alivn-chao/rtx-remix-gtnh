@@ -1,12 +1,14 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
 import com.gtnewhorizons.angelica.rendering.celeritas.AngelicaRenderSectionManager;
+import com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainCoverage;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainRange;
 import org.embeddedt.embeddium.impl.render.chunk.ChunkRenderMatrices;
+import org.embeddedt.embeddium.impl.render.chunk.occlusion.OcclusionCuller;
 import org.embeddedt.embeddium.impl.render.chunk.terrain.TerrainRenderPass;
 import org.embeddedt.embeddium.impl.render.viewport.CameraTransform;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,20 +23,27 @@ public abstract class CeleritasTerrainDrawMixin {
             require = 0)
     private void remixGtnh$drawTerrain(AngelicaRenderSectionManager manager, ChunkRenderMatrices matrices,
             TerrainRenderPass pass, CameraTransform occlusionCamera, CameraTransform camera, Operation<Void> original) {
+        if (manager.isInShadowPass()) {
+            original.call(manager, matrices, pass, occlusionCamera, camera);
+            return;
+        }
         if (CeleritasTerrainCoverage.captures(pass)) {
+            var viewport = ((CeleritasWorldRenderer) (Object) this).getLastViewport();
             float distance = manager instanceof CeleritasTerrainRange range
                     ? range.remixGtnh$searchDistance() : Float.POSITIVE_INFINITY;
             RemixClient.renderAngelicaOpaqueTerrain(
                     coverage -> CeleritasTerrainCoverage.covers(manager, coverage, true),
                     coverage -> CeleritasTerrainCoverage.covers(manager, coverage, false),
-                    Float.isFinite(distance) ? section -> {
+                    section -> {
                         int x = section.x() >> 4;
                         int y = section.y() >> 4;
                         int z = section.z() >> 4;
-                        // Keep the host's whole-region acceptance and its current visibility snapshot.
-                        return CeleritasOcclusionCullerInvoker.remixGtnh$isWithinRenderDistance(
-                                occlusionCamera, x, y, z, distance) || manager.isSectionVisible(x, y, z);
-                    } : null,
+                        // In view, the published host visibility wins even while the mesh is resident.
+                        return manager.isSectionVisible(x, y, z)
+                                || (!OcclusionCuller.isWithinFrustum(viewport, x, y, z)
+                                        && CeleritasOcclusionCullerInvoker.remixGtnh$isWithinRenderDistance(
+                                                occlusionCamera, x, y, z, distance));
+                    },
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;
         }

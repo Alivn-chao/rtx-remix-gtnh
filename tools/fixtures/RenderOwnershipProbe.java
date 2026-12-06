@@ -75,6 +75,10 @@ final class RenderOwnershipProbe {
                 verifyReducedPhysicalEdges(true, true);
                 verifyTerrainColorOwnership();
                 verifyPartialTerrainColorOwnership();
+                verifyClearGlassWithPendingTerrain();
+                verifyClearCenterPass1GlassOverGlass(false);
+                verifyClearCenterPass1GlassOverGlass(true);
+                verifyEntityOwnershipShading();
                 verifyWeatherRefraction();
                 verifyUnresolvedSectionBounds();
                 verifyChestDepthRelease(chestTexture);
@@ -270,6 +274,7 @@ final class RenderOwnershipProbe {
                     HOST_BLEND, HOST_BACKGROUND, HOST_BLEND, HOST_BLEND, HOST_OVERLAY, HOST_BACKGROUND,
                     HOST_BACKGROUND, HOST_BACKGROUND, HOST_OVERLAY, HOST_OVERLAY, HOST_BLEND,
                     HOST_BLEND, HOST_BLEND, HOST_BLEND};
+            if (writesDepth) mixedHost[3] = HOST_BACKGROUND; // Clear connected-glass texel still wrote depth.
             colors(hostColor, mixedHost);
             composite.captureDeferredTranslucency(target, true, false);
             mixedHost[9] = HOST_OVERLAY;
@@ -325,6 +330,249 @@ final class RenderOwnershipProbe {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback, machines});
+        }
+    }
+
+    private static void verifyClearGlassWithPendingTerrain() {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8), rtxDepth = texture(GL_R32F), physical = texture(GL_RGBA32F);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(framebuffer, WIDTH, 1);
+            require(target != null, "partial clear glass target");
+            var host = new int[WIDTH];
+            var rtx = new int[WIDTH];
+            var opaque = new float[WIDTH];
+            var hits = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
+            Arrays.fill(opaque, OPAQUE);
+            Arrays.fill(hits, 0.95f);
+            hits[2] = 0.2f;
+            hits[3] = 0f;
+            colors(hostColor, host);
+            colors(rtxColor, rtx);
+            depths(hostDepth, opaque);
+            depths(rtxDepth, hits);
+            var mask = stack.mallocFloat(WIDTH * 4);
+            for (int x = 0; x < WIDTH; x++) mask.put(CLEAR).put(2f).put(OPAQUE).put(1f);
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
+            var camera = new CameraInfoParameterizedEXT();
+            var sections = new SectionColorCoverage();
+            sections.reset(0d, 0d);
+            sections.mark(0, 0, 0, true);
+            sections.mark(16, 0, 0, false);
+            composite.captureTerrainPreview(target, false);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.checkpointLateRaster(target), "partial clear glass raster checkpoint");
+            host[1] = HOST_OVERLAY;
+            colors(hostColor, host);
+            var state = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, false, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, true, true, state), "partial clear glass composite");
+            require(readColor(0) == RTX, "verified clear glass refracts through to a different RTX depth");
+            require(readColor(1) == HOST_OVERLAY, "partial clear glass preserves a late raster overlay");
+            require(readColor(2) == HOST_BACKGROUND, "partial clear glass rejects a nearer RTX hit");
+            require(readColor(3) == HOST_BACKGROUND, "partial clear glass rejects unwritten RTX depth");
+            require(glGetError() == GL_NO_ERROR, "partial clear glass OpenGL error");
+            System.out.println("PASS clear glass in a ready section with pending terrain");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, physical});
+        }
+    }
+
+    private static void verifyClearCenterPass1GlassOverGlass(boolean translucentDepthOnly) {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8), rtxDepth = texture(GL_R32F);
+        int physical = texture(GL_RGBA32F), fallback = texture(GL_R32F);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(framebuffer, WIDTH, 1);
+            require(target != null, "stacked Pass 1 glass target");
+            float[] before = new float[WIDTH];
+            Arrays.fill(before, OPAQUE);
+            before[1] = 1f;
+            int[] opaque = new int[WIDTH];
+            Arrays.fill(opaque, HOST_BACKGROUND);
+            colors(hostColor, opaque);
+            depths(hostDepth, before);
+            composite.captureTerrainPreview(target, true);
+            require(composite.checkpointLateRaster(target), "stacked Pass 1 glass checkpoint");
+            composite.captureDeferredTranslucency(target, false, false);
+
+            // Pixel 0: clear-center Pass 1 glass (0.60) over stained glass (0.75) over opaque.
+            // Pixel 1: clear-center Pass 1 glass (0.60) over stained glass (0.75) over sky.
+            // Pixel 2: closer untracked Pass 1 depth (0.45) in front of glass (0.60).
+            // Pixel 3: fallback Pass 1 surface (0.75) behind clear-center glass (0.60).
+            // Pixel 4: late raster overlay after Pass 1 over stacked glasses.
+            // Pixel 5: nearer RTX foreground hit (0.30) in front of stacked glasses.
+            // Pixel 6: water (0.70) with deeper mismatched host depth (0.80) must still reject.
+            float[] after = before.clone();
+            after[0] = 0.75f;
+            after[1] = 0.75f;
+            after[2] = 0.45f;
+            after[3] = 0.75f;
+            after[4] = 0.75f;
+            after[5] = 0.75f;
+            after[6] = 0.80f;
+            depths(hostDepth, after);
+            int hostAfterPass = translucentDepthOnly ? HOST_BACKGROUND : HOST_BLEND;
+            int[] mixed = opaque.clone();
+            for (int x = 0; x <= 6; x++) mixed[x] = hostAfterPass;
+            colors(hostColor, mixed);
+            composite.captureDeferredTranslucency(target, true, translucentDepthOnly);
+            mixed[4] = HOST_OVERLAY;
+            colors(hostColor, mixed);
+
+            int[] rtx = new int[WIDTH];
+            Arrays.fill(rtx, RTX);
+            colors(rtxColor, rtx);
+            float[] hits = new float[WIDTH];
+            Arrays.fill(hits, 0.84f);
+            hits[1] = 1f;
+            hits[5] = 0.30f;
+            depths(rtxDepth, hits);
+            float[] fallbackDepth = new float[WIDTH];
+            Arrays.fill(fallbackDepth, 1f);
+            fallbackDepth[3] = 0.75f;
+            depths(fallback, fallbackDepth);
+            var mask = stack.mallocFloat(WIDTH * 4);
+            for (int x = 0; x < WIDTH; x++) {
+                if (x <= 5) mask.put(GLASS).put(1f).put(1f).put(1f);
+                else if (x == 6) mask.put(WATER).put(0f).put(1f).put(1f);
+                else mask.put(1f).put(0f).put(1f).put(1f);
+            }
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0, translucentDepthOnly);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, true, true, state), "stacked Pass 1 glass composite");
+            require(readColor(0) == RTX, "clear-center Pass 1 glass over stained glass keeps RTX (" + translucentDepthOnly + ")");
+            require(readColor(1) == RTX, "clear-center Pass 1 glass over stained glass against sky keeps RTX (" + translucentDepthOnly + ")");
+            require(readColor(2) == hostAfterPass, "closer host Pass 1 depth in front of glass still preserves host");
+            require(readColor(3) == hostAfterPass, "fallback Pass 1 block behind clear-center glass still preserves host");
+            require(readColor(4) == HOST_OVERLAY, "late overlay over stacked Pass 1 glasses still preserves host");
+            require(readColor(5) == hostAfterPass, "foreground RTX hit before stacked Pass 1 glasses still preserves host");
+            require(readColor(6) == hostAfterPass, "water keeps strict host depth match");
+            require(glGetError() == GL_NO_ERROR, "stacked Pass 1 glass OpenGL error");
+            System.out.println("PASS clear-center Pass 1 glass over stained glass (depthOnly=" + translucentDepthOnly + ")");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
+        }
+    }
+
+    private static void verifyEntityOwnershipShading() {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8), rtxDepth = texture(GL_R32F);
+        int entityShape = texture(GL_R32F), physical = texture(GL_RGBA32F);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(framebuffer, WIDTH, 1);
+            require(target != null, "entity ownership target");
+            float[] terrain = new float[WIDTH];
+            Arrays.fill(terrain, OPAQUE);
+            int[] host = new int[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            colors(hostColor, host);
+            depths(hostDepth, terrain);
+            composite.captureTerrainPreview(target, true);
+
+            // Entity & chest pass writes foreground depths before checkpointLateRaster.
+            float entity = 0.55f;
+            float[] afterEntities = terrain.clone();
+            afterEntities[0] = entity;      // Captured entity/chest over terrain -> RTX
+            afterEntities[1] = entity;      // Uncaptured modded entity -> preserve host
+            afterEntities[2] = OPAQUE;      // Cutout entity transparent hole over terrain -> RTX terrain
+            afterEntities[3] = 0.72f;       // Cutout entity hole over uncaptured modded entity -> preserve host
+            afterEntities[4] = entity;      // Captured entity with late overlay after Pass 1 -> preserve overlay
+            afterEntities[5] = entity;      // Captured entity with missed/warmup RTX depth -> preserve host
+            afterEntities[6] = 0.65f;       // Captured entity behind Pass 1 stained glass -> RTX glass+entity
+            afterEntities[7] = 0.45f;       // Captured entity in front of Pass 1 water -> RTX entity
+            depths(hostDepth, afterEntities);
+            host[1] = HOST_OVERLAY;
+            host[3] = HOST_OVERLAY;
+            colors(hostColor, host);
+            require(composite.checkpointLateRaster(target), "entity ownership late checkpoint");
+            composite.captureDeferredTranslucency(target, false, false);
+
+            // Pass 1 translucency: glass at 0.45 covers entity at 0.65 on pixel 6; water at 0.70 is behind entity at 0.45 on pixel 7.
+            float[] afterPass1 = afterEntities.clone();
+            afterPass1[6] = 0.45f;
+            depths(hostDepth, afterPass1);
+            int[] afterPass1Color = host.clone();
+            afterPass1Color[6] = HOST_BLEND;
+            colors(hostColor, afterPass1Color);
+            composite.captureDeferredTranslucency(target, true, false);
+            afterPass1Color[4] = HOST_OVERLAY; // Late particle/nametag after Pass 1.
+            colors(hostColor, afterPass1Color);
+
+            float[] shapes = new float[WIDTH];
+            Arrays.fill(shapes, 1f);
+            shapes[0] = entity;
+            shapes[2] = entity;
+            shapes[3] = entity;
+            shapes[4] = entity;
+            shapes[5] = entity;
+            shapes[6] = 0.65f;
+            shapes[7] = 0.45f;
+            depths(entityShape, shapes);
+
+            int[] rtx = new int[WIDTH];
+            Arrays.fill(rtx, RTX);
+            colors(rtxColor, rtx);
+            float[] hits = new float[WIDTH];
+            Arrays.fill(hits, OPAQUE);
+            hits[0] = entity;
+            hits[1] = entity;
+            hits[2] = OPAQUE;
+            hits[3] = 0.72f;
+            hits[4] = entity;
+            hits[5] = 0.0f; // Warmup / missed RTX trace
+            hits[6] = 0.65f;
+            hits[7] = 0.45f;
+            depths(rtxDepth, hits);
+
+            var mask = stack.mallocFloat(WIDTH * 4);
+            for (int x = 0; x < WIDTH; x++) {
+                if (x == 6) mask.put(0.45f).put(1f).put(1f).put(1f);
+                else if (x == 7) mask.put(WATER).put(0f).put(1f).put(1f);
+                else mask.put(1f).put(0f).put(1f).put(1f);
+            }
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
+            var state = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    entityShape, 0, null, true, true, state), "entity ownership composite");
+            require(readColor(0) == RTX, "captured entity/chest gets RTX shading under requireTerrainCoverage");
+            require(readColor(1) == HOST_OVERLAY, "uncaptured modded entity preserves host color");
+            require(readColor(2) == RTX, "cutout entity transparent hole over terrain keeps RTX terrain");
+            require(readColor(3) == HOST_OVERLAY, "cutout entity transparent hole over uncaptured entity preserves host");
+            require(readColor(4) == HOST_OVERLAY, "late overlay over captured entity preserves host overlay");
+            require(readColor(5) == HOST_BACKGROUND, "captured entity without matching RTX depth preserves host");
+            require(readColor(6) == RTX, "captured entity behind Pass 1 stained glass gets RTX glass refraction");
+            require(readColor(7) == RTX, "captured entity in front of Pass 1 water occludes water with RTX color");
+            require(glGetError() == GL_NO_ERROR, "entity ownership OpenGL error");
+            System.out.println("PASS entity and chest ownership shading under Angelica requireTerrainCoverage");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rtxColor, rtxDepth, entityShape, physical});
         }
     }
 

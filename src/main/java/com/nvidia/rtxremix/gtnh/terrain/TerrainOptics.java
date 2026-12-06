@@ -22,6 +22,7 @@ public final class TerrainOptics {
     static final String BW_TIERED_GLASS = "bartworks:BW_TieredGlass";
     static final String BW_EXTRA_GLASS = "bartworks:BW_ExtraGlass";
     static final String FUTURE_GLASS = "GalaxySpace:futureglasses";
+    static final String ZTONES_GLASS = "Ztones:tile.glaxx";
     static final String TINKERS_STAINED_GLASS = "TConstruct:GlassBlock.StainedClear";
     static final String TINKERS_STAINED_GLASS_PANE = "TConstruct:GlassPaneClearStained";
 
@@ -30,6 +31,7 @@ public final class TerrainOptics {
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
     private final Block futureGlassBlock;
+    private final Block ztonesGlassBlock;
     private final Block tinkersStainedGlassBlock;
     private final Block tinkersStainedPaneBlock;
     private final Map<Block, ChiselVariants> chiselGlass;
@@ -48,6 +50,7 @@ public final class TerrainOptics {
     private final Layer[] bwTieredGlass = new Layer[16];
     private final Layer[] bwExtraGlass = new Layer[16];
     private final Layer[] futureGlass = new Layer[16];
+    private final Layer[] ztonesGlass = new Layer[16];
     private final Layer[] tinkersStainedGlass = new Layer[16];
     private final Layer[] tinkersStainedPanes = new Layer[16];
 
@@ -76,6 +79,7 @@ public final class TerrainOptics {
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
         this.futureGlassBlock = findBlock(FUTURE_GLASS);
+        this.ztonesGlassBlock = findBlock(ZTONES_GLASS);
         this.tinkersStainedGlassBlock = findBlock(TINKERS_STAINED_GLASS);
         var tinkersPane = findBlock(TINKERS_STAINED_GLASS_PANE);
         tinkersStainedPaneBlock = TinkersGlassSprites.isPane(tinkersPane) ? tinkersPane : null;
@@ -97,6 +101,9 @@ public final class TerrainOptics {
             if (supports(FUTURE_GLASS, meta, Layer.FUTURE_GLASS, GeometryKind.FULL_CUBE, 1)) {
                 futureGlass[meta] = Layer.FUTURE_GLASS;
             }
+            if (supports(ZTONES_GLASS, meta, Layer.ZTONES_GLASS, GeometryKind.FULL_CUBE, 1)) {
+                ztonesGlass[meta] = Layer.ZTONES_GLASS;
+            }
             if (supports(TINKERS_STAINED_GLASS, meta, Layer.TINKERS_STAINED_GLASS, GeometryKind.FULL_CUBE, 1)) {
                 tinkersStainedGlass[meta] = Layer.TINKERS_STAINED_GLASS;
             }
@@ -117,6 +124,7 @@ public final class TerrainOptics {
         requireCompleteCullFamily(bwTieredGlass, 11);
         requireCompleteCullFamily(bwExtraGlass, 6);
         requireCompleteCullFamily(futureGlass, 16);
+        requireCompleteCullFamily(ztonesGlass, 16);
         requireCompleteCullFamily(tinkersStainedGlass, 16);
         requireCompleteCullFamily(tinkersStainedPanes, 16);
     }
@@ -132,12 +140,25 @@ public final class TerrainOptics {
                 var layer = ChiselGlass.layer(family, meta);
                 if (supports(id, meta, layer, GeometryKind.FULL_CUBE, 1)) variants[meta] = layer;
             }
-            result.put(block, new ChiselVariants(family, variants));
+            result.put(block, new ChiselVariants(family, false, variants));
+        }
+        for (int family = 0; family < ChiselGlass.PANE_BLOCKS.size(); family++) {
+            String id = ChiselGlass.PANE_BLOCKS.get(family);
+            var block = findBlock(id);
+            if (block == null || !block.getClass().getName().equals(ChiselGlass.PANE_CLASS)) continue;
+            var variants = new Layer[16];
+            for (int meta = 0; meta < variants.length; meta++) {
+                if (!ChiselGlass.isValidPaneMeta(meta)) continue;
+                if (supports(id, meta, Layer.CHISEL_STAINED_GLASS_PANE, GeometryKind.CONNECTED_PANE, 1)) {
+                    variants[meta] = Layer.CHISEL_STAINED_GLASS_PANE;
+                }
+            }
+            result.put(block, new ChiselVariants(family, true, variants));
         }
         return Map.copyOf(result);
     }
 
-    private record ChiselVariants(int family, Layer[] layers) {}
+    private record ChiselVariants(int family, boolean pane, Layer[] layers) {}
 
     private static void requireCompleteCullFamily(Layer[] layers, int validVariants) {
         // BartWorks culls shared faces across variants of the same block. A host-only variant would leave
@@ -167,10 +188,14 @@ public final class TerrainOptics {
     Block bwTieredBlock() { return bwTieredBlock; }
     Block bwExtraBlock() { return bwExtraBlock; }
     Block futureGlassBlock() { return futureGlassBlock; }
+    Block ztonesGlassBlock() { return ztonesGlassBlock; }
     Block tinkersStainedGlassBlock() { return tinkersStainedGlassBlock; }
     Block tinkersStainedPaneBlock() { return tinkersStainedPaneBlock; }
     boolean isChiselGlass(Block block) { return chiselGlass.containsKey(block); }
-    int chiselGlassDye(Block block, int meta) { return ChiselGlass.dye(chiselGlass.get(block).family(), meta); }
+    int chiselGlassDye(Block block, int meta) {
+        var variants = chiselGlass.get(block);
+        return variants.pane() ? ChiselGlass.paneDye(variants.family(), meta) : ChiselGlass.dye(variants.family(), meta);
+    }
 
     public boolean usesDiffuseLayer(Layer layer) {
         return layer != null && layer.profileId() != null && volumeProfile(layer).surface().diffuseLayer();
@@ -262,6 +287,7 @@ public final class TerrainOptics {
         if (block == bwTieredBlock) return bwTieredGlass[m];
         if (block == bwExtraBlock) return bwExtraGlass[m];
         if (block == futureGlassBlock) return futureGlass[m];
+        if (block == ztonesGlassBlock) return ztonesGlass[m];
         if (block == tinkersStainedGlassBlock) return tinkersStainedGlass[m];
         if (block == tinkersStainedPaneBlock) return tinkersStainedPanes[m];
         var chisel = chiselGlass.get(block);

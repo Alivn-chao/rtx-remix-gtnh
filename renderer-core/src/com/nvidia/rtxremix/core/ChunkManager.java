@@ -164,6 +164,11 @@ public final class ChunkManager<F, S, D, M> {
 
     public int draw(DrawState state, Predicate<TerrainSection> withinRange, SubmittedSection<D, M> onSubmitted,
             Consumer<D> onClearGlass) {
+        return draw(state, withinRange, null, onSubmitted, onClearGlass);
+    }
+
+    public int draw(DrawState state, Predicate<TerrainSection> withinRange, Predicate<TerrainSection> clearGlassReady,
+            SubmittedSection<D, M> onSubmitted, Consumer<D> onClearGlass) {
         int drawn = 0;
         double farthestSquared = 0;
         for (var resident : sections.residents()) {
@@ -210,7 +215,7 @@ public final class ChunkManager<F, S, D, M> {
             } else if (available(assets.glass)) {
                 assets.glass.mesh.hide();
             }
-            boolean clearGlass = drawClearGlass(state, assets.clearGlass, onClearGlass);
+            boolean clearGlass = drawClearGlass(state, section, assets.clearGlass, clearGlassReady, onClearGlass);
             if (clearGlass) drawn++;
             if (opaque || leaves || water || glass || clearGlass) {
                 double dx = section.x() + 8 - state.x();
@@ -224,10 +229,16 @@ public final class ChunkManager<F, S, D, M> {
         return drawn;
     }
 
-    private boolean drawClearGlass(DrawState state, TerrainSectionMeshes.ClearGlass<D> glass, Consumer<D> onSubmitted) {
+    private boolean drawClearGlass(DrawState state, TerrainSection section, TerrainSectionMeshes.ClearGlass<D> glass,
+            Predicate<TerrainSection> clearGlassReady, Consumer<D> onSubmitted) {
         if (glass == null) return false;
         var translucent = glass.translucent();
         var cutout = glass.cutout();
+        if (state.clearGlass() && clearGlassReady != null && !clearGlassReady.test(section)) {
+            cutout.mesh.hide();
+            if (translucent != null) translucent.mesh.hide();
+            return false;
+        }
         if (state.clearGlass() && available(translucent) && translucent.depth != null) {
             if (available(cutout)) cutout.mesh.hide();
             show(translucent, 0, 0, state);

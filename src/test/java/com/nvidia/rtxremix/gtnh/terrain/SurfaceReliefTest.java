@@ -2,9 +2,11 @@ package com.nvidia.rtxremix.gtnh.terrain;
 
 import org.junit.jupiter.api.Test;
 
+import java.awt.image.BufferedImage;
 import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SurfaceReliefTest {
@@ -60,6 +62,25 @@ class SurfaceReliefTest {
         assertEquals(0x4e4e4e00, albedo.getInt(4));
         assertEquals(0x70707000, albedo.getInt(8));
         assertEquals(0, albedo.getInt(12));
+    }
+
+    @Test
+    void readsAuthoredLabPbrIndependentOfProceduralReliefAndSamplesFirstFrameOfAnimatedStrips() {
+        assertTrue(AtlasMaterials.shouldReadNormal(true, null));
+        assertTrue(AtlasMaterials.shouldReadSpecular(true, "minecraft"));
+        assertFalse(AtlasMaterials.shouldReadNormal(false, null));
+        assertTrue(AtlasMaterials.shouldReadNormal(false, GlassFinish.BUBBLE));
+        assertTrue(AtlasMaterials.shouldReadSpecular(false, "appliedenergistics2"));
+        assertEquals(255, Byte.toUnsignedInt(AtlasMaterials.authoredMetallic(0xff00e600)));
+        assertEquals(0, Byte.toUnsignedInt(AtlasMaterials.authoredMetallic(0xff00e500)));
+
+        var strip = new BufferedImage(2, 4, BufferedImage.TYPE_INT_ARGB);
+        strip.setRGB(0, 0, 0xff112233);
+        strip.setRGB(0, 1, 0xff445566);
+        strip.setRGB(0, 2, 0xff99aabb);
+        strip.setRGB(0, 3, 0xffccddee);
+        assertEquals(0xff112233, AtlasMaterials.sampleSidecar(strip, 0, 0, 2, 2, 2));
+        assertEquals(0xff445566, AtlasMaterials.sampleSidecar(strip, 0, 1, 2, 2, 2));
     }
 
     private static void setGray(ByteBuffer image, int pixel, int gray, int alpha) {

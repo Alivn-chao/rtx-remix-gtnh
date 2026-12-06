@@ -46,7 +46,7 @@ final class AngelicaTemplateCapture {
         int tint = material.hasColor()
                 ? colorByte(material.colorAlpha()) << 24 | colorByte(material.colorBlue()) << 16
                         | colorByte(material.colorGreen()) << 8 | colorByte(material.colorRed())
-                : WorldEntityCapture.currentColor(true);
+                : WorldEntityCapture.currentColorAbgr(true);
         Matrix4fc matrix = usesTextureMatrix ? GLSMTextures.getTextures().getTextureUnitMatrix(0) : null;
         if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) != 0) matrix = null;
         var geometry = geometry(template, topology, tint, matrix);

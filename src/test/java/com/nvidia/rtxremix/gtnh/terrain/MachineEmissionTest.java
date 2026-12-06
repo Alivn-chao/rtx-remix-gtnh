@@ -14,6 +14,8 @@ class MachineEmissionTest {
     @Test
     void limitsFallbackToKnownIndicatorSprites() {
         assertTrue(AtlasMaterials.isMachineIndicator("gregtech", "basicmachines/assembler/OVERLAY_FRONT_GLOW"));
+        assertTrue(AtlasMaterials.isMachineIndicator("gregtech", "iconsets/OVERLAY_AUTOMAINTENANCE_GLOW"));
+        assertTrue(AtlasMaterials.isMachineIndicator("ggfab", "iconsets/OVERLAY_FRONT_ADV_ASSLINE_GLOW"));
         assertTrue(AtlasMaterials.isMachineIndicator("appliedenergistics2", "BlockControllerLights"));
         assertFalse(AtlasMaterials.isMachineIndicator("gregtech", "iconsets/MACHINE_LV_SIDE"));
         assertFalse(AtlasMaterials.isMachineIndicator("appliedenergistics2", "BlockController"));
@@ -82,5 +84,26 @@ class MachineEmissionTest {
         assertTrue(AtlasMaterials.isWhiteLamp(192, 192, 192, 255, 11, 6, 16, 16));
         assertFalse(AtlasMaterials.isWhiteLamp(192, 192, 192, 255, 6, 6, 16, 16));
         assertFalse(AtlasMaterials.isWhiteLamp(192, 192, 192, 0, 11, 6, 16, 16));
+    }
+
+    @Test
+    void acceptsSixteenKBlockAtlasAndDownsamplesCleanlyOnFallback() {
+        assertTrue(16384L * 16384L * 4L <= TerrainAtlas.MAX_ATLAS_BYTES);
+        var src = ByteBuffer.allocate(4 * 4 * 4);
+        // Top-left 2x2: average of (40, 80, 120, 160) = 100
+        int[] vals = {40, 80, 120, 160};
+        for (int y = 0; y < 2; y++) {
+            for (int x = 0; x < 2; x++) {
+                int off = (y * 4 + x) * 4;
+                byte v = (byte) vals[y * 2 + x];
+                src.put(off, v).put(off + 1, v).put(off + 2, v).put(off + 3, (byte) 255);
+            }
+        }
+        var dst = ByteBuffer.allocate(2 * 2 * 4);
+        TerrainAtlas.downsample2x(src, 4, 4, dst, 2, 2);
+        assertEquals(100, Byte.toUnsignedInt(dst.get(0)));
+        assertEquals(100, Byte.toUnsignedInt(dst.get(1)));
+        assertEquals(100, Byte.toUnsignedInt(dst.get(2)));
+        assertEquals(255, Byte.toUnsignedInt(dst.get(3)));
     }
 }

@@ -9,6 +9,7 @@ import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -101,6 +102,73 @@ class RemixEntitySubmitterTest {
             assertEquals(List.of("update 100 at 1.0", "remove 101"), backend.calls.subList(3, 5));
             submitter.clearWorld();
             meshes.clear();
+        }
+    }
+
+    @Test
+    void tracksAndReleasesEntityDepthGeometryForOpaqueWorldPartsOnly() {
+        var backend = new RecordingBackend();
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        var uploaded = new ArrayList<String>();
+        var released = new ArrayList<String>();
+        var depthHost = new RemixEntitySubmitter.DepthHost<String>() {
+            private int next = 1;
+
+            @Override
+            public boolean includeInDepth(String surface) {
+                return !"blended".equals(surface);
+            }
+
+            @Override
+            public Object uploadDepth(FloatBuffer positions) {
+                assertEquals(18, positions.remaining());
+                String token = "depth-" + next++;
+                uploaded.add(token);
+                return token;
+            }
+
+            @Override
+            public void releaseDepth(Object depth) {
+                released.add((String) depth);
+            }
+        };
+        try (var material = materialStore.create(new MaterialInfo());
+                var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+            var surface = new RemixEntitySubmitter.SurfaceBinding(material, 23);
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+            var submitter = new RemixEntitySubmitter<>(uploader, meshes, depthHost);
+            var geometry = new CapturedEntityGeometry(ByteBuffer.allocate(4 * HardcodedVertex.STRIDE));
+            var world = new Object();
+            var hand = new Object();
+            var blended = new Object();
+
+            assertTrue(submitter.capture(world, "opaque", geometry, new Matrix4f().translation(3, 4, 5), 16, 32));
+            assertTrue(submitter.capture(hand, "opaque", geometry, new Matrix4f(), 16, 32,
+                    InstanceCategoryBit.VIEW_MODEL, null));
+            assertTrue(submitter.capture(blended, "blended", geometry, new Matrix4f(), 16, 32));
+            assertEquals(3, submitter.publish(owner -> true, key -> surface, 16, 32));
+            assertEquals(List.of("depth-1"), uploaded);
+            assertEquals(1, submitter.submittedDepth().size());
+            assertEquals("depth-1", submitter.submittedDepth().get(0).geometry());
+            assertTrue(released.isEmpty());
+
+            // Retiring unused meshes after 2 frames releases the depth geometry cleanly.
+            assertEquals(0, submitter.publish(owner -> true, key -> surface, 16, 32));
+            assertTrue(submitter.submittedDepth().isEmpty());
+            assertTrue(released.isEmpty());
+            assertEquals(0, submitter.publish(owner -> true, key -> surface, 16, 32));
+            assertEquals(List.of("depth-1"), released);
+
+            // Resource reload (forgetMeshes) also releases active depth geometry.
+            assertTrue(submitter.capture(world, "opaque", geometry, new Matrix4f(), 0, 0));
+            assertEquals(1, submitter.publish(owner -> true, key -> surface, 0, 0));
+            assertEquals(List.of("depth-1", "depth-2"), uploaded);
+            submitter.clearWorld();
+            meshes.clear();
+            submitter.forgetMeshes();
+            assertTrue(submitter.submittedDepth().isEmpty());
+            assertEquals(List.of("depth-1", "depth-2"), released);
         }
     }
 

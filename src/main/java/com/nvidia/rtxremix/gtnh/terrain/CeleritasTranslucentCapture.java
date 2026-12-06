@@ -31,10 +31,11 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.IC2_REINFORCED_GLASS,
             TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
             TerrainScene.Layer.BW_EXTRA_BOROSILICATE_GLASS, TerrainScene.Layer.BW_TRANSPARENT_BOROSILICATE_GLASS,
-            TerrainScene.Layer.FUTURE_GLASS, TerrainScene.Layer.TINKERS_STAINED_GLASS,
+            TerrainScene.Layer.FUTURE_GLASS, TerrainScene.Layer.ZTONES_GLASS, TerrainScene.Layer.TINKERS_STAINED_GLASS,
             TerrainScene.Layer.TINKERS_STAINED_GLASS_PANE, TerrainScene.Layer.CHISEL_BUBBLE_GLASS,
             TerrainScene.Layer.CHISEL_PANEL_GLASS, TerrainScene.Layer.CHISEL_FANCY_GLASS,
             TerrainScene.Layer.CHISEL_BORDERLESS_GLASS, TerrainScene.Layer.CHISEL_FORESTRY_GLASS,
+            TerrainScene.Layer.CHISEL_STAINED_GLASS_PANE,
             TerrainScene.Layer.HOST_CUTOUT, TerrainScene.Layer.MACHINE, TerrainScene.Layer.GRASS_BLOCK
     };
     private static final int HOST_CUTOUT = Arrays.asList(PROFILES).indexOf(TerrainScene.Layer.HOST_CUTOUT);
@@ -178,6 +179,8 @@ public final class CeleritasTranslucentCapture {
         var bwExtra = bwExtraBlock == null ? null : blockSprites(optics, bwExtraBlock);
         var futureBlock = optics.futureGlassBlock();
         var future = futureBlock == null ? null : blockSprites(optics, futureBlock);
+        var ztonesBlock = optics.ztonesGlassBlock();
+        var ztones = ztonesBlock == null ? null : blockSprites(optics, ztonesBlock);
         var tinkersBlock = optics.tinkersStainedGlassBlock();
         var tinkers = tinkersBlock == null ? null : blockSprites(optics, tinkersBlock);
         var tinkersPaneBlock = optics.tinkersStainedPaneBlock();
@@ -195,6 +198,7 @@ public final class CeleritasTranslucentCapture {
             if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
             if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
             if (future != null && block == futureBlock) return future[metaAt.at(x, y, z) & 15];
+            if (ztones != null && block == ztonesBlock) return ztones[metaAt.at(x, y, z) & 15];
             if (tinkers != null && block == tinkersBlock) return tinkers[metaAt.at(x, y, z) & 15];
             if (tinkersPanes != null && block == tinkersPaneBlock) return tinkersPanes[metaAt.at(x, y, z) & 15];
             if (optics.isChiselGlass(block)) {

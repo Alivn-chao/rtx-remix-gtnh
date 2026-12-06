@@ -150,7 +150,7 @@ final class TerrainFaceLayers {
                             && ae2Power.state(power, original, first) != Ae2FaceLighting.State.UNRELATED;
                     boolean driveLed = power == Ae2FaceLighting.Power.DRIVE
                             && ae2Power.state(power, original, first) != Ae2FaceLighting.State.UNRELATED;
-                    if (!controllerOverlay && !driveSlot && !driveLed
+                    if (!controllerOverlay && !driveSlot && !driveLed && ae2.cableLayer() == 0
                             && !(layer == TerrainScene.Layer.CUTOUT && ae2.stack())) continue;
                     if (!seen.add(original.slice(first, QUAD_BYTES))) {
                         quads.clear(quad);
@@ -159,7 +159,10 @@ final class TerrainFaceLayers {
                     var face = face(original, first);
                     if (face == null) continue;
                     int index;
-                    if (controllerOverlay) {
+                    if (ae2.cableLayer() != 0) {
+                        // Celeritas can emit a channel strip in the solid pass if its UVs cover only opaque texels.
+                        index = ae2.cableLayer();
+                    } else if (controllerOverlay) {
                         index = overlapsAny(controllerBases, face) ? 1 : 0;
                     } else if (driveSlot) {
                         index = overlapsAny(driveChassis, face) ? 1 : 0;

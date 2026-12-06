@@ -416,6 +416,45 @@ class CeleritasTranslucentCaptureTest {
     }
 
     @Test
+    void provenanceKeepsBorosilicateGlassBesideAnUnchangedExtendedMetadataFrame() {
+        var glass = new ProvenanceTestBlock(Material.glass, FLOWING);
+        var frame = new ProvenanceTestBlock(Material.iron, STILL);
+        var air = new ProvenanceTestBlock(Material.air, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, glass, null);
+        // Glass is on a section edge. A GT frame stores the material in the low 12 bits.
+        CeleritasTranslucentCapture.BlockAt blocks = (x, y, z) -> {
+            if (y != 0 || z != 4) return air;
+            if (x == 15) return glass;
+            return x == 16 ? frame : air;
+        };
+        int frameMeta = 0x142;
+        CeleritasTranslucentCapture.MetaAt metas = (x, y, z) -> blocks.at(x, y, z) == frame ? frameMeta : 0;
+        var builder = CeleritasTranslucentProvenance.SectionSnapshot.builder();
+        builder.recordPass1Draw(15, 0, 4, glass, 0, false, glass, 0, false);
+        builder.captureNeighborhood(blocks, metas);
+        var faces = new CeleritasTranslucentFaces.Builder();
+        faces.record(0, 0, 15, 0, 4, FLOWING);
+        var snapshot = builder.build(12, faces.build(4));
+
+        for (var format : List.of(TerrainVertexFormat.COMPACT, TerrainVertexFormat.VANILLA_LIKE)) {
+            var vertices = ByteBuffer.allocate(4 * format.stride).order(ByteOrder.LITTLE_ENDIAN);
+            quad(vertices, format, 15, 0.50f, 0.50f);
+            vertices.flip();
+            var input = new CeleritasTranslucentCapture.Input(format, vertices, 12, snapshot, true);
+            var stable = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                    null, null, blocks, metas, (x, y, z) -> null);
+            assertEquals(List.of(TerrainScene.Layer.BW_BOROSILICATE_GLASS),
+                    stable.stream().map(TerrainScene.RawSurface::layer).toList());
+
+            var changed = CeleritasTranslucentCapture.capture(input, false, true, true, optics,
+                    null, null, blocks, (x, y, z) -> blocks.at(x, y, z) == frame ? frameMeta + 0x100 : 0,
+                    (x, y, z) -> null);
+            assertEquals(List.of(TerrainScene.Layer.TRANSLUCENT_FALLBACK),
+                    changed.stream().map(TerrainScene.RawSurface::layer).toList());
+        }
+    }
+
+    @Test
     void provenanceRejectsChangedNeighborsAcrossSectionEdgesAndAtWaterCorners() {
         var water = new ProvenanceTestBlock(Material.water, STILL);
         var glass = new ProvenanceTestBlock(Material.glass, FLOWING);

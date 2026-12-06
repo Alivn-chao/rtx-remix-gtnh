@@ -370,8 +370,67 @@
 - **Required Differences** Angelica 可先隐藏区块，再释放同一区块的构建结果。保留网格资源期间，RTX 主场景也需要撤下该实例。桥接仅处理 Angelica 的搜索距离，独立灯源预算沿用现有策略。全场景和局部地形共用同一提交入口。
 - **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`。JVM 验证区块退场即撤下不透明、贴花、草叶、水、玻璃及清玻璃实例，连续越界帧不会重复撤下，重新入围复用网格，真正卸载才释放深度资源。多人服务器实机由用户复测。
 
+后续修正（基于 `1e2cb59`）：视距 10 的多人复测仍能看到约一个区块宽的楼体残留。Celeritas 的距离函数测试区块包围盒的最近点，只是可见性条件之一。视锥内由 Celeritas 当帧发布的 [`RenderListManager#isSectionVisible`](https://github.com/GTNewHorizons/Celeritas/blob/6b4f28a7b71a2048cd59c609b32b0131470d9329/common/src/main/java/org/embeddedt/embeddium/impl/render/chunk/lists/RenderListManager.java) 决定是否提交。视锥外继续使用同一搜索距离保留反射与阴影。范围与视锥均取 Angelica 在 `CeleritasWorldRenderer#drawChunkLayer` 所用的相机；阴影通道使用自身可见性，且不设置地形显示条件。沿用全部原生地形实例的撤下与复用逻辑，删除这一桥接的条件是 RTX 直接接管区块可见性。实机待验收视距边界、跨区块高楼、透过玻璃及背后反射。
+
 ### 体积云后大气照明穹顶程序重绑
 
 - **Reference Files** 本地 `SkyAtmosphere#generate,composeClouds`、`SkyCloudDome#render`。
 - **Porting Strategy** B。`SkyCloudDome#render` 在云合成期间切换 GL compute program 且按约定由 `SkyAtmosphere` 负责恢复。修复 `SkyAtmosphere#generate` 在 Pass 3（`LightingDomeImage`）前显式重绑 `computeProgram`、`GL_TEXTURE0` / `lightingTexture` / sampler 0 及 image unit 4，并缓存 `DomeGain` uniform 位置，解决开启体积云与云影后照明穹顶冻结在进图初期白天天空的问题。
 - **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 通过；RTX 5070 OpenGL 4.5 离屏探针验证体积云 + `cloudsLightScene=true` 下白天→黑夜照明穹顶亮度由 `2.0358` 降至 `0.0546`（`37.30×`，`glErr=0`）。
+
+### Ztones 光面染色玻璃与 Angelica 清玻璃所有权
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。宿主为 Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）及 GTNH 实装 Ztones `1.7.10-2.2.2`（JAR SHA-256 `6420FDA33493EAADF8A695333FBE5F016935C91D68713C918941A1F7856A0E27`）。
+- **Reference Files** NVIDIA [`BlockTextureManager#createAtlasGlassMaterial`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/05f76125bc0b0d89ffc8075e6097640c5ebef5b6/renderer-core/src/com/nvidia/rtxremix/minecraft/texture/BlockTextureManager.java#L620)、`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`。Ztones `BlockGlaxx#getRenderBlockPass,getIcon,shouldSideBeRendered`，`sets/glaxx/glaxx_ (0..15).png`，及 1.7.10 `BlockBreakable#shouldSideBeRendered`。
+- **Porting Strategy** B。Glaxx 按 Pass 1 方块采集。沿用图集漫反射表层与实体积透射，逐元数据采样原图集 RGB，默认光滑法线，资源包提供的法线仍可生效。Ztones 跨颜色剔除接触面，因此各色分别取材质，接触边界按同一玻璃介质处理。
+- **Required Differences** C。上游直接提交完整 RTX 地形，自行持有清玻璃颜色。Angelica 当前保留宿主深度来合成 Pass 0 清玻璃。全景覆盖失败时复用局部区块表核对当前宿主与 RTX 网格世代。已就绪区块保留原生清玻璃，待更新的玻璃不提交旧体积或旧镂空。清玻璃深度遮罩与宿主快照继续保护更近的表面、晚期光栅叠层和未写入帧。上游式完整地形和透明层接管后可移除局部桥接。
+- **Tests** Java 25 离线 JVM 单测与发布构建通过。覆盖 Glaxx 全 16 色绑定、清玻璃待更新时撤下实例与同一网格恢复。RTX 5070 OpenGL 离屏探针在旧包复现局部所有权下透射丢色，新包通过该项，并验证更近光追命中、晚期叠层和预热零深度。GTNH 场景的实际观感和服务器移动复测待验证。
+
+### AE2 智能线缆低亮度发光与 BartWorks 硼硅玻璃
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，发行配对 `v0.1.1` / Runtime `a00da12a` / C API `0.16.1`。公开 Runtime `bdd005db9c476c55808e76468d03baf8cf16f279`。宿主为 AE2 `rv3-beta-1095-GTNH`（`b61ed2ce5254b4608d365ebf62dfbd54ad13f760`）、Angelica `2.2.43`（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`），BartWorks 随 GregTech `5.09.54.265`（`bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`）。
+- **Reference Files** AE2 [`PartCableSmart#renderStatic`](https://github.com/GTNewHorizons/Applied-Energistics-2-Unofficial/blob/b61ed2ce5254b4608d365ebf62dfbd54ad13f760/src/main/java/appeng/parts/networking/PartCableSmart.java)、`PartCable#renderSmartConnection,getChannelTex` 和 `PartDenseCable` 按实际通道占用绘制两层 `MECableSmart0x/1x`。NVIDIA `DirectQuadWriter#detectOverlays`、`BlockTextureManager#buildAtlasMaterials,createAtlasGlassMaterial`，公开 Runtime `opaque_surface_material_interaction.slangh` 的发光贴图取样与 `gammaToLinear`。BartWorks `ItemRegistry#bw_glasses` 注册两组有效玻璃，`BWBlocksGlass` / `BWBlocksGlass2` 跨档剔除共享面。实装 JAR 的两组 `mcpatcher/ctm` 连接贴图确认窗格同时包含半透明和全透明形态。
+- **Porting Strategy** B/C。复用图集发光和现有四边形层偏移。智能与致密线缆按 AE2 的两张通道贴图顺序偏移 `1/2048` 与 `2/2048` 方块，覆盖 Celeritas 的实心与镂空批次。默认仅照亮不透明亮槽，LabPBR 发光优先。旧共享图集保留 sRGB 解码，内置通道灯按与萤石相同的转换提交，强度取 `18/254`。待统一采用上游 UNORM 发光图集后移除此转换。
+- **Required Differences** BartWorks `BW_TieredGlass@0..10` 与 `BW_ExtraGlass@0..5` 统一使用 `IOR=1.42`，保留原图集、CTM 边框及档位发光。半透明主体保留图集颜色，清窗使用常量透射。复用现有玻璃深度遮罩，允许宿主在透明窗格只写深度时接管颜色，同时仍要求当前帧深度与玻璃遮罩一致，继续检查前景和后绘制。完整 RTX 透明层接管后可移除此宿主快照规则。
+- **Tests** Java 25 离线构建及 JVM 单测通过，覆盖两组通道层的实心和镂空偏移、断电贴图及 17 个现用玻璃变体。RTX 5070 离屏探针在旧包复现玻璃写深度、颜色不变时透射丢失，新包通过，并通过已有清玻璃、水与遮挡回归。游戏内亮度和连续玻璃墙观感待复测。
+
+AE2 默认通道亮度由 `18/254` 调至 `24/254`。HV 硼玻璃沿用原图 Alpha、资源包法线和现有的 `1.42` 折射率。
+
+Angelica `WorldSlice#getBlockMetadata` 保留完整整数，GregTech `BlockFrameBox` 使用低 12 位存储材料，并以第 13 位表示 TileEntity。GTNH 的透明面来源校验保存同样的完整值，并继续比对构建版本、方块身份和精确元数据。这样相邻的扩展元数据方块可继续参与比对，原值变更时仍触发回退。Compact 和 Vanilla-like 回归用例覆盖跨区段相邻框架的元数据保持及变更。
+
+后续修正针对透明窗心 Pass 1 玻璃叠层（如 `BW_ExtraGlass@1..5` `宇宙素强化硼玻璃方块（透明）` 透过观测后方 `TConstruct:GlassBlock.StainedClear` 等 Pass 1 玻璃/水面）：Angelica `MODERN_VANILLA` mipmap 模式在 `TRANSLUCENT_PASS` 启用 `alphaCutoff = 0.1`，会丢弃 `alpha = 0` 的前层窗心，使宿主只写入后方玻璃深度（`surfaceDepth < after < before`）。在 `TerrainComposite#visiblePhysicalSurface` 中，已由 `translucentFallbackDepth < before` 排除未采集/未就绪半透明回退的前提下，允许 `glass` 分支接受 `afterDistance >= distance - tolerance` 且 `after < before` 的后方已覆盖半透明深度，同时继续拒绝更近的宿主深度、回退半透明、后绘制叠层及非匹配水面深度。RTX 5070 离屏探针在旧包复现该退回，新包通过常规与 depth-only 双模式及对抗用例。
+
+### 实体与箱子 RTX 着色（兼容 Angelica 2.2.43 合批）
+
+- **Upstream Reference** NVIDIA Minecraft `c19ad3c` / `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`，宿主为 Angelica `2.2.43`（`enableEntityBatching`、`enableCubeInstancing`、`enableEntityTextureAtlas`、`enableTESRChestCache`）。
+- **Reference Files** NVIDIA `RemixEntityPass`、`RemixBlockEntityPass`、`RemixEntitySubmitter#createMaterial,populateTextureSet`（默认 `roughnessConstant = 0.7f`、albedo `RGBA8_UNORM` + `TexturePurpose.COLOR`）；本地 `WorldEntityCapture`、`ChestScene`、`RemixEntitySubmitter`、`GeometryDepthMask`、`TerrainComposite`、`AngelicaTemplateCapture`。
+- **Porting Strategy** B/C。对齐上游默认实体粗糙度（`0.70f`）及 Angelica 下 `RGBA8_UNORM` 颜色贴图格式，修正 `AngelicaTemplateCapture` 无显式材质色时回退颜色的 ABGR 通道序，并在 `primaryScene` 下默认启用 Angelica 箱子捕获（覆盖原版箱、双箱、末影箱与 IronChests，水晶箱保留宿主）。
+- **Required Differences** 上游直接取消全部原版实体与方块实体光栅绘制；GTNH 含大量模组自定义实体/TESR 且 Angelica 启用合批与实例化着色器，因此保留宿主合批绘制，改为由 `RemixEntitySubmitter` 与 `ChestScene` 为已提交到 RTX 的不透明/镂空世界部件维护静态位置 VBO（随网格退役及资源重载释放），合成前经 `GeometryDepthMask#renderShapes` 写入 `shapeDepth`。Angelica `2.2.43` 在 `@LateMixin` 执行前即提前加载 `ModelPartBatcher` 与 `TesrBatchRenderer`，因此 `AngelicaModelPartMixin` 与 `AngelicaTesrBatchMixin`（均带 `@Pseudo` 与 `require = 0`）移入早期配置 `mixins.rtxremixgtnh.json`（与 `IrisShaderLoadMixin` 同级），避免 `target ... was loaded too early` 导致生物/玩家/缓存 TESR 全部漏采。`TerrainComposite` 在 `requireTerrainCoverage` 模式下，通过 `preserveLaterRaster` 检查后对精确匹配 `shapeDepth` 且命中 `remixDepth` 的像素输出 RTX 颜色与大气透视，未捕获模组实体/TESR、镂空透明洞、名牌、粒子、手持物及未命中帧全部安全回退宿主。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `RemixEntitySubmitterTest#tracksAndReleasesEntityDepthGeometryForOpaqueWorldPartsOnly`），RTX 5070 OpenGL 4.5 离屏探针 `RenderOwnershipProbe#verifyEntityOwnershipShading`（覆盖实体/箱子着色、未捕获模组实体回退、镂空孔洞透出地形与后方未捕获实体、后期叠层、未就绪帧、玻璃后与水面前遮挡）。游戏内各类生物、箱子及资源重载待实机验收。
+
+### GregTech 全系仓室与多方块叠层静态贴花及跨批机壳合并
+
+- **Upstream Reference** NVIDIA Minecraft `05f76125bc0b0d89ffc8075e6097640c5ebef5b6`（`DirectQuadWriter#detectOverlays`、`ColumnPublicationOrchestrator#blendExtForCategory`），宿主为 Angelica `2.2.43`（`QuadMaterialSelector#select,demote`）与 GregTech `5.09.54.265`（`MTEHatch`、`MTEHatchWirelessMulti`、`MTEHatchMaintenance`、`MTEHatchMuffler`、`SBRWorldContext`）。
+- **Porting Strategy** B/C。原 `AtlasMaterials#isGregTechPanelOverlay` 仅白名单覆盖少量 `OVERLAY_PIPE*`/`OVERLAY_ME_INPUT_HATCH*`/`*_SIGN` 与 `basicmachines/*`，导致无线能源仓（`OVERLAY_ENERGY_ON_WIRELESS*`）、自动维护仓（`OVERLAY_AUTOMAINTENANCE*` + `_GLOW`）、消声仓（`OVERLAY_MUFFLER`）及数百种 GT5u/GT++/TecTech/GGFab 多方块仓室与控制器叠层未被分流至 `Layer.DECAL`；Angelica 将不透明机壳降级到 `SOLID` 而将叠层留在 `CUTOUT`，二者经 `CeleritasTranslucentCapture#captureOpaque` 成为两个独立的 `Layer.MACHINE` 表面且各自 `TerrainFaceLayers#separate` 偏移为 `0`，在 `Tlas::Opaque` 中共面冲突并导致机壳底面丢失、透过叠层透明区直接看到方块内部。现将 GT5u 整合包全系域名（`gregtech`/`miscutils`/`ggfab`/`tectech`/`bartworks`/`goodgenerator`/`gtnhlanth`/`gtnhintergalactic`/`kekztech`/`kubatech`）下 `iconsets/`、`basicmachines/`、`tileentities/` 中带透明镂空且非加热线圈的叠层（含动画首帧全透明的 `_glow` 指示灯）统一识别为 `DecalKind.OVERLAY`，同时保留不透明机壳（含 `minAlpha=250` 的 PTFE 防化机壳）为 `DecalKind.OPAQUE_BASE`，按原绘制顺序走原生 `Layer.DECAL`（`DECAL_STATIC`）；并补充双保险：在 `RenderRegionManagerMixin` 中确保 `SOLID` 早于 `CUTOUT` 入队，且在 `TerrainScene#mergeMachineSurfaces` 中合并残留的同格式 `Layer.MACHINE` 表面，使未匹配贴花的异常跨批叠层也能经 `TerrainFaceLayers#separate` 沿外法线分离而不与底面共面冲突。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`，`TerrainFaceLayersTest` 新增无线能源仓、自动维护仓（含 `_glow`）、消声仓、多方块面板、GT++/GGFab 叠层、动画空首帧 `_glow`、PTFE `a=250` 机壳及跨批 `Layer.MACHINE` 合并分离回归，并复跑 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe`。
+
+### 长廊光源预算补满、微方块全系面自发光与 Chisel 染色玻璃板凹凸着色
+
+- **Reference Files** 本地 `BlockLights#chooseLights`、`MicroblockLights#read,fixtureFor`、`TerrainFaceLayers#splitDecorativeFaces`、`ChiselGlass`、`GlassFinish#sprite,writeTexturedNormal`、`AtlasMaterials`、`TerrainOptics`、`TranslucentMaterialRegistry`、`TerrainMediaSnapshot`、`TerrainAtlas`、`TerrainScene`。
+- **Porting Strategy** B/C：
+  1. **长廊/远景光源**：`BlockLights` 原 `LOCAL_LIGHTS=64`、`LIGHTS_PER_CELL=4`（32³ 格）、`MAX_LIGHTS=256` 会在空间配额后放弃剩余未使用名额，且 `LAMP_FACE` 被绑在 `INDICATOR_RANGE=20` / `MAX_LAMP_FACES=64`，导致密集长廊走近才亮。现将默认预算提升至 `MAX_LIGHTS=768`（支持 `-Drtxremix.gtnh.maxBlockLights`）、`LOCAL_RADIUS=48`、`LOCAL_LIGHTS=192`、`LIGHTS_PER_CELL=8`，将 `LAMP_FACE` 独立放宽至 `LAMP_FACE_RANGE=64` / `MAX_LAMP_FACES=256`，并在空间配额后按距离补满未使用名额，兼顾远景公平与长廊连续照明。
+  2. **发光微方块面自发光**：`MicroblockLights` 原仅对 `ExtraUtilities:greenscreen` 开启面自发光（`screen=true`），导致荧石柱（`ForgeMicroblock:microblock`）等切条微方块仅有矩形光源而缺乏与纯色光屏条一致的面自发光。现对全部发光微方块（荧石、Chisel 荧石/纯色方块 `antiBlock`、染色红石灯、海晶灯及任意 `lightValue > 0` 微方块材质）按材质取色生成 `fixture` 并统一启用 `screen=true` 面自发光 + 暴露面矩形光源。
+  3. **Chisel 染色玻璃板与材质驱动凹凸法线**：按 `chisel-2.17.34-GTNH.jar` 的 `Features.GLASS_STAINED_PANE` 与 `RendererCTMPane` 接入全部 8 组 `chisel:stained_glass_pane_*`（16 色 × 6 样式 = 96 变体，`CONNECTED_PANE` Pass 1，`Layer.CHISEL_STAINED_GLASS_PANE`，独立介质 ID `186..201`）；并在 `GlassFinish#writeTexturedNormal` 中基于图集真实像素的 Alpha 与亮度混合高度梯度生成凹凸法线（`panel` / `panel-fancy` / `quad` / `quad-fancy` 为边框/窗格浮雕 `RELIEF`，`bubble` 为气泡高度凹凸 `BUBBLE`，`transparent` 与 `-top` 保持平滑 `SMOOTH`，资源包 LabPBR `_n` 仍优先）。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过；`BlockLightsTest`、`TerrainFaceLayersTest`、`StainedGlassVolumesTest` 新增对应回归测试。
+
+### 高清材质包 `16384×16384` 方块图集支持与降采样回退
+
+- **Reference Files** 本地 `TerrainAtlas#acquire,downsample2x`、`AtlasAnimations#bind,flush`。
+- **Porting Strategy** C。原 `TerrainAtlas#acquire` 将图集字节上限硬编码为 `256 MiB`（仅支持到 `8192×8192`），导致 GTNH 更换 32×/64× 高清材质包拼接出 `16384×16384`（`1 GiB` RGBA8）图集时直接抛出 `Unsupported terrain atlas size 16384x16384` 并禁用 RTX。现将原生上限放宽至 `1 GiB`（完整支持 `16384×16384`）；若图集更大则自动读取合适 mip 层，若全尺寸上传因显存/驱动受限失败则自动 2× 盒滤降采样上传，并同步扩展 `AtlasAnimations` 支持源图集与目标图集尺寸不等时的按比例动画补丁缩放。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `MachineEmissionTest#acceptsSixteenKBlockAtlasAndDownsamplesCleanlyOnFallback`）与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过。
+
+### Angelica 下用户 LabPBR（`_n.png` / `_s.png`）资源包支持
+
+- **Reference Files** 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/LabPBRConverter.java`，本地 `terrain/AtlasMaterials.java#load,blit,sampleSidecar`、`terrain/SurfaceRelief.java`。
+- **Porting Strategy** B。此前 `AtlasMaterials#load` 用同一布尔参数 `loadSurfaceDetails = !angelica` 同时门控“程序化凹凸回退（`SurfaceRelief`）”与“资源包自带 LabPBR 贴图（`_n.png` / `_s.png`）读入”，导致 Angelica 下即使挂载了 LabPBR 资源包也不会读取法线、粗糙度、金属度与自发光通道。现将二者解耦：Angelica 下继续停用程序化 `SurfaceRelief` 回退以保持默认原版/模组材质观感，同时默认启用资源包 LabPBR `_n.png` / `_s.png` 读入与写入（可通过 `-Drtxremix.gtnh.disableLabPbr=true` 关闭，侧车 PBR 图集上限支持 `-Drtxremix.gtnh.maxPbrAtlas`，默认 `4096`，上限 `8192`），并对动态贴图条状 `_n`/`_s` 侧车自动裁剪首帧采样。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `SurfaceReliefTest#readsAuthoredLabPbrIndependentOfProceduralReliefAndSamplesFirstFrameOfAnimatedStrips`）与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过。

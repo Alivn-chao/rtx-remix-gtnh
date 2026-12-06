@@ -237,15 +237,23 @@ final class TerrainComposite implements AutoCloseable {
                 float before = texelFetch(opaqueDepth, pixel, 0).r;
                 float after = texelFetch(terrainBeforeEntities, pixel, 0).r;
                 if (surfaceDepth >= before) return 1.0;
-                // A fully clear texel can disappear in Celeritas but still belongs to the RTX glass volume.
+                // A fully clear texel can disappear in Celeritas, leaving either the opaque depth
+                // or a farther covered Pass 1 surface (such as another glass or water) behind it.
                 bool unchangedGlassDepth = glass && deferredWaterWritesDepth && after == before;
-                if (deferredWaterWritesDepth && !unchangedGlassDepth && (after >= before || abs(viewDepth(after) - viewDepth(surfaceDepth))
-                        > max(0.006, viewDepth(surfaceDepth) * 0.0004))) return 1.0;
+                if (deferredWaterWritesDepth && !unchangedGlassDepth) {
+                    float distance = viewDepth(surfaceDepth);
+                    float tolerance = max(0.006, distance * 0.0004);
+                    float afterDistance = viewDepth(after);
+                    if (after >= before || (glass ? afterDistance < distance - tolerance
+                            : abs(afterDistance - distance) > tolerance)) return 1.0;
+                }
                 if (hasTranslucentFallback && texelFetch(translucentFallbackDepth, pixel, 0).r < before) return 1.0;
                 vec4 beforeColor = texelFetch(beforeWaterColor, pixel, 0);
                 vec4 afterColor = texelFetch(afterWaterColor, pixel, 0);
                 bool sameColor = all(equal(beforeColor, afterColor));
-                bool validColorDelta = unchangedGlassDepth ? sameColor : sameColor == hostTranslucentDepthOnly;
+                // A clear CTM texel can pass the host depth test without changing its color.
+                bool validColorDelta = unchangedGlassDepth ? sameColor
+                        : sameColor == hostTranslucentDepthOnly || (glass && deferredWaterWritesDepth && sameColor);
                 if (changedSinceTerrain(pixel, before, beforeColor)
                         || !validColorDelta
                         || any(notEqual(beforeColor, texelFetch(beforeLateColor, pixel, 0)))
@@ -323,7 +331,8 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 // An entity may have replaced the preview depth before the first raster checkpoint.
                 if (surface(background) && depthMatches(traced, background, 0.0)) return true;
-                if (hostTerrainDepthOnly && background == previewDepth && hitsAtOrBeyond(traced, depth)) return true;
+                if ((hostTerrainDepthOnly || partialTerrain) && background == previewDepth
+                        && hitsAtOrBeyond(traced, depth)) return true;
                 return background == previewDepth && (depthMatches(traced, depth, 0.0)
                         || (background >= 1.0 && traced >= 1.0));
             }
@@ -331,7 +340,8 @@ final class TerrainComposite implements AutoCloseable {
                 return vec2(screenUv.x, 1.0 - screenUv.y);
             }
             bool recoverGlassEdge(ivec2 pixel, vec3 physical, float traced, inout vec2 tracedUv) {
-                if (!hostTerrainDepthOnly || !repairEdges || !surface(traced) || traced >= physical.r) return false;
+                if ((!hostTerrainDepthOnly && !(partialTerrain && physical.g > 1.5))
+                        || !repairEdges || !surface(traced) || traced >= physical.r) return false;
                 ivec2 size = textureSize(terrainDepth, 0);
                 ivec2 raySize = textureSize(remixDepth, 0);
                 if (!any(lessThan(raySize, size)) || !hostPreviewMatches(pixel, size, traced)) return false;
@@ -465,7 +475,15 @@ final class TerrainComposite implements AutoCloseable {
                 gl_FragDepth = rasterDepth;
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
                 if (changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
-                if (requireTerrainCoverage && !coveredTerrain) discard;
+                bool matchesOwnedShape = false;
+                if (requireTerrainCoverage && !coveredTerrain) {
+                    if (!preserveColor || !surface(rasterDepth)) discard;
+                    float shape = texelFetch(shapeDepth, pixel, 0).r;
+                    float shapeDistance = viewDepth(rasterDepth);
+                    matchesOwnedShape = surface(shape)
+                            && abs(viewDepth(shape) - shapeDistance) <= max(0.008, 0.001 * shapeDistance);
+                    if (!matchesOwnedShape) discard;
+                }
                 if (coveredTerrain && !legacyDepthCut && (hostTerrainDepthOnly || partialTerrain)) {
                     if (traced <= 0.0) discard;
                     bool hostSurface = surface(rasterDepth);
@@ -507,12 +525,13 @@ final class TerrainComposite implements AutoCloseable {
                     return;
                 }
                 float distance = viewDepth(raster);
-                bool matchesShape = false;
-                if (preserveColor) {
-                    float shape = texture(shapeDepth, uv).r;
+                bool matchesShape = matchesOwnedShape && raster == rasterDepth;
+                if (!matchesShape && preserveColor) {
+                    float shape = texelFetch(shapeDepth, pixel, 0).r;
                     matchesShape = surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
                 }
                 if (specialOnly && !matchesShape) discard;
+                if (traced <= 0.0) discard;
                 float confidence = 1.0;
                 float threshold = depthTolerance(distance) * (legacyDepthCut ? 1.0 : 0.80);
                 if (!surface(traced) || abs(viewDepth(traced) - distance) > threshold) {

@@ -80,6 +80,23 @@ final class GeometryDepthMask implements AutoCloseable {
         return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, true);
     }
 
+    int renderShapes(int frameWidth, int frameHeight, SceneCamera camera,
+            List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion, Runnable drawModels) {
+        boolean hasSections = sections != null && !sections.isEmpty();
+        return render(frameWidth, frameHeight, hasSections, hasSections && forgeExpansion, () -> {
+            if (hasSections) {
+                setTransform(camera.rasterProjection());
+                drawSections(camera, sections, false);
+                if (drawModels != null) {
+                    glDisable(GL_CULL_FACE);
+                    glUniform1i(expandSection, 0);
+                    glUniform3f(sectionOffset, 0, 0, 0);
+                }
+            }
+            if (drawModels != null) drawModels.run();
+        });
+    }
+
     int renderWater(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
         return render(frameWidth, frameHeight, camera, geometry, forgeExpansion);

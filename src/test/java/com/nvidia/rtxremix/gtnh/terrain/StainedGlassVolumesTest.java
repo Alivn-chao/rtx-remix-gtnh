@@ -81,4 +81,61 @@ class StainedGlassVolumesTest {
         assertEquals(128, Byte.toUnsignedInt(normals.get(1)));
         assertNotEquals(normals.getInt(0), normals.getInt(4));
     }
+
+    @Test
+    void mapsChiselStainedGlassPanesAndDerivesReliefNormalsFromTexture() {
+        var registry = TranslucentMaterialRegistry.defaults();
+        assertEquals(8, ChiselGlass.PANE_BLOCKS.size());
+        for (int family = 0; family < ChiselGlass.PANE_BLOCKS.size(); family++) {
+            String blockId = ChiselGlass.PANE_BLOCKS.get(family);
+            for (int meta = 0; meta < 16; meta++) {
+                var rule = registry.resolve(blockId, meta);
+                if (ChiselGlass.isValidPaneMeta(meta)) {
+                    assertNotNull(rule, blockId + "@" + meta);
+                    assertEquals("gtnh:chisel_stained_glass_pane", rule.profile().id());
+                    assertEquals(TranslucentMaterialRegistry.GeometryKind.CONNECTED_PANE, rule.geometryKind());
+                    assertEquals(1, rule.expectedRenderPass());
+                    assertEquals(family * 2 + (meta >= 8 ? 1 : 0), ChiselGlass.paneDye(family, meta));
+                } else {
+                    assertNull(rule, "Unused pane meta should remain uncaptured: " + blockId + "@" + meta);
+                }
+            }
+        }
+
+        // Verify distinct media IDs per dye and no collision with Ztones/Chisel cube IDs.
+        for (int dye = 0; dye < 16; dye++) {
+            int id = TerrainMediaSnapshot.mediumId(Layer.CHISEL_STAINED_GLASS_PANE, dye);
+            assertTrue(id >= 186 && id <= 201);
+            assertNotEquals(TerrainMediaSnapshot.mediumId(Layer.ZTONES_GLASS, dye), id);
+        }
+
+        // Verify GlassFinish sprite classification for Chisel stained glass panes & cubes.
+        assertEquals(GlassFinish.BUBBLE, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-bubble-side")));
+        assertEquals(GlassFinish.RELIEF, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-panel-side")));
+        assertEquals(GlassFinish.RELIEF, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-panel-fancy-side")));
+        assertEquals(GlassFinish.RELIEF, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-quad-side")));
+        assertEquals(GlassFinish.RELIEF, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-quad-fancy-side")));
+        assertEquals(GlassFinish.SMOOTH, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-transparent-side")));
+        assertEquals(GlassFinish.SMOOTH, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glasspanedyed/blue-quad-top")));
+        assertEquals(GlassFinish.RELIEF, GlassFinish.sprite(new net.minecraft.util.ResourceLocation("chisel:glassdyed/blue-panel-fancy")));
+
+        // Flat center produces neutral normal (128, 128); beveled border edge tilts the normal from texture height.
+        var atlas = ByteBuffer.allocate(4 * 4 * 4);
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                boolean border = x == 0;
+                int off = (y * 4 + x) * 4;
+                atlas.put(off, (byte) (border ? 220 : 60));
+                atlas.put(off + 1, (byte) (border ? 220 : 80));
+                atlas.put(off + 2, (byte) (border ? 240 : 180));
+                atlas.put(off + 3, (byte) (border ? 230 : 140));
+            }
+        }
+        var normals = ByteBuffer.allocate(8);
+        GlassFinish.RELIEF.writeTexturedNormal(normals, 0, atlas, 4, 2, 2, 0, 0, 4, 4);
+        GlassFinish.RELIEF.writeTexturedNormal(normals, 4, atlas, 4, 1, 2, 0, 0, 4, 4);
+        assertEquals(128, Byte.toUnsignedInt(normals.get(0)));
+        assertEquals(128, Byte.toUnsignedInt(normals.get(1)));
+        assertTrue(Byte.toUnsignedInt(normals.get(4)) > 128, "Bevel gradient should tilt X normal away from raised border");
+    }
 }
