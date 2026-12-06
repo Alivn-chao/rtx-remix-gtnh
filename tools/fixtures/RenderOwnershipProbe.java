@@ -73,6 +73,7 @@ final class RenderOwnershipProbe {
                 verifyReducedPhysicalEdges(false, false);
                 verifyReducedPhysicalEdges(true, false);
                 verifyReducedPhysicalEdges(true, true);
+                verifyCutoutFrameOverGlass();
                 verifyTerrainColorOwnership();
                 verifyPartialTerrainColorOwnership();
                 verifyClearGlassWithPendingTerrain();
@@ -783,6 +784,91 @@ final class RenderOwnershipProbe {
             require(glGetError() == GL_NO_ERROR, "reduced optical edge OpenGL error");
             System.out.println("PASS reduced-depth water, stained and clear glass reject foreground and host overlays"
                     + (translucentDepthOnly ? " with host translucent color disabled" : ""));
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
+        }
+    }
+
+    private static void verifyCutoutFrameOverGlass() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rtxColor = texture(GL_RGBA8);
+        int rayWidth = 10;
+        int rtxDepth = texture(GL_R32F, rayWidth);
+        int physical = texture(GL_RGBA32F);
+        int fallback = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            int[] opaque = new int[WIDTH];
+            Arrays.fill(opaque, HOST_BACKGROUND);
+            int[] traceColor = new int[WIDTH];
+            Arrays.fill(traceColor, RTX);
+            colors(rtxColor, traceColor);
+            float frameBar = 0.40f;
+            float[] before = new float[WIDTH];
+            Arrays.fill(before, OPAQUE);
+            // Cutout frame bars on both sides of pixel 10 (hole in front of glass) and a bar at pixel 4 over sky+glass.
+            before[9] = before[11] = frameBar;
+            before[3] = before[4] = frameBar;
+            before[5] = 1f;
+            float[] fallbackDepth = new float[WIDTH];
+            Arrays.fill(fallbackDepth, 1f);
+            depths(fallback, fallbackDepth);
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, true, true,
+                    new CameraInfoParameterizedEXT(), 0, 0, true);
+            for (int material = 1; material <= 2; material++) {
+                float depth = material == 1 ? GLASS : CLEAR;
+                float[] after = before.clone();
+                if (material == 1) after[10] = depth;
+                colors(hostColor, opaque);
+                depths(hostDepth, before);
+                composite.captureTerrainPreview(target, true);
+                require(composite.checkpointLateRaster(target), "cutout over glass checkpoint");
+                composite.captureDeferredTranslucency(target, false, false);
+                depths(hostDepth, after);
+                glNamedFramebufferReadBuffer(fbo, GL_NONE);
+                try {
+                    composite.captureDeferredTranslucency(target, true, true);
+                } finally {
+                    glNamedFramebufferReadBuffer(fbo, GL_COLOR_ATTACHMENT0);
+                }
+                var mask = stack.mallocFloat(WIDTH * 4);
+                for (int x = 0; x < WIDTH; x++) {
+                    boolean behindFrame = x >= 3 && x <= 12;
+                    mask.put(behindFrame ? depth : 1f).put(behindFrame ? material : 0).put(before[x]).put(1f);
+                }
+                glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
+                float[] rays = new float[rayWidth];
+                Arrays.fill(rays, frameBar);
+                // Pixel 4 (ray 2) misses into sky over rear glass while adjacent frame bar ray 1 hits the frame.
+                rays[2] = 1f;
+                rays[1] = frameBar;
+                depths(rtxDepth, rays);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, state), "cutout frame over glass draw");
+                require(readColor(10) == RTX,
+                        "enclosed cutout hole over glass keeps RTX instead of flashing host/sky (material=" + material + ")");
+                require(readColor(4) == RTX,
+                        "foreground cutout bar over rear glass recovers neighbor bar ray (material=" + material + ")");
+
+                // A late host overlay over the enclosed cutout hole must still stay visible.
+                int[] withOverlay = opaque.clone();
+                withOverlay[10] = HOST_OVERLAY;
+                colors(hostColor, withOverlay);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, state), "cutout hole late overlay draw");
+                require(readColor(10) == HOST_OVERLAY,
+                        "late overlay over enclosed cutout glass hole stays preserved (material=" + material + ")");
+            }
+            require(glGetError() == GL_NO_ERROR, "cutout frame over glass OpenGL error");
+            System.out.println("PASS cutout frame over stained/clear glass avoids host/sky flicker while preserving overlays");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

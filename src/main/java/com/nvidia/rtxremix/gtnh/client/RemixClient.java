@@ -68,17 +68,22 @@ public final class RemixClient {
     private static final int GRAPHICS_MENU_BUTTON = 0x52545801;
     private static final boolean WATER_ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableWater");
     private static final boolean CELERITAS_WATER = Boolean.getBoolean("rtxremix.gtnh.celeritasWater");
-    private static final boolean PRIMARY_SCENE = Boolean.getBoolean("rtxremix.gtnh.primaryScene")
+    private static final boolean PRIMARY_SCENE = booleanProperty("rtxremix.gtnh.primaryScene", true)
             || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
-    private static final boolean PHYSICAL_GLASS = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.physicalGlass");
-    private static final boolean MOD_FLUIDS = PHYSICAL_GLASS && Boolean.getBoolean("rtxremix.gtnh.modFluids");
+    private static final boolean PHYSICAL_GLASS = PRIMARY_SCENE && booleanProperty("rtxremix.gtnh.physicalGlass", true);
+    private static final boolean MOD_FLUIDS = PHYSICAL_GLASS && booleanProperty("rtxremix.gtnh.modFluids", true);
     private static final boolean CELERITAS_OFF_FRUSTUM_TERRAIN =
             Boolean.getBoolean("rtxremix.gtnh.celeritasOffFrustumTerrain");
 
     private RemixClient() {}
 
+    public static boolean booleanProperty(String name, boolean defaultValue) {
+        String value = System.getProperty(name);
+        return value == null ? defaultValue : Boolean.parseBoolean(value);
+    }
+
     public static void register() {
-        startOnJoin = Boolean.getBoolean("rtxremix.gtnh.startOnJoin");
+        startOnJoin = booleanProperty("rtxremix.gtnh.startOnJoin", true);
         runtimeProbe = Boolean.getBoolean("rtxremix.gtnh.runtimeProbe");
         var events = new RemixClient();
         FMLCommonHandler.instance().bus().register(events);
@@ -94,7 +99,9 @@ public final class RemixClient {
         if (failure != null) return status();
         var mc = Minecraft.getMinecraft();
         if (mc.theWorld == null) return "RTX Remix: join a world first.";
-        if (!compatiblePack()) return "RTX Remix requires LWJGL3ify 3.0.42 with Forge terrain or Angelica 2.2.43.";
+        if (!compatiblePack()) {
+            return "RTX Remix requires LWJGL3ify 3.0.42/3.1.0 with Forge terrain or Angelica 2.2.43/2.2.46.";
+        }
         if (!opaqueHookSeen || !terrainHookSeen) return "RTX Remix: waiting for terrain hooks.";
         if (requested) return status();
         try {
@@ -485,6 +492,11 @@ public final class RemixClient {
         return worldRenderDepth == 1 && wantsTerrain() && session.captureInstancedWeather(texture, buffer, first, count);
     }
 
+    public static int captureInstancedWeatherBatch(ResourceLocation[] textures, int[] firsts, int layers, int count, int buffer) {
+        return worldRenderDepth == 1 && wantsTerrain()
+                ? session.captureInstancedWeatherBatch(textures, firsts, layers, count, buffer) : -1;
+    }
+
     private static Object currentWorldEntity() {
         var owner = renderingWorldEntity.get();
         return owner != null && worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture() ? owner : null;
@@ -721,8 +733,20 @@ public final class RemixClient {
         var mods = Loader.instance().getIndexedModList();
         var angelica = mods.get("angelica");
         var lwjgl3ify = mods.get("lwjgl3ify");
-        return (angelica == null || "2.2.43".equals(angelica.getVersion()))
-                && lwjgl3ify != null && "3.0.42".equals(lwjgl3ify.getVersion());
+        return isCompatiblePack(
+                lwjgl3ify == null ? null : lwjgl3ify.getVersion(),
+                angelica == null ? null : angelica.getVersion(),
+                Boolean.getBoolean("rtxremix.gtnh.allowUnsupportedPack"));
+    }
+
+    static boolean isCompatiblePack(String lwjgl3ifyVersion, String angelicaVersion, boolean allowUnsupported) {
+        if (lwjgl3ifyVersion == null) return false;
+        if (allowUnsupported) return true;
+        boolean lwjglOk = "3.0.42".equals(lwjgl3ifyVersion) || "3.1.0".equals(lwjgl3ifyVersion);
+        boolean angelicaOk = angelicaVersion == null
+                || "2.2.43".equals(angelicaVersion)
+                || "2.2.46".equals(angelicaVersion);
+        return lwjglOk && angelicaOk;
     }
 
     private static boolean shadersActive() {

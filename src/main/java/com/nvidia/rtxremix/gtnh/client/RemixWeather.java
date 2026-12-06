@@ -14,6 +14,7 @@ import net.minecraft.util.ResourceLocation;
 import org.joml.Matrix4f;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,6 +60,7 @@ final class RemixWeather implements AutoCloseable {
     private final float[] matrix = new float[16];
     private final ArrayList<Batch> batches = new ArrayList<>(2);
     private Program tessellatorProgram, instancedProgram;
+    private InstancedWeatherLayout instancedLayout;
     private int vao, vertices, indices, quadCapacity;
     private CompositeDepthFrame.Target target;
     private boolean capturing, disabled;
@@ -105,6 +107,35 @@ final class RemixWeather implements AutoCloseable {
         return true;
     }
 
+    int captureInstancedBatch(ResourceLocation[] textures, int[] firsts, int layers, int count, int buffer) {
+        if (!capturing || buffer == 0 || textures == null || firsts == null || layers <= 0 || count <= 0) return -1;
+        int nonEmpty = 0;
+        for (int layer = 0; layer < layers; layer++) {
+            int first = firsts[layer];
+            int layerCount = (layer + 1 < layers ? firsts[layer + 1] : count) - first;
+            if (layerCount <= 0) continue;
+            var texture = textures[layer];
+            if (texture == null || (!texture.equals(RAIN) && !texture.equals(SNOW))) return -1;
+            nonEmpty++;
+        }
+        if (nonEmpty == 0) return 0;
+        if (!prepare(true)) return -1;
+        var manager = Minecraft.getMinecraft().getTextureManager();
+        int vaoId = WeatherQuadMesh.vao();
+        lightmap = boundTexture(1);
+        int draws = 0;
+        for (int layer = 0; layer < layers; layer++) {
+            int first = firsts[layer];
+            int layerCount = (layer + 1 < layers ? firsts[layer + 1] : count) - first;
+            if (layerCount <= 0) continue;
+            var texture = textures[layer];
+            manager.bindTexture(texture);
+            batches.add(new Batch(boundTexture(0), texture.equals(SNOW), null, vaoId, buffer, first, layerCount));
+            draws++;
+        }
+        return draws;
+    }
+
     private boolean prepare(boolean instanced) {
         if (disabled) return false;
         if (instanced ? instancedProgram != null : tessellatorProgram != null) return true;
@@ -112,6 +143,7 @@ final class RemixWeather implements AutoCloseable {
             if (source == null) throw new IOException("Missing rain_refraction.fsh");
             String fragment = new String(source.readAllBytes(), StandardCharsets.UTF_8);
             if (instanced) {
+                instancedLayout = InstancedWeatherLayout.resolve(WeatherInstancedAttribs.class, WeatherParams.class);
                 instancedProgram = new Program(instancedVertex(), fragment);
             } else {
                 tessellatorProgram = new Program(TESSELLATOR_VERTEX, fragment);
@@ -138,7 +170,7 @@ final class RemixWeather implements AutoCloseable {
         return VERTEX_HEADER + "layout(location = " + corner + ") in vec2 Corner;\n"
                 + String.join("\n", InstancedGlslHelpers.attributeDecls("a", Instancing.WEATHER)) + """
 
-                    uniform vec4 WeatherParams0, WeatherParams1, WeatherParams2;
+                    uniform vec4 WeatherParams0, WeatherParams1, WeatherParams2, WeatherParams3;
                     void main() {
                         vec4 vertex, tex0, tex1;
                     """ + InstancedGlslHelpers.weatherPrologue("", "a", "Corner", "vertex", "vertexColor",
@@ -202,7 +234,7 @@ final class RemixWeather implements AutoCloseable {
                 glProgramUniform1i(id, program.hasHostColor, hostColor != 0 && hostDepth != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.snow, batch.snow() ? 1 : 0);
                 glBindTextureUnit(0, batch.texture());
-                if (batch.data() == null) drawInstanced(batch, program);
+                if (batch.data() == null) drawInstanced(batch, program, instancedLayout);
                 else drawQuads(batch.data());
             }
             if (!loggedDraw && color != 0 && depth != 0) {
@@ -229,23 +261,29 @@ final class RemixWeather implements AutoCloseable {
         }
     }
 
-    private static void drawInstanced(Batch batch, Program program) {
+    private static void drawInstanced(Batch batch, Program program, InstancedWeatherLayout layout) {
         int id = program.id;
-        glProgramUniform4f(id, program.weather0, WeatherParams.translateX, WeatherParams.translateY,
-                WeatherParams.translateZ, WeatherParams.invRadius);
-        glProgramUniform4f(id, program.weather1, WeatherParams.cameraFracX, WeatherParams.cameraFracZ,
-                WeatherParams.partialTicks, WeatherParams.age);
-        glProgramUniform4f(id, program.weather2, WeatherParams.rainScroll, WeatherParams.snowScroll,
-                WeatherParams.rainStrength, 0);
+        glProgramUniform4f(id, program.weather0, layout.read(layout.translateX), layout.read(layout.translateY),
+                layout.read(layout.translateZ), layout.read(layout.invRadius));
+        glProgramUniform4f(id, program.weather1, layout.read(layout.cameraFracX), layout.read(layout.cameraFracZ),
+                layout.read(layout.partialTicks), layout.read(layout.age));
+        glProgramUniform4f(id, program.weather2, layout.read(layout.param2X), layout.read(layout.param2Y),
+                layout.read(layout.rainStrength), layout.read(layout.param2W));
+        if (program.weather3 != -1) {
+            glProgramUniform4f(id, program.weather3, layout.read(layout.param3X), 0f, 0f, 0f);
+        }
         glBindVertexArray(batch.vao());
         glBindBuffer(GL_ARRAY_BUFFER, batch.buffer());
-        long offset = (long) batch.first() * WeatherInstancedAttribs.STRIDE;
-        glVertexAttribPointer(WeatherInstancedAttribs.LOC_COLUMN_SPAN, 4, GL_FLOAT, false,
-                WeatherInstancedAttribs.STRIDE, offset + WeatherInstancedAttribs.OFFSET_COLUMN_SPAN);
-        glVertexAttribPointer(WeatherInstancedAttribs.LOC_JITTER, 4, GL_FLOAT, false,
-                WeatherInstancedAttribs.STRIDE, offset + WeatherInstancedAttribs.OFFSET_JITTER);
-        glVertexAttribPointer(WeatherInstancedAttribs.LOC_PARAMS, 4, GL_FLOAT, false,
-                WeatherInstancedAttribs.STRIDE, offset + WeatherInstancedAttribs.OFFSET_PARAMS);
+        long offset = (long) batch.first() * layout.stride;
+        glVertexAttribPointer(layout.locColumnSpan, 4, GL_FLOAT, false, layout.stride, offset + layout.offsetColumnSpan);
+        glVertexAttribPointer(layout.locJitter, 4, GL_FLOAT, false, layout.stride, offset + layout.offsetJitter);
+        glVertexAttribPointer(layout.locParams, 4, GL_FLOAT, false, layout.stride, offset + layout.offsetParams);
+        if (layout.locColor >= 0 && layout.offsetColor >= 0) {
+            glVertexAttribPointer(layout.locColor, 4, GL_FLOAT, false, layout.stride, offset + layout.offsetColor);
+        }
+        if (layout.locLayer >= 0 && layout.offsetLayer >= 0) {
+            glVertexAttribPointer(layout.locLayer, 4, GL_FLOAT, false, layout.stride, offset + layout.offsetLayer);
+        }
         glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, WeatherQuadMesh.VERTEX_COUNT, batch.count());
     }
 
@@ -289,10 +327,108 @@ final class RemixWeather implements AutoCloseable {
 
     private record Batch(int texture, boolean snow, int[] data, int vao, int buffer, int first, int count) {}
 
+    /** Runtime-resolved Angelica WeatherInstancedAttribs & WeatherParams layout (2.2.43 and 2.2.46+). */
+    static final class InstancedWeatherLayout {
+        final int stride;
+        final int locColumnSpan, offsetColumnSpan;
+        final int locJitter, offsetJitter;
+        final int locParams, offsetParams;
+        final int locColor, offsetColor;
+        final int locLayer, offsetLayer;
+        final Field translateX, translateY, translateZ, invRadius;
+        final Field cameraFracX, cameraFracZ, partialTicks, age;
+        final Field param2X, param2Y, rainStrength, param2W, param3X;
+
+        private InstancedWeatherLayout(int stride, int locColumnSpan, int offsetColumnSpan, int locJitter,
+                int offsetJitter, int locParams, int offsetParams, int locColor, int offsetColor, int locLayer,
+                int offsetLayer, Field translateX, Field translateY, Field translateZ, Field invRadius,
+                Field cameraFracX, Field cameraFracZ, Field partialTicks, Field age, Field param2X, Field param2Y,
+                Field rainStrength, Field param2W, Field param3X) {
+            this.stride = stride;
+            this.locColumnSpan = locColumnSpan;
+            this.offsetColumnSpan = offsetColumnSpan;
+            this.locJitter = locJitter;
+            this.offsetJitter = offsetJitter;
+            this.locParams = locParams;
+            this.offsetParams = offsetParams;
+            this.locColor = locColor;
+            this.offsetColor = offsetColor;
+            this.locLayer = locLayer;
+            this.offsetLayer = offsetLayer;
+            this.translateX = translateX;
+            this.translateY = translateY;
+            this.translateZ = translateZ;
+            this.invRadius = invRadius;
+            this.cameraFracX = cameraFracX;
+            this.cameraFracZ = cameraFracZ;
+            this.partialTicks = partialTicks;
+            this.age = age;
+            this.param2X = param2X;
+            this.param2Y = param2Y;
+            this.rainStrength = rainStrength;
+            this.param2W = param2W;
+            this.param3X = param3X;
+        }
+
+        static InstancedWeatherLayout resolve(Class<?> attribs, Class<?> params) {
+            try {
+                int stride = attribs.getField("STRIDE").getInt(null);
+                int locColumnSpan = attribs.getField("LOC_COLUMN_SPAN").getInt(null);
+                int offsetColumnSpan = attribs.getField("OFFSET_COLUMN_SPAN").getInt(null);
+                int locJitter = attribs.getField("LOC_JITTER").getInt(null);
+                int offsetJitter = attribs.getField("OFFSET_JITTER").getInt(null);
+                int locParams = attribs.getField("LOC_PARAMS").getInt(null);
+                int offsetParams = attribs.getField("OFFSET_PARAMS").getInt(null);
+                int locColor = optionalInt(attribs, "LOC_COLOR");
+                int offsetColor = optionalInt(attribs, "OFFSET_COLOR");
+                int locLayer = optionalInt(attribs, "LOC_LAYER");
+                int offsetLayer = optionalInt(attribs, "OFFSET_LAYER");
+                Field vanillaTick = optionalField(params, "vanillaTick");
+                Field param2X = vanillaTick != null ? vanillaTick : params.getField("rainScroll");
+                Field param2Y = vanillaTick != null ? params.getField("providerTick") : params.getField("snowScroll");
+                Field param2W = optionalField(params, "providerAge");
+                Field param3X = optionalField(params, "providerInvRadius");
+                return new InstancedWeatherLayout(stride, locColumnSpan, offsetColumnSpan, locJitter, offsetJitter,
+                        locParams, offsetParams, locColor, offsetColor, locLayer, offsetLayer,
+                        params.getField("translateX"), params.getField("translateY"), params.getField("translateZ"),
+                        params.getField("invRadius"), params.getField("cameraFracX"), params.getField("cameraFracZ"),
+                        params.getField("partialTicks"), params.getField("age"),
+                        param2X, param2Y, params.getField("rainStrength"), param2W, param3X);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Unsupported Angelica weather instancing layout", error);
+            }
+        }
+
+        float read(Field field) {
+            if (field == null) return 0f;
+            try {
+                return field.getFloat(null);
+            } catch (IllegalAccessException error) {
+                throw new IllegalStateException("Unable to read Angelica WeatherParams." + field.getName(), error);
+            }
+        }
+
+        private static int optionalInt(Class<?> owner, String name) throws IllegalAccessException {
+            try {
+                return owner.getField(name).getInt(null);
+            } catch (NoSuchFieldException ignored) {
+                return -1;
+            }
+        }
+
+        private static Field optionalField(Class<?> owner, String name) {
+            try {
+                return owner.getField(name);
+            } catch (NoSuchFieldException ignored) {
+                return null;
+            }
+        }
+    }
+
     @Lwjgl3Aware
     private static final class Program {
         final int id, model, projection, framebufferSize, hasRemix, hasHostDepth, hasLightmap, snow;
-        final int weather0, weather1, weather2, hasHostColor;
+        final int weather0, weather1, weather2, weather3, hasHostColor;
 
         Program(String vertex, String fragment) {
             id = GlProgram.graphics(vertex, fragment);
@@ -307,6 +443,7 @@ final class RemixWeather implements AutoCloseable {
             weather0 = uniform("WeatherParams0");
             weather1 = uniform("WeatherParams1");
             weather2 = uniform("WeatherParams2");
+            weather3 = uniform("WeatherParams3");
             glProgramUniform1i(id, uniform("Sampler0"), 0);
             glProgramUniform1i(id, uniform("Sampler1"), 1);
             glProgramUniform1i(id, uniform("RemixDepth"), 2);

@@ -31,6 +31,9 @@ public abstract class CeleritasTerrainDrawMixin {
             var viewport = ((CeleritasWorldRenderer) (Object) this).getLastViewport();
             float distance = manager instanceof CeleritasTerrainRange range
                     ? range.remixGtnh$searchDistance() : Float.POSITIVE_INFINITY;
+            float interiorDistance = Float.isFinite(distance) ? Math.max(0f, distance - 32f) : Float.POSITIVE_INFINITY;
+            int cameraSectionX = occlusionCamera.intX >> 4;
+            int cameraSectionZ = occlusionCamera.intZ >> 4;
             RemixClient.renderAngelicaOpaqueTerrain(
                     coverage -> CeleritasTerrainCoverage.covers(manager, coverage, true),
                     coverage -> CeleritasTerrainCoverage.covers(manager, coverage, false),
@@ -38,11 +41,17 @@ public abstract class CeleritasTerrainDrawMixin {
                         int x = section.x() >> 4;
                         int y = section.y() >> 4;
                         int z = section.z() >> 4;
-                        // In view, the published host visibility wins even while the mesh is resident.
-                        return manager.isSectionVisible(x, y, z)
-                                || (!OcclusionCuller.isWithinFrustum(viewport, x, y, z)
-                                        && CeleritasOcclusionCullerInvoker.remixGtnh$isWithinRenderDistance(
-                                                occlusionCamera, x, y, z, distance));
+                        boolean hostVisible = manager.isSectionVisible(x, y, z);
+                        if (hostVisible) return true;
+                        boolean withinRange = CeleritasOcclusionCullerInvoker.remixGtnh$isWithinRenderDistance(
+                                occlusionCamera, x, y, z, distance);
+                        if (!withinRange) return false;
+                        boolean nearCamera = Math.abs(x - cameraSectionX) <= 1 && Math.abs(z - cameraSectionZ) <= 1;
+                        boolean withinInterior = nearCamera || (interiorDistance > 0f
+                                && CeleritasOcclusionCullerInvoker.remixGtnh$isWithinRenderDistance(
+                                        occlusionCamera, x, y, z, interiorDistance));
+                        return CeleritasTerrainCoverage.shouldKeepSection(false,
+                                OcclusionCuller.isWithinFrustum(viewport, x, y, z), true, withinInterior);
                     },
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;

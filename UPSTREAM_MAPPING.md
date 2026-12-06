@@ -434,3 +434,36 @@ Angelica `WorldSlice#getBlockMetadata` 保留完整整数，GregTech `BlockFrame
 - **Reference Files** 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/LabPBRConverter.java`，本地 `terrain/AtlasMaterials.java#load,blit,sampleSidecar`、`terrain/SurfaceRelief.java`。
 - **Porting Strategy** B。此前 `AtlasMaterials#load` 用同一布尔参数 `loadSurfaceDetails = !angelica` 同时门控“程序化凹凸回退（`SurfaceRelief`）”与“资源包自带 LabPBR 贴图（`_n.png` / `_s.png`）读入”，导致 Angelica 下即使挂载了 LabPBR 资源包也不会读取法线、粗糙度、金属度与自发光通道。现将二者解耦：Angelica 下继续停用程序化 `SurfaceRelief` 回退以保持默认原版/模组材质观感，同时默认启用资源包 LabPBR `_n.png` / `_s.png` 读入与写入（可通过 `-Drtxremix.gtnh.disableLabPbr=true` 关闭，侧车 PBR 图集上限支持 `-Drtxremix.gtnh.maxPbrAtlas`，默认 `4096`，上限 `8192`），并对动态贴图条状 `_n`/`_s` 侧车自动裁剪首帧采样。
 - **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `SurfaceReliefTest#readsAuthoredLabPbrIndependentOfProceduralReliefAndSamplesFirstFrameOfAnimatedStrips`）与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过。
+
+### GTNH 2.9.2（Angelica 2.2.46 + lwjgl3ify 3.1.0）单 JAR 双版本兼容
+
+- **Reference Files** Angelica `2.2.46`（`996fb54`）`WeatherRenderer$WeatherBatch`、`WeatherInstancedAttribs`（`STRIDE=80` + `LOC_COLOR`/`LOC_LAYER`）、`WeatherParams`（`vanillaTick`/`providerTick`/`providerAge`/`providerInvRadius`）、`InstancedGlslHelpers#weatherPrologue`；本地 `RemixClient#isCompatiblePack`、`RemixAngelicaLoader#hasWeatherBatchClass`、`AngelicaWeatherBatchMixin`、`RemixWeather#InstancedWeatherLayout`。
+- **Porting Strategy** B。扩展 `RemixClient#isCompatiblePack` 同时接受 `lwjgl3ify` `3.0.42`/`3.1.0` 与 `angelica` `2.2.43`/`2.2.46`（并支持 `-Drtxremix.gtnh.allowUnsupportedPack=true`）；在 `RemixAngelicaLoader` 中通过类路径资源探测 `WeatherRenderer$WeatherBatch.class`（不提前加载目标类），按需选择旧版 `AngelicaWeatherMixin` 或新版 `AngelicaWeatherBatchMixin`；在 `RemixWeather` 中改为运行时反射解析 `WeatherInstancedAttribs` 与 `WeatherParams` 布局并补充 `WeatherParams3`、`LOC_COLOR`、`LOC_LAYER` 绑定，消除编译期常量内联与字段变更导致的 `NoSuchFieldError`，实现单 JAR 同时兼容 GTNH 2.9.0 与 2.9.2（官方 RTX Runtime 与宿主模组均无需改动）。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `PackCompatibilityTest` 覆盖 2.9.0/2.9.2 版本门禁与 48/80 字节双天气布局解析）与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过。
+
+### 夜间玻璃天空反射修正、灯笼面光源与核心启动参数内置
+
+- **Reference Files** 本地 `RemixSession#atmosphereDomeStrength,updateAtmosphere,uploadAtmosphere`、`SkyCloudDome#fillParameters`、`BlockLights#addLanternFaces,isLanternBlock,isFullBlockAreaLamp`、`AtlasMaterials#EmissionMask`、`RemixClient#booleanProperty`、`TerrainScene`、`RemixAngelicaLoader`。
+- **Porting Strategy** B/C：
+  1. **夜间染色玻璃天空反射**：此前 `NIGHT_DOME_STRENGTH = 70f`（高于白天的 `16f`）叠加 `SkyCloudDome` 在地平线以下仍传全额 `18f` 太阳光，导致夜间 RTX 穹顶亮度在自动曝光下呈现明亮晨空蓝色。现将 `NIGHT_DOME_STRENGTH` 降至 `3.5f`、地平线以下平滑衰减云层太阳光照并统一太阳 X 轴符号、在昼夜切换时通过 `skyDome.replace` 强制刷新穹顶句柄与缓存，并在 `SKY_FILL` 变更时立刻刷新照明穹顶。
+  2. **灯笼改面光源与灯芯自发光**：针对 Et Futurum `BlockLantern`（`etfuturum:lantern` / `soul_lantern`），不再使用悬浮于 `y+0.7` 的点光源球体，改为按站立/悬挂元数据在灯笼四面玻璃外侧生成 4 个等光通量矩形面光源（`LightInfoRectEXT`），同时在 `AtlasMaterials` 新增 `EmissionMask.LANTERN` / `SEA_LANTERN` 仅点亮灯芯玻璃区域（铁笼保持不发光），并将 `etfuturum:sea_lantern` 与 `Blocks.lit_redstone_lamp` 纳入六面矩形面光源。
+  3. **核心参数内置默认开启**：`primaryScene`、`physicalGlass`、`retainedTerrain`、`asyncTerrain`、`startOnJoin`、`modFluids` 全部内置默认 `true`（仍可用 `-Drtxremix.gtnh.<name>=false` 显式关闭），新用户零 JVM 参数即可直接正常开玩。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `SkyLightingCadenceTest`、`BlockLightsTest`、`MachineEmissionTest`、`PackCompatibilityTest`）与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过。
+
+### 远景框架白边闪烁修复（透明孔洞 RGB 扩张 + Cutout Alpha 阈值对齐 + 共面框架去重）
+
+- **Reference Files** 上游 `BlockTextureManager#dilatedAlbedo,buildAtlasOpaqueMaterialInfo`（`alphaReferenceValue(128)`）与 `LabPBRConverter#dilateTransparentRgb`；本地 `TerrainAtlas#dilateTransparentRgb,CUTOUT_ALPHA_THRESHOLD,DECAL_ALPHA_THRESHOLD`、`TerrainFaceLayers#removeOpposingCoplanarCutoutQuads`、`TerrainScene`。
+- **Porting Strategy** B：
+  1. 实查 GTNH 框架贴图确认 `goodgenerator/radiationProtectionSteelFrame.png` 在 `alpha = 0` 透明孔洞内含 42 个纯白 `FFFFFF` 像素；未做透明孔洞 RGB 扩张时，`dxvk-remix` 自动生成的 GPU mipmap 会将纯白孔洞混入黑色框架边缘。现移植上游 `dilateTransparentRgb`，在完成 PBR 与玻璃染色采样后、上传方块图集前，对全部镂空图块将邻近不透明 RGB 逐波扩张进 `alpha == 0` 像素（保持 `alpha == 0` 不变），消除一切 mip 白边/黑边串色。
+  2. 将普通镂空层（`CUTOUT` / `FOLIAGE` / `LEAVES`）的 `alphaReferenceValue` 从 `26`（10%）对齐至上游 `127`（`>` 即 `>= 128` / 50%），防止 1 像素宽斜撑框架在远景 mip1/mip2 处因 `alpha = 64 > 26` 反复实心化闪烁；贴花层（`DECAL`）保留 `DECAL_ALPHA_THRESHOLD = 26` 以维持半透明边框过渡。
+  3. 针对 `gregtech:gt.blockframes`（`BlockFrameBox`）相邻方块互相输出整数格界共面反向四边形的问题，在 `Layer.CUTOUT` 上传阶段经 `TerrainFaceLayers#removeOpposingCoplanarCutoutQuads` 保留其一（借助 `rtx.enableCulling = false` 双面渲染保持外观一致），消除相邻框架接触面在 `Tlas::Opaque` 中的共面 Z-fighting 闪烁。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon`（含 `MachineEmissionTest#dilatesWhiteTransparentHolesWithDarkFrameRgbWithoutChangingAlpha` 与 `dropsOpposingCoplanarDuplicateCutoutFrameFaceWhileKeepingDistinctUv`）与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe` 通过。
+
+### 框架后玻璃闪烁、来回移动整区块闪烁与灯笼 1:1 三档发光贴图修复
+
+- **Reference Files** 本地 `TerrainComposite#recoverGlassEdge,enclosedCutoutForeground,recoverEdge,coveredPlaneMatchesRay`、`CeleritasTerrainDrawMixin`、`CeleritasTerrainCoverage#shouldKeepSection`、`RemixSession#drawAngelicaOpaqueTerrain,collectSectionColorCoverage`、`ChunkManager#hasLiveOpaque`、`AtlasMaterials`（独立 `MAX_EMISSION_ATLAS_SIDE=8192` 与 `EmissionMask.LANTERN` 三档曲线）。
+- **Porting Strategy** B（组合层与图集生成修复）。
+  1. **框架后放玻璃闪烁**：`TerrainComposite#recoverEdge` 与 `coveredPlaneMatchesRay` 此前把背景玻璃的 `waterMask` 当成前景遮挡过滤掉框架像素；`recoverGlassEdge` 此前在 `partialTerrain` 禁用 Pass 1 玻璃、仅搜索 4 个正交邻居且对被框架包围的亚像素孔洞直接 `discard` 露出天空/原生玻璃。现改为仅当 `waterMask` 位于不透明表面前方时跳过、`recoverGlassEdge` 放开 Pass 1 局部地形并扩展至 8 邻域 + 2 步长，且对两侧被前景框架夹住的孔洞在校验无晚阶段覆盖后保留重建的 RTX 像素。
+  2. **来回移动整区块闪烁**：实机排查确认为 Angelica 的 CPU 动态光源（`DynamicLights`）在 RTX 开启时未被自动抑制（Angelica 原生仅在 Iris 光影激活时关闭 `DynamicLights`），导致移动时反复触发 `ChunkRebuildManager` 整区块重建。新增 `AngelicaDynamicLightsMixin`（经 `RemixAngelicaLoader` 按类存在性加载），在 `RemixClient.wantsTerrain()` 为真时自动返回 `isEnabled() == false` 并跳过 `processChunkRebuilds`，关闭 RTX 后即刻恢复；同时保留视距内部区块驻留保护（`CeleritasTerrainCoverage#shouldKeepSection`）、`hasLiveOpaque` 覆盖与 `TerrainComposite` 斜视角边界平面匹配，恢复 `drawAngelicaDepthOnly` 保持全帧零原版地形着色开销。
+  3. **灯笼发光贴图**：GTNH 8192×8192 方块图集此前被 `MAX_PBR_ATLAS_SIDE=4096` 降采样为 4096×4096（`16×16` 灯笼被压成 `8×8`，隔列采样抹掉右边框并拉宽发光区）。现为 `emission` 通道独立使用最高 8192×8192（1:1 对应），并将 `EmissionMask.LANTERN` 调整为铁框/深棕边框不亮（`0`）、外圈橘/青玻璃中等亮（`14~32`）、中心 4 像素最亮（`120`）。
+- **Tests** Java 25 离线 `test :renderer-core:test reobfJar --offline --no-daemon` 与 RTX 5070 OpenGL 4.5 `RenderOwnershipProbe`（含 `verifyCutoutFrameOverGlass`）通过。

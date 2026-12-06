@@ -16,16 +16,22 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         if (!FMLLaunchHandler.side().isClient() || !loadedMods.contains("angelica")) return List.of();
+        String weatherMixin = hasWeatherBatchClass() ? "AngelicaWeatherBatchMixin" : "AngelicaWeatherMixin";
         var mixins = new ArrayList<>(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
                 "CeleritasSectionVersionMixin", "AngelicaChestMeshMixin",
-                "AngelicaWeatherMixin", "CeleritasTerrainRangeMixin", "CeleritasOcclusionCullerInvoker"));
+                weatherMixin, "CeleritasTerrainRangeMixin", "CeleritasOcclusionCullerInvoker"));
+        if (hasDynamicLightsClass()) {
+            mixins.add("AngelicaDynamicLightsMixin");
+        }
         if (Boolean.getBoolean("rtxremix.gtnh.captureAe2") && loadedMods.contains("appliedenergistics2")) {
             mixins.addAll(List.of("CeleritasAe2BuildMixin", "CeleritasAe2MeshingMixin", "CeleritasAe2ThreadingMixin"));
         }
-        boolean modFluids = (Boolean.getBoolean("rtxremix.gtnh.primaryScene")
-                || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain") || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene"))
-                && Boolean.getBoolean("rtxremix.gtnh.physicalGlass")
-                && Boolean.getBoolean("rtxremix.gtnh.modFluids");
+        boolean primaryScene = Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.primaryScene", "true"))
+                || Boolean.getBoolean("rtxremix.gtnh.primaryTerrain")
+                || Boolean.getBoolean("rtxremix.gtnh.sameFrameScene");
+        boolean modFluids = primaryScene
+                && Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.physicalGlass", "true"))
+                && Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.modFluids", "true"));
         if (Boolean.getBoolean("rtxremix.gtnh.celeritasTranslucentProvenance") || modFluids) {
             mixins.addAll(List.of("CeleritasTranslucentBuildMixin", "CeleritasTranslucentMeshingMixin",
                     "CeleritasTranslucentFaceBuffersMixin", "CeleritasTranslucentFaceEncoderMixin"));
@@ -34,5 +40,17 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
             mixins.add("CeleritasOffFrustumMixin");
         }
         return mixins;
+    }
+
+    private static boolean hasWeatherBatchClass() {
+        var loader = RemixAngelicaLoader.class.getClassLoader();
+        return loader != null
+                && loader.getResource("com/gtnewhorizons/angelica/render/WeatherRenderer$WeatherBatch.class") != null;
+    }
+
+    private static boolean hasDynamicLightsClass() {
+        var loader = RemixAngelicaLoader.class.getClassLoader();
+        return loader != null
+                && loader.getResource("com/gtnewhorizons/angelica/dynamiclights/DynamicLights.class") != null;
     }
 }

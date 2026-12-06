@@ -18,6 +18,19 @@ public final class CeleritasTerrainCoverage {
         return pass.name().equals("solid") || pass.name().equals("cutout_mipped");
     }
 
+    /**
+     * Keep sections that Celeritas marks visible, off-frustum sections within render distance (for reflections/shadows),
+     * and interior in-frustum sections well inside render distance so async occlusion lag or graph occlusion cannot
+     * hide and pop whole local chunks when moving back and forth. Only the outer 2-chunk horizon ring defers to
+     * Celeritas's published visibility snapshot.
+     */
+    public static boolean shouldKeepSection(boolean hostVisible, boolean withinFrustum, boolean withinRenderDistance,
+            boolean withinInteriorDistance) {
+        if (hostVisible) return true;
+        if (!withinRenderDistance) return false;
+        return !withinFrustum || withinInteriorDistance;
+    }
+
     public static boolean covers(AngelicaRenderSectionManager manager, TerrainSection.OpaqueCoverage coverage,
             boolean requireAll) {
         var stages = manager.getRenderPassConfiguration().vanillaRenderStages();

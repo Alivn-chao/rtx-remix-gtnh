@@ -35,10 +35,19 @@ final class BlockLights {
     private static final float GENERIC_LIGHT_RADIUS = 0.18f;
     private static final float GENERIC_RADIANCE_PER_LEVEL = 25f;
     private static final float GLOWSTONE_FACE_SIZE = 0.98f;
+    private static final float LANTERN_FACE_WIDTH = 4.5f / 16f;
+    private static final float LANTERN_FACE_HEIGHT = 5.0f / 16f;
+    private static final double LANTERN_HALF_WIDTH = 3.0 / 16.0;
+    private static final ForgeDirection[] HORIZONTAL_SIDES = {
+            ForgeDirection.NORTH, ForgeDirection.SOUTH, ForgeDirection.WEST, ForgeDirection.EAST
+    };
     // Match the former sphere's total emitted power when all six faces are exposed.
     private static final float GLOWSTONE_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
             * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
             / (6 * GLOWSTONE_FACE_SIZE * GLOWSTONE_FACE_SIZE);
+    private static final float LANTERN_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
+            * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
+            / (4 * LANTERN_FACE_WIDTH * LANTERN_FACE_HEIGHT);
     private static final Comparator<Candidate> BY_DISTANCE = Comparator.comparingDouble(Candidate::distance)
             .thenComparingInt(candidate -> candidate.source().x())
             .thenComparingInt(candidate -> candidate.source().y())
@@ -112,7 +121,12 @@ final class BlockLights {
                     }
                     int level = Math.min(15, block.getLightValue(world, wx, wy, wz));
                     if (level <= 0) continue;
-                    if (block == Blocks.glowstone) {
+                    if (isLanternBlock(block)) {
+                        int meta = storage[cy].getExtBlockMetadata(x, y, z);
+                        addLanternFaces(lights, wx, wy, wz, meta, level, atlas.lightColor(block, world, wx, wy, wz));
+                        continue;
+                    }
+                    if (isFullBlockAreaLamp(block)) {
                         addGlowstoneFaces(lights, world, block, wx, wy, wz, level, atlas.lightColor(block, world, wx, wy, wz));
                         continue;
                     }
@@ -145,6 +159,37 @@ final class BlockLights {
         addBlockFaces(lights, world, block, x, y, z, Emitter.GLOWSTONE_FACE,
                 level, color == null ? BlockLightColor.NEUTRAL : color,
                 level * GLOWSTONE_RADIANCE_PER_LEVEL, GLOWSTONE_FACE_SIZE);
+    }
+
+    static boolean isLanternBlock(Block block) {
+        for (Class<?> type = block.getClass(); type != null; type = type.getSuperclass()) {
+            if ("ganymedes01.etfuturum.blocks.BlockLantern".equals(type.getName())) return true;
+        }
+        String id = Block.blockRegistry.getNameForObject(block);
+        return "etfuturum:lantern".equalsIgnoreCase(id) || "etfuturum:soul_lantern".equalsIgnoreCase(id);
+    }
+
+    static boolean isFullBlockAreaLamp(Block block) {
+        if (block == Blocks.glowstone || block == Blocks.lit_redstone_lamp) return true;
+        for (Class<?> type = block.getClass(); type != null; type = type.getSuperclass()) {
+            if ("ganymedes01.etfuturum.blocks.BlockSeaLantern".equals(type.getName())) return true;
+        }
+        String id = Block.blockRegistry.getNameForObject(block);
+        return "etfuturum:sea_lantern".equalsIgnoreCase(id);
+    }
+
+    static void addLanternFaces(List<Source> lights, int x, int y, int z, int meta, int level, BlockLightColor color) {
+        double offsetY = (meta & 1) != 0 ? 0.0625 : 0.0;
+        double centerY = y + offsetY + 3.5 / 16.0;
+        var resolved = color == null ? BlockLightColor.WARM : color;
+        float radiance = level * LANTERN_RADIANCE_PER_LEVEL;
+        for (var side : HORIZONTAL_SIDES) {
+            float sizeA = side.offsetX != 0 ? LANTERN_FACE_HEIGHT : LANTERN_FACE_WIDTH;
+            float sizeB = side.offsetX != 0 ? LANTERN_FACE_WIDTH : LANTERN_FACE_HEIGHT;
+            lights.add(rectangle(x, y, z, level, Emitter.DECORATIVE_FACE, side, side.ordinal(),
+                    x + 0.5 + LANTERN_HALF_WIDTH * side.offsetX, centerY,
+                    z + 0.5 + LANTERN_HALF_WIDTH * side.offsetZ, sizeA, sizeB, resolved, radiance));
+        }
     }
 
     private static void addBlockFaces(List<Source> lights, IBlockAccess world, Block block,

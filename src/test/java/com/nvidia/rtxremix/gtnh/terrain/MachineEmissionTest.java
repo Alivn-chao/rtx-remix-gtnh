@@ -106,4 +106,98 @@ class MachineEmissionTest {
         assertEquals(100, Byte.toUnsignedInt(dst.get(2)));
         assertEquals(255, Byte.toUnsignedInt(dst.get(3)));
     }
+
+    @Test
+    void lightsLanternGlassCoreWhileKeepingIronCageDark() {
+        assertEquals(AtlasMaterials.EmissionMask.LANTERN,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "lantern"), false));
+        assertEquals(AtlasMaterials.EmissionMask.LANTERN,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "soul_lantern"), false));
+        assertEquals(AtlasMaterials.EmissionMask.SEA_LANTERN,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "sea_lantern"), false));
+        assertEquals(AtlasMaterials.EmissionMask.NONE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "lantern"), true));
+
+        // Iron top/bottom (#495065) and brown vertical border (#814023, #8B5230) stay unlit as the frame;
+        // surrounding glass ring emits at medium strength; center 2x2 hot core emits at maximum strength.
+        assertEquals(8192, AtlasMaterials.emissionAtlasSide(8192));
+        assertEquals(8192, AtlasMaterials.emissionAtlasSide(16384));
+        assertEquals(0, AtlasMaterials.EmissionMask.LANTERN.brightness(0x49, 0x50, 0x65, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.LANTERN.brightness(0x81, 0x40, 0x23, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.LANTERN.brightness(0x8B, 0x52, 0x30, 255));
+        int warmOuterRing = AtlasMaterials.EmissionMask.LANTERN.brightness(0xC3, 0x63, 0x22, 255);
+        int warmInnerRing = AtlasMaterials.EmissionMask.LANTERN.brightness(0xF9, 0xC9, 0x66, 255);
+        int warmCore = AtlasMaterials.EmissionMask.LANTERN.brightness(0xFF, 0xFF, 0xD5, 255);
+        int warmCoreAlt = AtlasMaterials.EmissionMask.LANTERN.brightness(0xFD, 0xFD, 0x8B, 255);
+        assertTrue(warmOuterRing >= 14 && warmOuterRing <= warmInnerRing && warmInnerRing <= 36);
+        assertEquals(120, warmCore);
+        assertEquals(120, warmCoreAlt);
+        assertTrue(warmCore >= warmInnerRing * 3);
+
+        int soulOuterRing = AtlasMaterials.EmissionMask.LANTERN.brightness(0x03, 0x96, 0x9A, 255);
+        int soulInnerRing = AtlasMaterials.EmissionMask.LANTERN.brightness(0x6D, 0xED, 0xF1, 255);
+        int soulCore = AtlasMaterials.EmissionMask.LANTERN.brightness(0xF4, 0xFA, 0xFF, 255);
+        int soulCoreAlt = AtlasMaterials.EmissionMask.LANTERN.brightness(0xC4, 0xFD, 0xFF, 255);
+        assertTrue(soulOuterRing >= 14 && soulOuterRing <= soulInnerRing && soulInnerRing <= 36);
+        assertEquals(120, soulCore);
+        assertEquals(120, soulCoreAlt);
+        assertTrue(soulCore >= soulInnerRing * 3);
+
+        assertEquals(0, AtlasMaterials.EmissionMask.SEA_LANTERN.brightness(0x4F, 0x82, 0x74, 255));
+        assertTrue(AtlasMaterials.EmissionMask.SEA_LANTERN.brightness(0xE0, 0xEA, 0xE4, 255) > 70);
+    }
+
+    @Test
+    void dilatesWhiteTransparentHolesWithDarkFrameRgbWithoutChangingAlpha() {
+        // 4x4 frame: dark border (0x20,0x22,0x26,a=255), pure-white transparent interior (0xFF,0xFF,0xFF,a=0).
+        var rgba = ByteBuffer.allocate(4 * 4 * 4);
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                int off = (y * 4 + x) * 4;
+                boolean border = x == 0 || y == 0 || x == 3 || y == 3;
+                if (border) {
+                    rgba.put(off, (byte) 0x20).put(off + 1, (byte) 0x22).put(off + 2, (byte) 0x26).put(off + 3, (byte) 255);
+                } else {
+                    rgba.put(off, (byte) 0xFF).put(off + 1, (byte) 0xFF).put(off + 2, (byte) 0xFF).put(off + 3, (byte) 0);
+                }
+            }
+        }
+        assertTrue(TerrainAtlas.dilateTransparentRgb(rgba, 4, 0, 0, 4, 4));
+        // Interior pixel (1,1) keeps alpha=0 and receives the dark frame RGB instead of white.
+        int hole = (1 * 4 + 1) * 4;
+        assertEquals(0x20, Byte.toUnsignedInt(rgba.get(hole)));
+        assertEquals(0x22, Byte.toUnsignedInt(rgba.get(hole + 1)));
+        assertEquals(0x26, Byte.toUnsignedInt(rgba.get(hole + 2)));
+        assertEquals(0, Byte.toUnsignedInt(rgba.get(hole + 3)));
+        assertEquals(127, TerrainAtlas.CUTOUT_ALPHA_THRESHOLD);
+        assertEquals(26, TerrainAtlas.DECAL_ALPHA_THRESHOLD);
+    }
+
+    @Test
+    void dropsOpposingCoplanarDuplicateCutoutFrameFaceWhileKeepingDistinctUv() {
+        var vertices = ByteBuffer.allocate(3 * 4 * HardcodedVertex.STRIDE);
+        // Quad 0: +Y face at y = 1.0, UV [0.25, 0.50]
+        putHorizontalQuad(vertices, 0, 1.0f, 1.0f, 0.25f, 0.50f);
+        // Quad 1: -Y opposing coplanar face at y = 1.0, same UV -> duplicate dropped
+        putHorizontalQuad(vertices, 4 * HardcodedVertex.STRIDE, 1.0f, -1.0f, 0.25f, 0.50f);
+        // Quad 2: -Y face at y = 1.0, different UV -> kept
+        putHorizontalQuad(vertices, 8 * HardcodedVertex.STRIDE, 1.0f, -1.0f, 0.50f, 0.75f);
+
+        int remaining = TerrainFaceLayers.removeOpposingCoplanarCutoutQuads(vertices, 12);
+        assertEquals(8, remaining);
+        assertEquals(0.25f, vertices.getFloat(24), 1e-6f);
+        assertEquals(0.50f, vertices.getFloat(4 * HardcodedVertex.STRIDE + 24), 1e-6f);
+    }
+
+    private static void putHorizontalQuad(ByteBuffer buf, int base, float y, float ny, float u0, float u1) {
+        float[][] xz = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        float[][] uv = {{u0, 0}, {u1, 0}, {u1, 0.25f}, {u0, 0.25f}};
+        for (int i = 0; i < 4; i++) {
+            int off = base + i * HardcodedVertex.STRIDE;
+            buf.putFloat(off, xz[i][0]).putFloat(off + 4, y).putFloat(off + 8, xz[i][1]);
+            buf.putFloat(off + 12, 0f).putFloat(off + 16, ny).putFloat(off + 20, 0f);
+            buf.putFloat(off + 24, uv[i][0]).putFloat(off + 28, uv[i][1]);
+            buf.putInt(off + 32, -1);
+        }
+    }
 }

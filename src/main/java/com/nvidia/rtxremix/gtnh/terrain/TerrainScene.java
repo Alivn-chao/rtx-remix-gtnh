@@ -10,6 +10,7 @@ import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionMeshes;
+import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.block.BlockGrass;
 import net.minecraft.client.Minecraft;
@@ -82,7 +83,8 @@ public final class TerrainScene {
             decalBlend.freeNative();
             throw new IllegalStateException("Unable to allocate the terrain blend states");
         }
-        chunks = rendererScene.attachTerrain(new CapturedTerrain(), Boolean.getBoolean("rtxremix.gtnh.asyncTerrain"),
+        chunks = rendererScene.attachTerrain(new CapturedTerrain(),
+                RemixClient.booleanProperty("rtxremix.gtnh.asyncTerrain", true),
                 TerrainSurface::prepare);
     }
 
@@ -153,6 +155,14 @@ public final class TerrainScene {
         return chunks.coversOpaque(x, y, z, owner, buildTime);
     }
 
+    public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
+        return chunks.hasLiveOpaque(x, y, z, owner, buildTime);
+    }
+
+    public String diagnoseOpaque(int x, int y, int z, Object owner, int buildTime) {
+        return chunks.diagnoseOpaque(x, y, z, owner, buildTime);
+    }
+
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
         return chunks.ownsTranslucentColor(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
     }
@@ -205,9 +215,10 @@ public final class TerrainScene {
         }
 
         @Override public List<TerrainSurface> splitSurfaces(List<TerrainSurface> surfaces) {
-            return mergeMachineSurfaces(splitCeleritasAtlasLayers(
+            var split = mergeMachineSurfaces(splitCeleritasAtlasLayers(
                     TerrainDecals.split(surfaces, Blocks.grass.getIcon(2, 0), BlockGrass.getIconSideOverlay(),
                             atlas.pbr.hasSpriteDecals() ? atlas.pbr::decalSpriteAt : null)));
+            return atlas.pbr.hasSss() ? splitSubsurfaceLayers(split, atlas.pbr::hasAuthoredSssAt) : split;
         }
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
@@ -380,6 +391,72 @@ public final class TerrainScene {
         return surfaces;
     }
 
+    @FunctionalInterface
+    interface UvPredicate {
+        boolean test(float u, float v);
+    }
+
+    static List<TerrainSurface> splitSubsurfaceLayers(List<TerrainSurface> sources, UvPredicate hasSssAt) {
+        var surfaces = new ArrayList<TerrainSurface>(sources.size());
+        for (var source : sources) {
+            var layer = source.layer();
+            boolean eligible = source.emission() == null && (layer == Layer.SOLID || layer == Layer.CUTOUT
+                    || layer == Layer.FOLIAGE || layer == Layer.TALL_GRASS || layer == Layer.LEAVES);
+            if (!eligible || source.data().length == 0) {
+                surfaces.add(source);
+                continue;
+            }
+            var format = source.format();
+            boolean prepared = source.prepared();
+            int stride = prepared ? HardcodedVertex.STRIDE : format.stride;
+            int quadBytes = stride * 4;
+            int quadCount = source.data().length / quadBytes;
+            if (quadCount == 0) {
+                surfaces.add(source);
+                continue;
+            }
+            var input = ByteBuffer.wrap(source.data()).order(prepared ? ByteOrder.nativeOrder() : ByteOrder.LITTLE_ENDIAN);
+            var flags = new boolean[quadCount];
+            int sssCount = 0;
+            for (int quad = 0; quad < quadCount; quad++) {
+                int first = quad * quadBytes;
+                int opposite = first + 2 * stride;
+                float u = prepared ? (input.getFloat(first + 24) + input.getFloat(opposite + 24)) * 0.5f
+                        : (format.readUv(input, first, 0) + format.readUv(input, opposite, 0)) * 0.5f;
+                float v = prepared ? (input.getFloat(first + 28) + input.getFloat(opposite + 28)) * 0.5f
+                        : (format.readUv(input, first, 1) + format.readUv(input, opposite, 1)) * 0.5f;
+                if (hasSssAt.test(u, v)) {
+                    flags[quad] = true;
+                    sssCount++;
+                }
+            }
+            if (sssCount == 0) {
+                surfaces.add(source);
+            } else if (sssCount == quadCount) {
+                surfaces.add(source.withSubsurface(true));
+            } else {
+                byte[] regular = new byte[(quadCount - sssCount) * quadBytes];
+                byte[] sss = new byte[sssCount * quadBytes];
+                int regularOffset = 0;
+                int sssOffset = 0;
+                for (int quad = 0; quad < quadCount; quad++) {
+                    if (flags[quad]) {
+                        System.arraycopy(source.data(), quad * quadBytes, sss, sssOffset, quadBytes);
+                        sssOffset += quadBytes;
+                    } else {
+                        System.arraycopy(source.data(), quad * quadBytes, regular, regularOffset, quadBytes);
+                        regularOffset += quadBytes;
+                    }
+                }
+                surfaces.add(new TerrainSurface(format, layer, regular, prepared, source.media(), source.emission(),
+                        source.synthesized(), false));
+                surfaces.add(new TerrainSurface(format, layer, sss, prepared, source.media(), source.emission(),
+                        source.synthesized(), true));
+            }
+        }
+        return surfaces;
+    }
+
     static List<TerrainSurface> mergeMachineSurfaces(List<TerrainSurface> sources) {
         int machineCount = 0;
         for (var source : sources) {
@@ -485,6 +562,9 @@ public final class TerrainScene {
             count = TerrainFaceLayers.removeIdenticalQuads(vertices, count);
             TerrainFaceLayers.separate(vertices, count);
         }
+        if (layer == Layer.CUTOUT) {
+            count = TerrainFaceLayers.removeOpposingCoplanarCutoutQuads(vertices, count);
+        }
         if (layer == Layer.TALL_GRASS && source.format() != TerrainVertexFormat.FORGE) {
             // Keep both opposite-wound quads from 1.7.10 drawCrossedSquares so single-sided terrain
             // instances render front and back with matching UVs and Angelica depth.
@@ -495,7 +575,8 @@ public final class TerrainScene {
         }
         atlas.animations.collectCells(vertices, count, atlasCells);
         return new MeshUploader.WrittenSurface(count,
-                atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission(), dye));
+                atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission(), dye,
+                        group != DrawGroup.CLEAR_CUTOUT && source.subsurface()));
     }
 
     private static DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {

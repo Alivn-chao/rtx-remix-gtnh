@@ -172,7 +172,10 @@ final class TerrainComposite implements AutoCloseable {
                         planeDepthGradient(vec2(0.0, 1.0 / size.y), raster));
                 if (all(equal(gradient, vec2(0)))) return false;
                 vec2 rayCenter = (floor(uv * raySize) + 0.5) / raySize;
-                if ((deferredWater || hasGlass) && surface(texture(waterMask, rayCenter).r)) return false;
+                if (deferredWater || hasGlass) {
+                    float optical = texture(waterMask, rayCenter).r;
+                    if (surface(optical) && optical <= raster) return false;
+                }
                 // Perspective window depth is affine across a projected plane. Test the contributing
                 // ray texel in that space so a steep wall cannot switch back to host color as it jitters.
                 float expected = raster + dot(gradient, (rayCenter - uv) * size);
@@ -190,13 +193,17 @@ final class TerrainComposite implements AutoCloseable {
                         vec2 sampleUv = (center + vec2(x, y)) / raySize;
                         if (any(lessThan(sampleUv, vec2(0))) || any(greaterThan(sampleUv, vec2(1)))) continue;
                         vec2 rasterUv = vec2(sampleUv.x, 1.0 - sampleUv.y);
-                        // Opaque recovery cannot borrow radiance from a ray passing through a distinct optical surface.
-                        if ((deferredWater || hasGlass) && surface(texture(waterMask, rasterUv).r)) continue;
                         float nearby = terrainAt(rasterUv);
+                        if (!surface(nearby)) continue;
+                        // Opaque recovery cannot borrow radiance from a ray passing through a nearer optical surface.
+                        if (deferredWater || hasGlass) {
+                            float optical = texture(waterMask, rasterUv).r;
+                            if (surface(optical) && optical <= nearby) continue;
+                        }
                         if (terrainOnly && (nearby != texture(terrainPreviewDepth, rasterUv).r
                                 || any(notEqual(texture(rasterColor, rasterUv), texture(terrainPreviewColor, rasterUv))))) continue;
                         float candidate = texture(remixDepth, sampleUv).r;
-                        if (!surface(nearby) || !depthMatches(nearby, raster, slope)
+                        if (!depthMatches(nearby, raster, slope)
                                 || !depthMatches(candidate, nearby, slope)
                                 || !depthMatches(candidate, raster, 1.5 * slope)) continue;
                         // Prefer the closer depth match, using the pixel offset as a small tie-breaker.
@@ -339,16 +346,49 @@ final class TerrainComposite implements AutoCloseable {
             vec2 remixUv(vec2 screenUv) {
                 return vec2(screenUv.x, 1.0 - screenUv.y);
             }
+            bool enclosedCutoutForeground(ivec2 pixel, ivec2 size, float traced) {
+                if (!surface(traced)) return false;
+                ivec2 radius = clamp(ivec2(ceil(vec2(size) / vec2(textureSize(remixDepth, 0)))), ivec2(1), ivec2(2));
+                bool left = false, right = false;
+                for (int d = 1; d <= radius.x; d++) {
+                    if (pixel.x - d >= 0) {
+                        float l = texelFetch(terrainPreviewDepth, pixel - ivec2(d, 0), 0).r;
+                        if (surface(l) && depthMatches(traced, l, 0.0)) left = true;
+                    }
+                    if (pixel.x + d < size.x) {
+                        float r = texelFetch(terrainPreviewDepth, pixel + ivec2(d, 0), 0).r;
+                        if (surface(r) && depthMatches(traced, r, 0.0)) right = true;
+                    }
+                }
+                if (left && right) return true;
+                bool down = false, up = false;
+                for (int d = 1; d <= radius.y; d++) {
+                    if (pixel.y - d >= 0) {
+                        float b = texelFetch(terrainPreviewDepth, pixel - ivec2(0, d), 0).r;
+                        if (surface(b) && depthMatches(traced, b, 0.0)) down = true;
+                    }
+                    if (pixel.y + d < size.y) {
+                        float t = texelFetch(terrainPreviewDepth, pixel + ivec2(0, d), 0).r;
+                        if (surface(t) && depthMatches(traced, t, 0.0)) up = true;
+                    }
+                }
+                return down && up;
+            }
             bool recoverGlassEdge(ivec2 pixel, vec3 physical, float traced, inout vec2 tracedUv) {
-                if ((!hostTerrainDepthOnly && !(partialTerrain && physical.g > 1.5))
+                if ((!hostTerrainDepthOnly && !(partialTerrain && physical.g > 0.5))
                         || !repairEdges || !surface(traced) || traced >= physical.r) return false;
                 ivec2 size = textureSize(terrainDepth, 0);
                 ivec2 raySize = textureSize(remixDepth, 0);
-                if (!any(lessThan(raySize, size)) || !hostPreviewMatches(pixel, size, traced)) return false;
+                if (!hostPreviewMatches(pixel, size, traced)) return false;
                 vec2 rayCenter = floor(tracedUv * vec2(raySize)) + 0.5;
-                vec2 axes[4] = vec2[4](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
-                for (int index = 0; index < 4; index++) {
-                    vec2 ray = (rayCenter + axes[index]) / vec2(raySize);
+                bool reduced = any(lessThan(raySize, size));
+                vec2 offsets[12] = vec2[12](
+                        vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1),
+                        vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1),
+                        vec2(-2, 0), vec2(2, 0), vec2(0, -2), vec2(0, 2));
+                int count = reduced ? 12 : 8;
+                for (int index = 0; index < count; index++) {
+                    vec2 ray = (rayCenter + offsets[index]) / vec2(raySize);
                     if (any(lessThan(ray, vec2(0))) || any(greaterThan(ray, vec2(1)))) continue;
                     ivec2 neighbor = clamp(ivec2(remixUv(ray) * vec2(size)), ivec2(0), size - 1);
                     vec3 nearby = texelFetch(waterMask, neighbor, 0).rgb;
@@ -364,6 +404,17 @@ final class TerrainComposite implements AutoCloseable {
                     } else if (!surface(visiblePhysicalSurface(neighbor, nearby.r, true))) continue;
                     // Sample the verified glass ray. A foreground ray at this pixel has no proven glass color.
                     tracedUv = ray;
+                    return true;
+                }
+                // Sub-ray-pixel cutout holes enclosed on opposite sides by a covered foreground frame
+                // cannot find a clean neighbor glass ray; keep the reconstructed RTX frame+glass pixel
+                // instead of discarding to raw sky or un-raytraced host glass on alternating jitter frames.
+                if (enclosedCutoutForeground(pixel, size, traced)) {
+                    if (partialTerrain && !sectionOwnsColor(traced, uv, true)) return false;
+                    if (physical.g > 1.5) {
+                        return visibleClearGlass(pixel, physical.r, physical.b, physical.r,
+                                texelFetch(beforeLateDepth, pixel, 0).r);
+                    }
                     return true;
                 }
                 return false;
@@ -494,7 +545,18 @@ final class TerrainComposite implements AutoCloseable {
                         vec2 rayCenter = (floor(tracedUv * raySize) + 0.5) / raySize;
                         if (partialTerrain && !sectionOwnsColor(traced, vec2(rayCenter.x, 1.0 - rayCenter.y), false)) discard;
                     } else {
-                        if (partialTerrain && !sectionOwnsColor(rasterDepth, uv, depthMatches(traced, rasterDepth, 0.0))) discard;
+                        if (partialTerrain) {
+                            bool matchingRay = depthMatches(traced, rasterDepth, 0.0);
+                            if (!matchingRay && surface(traced)) {
+                                vec2 depthSize = vec2(textureSize(terrainDepth, 0));
+                                vec2 rayPixel = max(vec2(1.0), depthSize / raySize);
+                                float slope = rayPixel.x * depthSlope(vec2(1.0 / depthSize.x, 0.0), rasterDepth)
+                                            + rayPixel.y * depthSlope(vec2(0.0, 1.0 / depthSize.y), rasterDepth);
+                                matchingRay = depthMatches(traced, rasterDepth, slope)
+                                        || coveredPlaneMatchesRay(traced, rasterDepth, depthSize, raySize);
+                            }
+                            if (!sectionOwnsColor(rasterDepth, uv, matchingRay)) discard;
+                        }
                         ivec2 size = textureSize(terrainPreviewDepth, 0);
                         if (!tracedSurface && any(lessThan(raySize, vec2(size))) && adjacentHostSky(pixel, size)) {
                             vec2 recovered;

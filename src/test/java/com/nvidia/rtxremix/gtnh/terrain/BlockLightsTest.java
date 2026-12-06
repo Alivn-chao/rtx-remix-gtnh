@@ -237,6 +237,28 @@ class BlockLightsTest {
         assertTrue(selected.isEmpty());
     }
 
+    @Test
+    void emitsFourRectangularSideFacesForStandingAndHangingLanterns() {
+        var standing = new ArrayList<BlockLights.Source>();
+        BlockLights.addLanternFaces(standing, 10, 64, 20, 0, 15, BlockLightColor.WARM);
+        assertEquals(4, standing.size());
+        for (var source : standing) {
+            assertEquals(BlockLights.Emitter.DECORATIVE_FACE, source.type());
+            var info = BlockLights.describe(source, 0, 0);
+            assertEquals(null, info.sphereExt);
+            assertEquals(64.0 + 3.5 / 16.0, source.lamp().y(), 1e-4);
+            assertTrue(info.rectExt.xSize > 0.25f && info.rectExt.ySize > 0.25f);
+        }
+
+        var hanging = new ArrayList<BlockLights.Source>();
+        BlockLights.addLanternFaces(hanging, 10, 64, 20, 1, 10, BlockLightColor.fromSrgb(0x6DEDF1));
+        assertEquals(4, hanging.size());
+        for (var source : hanging) {
+            assertEquals(64.0 + 4.5 / 16.0, source.lamp().y(), 1e-4);
+            assertTrue(source.lamp().blue() > source.lamp().red());
+        }
+    }
+
     private static BlockLights.Candidate light(int x, int y, int z, double distanceSquared) {
         return new BlockLights.Candidate(new BlockLights.Source(x, y, z, 14, BlockLights.Emitter.TORCH, 5, false),
                 distanceSquared);

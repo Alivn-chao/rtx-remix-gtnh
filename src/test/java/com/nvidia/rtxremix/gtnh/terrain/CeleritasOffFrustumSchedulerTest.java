@@ -296,4 +296,19 @@ class CeleritasOffFrustumSchedulerTest {
         scheduler.endFrame();
         assertTrue(harness.submitted.contains(outOfRange));
     }
+
+    @Test
+    void keepsInteriorInFrustumSectionsResidentWhileStillTrimmingHorizonRing() {
+        // Host-visible sections always stay shown.
+        assertTrue(CeleritasTerrainCoverage.shouldKeepSection(true, true, false, false));
+        // Off-frustum sections within render distance stay shown for RTX reflections/shadows.
+        assertTrue(CeleritasTerrainCoverage.shouldKeepSection(false, false, true, false));
+        // Sections outside render distance and not host-visible are hidden.
+        assertFalse(CeleritasTerrainCoverage.shouldKeepSection(false, false, false, false));
+        assertFalse(CeleritasTerrainCoverage.shouldKeepSection(false, true, false, false));
+        // Interior in-frustum sections stay shown even if async/graph occlusion momentarily returns false.
+        assertTrue(CeleritasTerrainCoverage.shouldKeepSection(false, true, true, true));
+        // Outer horizon-ring in-frustum sections still defer to Celeritas's published visibility.
+        assertFalse(CeleritasTerrainCoverage.shouldKeepSection(false, true, true, false));
+    }
 }

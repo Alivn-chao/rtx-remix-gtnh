@@ -111,12 +111,14 @@ final class SkyCloudDome implements AutoCloseable {
 
     private static void fillParameters(FloatBuffer data, Frame frame, float x, float y, float z, float sun, float moon) {
         var weather = frame.weather(y);
+        float sunFade = Math.max(0f, Math.min(1f, (y + 0.08f) / 0.10f));
+        float cloudSun = sun * sunFade * sunFade * (3f - 2f * sunFade);
         data.put((float) CloudField.fieldX(frame.x(), frame.ticks())).put((float) frame.y())
                 .put((float) CloudField.fieldZ(frame.z(), frame.ticks())).put(0);
         data.put(weather.base()).put(weather.coverageBias()).put(weather.typeBias()).put(weather.rain());
-        data.put(x).put(y).put(z).put(SkyAtmosphere.SUN_RADIUS);
-        data.put(-x).put(-y).put(-z).put(SkyAtmosphere.SUN_RADIUS);
-        data.put(sun).put(sun).put(sun).put(72);
+        data.put(-x).put(y).put(z).put(SkyAtmosphere.SUN_RADIUS);
+        data.put(x).put(-y).put(-z).put(SkyAtmosphere.SUN_RADIUS);
+        data.put(cloudSun).put(cloudSun).put(cloudSun).put(72);
         data.put(moon * 0.65f).put(moon * 0.8f).put(moon).put(4);
         data.put(0).put(0).put(1).put(-1); // All cloud pixels. There are no separate near meshes.
         data.put(0.06f).put(1).put(0.25f).put(1f / 90000);

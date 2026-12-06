@@ -79,7 +79,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final double OVERWORLD_SUN_PATH_TILT = Math.toRadians(35);
     private static final float ATMOSPHERE_DOME_RADIANCE_SCALE = 1.7f;
     private static final float DAY_DOME_STRENGTH = 16f;
-    private static final float NIGHT_DOME_STRENGTH = 70f;
+    private static final float NIGHT_DOME_STRENGTH = 3.5f;
     private static final ImageLayout ATMOSPHERE_DOME = new ImageLayout(SkyAtmosphere.WIDTH, SkyAtmosphere.HEIGHT,
             TextureFormat.RGBA16_SFLOAT, SkyAtmosphere.WIDTH * SkyAtmosphere.BYTES_PER_PIXEL);
     private static final ImageLayout DIMENSION_DOME = new ImageLayout(32, 16, TextureFormat.RGBA32_SFLOAT,
@@ -113,6 +113,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long atmosphereTick = Long.MIN_VALUE;
     private int atmosphereSunStep = Integer.MIN_VALUE;
     private int atmosphereRainStep = Integer.MIN_VALUE;
+    private float atmosphereSkyFill = Float.NaN;
+    private Boolean uploadedDomeDay;
+    private boolean pendingDomeDay;
     private SkyCloudDome.Frame lastCloudFrame;
     private final RetainedLightRegistry<DirectionalLight, LightInfo> directionalLights;
     private DirectionalLight directLight;
@@ -128,6 +131,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
     private Predicate<TerrainSection> angelicaTerrainRange;
     private final SectionColorCoverage sectionColorCoverage = new SectionColorCoverage();
+    private long lastPartialCoverageLogNanos;
     private int outputWidth;
     private int outputHeight;
     private int traceWidth;
@@ -275,7 +279,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.composite = composite;
         this.nativePresent = nativePresent;
         this.resizeWindow = resizeWindow;
-        scene = new RendererScene(api, Boolean.getBoolean("rtxremix.gtnh.retainedTerrain"));
+        scene = new RendererScene(api, RemixClient.booleanProperty("rtxremix.gtnh.retainedTerrain", true));
         directionalLights = scene.skyLights().registry(Function.identity());
         worldFrame = new RendererFrameCoordinator<>(api, nativePresent, this::acquireInterop, this::presentNativeFrame,
                 frameDepth, scene.terrain());
@@ -461,12 +465,39 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private void collectSectionColorCoverage() {
         sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+        int[] counts = new int[2]; // [0]=ready, [1]=pending
+        StringBuilder samples = null;
+        long now = DIAGNOSTICS ? System.nanoTime() : 0L;
+        boolean logSample = DIAGNOSTICS && now - lastPartialCoverageLogNanos >= 2_000_000_000L;
+        if (logSample) samples = new StringBuilder();
+        final StringBuilder sampleOut = samples;
         boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
-            boolean ready = terrain.coversOpaque(x, y, z, owner, buildTime);
+            boolean ready = terrain.hasLiveOpaque(x, y, z, owner, buildTime);
             sectionColorCoverage.mark(x, y, z, ready);
+            if (ready) {
+                counts[0]++;
+            } else {
+                counts[1]++;
+                if (sampleOut != null && counts[1] <= 4) {
+                    if (sampleOut.length() > 0) sampleOut.append(", ");
+                    double dx = x + 8 - camera.eyeX();
+                    double dz = z + 8 - camera.eyeZ();
+                    int dist = (int) Math.round(Math.hypot(dx, dz));
+                    sampleOut.append('(').append(x >> 4).append(',').append(y >> 4).append(',').append(z >> 4)
+                            .append(" d=").append(dist).append("m ")
+                            .append(terrain.diagnoseOpaque(x, y, z, owner, buildTime)).append(')');
+                }
+            }
             return ready;
         });
         if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
+        if (logSample) {
+            lastPartialCoverageLogNanos = now;
+            RemixClient.LOG.info("RTX partial terrain coverage: recognized={}, ready={}, pending={}, eye=({}, {}, {}), samples=[{}]",
+                    recognized, counts[0], counts[1],
+                    Math.round(camera.eyeX()), Math.round(camera.eyeY()), Math.round(camera.eyeZ()),
+                    sampleOut);
+        }
     }
 
     private boolean waterAllowed(Minecraft game) {
@@ -1096,6 +1127,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return weather.captureInstanced(texture, buffer, first, count);
     }
 
+    int captureInstancedWeatherBatch(ResourceLocation[] textures, int[] firsts, int layers, int count, int buffer) {
+        return weather.captureInstancedBatch(textures, firsts, layers, count, buffer);
+    }
+
     void finishWorldFrame(boolean completed) {
         try {
             if (completed && hasHandBackground()) submitCapturedScene(true);
@@ -1348,9 +1383,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || Math.abs(lastCloudFrame.z() - viewer.posZ) >= 32 || Math.abs(lastCloudFrame.y() - viewer.posY) >= 32);
         boolean lightingChanged = atmosphereRainStep != rainStep
                 || atmosphere == null || !atmosphere.canDraw() || cloudsLightScene != atmosphereCloudLighting
+                || Float.compare(atmosphereSkyFill, number(Option.SKY_FILL)) != 0
                 || shouldAdvanceSkyStep(atmosphereSunStep, dayTicks, interval);
         boolean refreshClouds = clouds && (lastCloudFrame == null || tick != atmosphereTick || moved
-                || atmosphere == null || atmosphere.cloudNoiseReadyForFirstDome() || (cloudsLightScene && lightingChanged));
+                || atmosphere == null || atmosphere.cloudNoiseReadyForFirstDome() || lightingChanged);
         if (!lightingChanged && !refreshClouds && clouds == (lastCloudFrame != null)) return;
         try {
             if (atmosphere == null) atmosphere = new SkyAtmosphere();
@@ -1363,16 +1399,22 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             double angle = world.provider.calculateCelestialAngle(effectiveStep, 0) * 2 * Math.PI;
             double altitude = Math.cos(angle);
             float domeSunY = (float) (altitude * Math.cos(OVERWORLD_SUN_PATH_TILT));
+            float skyFill = number(Option.SKY_FILL);
+            boolean refreshLighting = lightingChanged || (refreshClouds && cloudsLightScene);
             if (atmosphere.generate(-(float) Math.sin(angle), domeSunY,
                     (float) (altitude * Math.sin(OVERWORLD_SUN_PATH_TILT)), 18f * clear, 0.16f * clear, frame,
-                    refreshClouds, cloudsLightScene, lightingChanged || (refreshClouds && cloudsLightScene),
-                    atmosphereDomeStrength(domeSunY, number(Option.SKY_FILL)) / ATMOSPHERE_DOME_RADIANCE_SCALE)) {
+                    refreshClouds, cloudsLightScene, refreshLighting,
+                    atmosphereDomeStrength(domeSunY, skyFill) / ATMOSPHERE_DOME_RADIANCE_SCALE)) {
                 atmosphereTick = tick;
                 if (lightingChanged || atmosphereSunStep < 0) {
                     atmosphereSunStep = effectiveStep;
                 }
+                if (refreshLighting) {
+                    pendingDomeDay = domeSunY >= -0.05f;
+                }
                 atmosphereRainStep = rainStep;
                 atmosphereCloudLighting = cloudsLightScene;
+                atmosphereSkyFill = skyFill;
                 lastCloudFrame = frame;
             }
         } catch (RuntimeException | LinkageError error) {
@@ -1382,9 +1424,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void uploadAtmosphere(ByteBuffer data) {
-        if (skyDome.upload(ATMOSPHERE_DOME, ATMOSPHERE_DOME_RADIANCE_SCALE, data)) {
+        boolean dayTransition = uploadedDomeDay != null && uploadedDomeDay != pendingDomeDay;
+        if (dayTransition) {
+            skyDome.replace(ATMOSPHERE_DOME, ATMOSPHERE_DOME_RADIANCE_SCALE, data);
+        } else if (skyDome.upload(ATMOSPHERE_DOME, ATMOSPHERE_DOME_RADIANCE_SCALE, data)) {
             RemixClient.LOG.info("RTX Remix initialized atmospheric sky and environment lighting.");
         }
+        uploadedDomeDay = pendingDomeDay;
     }
 
     private void failAtmosphere(Throwable error) {
@@ -1447,6 +1493,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void resetSkyLightState() {
         directLight = null;
+        uploadedDomeDay = null;
+        atmosphereSkyFill = Float.NaN;
     }
 
     @Override

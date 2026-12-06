@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.MaterialInfo;
 import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
+import com.nvidia.rtxremix.MaterialInfoOpaqueSubsurfaceEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
@@ -12,8 +13,10 @@ import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.init.Blocks;
 import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryStack;
@@ -29,7 +32,10 @@ import static org.lwjgl.opengl.GL45C.*;
 /** Owns the textures and animation state of one atlas and leases its scene materials. */
 @Lwjgl3Aware
 final class TerrainAtlas implements AutoCloseable {
-    static final int CUTOUT_ALPHA_THRESHOLD = 26;
+    // Match upstream BlockTextureManager (alpha > 127, i.e. >= 128) on cutout terrain so mipmapped
+    // thin frame holes do not solidify and shimmer at distance; decals keep a low cutoff for soft edges.
+    static final int CUTOUT_ALPHA_THRESHOLD = 127;
+    static final int DECAL_ALPHA_THRESHOLD = 26;
     static final long MAX_ATLAS_BYTES = 1024L * 1024 * 1024;
     private static final int FALLBACK_MAX_SIDE = 8192;
     private final TerrainOptics optics;
@@ -41,9 +47,12 @@ final class TerrainAtlas implements AutoCloseable {
     final AtlasAnimations animations;
     private long texture;
     private Material solid;
+    private Material solidSss;
     private Material cutout;
+    private Material cutoutSss;
     private Material decal;
     private Material foliage;
+    private Material foliageSss;
     private final Map<GlassMaterial, Material> glassMaterials = new HashMap<>();
     private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[6][16];
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
@@ -90,6 +99,12 @@ final class TerrainAtlas implements AutoCloseable {
             if (mipLevel == 0) {
                 resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, !angelica);
                 resource.loadGlassTints(pixels, readWidth, readHeight);
+                int dilatedSprites = dilateAtlasTransparentRgb(game, pixels, readWidth, readHeight);
+                if (dilatedSprites > 0) {
+                    LogManager.getLogger("RTXRemixGTNH").info(
+                            "RTX Remix dilated transparent RGB on {} cutout sprites to prevent mip edge halos.",
+                            dilatedSprites);
+                }
             } else {
                 LogManager.getLogger("RTXRemixGTNH").info(
                         "RTX Remix sampled terrain atlas {}x{} from mip level {} ({}x{}).",
@@ -215,16 +230,21 @@ final class TerrainAtlas implements AutoCloseable {
     }
 
     Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission, int dye) {
+        return material(layer, emission, dye, false);
+    }
+
+    Material material(TerrainScene.Layer layer, ModLampColors.Fixture emission, int dye, boolean subsurface) {
         if (emission != null) {
             var key = new DecorativeMaterial(layer != TerrainScene.Layer.SOLID, layer == TerrainScene.Layer.DECAL, emission);
             return decorativeMaterials.computeIfAbsent(key,
                     material -> createMaterial(material.alphaTest(), material.useDrawAlpha(), material.emission()));
         }
+        boolean useSss = subsurface && pbr.hasSss();
         return switch (layer) {
-            case SOLID -> solid;
-            case CUTOUT, MACHINE, GRASS_BLOCK -> cutout;
-            case DECAL -> decal == null ? (decal = createMaterial(true, true)) : decal;
-            case FOLIAGE, TALL_GRASS, LEAVES -> foliageMaterial();
+            case SOLID -> useSss ? solidSssMaterial() : solid;
+            case CUTOUT, MACHINE, GRASS_BLOCK -> useSss ? cutoutSssMaterial() : cutout;
+            case DECAL -> decal == null ? (decal = createMaterial(true, true, DECAL_ALPHA_THRESHOLD, null, false, true)) : decal;
+            case FOLIAGE, TALL_GRASS, LEAVES -> useSss && pbr.sssAlbedo() != 0 ? foliageSssMaterial() : foliageMaterial();
             // Both models have distinct entry and exit surfaces, so the native volume measures their actual thickness.
             case STAINED_GLASS, STAINED_GLASS_PANE, CLEAR_GLASS, CLEAR_GLASS_PANE, ICE,
                     IC2_REINFORCED_GLASS, BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
@@ -258,6 +278,16 @@ final class TerrainAtlas implements AutoCloseable {
         return materials.create(info);
     }
 
+    private Material solidSssMaterial() {
+        if (solidSss == null) solidSss = createMaterial(false, false, 0, null, true, false);
+        return solidSss;
+    }
+
+    private Material cutoutSssMaterial() {
+        if (cutoutSss == null) cutoutSss = createMaterial(true, false, CUTOUT_ALPHA_THRESHOLD, null, true, false);
+        return cutoutSss;
+    }
+
     private Material foliageMaterial() {
         if (foliage != null) return foliage;
         // Match upstream BlockTextureManager: without authored LabPBR SSS maps, keep cutout foliage on
@@ -267,11 +297,23 @@ final class TerrainAtlas implements AutoCloseable {
         return foliage;
     }
 
+    private Material foliageSssMaterial() {
+        if (foliageSss == null) foliageSss = createMaterial(true, true, CUTOUT_ALPHA_THRESHOLD, null, true, false);
+        return foliageSss;
+    }
+
     private Material createMaterial(boolean alphaTest, boolean useDrawAlpha) {
-        return createMaterial(alphaTest, useDrawAlpha, null);
+        return createMaterial(alphaTest, useDrawAlpha, alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0, null, false, false);
     }
 
     private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, ModLampColors.Fixture emission) {
+        boolean decal = alphaTest && useDrawAlpha;
+        return createMaterial(alphaTest, useDrawAlpha,
+                !alphaTest ? 0 : decal ? DECAL_ALPHA_THRESHOLD : CUTOUT_ALPHA_THRESHOLD, emission, false, decal);
+    }
+
+    private Material createMaterial(boolean alphaTest, boolean useDrawAlpha, int alphaReference,
+            ModLampColors.Fixture emission, boolean subsurface, boolean decal) {
         var description = MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
                 .normalTexture(pbr.normal()).filterMode(0);
         if (emission == null) {
@@ -283,12 +325,162 @@ final class TerrainAtlas implements AutoCloseable {
                     BlockLightColor.encodeSrgb(color.green()), BlockLightColor.encodeSrgb(color.blue()))
                     .emissiveIntensity(emission.level());
         }
-        return materials.create(description
-                .opaqueExt(MaterialInfoOpaqueEXT.builder().albedoConstant(1f, 1f, 1f).roughnessConstant(0.9f)
-                        .roughnessTexture(pbr.roughness()).metallicTexture(pbr.metallic())
-                        .useDrawCallAlphaState(useDrawAlpha)
-                        .alphaTestType(alphaTest ? 4 : 7)
-                        .alphaReferenceValue(alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0).build()).build());
+        var opaque = MaterialInfoOpaqueEXT.builder()
+                .albedoConstant(1f, 1f, 1f)
+                .roughnessConstant(pbr.roughness() != 0 ? 1f : 0.9f)
+                .metallicConstant(pbr.metallic() != 0 ? 1f : 0f)
+                .roughnessTexture(pbr.roughness())
+                .metallicTexture(pbr.metallic())
+                .useDrawCallAlphaState(useDrawAlpha)
+                .alphaTestType(alphaTest ? 4 : 7)
+                .alphaReferenceValue(alphaTest ? alphaReference : 0);
+        // Only apply POM to solid blocks, scaled from block depth into stitched-atlas UV units.
+        // Cutout/foliage cards and coplanar decals stay flat so silhouettes and overlays never clip.
+        float atlasDisplaceIn = pbr.atlasPomDisplaceIn();
+        if (!alphaTest && !decal && pbr.height() != 0 && atlasDisplaceIn > 0f) {
+            opaque.heightTexture(pbr.height()).displaceIn(atlasDisplaceIn);
+        }
+        if (subsurface && pbr.hasSss()) {
+            opaque.subsurfaceExt(buildSubsurface(!alphaTest, texture, pbr.sssThickness(), pbr.sssAlbedo()));
+        }
+        return materials.create(description.opaqueExt(opaque.build()).build());
+    }
+
+    static MaterialInfoOpaqueSubsurfaceEXT buildSubsurface(boolean solid, long albedoTexture,
+            long sssThicknessTexture, long sssAlbedoTexture) {
+        var builder = MaterialInfoOpaqueSubsurfaceEXT.builder()
+                .transmittanceTexture(albedoTexture);
+        if (solid) {
+            return builder.diffusionProfile(true)
+                    .radiusTexture(sssThicknessTexture)
+                    .radiusScale(AtlasMaterials.DIFFUSION_SSS_RADIUS_SCALE)
+                    .maxSampleRadius(AtlasMaterials.DIFFUSION_SSS_MAX_SAMPLE_RADIUS)
+                    .build();
+        }
+        long scatterAlbedo = sssAlbedoTexture != 0 ? sssAlbedoTexture : albedoTexture;
+        return builder.diffusionProfile(false)
+                .thicknessTexture(sssThicknessTexture)
+                .singleScatteringAlbedo(0.5f, 0.5f, 0.5f)
+                .singleScatteringAlbedoTexture(scatterAlbedo)
+                .measurementDistance(AtlasMaterials.THIN_SSS_MEASUREMENT_DISTANCE)
+                .volumetricAnisotropy(0.0f)
+                .build();
+    }
+
+    private static int dilateAtlasTransparentRgb(Minecraft game, ByteBuffer pixels, int atlasWidth, int atlasHeight) {
+        var accessor = (TextureMapAccessor) game.getTextureMapBlocks();
+        int dilated = 0;
+        for (TextureAtlasSprite sprite : accessor.remixGtnh$sprites().values()) {
+            int ox = sprite.getOriginX();
+            int oy = sprite.getOriginY();
+            int w = sprite.getIconWidth();
+            int h = sprite.getIconHeight();
+            if (ox < 0 || oy < 0 || w <= 0 || h <= 0 || ox + w > atlasWidth || oy + h > atlasHeight) continue;
+            if ((long) w * h > 262_144L) continue;
+            if (dilateTransparentRgb(pixels, atlasWidth, ox, oy, w, h)) dilated++;
+        }
+        return dilated;
+    }
+
+    /**
+     * Copies adjacent opaque RGB into fully transparent ({@code alpha == 0}) texels within one sprite,
+     * matching upstream {@code LabPBRConverter#dilateTransparentRgb}. Alpha stays zero so full-res cutouts
+     * are unchanged while GPU-generated mips never bleed white/black hole colors onto frame edges.
+     */
+    static boolean dilateTransparentRgb(ByteBuffer rgba, int atlasWidth, int ox, int oy, int w, int h) {
+        int n = w * h;
+        boolean[] coloured = new boolean[n];
+        int opaqueCount = 0;
+        for (int y = 0; y < h; y++) {
+            int rowBase = ((oy + y) * atlasWidth + ox) * 4;
+            for (int x = 0; x < w; x++) {
+                if (rgba.get(rowBase + x * 4 + 3) != 0) {
+                    coloured[y * w + x] = true;
+                    opaqueCount++;
+                }
+            }
+        }
+        if (opaqueCount == 0 || opaqueCount == n) return false;
+
+        boolean[] queued = coloured.clone();
+        int[] wave = new int[n];
+        int[] nextWave = new int[n];
+        int[] colours = new int[n];
+        int waveSize = 0;
+        for (int i = 0; i < n; i++) {
+            if (!coloured[i] && hasColouredNeighbour(coloured, w, h, i)) {
+                wave[waveSize++] = i;
+                queued[i] = true;
+            }
+        }
+        while (waveSize > 0) {
+            for (int k = 0; k < waveSize; k++) {
+                int i = wave[k];
+                int x = i % w, y = i / w;
+                int r = 0, g = 0, b = 0, count = 0;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = y + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    int rowBase = ((oy + ny) * atlasWidth + ox) * 4;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = x + dx;
+                        if (nx < 0 || nx >= w || !coloured[ny * w + nx]) continue;
+                        int idx = rowBase + nx * 4;
+                        r += Byte.toUnsignedInt(rgba.get(idx));
+                        g += Byte.toUnsignedInt(rgba.get(idx + 1));
+                        b += Byte.toUnsignedInt(rgba.get(idx + 2));
+                        count++;
+                    }
+                }
+                colours[k] = (((r + count / 2) / count) << 16)
+                        | (((g + count / 2) / count) << 8)
+                        | ((b + count / 2) / count);
+            }
+            int nextSize = 0;
+            for (int k = 0; k < waveSize; k++) {
+                int i = wave[k];
+                int idx = ((oy + i / w) * atlasWidth + (ox + i % w)) * 4;
+                rgba.put(idx, (byte) (colours[k] >>> 16));
+                rgba.put(idx + 1, (byte) (colours[k] >>> 8));
+                rgba.put(idx + 2, (byte) colours[k]);
+                coloured[i] = true;
+            }
+            for (int k = 0; k < waveSize; k++) {
+                int i = wave[k];
+                int x = i % w, y = i / w;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = y + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = x + dx;
+                        if (nx < 0 || nx >= w) continue;
+                        int neighbour = ny * w + nx;
+                        if (!queued[neighbour]) {
+                            queued[neighbour] = true;
+                            nextWave[nextSize++] = neighbour;
+                        }
+                    }
+                }
+            }
+            int[] swap = wave;
+            wave = nextWave;
+            nextWave = swap;
+            waveSize = nextSize;
+        }
+        return true;
+    }
+
+    private static boolean hasColouredNeighbour(boolean[] coloured, int w, int h, int index) {
+        int x = index % w, y = index / w;
+        for (int dy = -1; dy <= 1; dy++) {
+            int ny = y + dy;
+            if (ny < 0 || ny >= h) continue;
+            for (int dx = -1; dx <= 1; dx++) {
+                int nx = x + dx;
+                if (nx >= 0 && nx < w && coloured[ny * w + nx]) return true;
+            }
+        }
+        return false;
     }
 
     private record GlassMaterial(String profileId, int dye) {}
@@ -300,9 +492,12 @@ final class TerrainAtlas implements AutoCloseable {
         animations.invalidate();
         SceneCleanup.runAll(
                 () -> { if (solid != null) { solid.close(); solid = null; } },
+                () -> { if (solidSss != null) { solidSss.close(); solidSss = null; } },
                 () -> { if (cutout != null) { cutout.close(); cutout = null; } },
+                () -> { if (cutoutSss != null) { cutoutSss.close(); cutoutSss = null; } },
                 () -> { if (decal != null) { decal.close(); decal = null; } },
                 () -> { if (foliage != null) { foliage.close(); foliage = null; } },
+                () -> { if (foliageSss != null) { foliageSss.close(); foliageSss = null; } },
                 () -> {
                     SceneCleanup.runAll(glassMaterials.values().stream()
                             .map(material -> (Runnable) material::close).toArray(Runnable[]::new));

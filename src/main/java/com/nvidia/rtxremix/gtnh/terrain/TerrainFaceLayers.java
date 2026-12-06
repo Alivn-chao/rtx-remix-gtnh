@@ -197,7 +197,8 @@ final class TerrainFaceLayers {
                 grouped.get(fixtures[quad]).put(data, quad * QUAD_BYTES, QUAD_BYTES);
             }
             grouped.forEach((fixture, buffer) -> result.add(new TerrainSurface(
-                    source.format(), layer, buffer.array(), true, source.media(), fixture, source.synthesized())));
+                    source.format(), layer, buffer.array(), true, source.media(), fixture, source.synthesized(),
+                    fixture == null && source.subsurface())));
         }
         return result;
     }
@@ -352,6 +353,49 @@ final class TerrainFaceLayers {
         }
         return true;
     }
+
+    /**
+     * Drops the opposing coplanar duplicate when two adjacent identical cutout blocks (such as stacked
+     * GregTech frame boxes) both emit their shared integer block-boundary face. Remix renders terrain
+     * double-sided ({@code rtx.enableCulling = false}), so keeping one face preserves visuals without Z-fighting.
+     */
+    static int removeOpposingCoplanarCutoutQuads(ByteBuffer vertices, int count) {
+        int quads = count / 4;
+        if (quads < 2) return count;
+        var seen = new HashMap<CoplanarCutoutKey, Integer>(quads);
+        int write = 0;
+        for (int quad = 0; quad < quads; quad++) {
+            int first = quad * QUAD_BYTES;
+            var f = face(vertices, first);
+            if (f != null && f.plane() % 4096 == 0) {
+                int minU = Integer.MAX_VALUE, maxU = Integer.MIN_VALUE;
+                int minV = Integer.MAX_VALUE, maxV = Integer.MIN_VALUE;
+                for (int v = first; v < first + QUAD_BYTES; v += STRIDE) {
+                    int u = Math.round(vertices.getFloat(v + 24) * 65536f);
+                    int tv = Math.round(vertices.getFloat(v + 28) * 65536f);
+                    minU = Math.min(minU, u);
+                    maxU = Math.max(maxU, u);
+                    minV = Math.min(minV, tv);
+                    maxV = Math.max(maxV, tv);
+                }
+                var key = new CoplanarCutoutKey(Math.abs(f.direction()), f.plane(),
+                        f.minimumA(), f.minimumB(), f.maximumA(), f.maximumB(), minU, minV, maxU, maxV);
+                Integer previous = seen.putIfAbsent(key, f.direction());
+                if (previous != null && previous == -f.direction()) {
+                    continue;
+                }
+            }
+            if (write != first) {
+                for (int i = 0; i < QUAD_BYTES; i++) vertices.put(write + i, vertices.get(first + i));
+            }
+            write += QUAD_BYTES;
+        }
+        vertices.limit(write);
+        return write / STRIDE;
+    }
+
+    private record CoplanarCutoutKey(int axis, int plane, int minA, int minB, int maxA, int maxB,
+            int minU, int minV, int maxU, int maxV) {}
 
     /**
      * Forge emits a reversed copy of the top and each side for rasterization. Remix volumes use the original

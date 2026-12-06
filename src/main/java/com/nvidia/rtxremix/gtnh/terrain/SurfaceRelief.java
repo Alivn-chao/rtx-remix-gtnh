@@ -63,6 +63,21 @@ public enum SurfaceRelief {
         return (byte) Math.round(inverseSmoothness * inverseSmoothness * 255f);
     }
 
+    /** LabPBR 1.3 _s blue channel 65..255 maps linearly to SSS intensity 0..255; 0..64 is porosity. */
+    static byte authoredSss(int argb) {
+        int blue = argb & 255;
+        return blue >= 65 ? (byte) Math.min(255, (blue - 65) * 255 / 190) : 0;
+    }
+
+    /** Multiplies RGBA albedo RGB in-place by LabPBR _n blue-channel AO (0 = occluded, 255 = none). */
+    static void applyAuthoredAo(ByteBuffer albedo, int offset, int ao) {
+        if (ao >= 255) return;
+        int clamped = Math.max(0, ao);
+        albedo.put(offset, (byte) (Byte.toUnsignedInt(albedo.get(offset)) * clamped / 255));
+        albedo.put(offset + 1, (byte) (Byte.toUnsignedInt(albedo.get(offset + 1)) * clamped / 255));
+        albedo.put(offset + 2, (byte) (Byte.toUnsignedInt(albedo.get(offset + 2)) * clamped / 255));
+    }
+
     private static float luma(ByteBuffer rgba, int offset, float transparent) {
         if (Byte.toUnsignedInt(rgba.get(offset + 3)) < 128) return transparent;
         return (54 * Byte.toUnsignedInt(rgba.get(offset)) + 183 * Byte.toUnsignedInt(rgba.get(offset + 1))

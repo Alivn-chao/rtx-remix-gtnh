@@ -39,8 +39,8 @@ class SkyLightingCadenceTest {
 
     @Test
     void domeGainTransitionsFromNightToDayAndKeepsBaseAtZeroFill() {
-        assertEquals(70f, RemixSession.atmosphereDomeStrength(-0.3f, 300f), 0.0001f);
-        assertEquals(43f, RemixSession.atmosphereDomeStrength(-0.075f, 300f), 0.0001f);
+        assertEquals(3.5f, RemixSession.atmosphereDomeStrength(-0.3f, 300f), 0.0001f);
+        assertEquals(9.75f, RemixSession.atmosphereDomeStrength(-0.075f, 300f), 0.0001f);
         assertEquals(16f, RemixSession.atmosphereDomeStrength(0f, 300f), 0.0001f);
         assertEquals(16f, RemixSession.atmosphereDomeStrength(0.5f, 300f), 0.0001f);
         assertEquals(1.7f, RemixSession.atmosphereDomeStrength(-0.3f, 0f), 0.0001f);

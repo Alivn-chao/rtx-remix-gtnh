@@ -70,6 +70,36 @@ public final class ChunkManager<F, S, D, M> {
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
         var resident = sections.resident(TerrainSection.key(x, y, z));
         if (resident == null || resident.buildTime() != buildTime) return false;
+        return hasLiveOpaqueAssets(resident, owner);
+    }
+
+    /** True when this section already has a live resident opaque mesh for the same owner while a rebuild is queued. */
+    public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null || resident.buildTime() > buildTime) return false;
+        return hasLiveOpaqueAssets(resident, owner);
+    }
+
+    /** Returns a short diagnostic tag explaining why a visible section is not live-covered, or {@code null} if covered. */
+    public String diagnoseOpaque(int x, int y, int z, Object owner, int buildTime) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null) return "no_resident";
+        if (resident.buildTime() > buildTime) return "newer_resident(" + resident.buildTime() + ">" + buildTime + ")";
+        var section = resident.section();
+        var assets = resident.assets();
+        if (section.owner() != owner) return "owner_mismatch";
+        if (section.isDisposed()) return "disposed";
+        if (!section.opaqueComplete()) return "opaque_incomplete";
+        if (assets.opaque == null && assets.leaves == null && assets.clearGlass == null) return "no_opaque_mesh";
+        if (assets.opaque != null && !available(assets.opaque)) return "opaque_unavail";
+        if (assets.decal != null && (!available(assets.opaque) || !available(assets.decal))) return "decal_unavail";
+        if (assets.leaves != null && !available(assets.leaves)) return "leaves_unavail";
+        if (assets.clearGlass != null && !available(assets.clearGlass.cutout())) return "clear_glass_unavail";
+        return null;
+    }
+
+    private static <D, M> boolean hasLiveOpaqueAssets(
+            TerrainSectionStore.Resident<TerrainSectionMeshes<D, M>> resident, Object owner) {
         var section = resident.section();
         var assets = resident.assets();
         return section.owner() == owner && section.opaqueComplete() && !section.isDisposed()
