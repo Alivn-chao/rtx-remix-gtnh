@@ -528,9 +528,9 @@ public final class RemixClient {
         }
     }
 
-    public static void renderGodforgeRing(Object ringVao, Matrix4fc ringMatrix, Runnable draw) {
-        if (worldRenderDepth == 1 && wantsTerrain() && session.wantsGodforgeCapture()
-                && renderingWorldEntity.get() instanceof TileEntity tile && tile.getWorldObj() == world) {
+    public static void renderGodforgeRing(TileEntity tile, Object ringVao, Matrix4fc ringMatrix, Runnable draw) {
+        if (tile != null && worldRenderDepth == 1 && wantsTerrain() && session.wantsGodforgeCapture()
+                && tile.getWorldObj() == world) {
             session.captureGodforgeRing(tile, ringVao, ringMatrix);
         }
         draw.run();

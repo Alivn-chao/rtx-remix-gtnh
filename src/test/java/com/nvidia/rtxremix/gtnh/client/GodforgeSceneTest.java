@@ -92,4 +92,27 @@ class GodforgeSceneTest {
         assertEquals(1f, GodforgeScene.srgbToLinear(1.5f));
         assertEquals((float) Math.pow(0.5, 2.2), GodforgeScene.srgbToLinear(0.5f), 1e-5f);
     }
+
+    @Test
+    void expandsIndexedTrianglesFromShortEbo() {
+        var layout = new GodforgeScene.VertexLayout(20, 0, 12, -1, -1, false);
+        var raw = ByteBuffer.allocate(4 * 20).order(ByteOrder.LITTLE_ENDIAN);
+        raw.putFloat(0f).putFloat(0f).putFloat(0f).putFloat(0f).putFloat(0f);
+        raw.putFloat(1f).putFloat(0f).putFloat(0f).putFloat(1f).putFloat(0f);
+        raw.putFloat(1f).putFloat(1f).putFloat(0f).putFloat(1f).putFloat(1f);
+        raw.putFloat(0f).putFloat(1f).putFloat(0f).putFloat(0f).putFloat(1f);
+        raw.flip();
+        var indices = ByteBuffer.allocate(6 * 2).order(ByteOrder.LITTLE_ENDIAN);
+        indices.putShort((short) 0).putShort((short) 1).putShort((short) 2)
+                .putShort((short) 2).putShort((short) 3).putShort((short) 0).flip();
+
+        var output = ByteBuffer.allocate(6 * HardcodedVertex.STRIDE).order(ByteOrder.nativeOrder());
+        GodforgeScene.transcodeIndexedTriangles(raw, 4, indices, 6, 2, layout, output);
+
+        assertEquals(6 * HardcodedVertex.STRIDE, output.remaining());
+        assertEquals(1f, output.getFloat(2 * HardcodedVertex.STRIDE), 1e-6f);
+        assertEquals(1f, output.getFloat(2 * HardcodedVertex.STRIDE + 4), 1e-6f);
+        assertEquals(1f, output.getFloat(4 * HardcodedVertex.STRIDE + 4), 1e-6f);
+        assertEquals(1f, output.getFloat(20), 1e-5f);
+    }
 }

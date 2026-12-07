@@ -1,6 +1,8 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.gtnewhorizon.gtnhlib.client.renderer.vao.IVertexArrayObject;
+import com.gtnewhorizon.gtnhlib.client.renderer.vao.IndexBuffer;
+import com.gtnewhorizon.gtnhlib.client.renderer.vao.IndexedVAO;
 import com.gtnewhorizon.gtnhlib.client.renderer.vbo.IVertexBuffer;
 import com.gtnewhorizon.gtnhlib.client.renderer.vertex.VertexFormat;
 import com.gtnewhorizon.gtnhlib.client.renderer.vertex.VertexFormatElement;
@@ -77,6 +79,7 @@ final class GodforgeScene {
     private final Transform nativeTransform = new Transform();
     private Material atlasMaterial;
     private boolean loggedRing;
+    private boolean loggedRingSkip;
     private boolean loggedStar;
 
     GodforgeScene(MeshUploader meshUploader, RendererScene scene,
@@ -211,13 +214,19 @@ final class GodforgeScene {
 
     private RingMesh resolveRingMesh(IVertexArrayObject vao) {
         IVertexBuffer vbo = vao.getVBO();
-        if (vbo == null) return null;
+        if (vbo == null) {
+            logSkipOnce("ring VAO has null VBO ({})", vao.getClass().getName());
+            return null;
+        }
         int vboId = vbo.getId();
-        int vertexCount = vbo.getVertexCount();
-        if (vboId <= 0 || vertexCount <= 0 || vertexCount > MAX_RING_VERTICES) return null;
+        int reportedCount = vbo.getVertexCount();
+        if (vboId <= 0 || reportedCount <= 0 || reportedCount > MAX_RING_VERTICES) {
+            logSkipOnce("ring VBO invalid id/count (id={}, count={})", vboId, reportedCount);
+            return null;
+        }
 
         var cached = ringMeshes.get(vao);
-        if (cached != null && cached.sourceVboId() == vboId && cached.sourceVertexCount() == vertexCount
+        if (cached != null && cached.sourceVboId() == vboId && cached.sourceVertexCount() == reportedCount
                 && cached.nativeMesh().available()) {
             return cached;
         }
@@ -231,32 +240,101 @@ final class GodforgeScene {
             if (atlasMaterial == null) return null;
         }
 
-        var topology = topology(vbo.getDrawMode());
-        if (topology == null || vertexCount % topology.verticesPerFace() != 0) return null;
         var layout = inspectLayout(vbo.getVertexFormat());
-        if (layout == null || !glIsBuffer(vboId)) return null;
+        if (layout == null || !glIsBuffer(vboId)) {
+            logSkipOnce("ring VBO unsupported layout or non-buffer (id={}, format={})", vboId, vbo.getVertexFormat());
+            return null;
+        }
+        int bufferBytes = glGetNamedBufferParameteri(vboId, GL_BUFFER_SIZE);
+        if (bufferBytes <= 0 || bufferBytes > 128 * 1024 * 1024 || bufferBytes % layout.stride() != 0) {
+            logSkipOnce("ring VBO unexpected buffer size (bytes={}, stride={})", bufferBytes, layout.stride());
+            return null;
+        }
+        int vboVertices = bufferBytes / layout.stride();
+        int drawMode = vbo.getDrawMode();
 
-        long byteLength = (long) vertexCount * layout.stride();
-        if (byteLength <= 0 || byteLength > 128L * 1024 * 1024) return null;
-        var raw = MemoryUtil.memAlloc((int) byteLength);
+        // GTNHLib VertexOptimizer#optimizeQuads converts GL_QUADS into an IndexedVAO whose VBO still stores
+        // sequential 4-vertex quads while vbo.getVertexCount() reports the 6-per-quad triangle index count.
+        boolean indexedQuads = vao instanceof IndexedVAO && drawMode == GL_TRIANGLES
+                && vboVertices % 4 == 0 && (vboVertices / 4) * 6 == reportedCount;
+        Topology topology;
+        int uploadVertexCount;
+        IndexBuffer generalEbo = null;
+        if (indexedQuads) {
+            topology = Topology.QUADS;
+            uploadVertexCount = vboVertices;
+        } else if (vao instanceof IndexedVAO indexed && drawMode == GL_TRIANGLES && reportedCount % 3 == 0) {
+            generalEbo = indexed.getEBO();
+            if (generalEbo == null || generalEbo.getId() <= 0 || !glIsBuffer(generalEbo.getId())) {
+                logSkipOnce("ring IndexedVAO missing EBO (id={}, count={})", vboId, reportedCount);
+                return null;
+            }
+            topology = Topology.TRIANGLES;
+            uploadVertexCount = reportedCount;
+        } else {
+            topology = topology(drawMode);
+            uploadVertexCount = Math.min(reportedCount, vboVertices);
+            if (topology == null || uploadVertexCount <= 0 || uploadVertexCount % topology.verticesPerFace() != 0) {
+                logSkipOnce("ring VBO unsupported topology (vao={}, mode={}, reported={}, vboVerts={})",
+                        vao.getClass().getSimpleName(), drawMode, reportedCount, vboVertices);
+                return null;
+            }
+        }
+
+        var raw = MemoryUtil.memAlloc(bufferBytes);
+        ByteBuffer rawIndices = null;
         try {
             glGetNamedBufferSubData(vboId, 0, raw);
-            raw.position(0).limit((int) byteLength);
+            raw.position(0).limit(bufferBytes);
             raw.order(ByteOrder.LITTLE_ENDIAN);
+            int indexBytes = 0;
+            int indexDataSize = 0;
+            if (generalEbo != null) {
+                indexDataSize = generalEbo.getDataSize();
+                indexBytes = reportedCount * indexDataSize;
+                int eboSize = glGetNamedBufferParameteri(generalEbo.getId(), GL_BUFFER_SIZE);
+                if (indexBytes <= 0 || indexBytes > eboSize || (indexDataSize != 2 && indexDataSize != 4)) {
+                    logSkipOnce("ring EBO size mismatch (needed={}, eboSize={}, dataSize={})",
+                            indexBytes, eboSize, indexDataSize);
+                    return null;
+                }
+                rawIndices = MemoryUtil.memAlloc(indexBytes);
+                glGetNamedBufferSubData(generalEbo.getId(), 0, rawIndices);
+                rawIndices.position(0).limit(indexBytes);
+                rawIndices.order(ByteOrder.LITTLE_ENDIAN);
+            }
             var material = atlasMaterial;
-            var source = new MeshUploader.Source(vertexCount, true, topology, output -> {
-                transcodeVbo(raw, vertexCount, topology, layout, output);
-                return new MeshUploader.WrittenSurface(vertexCount, material);
+            final ByteBuffer indices = rawIndices;
+            final int elemSize = indexDataSize;
+            final Topology uploadTopology = topology;
+            final int finalCount = uploadVertexCount;
+            var source = new MeshUploader.Source(finalCount, true, uploadTopology, output -> {
+                if (indices != null) {
+                    transcodeIndexedTriangles(raw, vboVertices, indices, finalCount, elemSize, layout, output);
+                } else {
+                    transcodeVbo(raw, finalCount, uploadTopology, layout, output);
+                }
+                return new MeshUploader.WrittenSurface(finalCount, material);
             });
             var upload = meshUploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX,
                     GodforgeScene::uploadDepthGeometry);
             var depth = upload.depthGeometry();
-            int depthVertices = topology == Topology.QUADS ? QuadIndexBuffer.indexCount(vertexCount) : vertexCount;
-            var uploaded = new RingMesh(vboId, vertexCount, upload.mesh(), depth.buffer(), depthVertices, depth.bounds());
+            int depthVertices = uploadTopology == Topology.QUADS ? QuadIndexBuffer.indexCount(finalCount) : finalCount;
+            var uploaded = new RingMesh(vboId, reportedCount, upload.mesh(), depth.buffer(), depthVertices, depth.bounds());
             ringMeshes.put(vao, uploaded);
+            RemixClient.LOG.info("RTX Remix uploaded Forge of the Gods ring mesh ({} {} vertices, mode={}, indexedQuads={}).",
+                    finalCount, uploadTopology, drawMode, indexedQuads);
             return uploaded;
         } finally {
+            if (rawIndices != null) MemoryUtil.memFree(rawIndices);
             MemoryUtil.memFree(raw);
+        }
+    }
+
+    private void logSkipOnce(String message, Object... args) {
+        if (!loggedRingSkip) {
+            loggedRingSkip = true;
+            RemixClient.LOG.warn("RTX Remix skipped Forge of the Gods ring: " + message, args);
         }
     }
 
@@ -337,6 +415,39 @@ final class GodforgeScene {
         return new VertexLayout(stride, posOffset, uvOffset, colorOffset, normalOffset, normalFloat);
     }
 
+    /** Expands an indexed GL_TRIANGLES VBO/EBO pair into Remix {@link HardcodedVertex} layout. */
+    static void transcodeIndexedTriangles(ByteBuffer rawVertices, int vboVertexCount, ByteBuffer rawIndices,
+            int indexCount, int indexSize, VertexLayout layout, ByteBuffer output) {
+        rawVertices.order(ByteOrder.LITTLE_ENDIAN);
+        rawIndices.order(ByteOrder.LITTLE_ENDIAN);
+        int stride = layout.stride();
+        var positions = new Vector3f[] { new Vector3f(), new Vector3f(), new Vector3f() };
+        var faceNormal = new Vector3f();
+        var diagonal = new Vector3f();
+        int[] idx = new int[3];
+        for (int tri = 0; tri < indexCount; tri += 3) {
+            for (int i = 0; i < 3; i++) {
+                int vIdx = indexSize == 2
+                        ? Short.toUnsignedInt(rawIndices.getShort((tri + i) * 2))
+                        : rawIndices.getInt((tri + i) * 4);
+                if (vIdx < 0 || vIdx >= vboVertexCount) vIdx = 0;
+                idx[i] = vIdx;
+                int posBase = vIdx * stride + layout.posOffset();
+                positions[i].set(rawVertices.getFloat(posBase), rawVertices.getFloat(posBase + 4),
+                        rawVertices.getFloat(posBase + 8));
+            }
+            positions[1].sub(positions[0], faceNormal);
+            positions[2].sub(positions[0], diagonal);
+            faceNormal.cross(diagonal);
+            if (faceNormal.lengthSquared() > 1e-12f) faceNormal.normalize();
+            else faceNormal.set(0f, 1f, 0f);
+            for (int i = 0; i < 3; i++) {
+                writeRemixVertex(rawVertices, idx[i] * stride, positions[i], faceNormal, layout, output);
+            }
+        }
+        output.flip();
+    }
+
     /** Transcodes a GTNHLib VBO byte buffer into Remix {@link HardcodedVertex} layout. */
     static void transcodeVbo(ByteBuffer raw, int vertexCount, Topology topology, VertexLayout layout, ByteBuffer output) {
         raw.order(ByteOrder.LITTLE_ENDIAN);
@@ -362,47 +473,50 @@ final class GodforgeScene {
             else faceNormal.set(0f, 1f, 0f);
 
             for (int i = 0; i < verticesPerFace; i++) {
-                int vBase = (faceStart + i) * stride;
-                var pos = positions[i];
-                float nx = faceNormal.x, ny = faceNormal.y, nz = faceNormal.z;
-                if (layout.normalOffset() >= 0) {
-                    int nBase = vBase + layout.normalOffset();
-                    float rx, ry, rz;
-                    if (layout.normalFloat()) {
-                        rx = raw.getFloat(nBase);
-                        ry = raw.getFloat(nBase + 4);
-                        rz = raw.getFloat(nBase + 8);
-                    } else {
-                        rx = raw.get(nBase);
-                        ry = raw.get(nBase + 1);
-                        rz = raw.get(nBase + 2);
-                    }
-                    float lenSq = rx * rx + ry * ry + rz * rz;
-                    if (lenSq > 1e-8f) {
-                        float inv = 1f / (float) Math.sqrt(lenSq);
-                        nx = rx * inv;
-                        ny = ry * inv;
-                        nz = rz * inv;
-                    }
-                }
-                int uvBase = vBase + layout.uvOffset();
-                float u = raw.getFloat(uvBase);
-                float v = raw.getFloat(uvBase + 4);
-                int argb = -1;
-                if (layout.colorOffset() >= 0) {
-                    int rgba = raw.getInt(vBase + layout.colorOffset());
-                    // Convert little-endian RGBA bytes into Remix ARGB (opaque vertex alpha; opacity comes from atlas).
-                    argb = 0xff000000 | ((rgba & 0xff) << 16) | (rgba & 0xff00) | ((rgba >>> 16) & 0xff);
-                }
-                int start = output.position();
-                output.putFloat(pos.x).putFloat(pos.y).putFloat(pos.z);
-                output.putFloat(nx).putFloat(ny).putFloat(nz);
-                output.putFloat(u).putFloat(v);
-                output.putInt(argb);
-                while (output.position() < start + HardcodedVertex.STRIDE) output.putInt(0);
+                writeRemixVertex(raw, (faceStart + i) * stride, positions[i], faceNormal, layout, output);
             }
         }
         output.flip();
+    }
+
+    private static void writeRemixVertex(ByteBuffer raw, int vBase, Vector3f pos, Vector3f faceNormal,
+            VertexLayout layout, ByteBuffer output) {
+        float nx = faceNormal.x, ny = faceNormal.y, nz = faceNormal.z;
+        if (layout.normalOffset() >= 0) {
+            int nBase = vBase + layout.normalOffset();
+            float rx, ry, rz;
+            if (layout.normalFloat()) {
+                rx = raw.getFloat(nBase);
+                ry = raw.getFloat(nBase + 4);
+                rz = raw.getFloat(nBase + 8);
+            } else {
+                rx = raw.get(nBase);
+                ry = raw.get(nBase + 1);
+                rz = raw.get(nBase + 2);
+            }
+            float lenSq = rx * rx + ry * ry + rz * rz;
+            if (lenSq > 1e-8f) {
+                float inv = 1f / (float) Math.sqrt(lenSq);
+                nx = rx * inv;
+                ny = ry * inv;
+                nz = rz * inv;
+            }
+        }
+        int uvBase = vBase + layout.uvOffset();
+        float u = raw.getFloat(uvBase);
+        float v = raw.getFloat(uvBase + 4);
+        int argb = -1;
+        if (layout.colorOffset() >= 0) {
+            int rgba = raw.getInt(vBase + layout.colorOffset());
+            // Convert little-endian RGBA bytes into Remix ARGB (opaque vertex alpha; opacity comes from atlas).
+            argb = 0xff000000 | ((rgba & 0xff) << 16) | (rgba & 0xff00) | ((rgba >>> 16) & 0xff);
+        }
+        int start = output.position();
+        output.putFloat(pos.x).putFloat(pos.y).putFloat(pos.z);
+        output.putFloat(nx).putFloat(ny).putFloat(nz);
+        output.putFloat(u).putFloat(v);
+        output.putInt(argb);
+        while (output.position() < start + HardcodedVertex.STRIDE) output.putInt(0);
     }
 
     static LightInfo describeStarLight(StarPlacement placement) {
