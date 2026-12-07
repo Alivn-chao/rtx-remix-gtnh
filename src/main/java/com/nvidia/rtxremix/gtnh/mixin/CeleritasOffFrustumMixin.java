@@ -6,7 +6,6 @@ import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasOffFrustumScheduler;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasOffFrustumScheduler.SectionInspector;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasOffFrustumScheduler.UpdateKind;
-import com.nvidia.rtxremix.gtnh.terrain.CeleritasTerrainBuild;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceMap;
 import org.embeddedt.embeddium.impl.render.chunk.ChunkUpdateType;
 import org.embeddedt.embeddium.impl.render.chunk.RenderSection;
@@ -14,7 +13,6 @@ import org.embeddedt.embeddium.impl.render.chunk.RenderSectionManager;
 import org.embeddedt.embeddium.impl.render.chunk.compile.executor.ChunkBuilder;
 import org.embeddedt.embeddium.impl.render.chunk.compile.executor.ChunkJobCollector;
 import org.embeddedt.embeddium.impl.render.chunk.compile.executor.ChunkJobTyped;
-import org.embeddedt.embeddium.impl.render.chunk.compile.tasks.ChunkBuilderSortTask;
 import org.embeddedt.embeddium.impl.render.chunk.compile.tasks.ChunkBuilderTask;
 import org.embeddedt.embeddium.impl.render.chunk.lists.RenderListManager;
 import org.embeddedt.embeddium.impl.util.PositionUtil;
@@ -27,7 +25,6 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.List;
 import java.util.function.Consumer;
@@ -84,16 +81,6 @@ public abstract class CeleritasOffFrustumMixin {
     private final CeleritasOffFrustumScheduler<RenderSection> remixGtnh$offFrustum =
             CeleritasOffFrustumScheduler.createDefault();
     @Unique private boolean remixGtnh$submittingOffFrustum;
-
-    @Inject(method = "createSortTask", at = @At("HEAD"), cancellable = true, require = 0)
-    private void remixGtnh$skipOwnedTranslucentSort(RenderSection section, int frame,
-            CallbackInfoReturnable<ChunkBuilderSortTask> cir) {
-        if (!this.isInShadowPass() && section instanceof CeleritasTerrainBuild version
-                && RemixClient.shouldSkipTranslucentSort(section.getOriginX(), section.getOriginY(),
-                        section.getOriginZ(), section, version.remixGtnh$meshVersion())) {
-            cir.setReturnValue(null);
-        }
-    }
 
     @Inject(method = "updateChunks", at = @At("HEAD"), require = 0)
     private void remixGtnh$beginOffFrustumFrame(boolean updateImmediately, CallbackInfo ci) {

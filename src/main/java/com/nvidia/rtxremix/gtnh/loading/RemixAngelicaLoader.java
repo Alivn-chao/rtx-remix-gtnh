@@ -18,7 +18,7 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         if (!FMLLaunchHandler.side().isClient() || !loadedMods.contains("angelica")) return List.of();
         String weatherMixin = hasWeatherBatchClass() ? "AngelicaWeatherBatchMixin" : "AngelicaWeatherMixin";
         var mixins = new ArrayList<>(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
-                "CeleritasSectionVersionMixin", "AngelicaChestMeshMixin",
+                "CeleritasSectionVersionMixin", "CeleritasTranslucentSortMixin", "AngelicaChestMeshMixin",
                 weatherMixin, "CeleritasTerrainRangeMixin", "CeleritasOcclusionCullerInvoker"));
         if (hasDynamicLightsClass()) {
             mixins.add("AngelicaDynamicLightsMixin");
