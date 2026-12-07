@@ -21,6 +21,7 @@ public final class TerrainOptics {
     static final String IC2_REINFORCED_GLASS = "IC2:blockAlloyGlass";
     static final String BW_TIERED_GLASS = "bartworks:BW_TieredGlass";
     static final String BW_EXTRA_GLASS = "bartworks:BW_ExtraGlass";
+    static final String GT_GLASS1 = "gregtech:gt.blockglass1";
     static final String FUTURE_GLASS = "GalaxySpace:futureglasses";
     static final String ZTONES_GLASS = "Ztones:tile.glaxx";
     static final String TINKERS_STAINED_GLASS = "TConstruct:GlassBlock.StainedClear";
@@ -32,6 +33,7 @@ public final class TerrainOptics {
     private final Block gtMachineBlock;
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
+    private final Block gtGlass1Block;
     private final Block futureGlassBlock;
     private final Block ztonesGlassBlock;
     private final Block tinkersStainedGlassBlock;
@@ -51,6 +53,7 @@ public final class TerrainOptics {
     private final boolean[] stainedPanes = new boolean[16];
     private final Layer[] bwTieredGlass = new Layer[16];
     private final Layer[] bwExtraGlass = new Layer[16];
+    private final Layer[] gtGlass1 = new Layer[16];
     private final Layer[] futureGlass = new Layer[16];
     private final Layer[] ztonesGlass = new Layer[16];
     private final Layer[] tinkersStainedGlass = new Layer[16];
@@ -62,25 +65,31 @@ public final class TerrainOptics {
 
     TerrainOptics(TranslucentMaterialRegistry registry, boolean modFluids) {
         this(registry, findBlock(IC2_REINFORCED_GLASS), findBlock(BW_TIERED_GLASS), findBlock(BW_EXTRA_GLASS),
-                modFluids ? findOilBlock() : null);
+                findBlock(GT_GLASS1), modFluids ? findOilBlock() : null, Blocks.water, Blocks.flowing_water);
     }
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock) {
-        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, null);
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, null, null, Blocks.water, Blocks.flowing_water);
     }
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
             Block oilBlock) {
-        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, oilBlock, Blocks.water, Blocks.flowing_water);
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, null, oilBlock, Blocks.water, Blocks.flowing_water);
     }
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
             Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, null, oilBlock, waterBlock, flowingWaterBlock);
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
+            Block gtGlass1Block, Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
         this.registry = registry;
         this.ic2GlassBlock = ic2GlassBlock;
         this.gtMachineBlock = findBlock(GT_MACHINES);
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
+        this.gtGlass1Block = gtGlass1Block;
         this.futureGlassBlock = findBlock(FUTURE_GLASS);
         this.ztonesGlassBlock = findBlock(ZTONES_GLASS);
         this.tinkersStainedGlassBlock = findBlock(TINKERS_STAINED_GLASS);
@@ -123,6 +132,9 @@ public final class TerrainOptics {
             } else if (supports(BW_EXTRA_GLASS, meta, Layer.BW_TRANSPARENT_BOROSILICATE_GLASS, GeometryKind.FULL_CUBE, 1)) {
                 bwExtraGlass[meta] = Layer.BW_TRANSPARENT_BOROSILICATE_GLASS;
             }
+        }
+        if (supports(GT_GLASS1, 7, Layer.GT_EXOFOUNDRY_GLASS, GeometryKind.FULL_CUBE, 1)) {
+            gtGlass1[7] = Layer.GT_EXOFOUNDRY_GLASS;
         }
         requireCompleteCullFamily(bwTieredGlass, 11);
         requireCompleteCullFamily(bwExtraGlass, 6);
@@ -191,6 +203,7 @@ public final class TerrainOptics {
     Block gtMachineBlock() { return gtMachineBlock; }
     Block bwTieredBlock() { return bwTieredBlock; }
     Block bwExtraBlock() { return bwExtraBlock; }
+    Block gtGlass1Block() { return gtGlass1Block; }
     Block futureGlassBlock() { return futureGlassBlock; }
     Block ztonesGlassBlock() { return ztonesGlassBlock; }
     Block tinkersStainedGlassBlock() { return tinkersStainedGlassBlock; }
@@ -290,6 +303,7 @@ public final class TerrainOptics {
         if (block == Blocks.stained_glass_pane) return stainedPanes[m] ? Layer.STAINED_GLASS_PANE : null;
         if (block == bwTieredBlock) return bwTieredGlass[m];
         if (block == bwExtraBlock) return bwExtraGlass[m];
+        if (block == gtGlass1Block) return gtGlass1[m];
         if (block == futureGlassBlock) return futureGlass[m];
         if (block == ztonesGlassBlock) return ztonesGlass[m];
         if (block == tinkersStainedGlassBlock) return tinkersStainedGlass[m];

@@ -52,7 +52,8 @@ final class Ae2FaceLighting {
             }
             var tile = tiles.get(cell);
             if (drivePart) {
-                if (tile == null || !isClass(tile, "appeng.tile.storage.TileDrive")) return State.UNRELATED;
+                if (tile == null || (!isClass(tile, "appeng.tile.storage.TileDrive")
+                        && !isClass(tile, "appeng.tile.storage.TileChest"))) return State.UNRELATED;
                 return Boolean.TRUE.equals(invoke(POWERED, tile)) ? State.ON : State.OFF;
             }
             if (tile == null || !isClass(tile, "appeng.tile.networking.TileCableBus")) return State.OFF;

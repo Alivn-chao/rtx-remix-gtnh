@@ -396,13 +396,32 @@ class IndustrialGlassOwnershipTest {
                 hvInts, 0, 16, FORGE_QUADS, true);
         assertEquals(ForgeGlassCapture.Status.INCOMPLETE_CAPTURE, forgeIncomplete.status());
 
-        // GregTech meta 6 and meta 10 controls -> HOST_FALLBACK.
+        // GregTech meta 6 and meta 10 controls -> HOST_FALLBACK; meta 7 (Exo-Foundry Containment Glass) -> CAPTURED.
         int[] gt6Ints = forgeFullCubeInts(7, 1, 4, GT_META6_GRATE);
         int[] gt10Ints = forgeFullCubeInts(8, 1, 4, GT_META10_REINFORCED);
         assertEquals(ForgeGlassCapture.Status.HOST_FALLBACK, ForgeGlassCapture.classifyPass1(
                 optics, true, false, gtGlass1, 6, gt6Ints, 0, gt6Ints.length, FORGE_QUADS, true).status());
         assertEquals(ForgeGlassCapture.Status.HOST_FALLBACK, ForgeGlassCapture.classifyPass1(
                 optics, true, false, gtGlass1, 10, gt10Ints, 0, gt10Ints.length, FORGE_QUADS, true).status());
+
+        var exoOptics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, bwTiered, bwExtra,
+                gtGlass1, null, null, null);
+        assertEquals(Layer.GT_EXOFOUNDRY_GLASS, exoOptics.glassLayer(gtGlass1, 7));
+        assertTrue(exoOptics.usesDiffuseLayer(Layer.GT_EXOFOUNDRY_GLASS));
+        assertNull(exoOptics.glassLayer(gtGlass1, 6));
+        assertNull(exoOptics.glassLayer(gtGlass1, 10));
+        int[] gt7Ints = forgeFullCubeInts(7, 2, 4, GT_META10_REINFORCED);
+        var gt7Sprites = new SpriteBounds[16];
+        gt7Sprites[6] = GT_META6_GRATE;
+        gt7Sprites[7] = GT_META10_REINFORCED;
+        gt7Sprites[10] = GT_META10_REINFORCED;
+        gtGlass1.setSprites(gt7Sprites);
+        var forgeExo = ForgeGlassCapture.classifyPass1(exoOptics, true, false, gtGlass1, 7,
+                gt7Ints, 0, gt7Ints.length, FORGE_QUADS, true);
+        assertEquals(ForgeGlassCapture.Status.CAPTURED, forgeExo.status());
+        assertEquals(Layer.GT_EXOFOUNDRY_GLASS, forgeExo.layer());
+        assertTrue(forgeExo.restoreAlbedo());
+        assertEquals(202, TerrainMediaSnapshot.mediumFor(gtGlass1, 7, exoOptics, true));
 
         // Every tier in a family culls its shared face, so opting out one tier keeps that family in the host.
         var optOutHv = new TerrainOptics(

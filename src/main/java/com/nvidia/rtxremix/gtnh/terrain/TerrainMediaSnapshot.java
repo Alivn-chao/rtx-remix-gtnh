@@ -97,6 +97,7 @@ final class TerrainMediaSnapshot {
             case CHISEL_BUBBLE_GLASS, CHISEL_PANEL_GLASS, CHISEL_FANCY_GLASS, CHISEL_BORDERLESS_GLASS,
                     CHISEL_FORESTRY_GLASS -> CHISEL_GLASS_START + 16 * ChiselGlass.STYLES.indexOf(layer) + (meta & 15);
             case CHISEL_STAINED_GLASS_PANE -> CHISEL_PANE_START + (meta & 15);
+            case GT_EXOFOUNDRY_GLASS -> 202;
             default -> TranslucentMediaBoundary.NO_MEDIUM;
         };
     }

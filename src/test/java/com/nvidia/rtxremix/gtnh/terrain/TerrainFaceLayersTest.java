@@ -906,6 +906,53 @@ class TerrainFaceLayersTest {
         assertEquals(1f, unrelatedZ, 1e-6f);
     }
 
+    @Test
+    void supportsMyCtmLibAe2DriveAndChestVertexTintedLightsAndBlocksPrefixSidecars() {
+        assertEquals("textures/blocks/ae2/white_s.png", AtlasMaterials.sidecarPath("blocks/ae2/white", "_s"));
+        assertEquals("textures/blocks/ae2/drive/drive_front_n.png",
+                AtlasMaterials.sidecarPath("blocks/ae2/drive/drive_front", "_n"));
+        assertEquals("textures/items/tool_s.png", AtlasMaterials.sidecarPath("items/tool", "_s"));
+        assertEquals("textures/blocks/stone_n.png", AtlasMaterials.sidecarPath("stone", "_n"));
+        assertEquals("mcpatcher/ctm/glass/0_n.png", AtlasMaterials.sidecarPath("/mcpatcher/ctm/glass/0", "_n"));
+
+        assertTrue(AtlasMaterials.isVertexTintedAe2Light("myctmlib", "blocks/ae2/white"));
+        assertTrue(AtlasMaterials.isVertexTintedAe2Light("myctmlib", "blocks/ae2/chest/lights_on_bright"));
+        assertEquals(AtlasMaterials.EmissionMask.AE2_SURFACE,
+                AtlasMaterials.emissionMask(new ResourceLocation("myctmlib", "blocks/ae2/molecular_assembler_lights"), false));
+
+        var myCtmLed = AtlasMaterials.ae2Face("myctmlib", "blocks/ae2/white", true);
+        assertEquals(Ae2FaceLighting.Power.DRIVE, myCtmLed.power());
+        assertEquals(6, myCtmLed.level());
+        assertTrue(!myCtmLed.authored());
+
+        var chestBright = AtlasMaterials.ae2Face("myctmlib", "blocks/ae2/chest/lights_on_bright", true);
+        assertEquals(Ae2FaceLighting.Power.SPRITE, chestBright.power());
+        assertEquals(6, chestBright.level());
+        assertTrue(!chestBright.authored());
+
+        int stride = HardcodedVertex.STRIDE;
+        var vertices = ByteBuffer.allocate(8 * stride).order(ByteOrder.nativeOrder());
+        quad(vertices, 0, 2, 3, 1);
+        quad(vertices, 4, 3, 3, 1);
+        for (int i = 0; i < 4; i++) {
+            vertices.putInt(i * stride + 32, 0xff00ff00);
+            vertices.putInt((4 + i) * stride + 32, 0xffffaa00);
+        }
+        var surface = new TerrainSurface(TerrainVertexFormat.COMPACT, TerrainScene.Layer.SOLID,
+                vertices.array(), true, null);
+        var split = TerrainFaceLayers.splitDecorativeFaces(List.of(surface), Map.of(),
+                (u, v) -> myCtmLed,
+                (power, data, first) -> data.getFloat(first) < 3f
+                        ? Ae2FaceLighting.State.ON : Ae2FaceLighting.State.OFF);
+        assertEquals(2, split.size());
+        var lit = split.stream().filter(s -> s.emission() != null).findFirst().orElseThrow();
+        var unlit = split.stream().filter(s -> s.emission() == null).findFirst().orElseThrow();
+        assertEquals(4, lit.vertexCount());
+        assertEquals(4, unlit.vertexCount());
+        assertEquals(6, lit.emission().level());
+        assertTrue(lit.emission().color().green() > lit.emission().color().red());
+    }
+
     private static void quadBounds(ByteBuffer vertices, int first, float x0, float x1, float y0, float y1,
             float z, float normalZ, float u) {
         for (int i = 0; i < 4; i++) {

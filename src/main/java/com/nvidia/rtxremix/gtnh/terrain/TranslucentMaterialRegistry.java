@@ -373,6 +373,15 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(1.58f, 0.92f, 0.95f, 0.98f, 0.45f, 0f, false),
                     true, true, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // EXOFOUNDRY_GLASS.png & CTM 0..4.png (gt.blockglass1@7): opaque gold/black checkered frame (a=255)
+            // + uniform dark smoked interior (rgb=(46,44,44), a=72). Keep diffuseLayer=true for the crisp frame
+            // and use a calibrated smoked volume tint so full cubes stay clear and reflective rather than black.
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:gt_exofoundry_glass",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.56f, 0.76f, 0.77f, 0.80f, 1.40f, 0f, true),
+                    false, true, false, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
             putProfile(new TranslucentMaterialProfile(
                     "gtnh:gt_exotic_glass",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
@@ -481,7 +490,9 @@ public final class TranslucentMaterialRegistry {
             // Meta 6 is Spinmatron_Chamber_Grate — NOT glass! Keep as cutout.
             addRule(new BlockRule("gregtech:gt.blockglass1", 6, 6, MaterialClass.CUTOUT,
                     null, GeometryKind.EXCLUDED_NON_TRANSLUCENT, 1, TranslucentFallbackPolicy.CUTOUT, true));
-            addRule(new BlockRule("gregtech:gt.blockglass1", 7, 9, MaterialClass.PHYSICAL_TRANSLUCENT,
+            addRule(new BlockRule("gregtech:gt.blockglass1", 7, 7, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "gtnh:gt_exofoundry_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("gregtech:gt.blockglass1", 8, 9, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_shielding_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("gregtech:gt.blockglass1", 10, 10, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "gtnh:gt_reinforced_glass", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));

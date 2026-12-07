@@ -31,6 +31,7 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.IC2_REINFORCED_GLASS,
             TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
             TerrainScene.Layer.BW_EXTRA_BOROSILICATE_GLASS, TerrainScene.Layer.BW_TRANSPARENT_BOROSILICATE_GLASS,
+            TerrainScene.Layer.GT_EXOFOUNDRY_GLASS,
             TerrainScene.Layer.FUTURE_GLASS, TerrainScene.Layer.ZTONES_GLASS, TerrainScene.Layer.TINKERS_STAINED_GLASS,
             TerrainScene.Layer.TINKERS_STAINED_GLASS_PANE, TerrainScene.Layer.CHISEL_BUBBLE_GLASS,
             TerrainScene.Layer.CHISEL_PANEL_GLASS, TerrainScene.Layer.CHISEL_FANCY_GLASS,
@@ -212,6 +213,8 @@ public final class CeleritasTranslucentCapture {
         var bwTiered = bwTieredBlock == null ? null : blockSprites(optics, bwTieredBlock);
         var bwExtraBlock = optics.bwExtraBlock();
         var bwExtra = bwExtraBlock == null ? null : blockSprites(optics, bwExtraBlock);
+        var gtGlass1Block = optics.gtGlass1Block();
+        var gtGlass1 = gtGlass1Block == null ? null : blockSprites(optics, gtGlass1Block);
         var futureBlock = optics.futureGlassBlock();
         var future = futureBlock == null ? null : blockSprites(optics, futureBlock);
         var ztonesBlock = optics.ztonesGlassBlock();
@@ -232,6 +235,7 @@ public final class CeleritasTranslucentCapture {
             if (ice != null && block == Blocks.ice) return ice;
             if (bwTiered != null && block == bwTieredBlock) return bwTiered[metaAt.at(x, y, z) & 15];
             if (bwExtra != null && block == bwExtraBlock) return bwExtra[metaAt.at(x, y, z) & 15];
+            if (gtGlass1 != null && block == gtGlass1Block) return gtGlass1[metaAt.at(x, y, z) & 15];
             if (future != null && block == futureBlock) return future[metaAt.at(x, y, z) & 15];
             if (ztones != null && block == ztonesBlock) return ztones[metaAt.at(x, y, z) & 15];
             if (tinkers != null && block == tinkersBlock) return tinkers[metaAt.at(x, y, z) & 15];

@@ -703,6 +703,7 @@ public final class TerrainScene {
         BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
         BW_EXTRA_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_TRANSPARENT_BOROSILICATE_GLASS("gtnh:bw_transparent_borosilicate_glass"),
+        GT_EXOFOUNDRY_GLASS("gtnh:gt_exofoundry_glass"),
         FUTURE_GLASS("gtnh:future_glass"), TINKERS_STAINED_GLASS("gtnh:tinkers_stained_glass"),
         ZTONES_GLASS("gtnh:ztones_glass"),
         TINKERS_STAINED_GLASS_PANE("gtnh:tinkers_stained_glass_pane"),
@@ -725,6 +726,7 @@ public final class TerrainScene {
             return this == STAINED_GLASS || this == STAINED_GLASS_PANE || this == ICE
                     || this == BW_BOROSILICATE_GLASS || this == BW_HIGH_TIER_BOROSILICATE_GLASS
                     || this == BW_EXTRA_BOROSILICATE_GLASS || this == BW_TRANSPARENT_BOROSILICATE_GLASS
+                    || this == GT_EXOFOUNDRY_GLASS
                     || isTexturedStainedGlass();
         }
         public boolean isClearGlass() {
@@ -733,7 +735,7 @@ public final class TerrainScene {
         public boolean isIndustrialGlass() {
             return this == IC2_REINFORCED_GLASS || this == BW_BOROSILICATE_GLASS
                     || this == BW_HIGH_TIER_BOROSILICATE_GLASS || this == BW_EXTRA_BOROSILICATE_GLASS
-                    || this == BW_TRANSPARENT_BOROSILICATE_GLASS;
+                    || this == BW_TRANSPARENT_BOROSILICATE_GLASS || this == GT_EXOFOUNDRY_GLASS;
         }
         public boolean isTexturedStainedGlass() {
             return this == FUTURE_GLASS || this == TINKERS_STAINED_GLASS || this == TINKERS_STAINED_GLASS_PANE

@@ -142,6 +142,13 @@ class SurfaceReliefTest {
         assertEquals(0.25f * (128f / 16384f),
                 AtlasMaterials.atlasPomDisplaceIn(0.25f, AtlasMaterials.spriteUvScale(128, 128, 16384, 16384)), 1e-7f);
         assertEquals(0.0f, AtlasMaterials.atlasPomDisplaceIn(0.25f, 0f));
+        assertFalse(AtlasMaterials.supportsPomHeight(16, 16));
+        assertTrue(AtlasMaterials.supportsPomHeight(32, 32));
+        assertTrue(AtlasMaterials.supportsPomHeight(128, 128));
+        assertFalse(AtlasMaterials.supportsPomHeight(512, 512));
+        assertEquals(255, Byte.toUnsignedInt(AtlasMaterials.scaleHeightDepth(255, 0.25f)));
+        assertEquals(241, Byte.toUnsignedInt(AtlasMaterials.scaleHeightDepth(200, 0.25f)));
+        assertEquals(200, Byte.toUnsignedInt(AtlasMaterials.scaleHeightDepth(200, 1.0f)));
     }
 
     @Test

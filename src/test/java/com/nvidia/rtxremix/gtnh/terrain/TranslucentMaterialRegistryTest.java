@@ -153,6 +153,9 @@ class TranslucentMaterialRegistryTest {
                 assertEquals(1, match.expectedRenderPass());
             }
         }
+        assertEquals("gtnh:gt_exofoundry_glass", registry.resolve("gregtech:gt.blockglass1", 7).profile().id());
+        assertTrue(registry.resolve("gregtech:gt.blockglass1", 7).profile().surface().diffuseLayer());
+        assertFalse(registry.resolve("gregtech:gt.blockglass1", 7).profile().sampleAtlasTransmittance());
         assertEquals("gtnh:gt_reinforced_glass", registry.resolve("gregtech:gt.blockglass1", 10).profile().id());
 
         // gregtech:gt.blocktintedglass 0..15
