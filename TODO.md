@@ -1,0 +1,47 @@
+# TODO 清单
+
+记录当前 `gemini/composite-mask-perf` 与 `gemini/godforge-rtx` 分支的已完成事项与后续待办计划。详细性能分析见 [`PERFORMANCE_ROADMAP.md`](PERFORMANCE_ROADMAP.md)。
+
+---
+
+## 一、已完成
+
+### 性能优化（第一梯队 + 第二梯队）
+- [x] **T1-1**：削减 `TerrainComposite` 与 `RemixSession` 冗余全屏拷贝、FBO 状态查询和未用纹理单元状态保存；`PRIMARY_SCENE` 下默认开启 `angelicaTranslucentDepthOnly=true`。
+- [x] **T1-2**：为 `GeometryDepthMask` 各离屏通道补齐视锥剔除与空通道跳过，移除热路径 FBO 完整性校验；无清玻璃时物理透明遮罩降为 64-bit `GL_RG32F`。
+- [x] **T1-3**：对 RTX 完整接管的箱子、缓存 TESR 与刚体实体模型启用 Angelica 仅深度着色（`angelicaEntityDepthOnly=true` / `retainedChests=true`），并为 `GeometryDepthMask#renderShapes` 增加包围盒视锥剔除与 VBO 绑定缓存；矩阵上传改用直接 `FloatBuffer` 兼容 Angelica GLSM。
+- [x] **T2-1**：新增 `CeleritasTranslucentSortMixin`（Angelica 下无条件加载），跳过已 100% 由 RTX 接管透明层的区块 CPU 排序与索引重传（`skipTranslucentSort=true`）。
+- [x] **T2-2**：优化 `BlockLights` 大基地光源筛选缓存与 `CellCounts` 原生哈希表，减少每帧重排与装箱开销。
+- [x] **T2-3**：新增实验开关 `-Drtxremix.gtnh.experimentalSkipAngelicaOpaqueDraw=true`（默认关闭）用于摸底跳过 Angelica Pass 0 不透明地形绘制的帧时间上限。
+- [x] **T2-4**：优化 `TerrainScene.RawSurface` 零拷贝移交与 `CeleritasTranslucentCapture#captureOpaque` 预扫描快速跳过无目标区块。
+
+### GTNH 大型机器动画 RTX 原型（诸神锻炉 Forge of the Gods）
+- [x] **旋转圆环几何接管**：通过 `GodforgeRenderMixin` + `GodforgeScene` 捕获 `RenderForgeOfGods` 的三个旋转 `StructureVBO` 圆环（支持 GTNHLib `VertexOptimizer#optimizeQuads` 生成的 `IndexedVAO` 及 GregTech `ShaderRecipe` 的 `Usage.GENERIC` 通用着色器顶点格式），以共享 PBR 方块图集材质送入 RTX 参与实时光追着色与地面投影。
+- [x] **恒星动态球形光源**：同步读取诸神锻炉中心恒星半径与颜色，向 RTX 提交动态有色球灯（`-Drtxremix.gtnh.godforgeStarRadiance`，默认 `18.0`）。
+- [x] **光束与恒星光晕延迟叠加 + 重力透镜 Alpha 阈值修复**：将 `renderStarTransparentPass` 与 `RenderBeamSegment` 延后到 `TerrainComposite` 完成 RTX 合成后通过 `GLSMMatrices` 回放，解决深度专用帧缓冲下光束变实心灰白墙遮挡后方圆环的问题；将实体方块图集镂空阈值降至 `DECAL_ALPHA_THRESHOLD`（`26`）以匹配 `fadebypass` 的 `0.1` 阈值，修复 `BlockGodforgeGlass` 镂空。
+
+### 驱动兼容性测试支持
+- [x] **放宽 DXVK-Remix 最低 NVIDIA 驱动版本门限**：`RemixSession` 启动前与 `tools/Stage-RemixRuntime.ps1` 自动在实例 `.minecraft/dxvk.conf` 中写入 `dxvk.nvidiaMinDriver = 535.00`（原 DXVK-Remix 运行时内置默认值为 `616.92`），方便未升级到最新测试驱动的机器测试；支持通过 `-Drtxremix.gtnh.minNvidiaDriver=<版本号|0.00|default>` 覆盖，且尊重用户手动修改过的 `dxvk.conf`。
+
+---
+
+## 二、待办（TODO）
+
+### P0 — 近期实机验证与收尾
+- [ ] **诸神锻炉延迟光束与远端圆环复测**：
+  - 实机确认 `1e4bff2` 后等离子光束恢复半透明且不再遮挡后方旋转环与地形；
+  - 在较高视距（如 16+ chunks）与不同机位复核旋转环背面是否仍存在被裁剪或走近才显示的现象，如仍有残留则继续定位裁剪来源（视锥/远平面/TESR 边界）。
+- [ ] **旧版 NVIDIA 驱动实机兼容性测试**：
+  - 在 550.x–59x.x 等非 616.92 驱动上实测开启 RTX、DLSS、光照/透明合成与切世界稳定性；
+  - 核实实际可稳定运行的最低驱动版本，并补充记录到 `COMPATIBILITY.md` 与 `README.md`。
+- [ ] **第一/第二梯队性能收益实机基准测试**：
+  - 按 `PERFORMANCE_ROADMAP.md` 第三节与 `BENCHMARKS.md` 在大基地、河岸与开阔地形固定机位跑完 A/B 对照（p50/p95/p99 帧时间与显存），记录数据。
+
+### P1 — 扩展更多 GTNH 动态机器动画至 RTX
+- [ ] **抽取通用 `StructureVBO` / `IVertexArrayObject` 动态结构捕获层**：将 `GodforgeScene` 的 VBO/IndexedVAO 转码、动态位姿提交与深度遮罩抽成可复用组件。
+- [ ] **鸿蒙之眼（Eye of Harmony）RTX 适配**：评估 `EOHTileEntitySR` 的旋转星系/行星网格与星云透明层（同样需要避免半透明层提前污染 `hostTerrainDepthOnly`）。
+- [ ] **其他大型 GT/TecTech 特效机器调研**：排查 `RenderingTileEntityBlackhole`、`RenderingTileEntityWormhole`、`RenderingTileEntityNanoForge`、`RenderingTileEntityLaser`、戴森球等，按价值排序逐步接入光追几何或动态光源。
+
+### P2 — 长期架构收敛
+- [ ] **T3-1：对齐上游 `TextureOverlay` + `DepthSeeder`**：待主要实体、TESR、手持物与透明层全部迁入 RTX 后，逐步淘汰 `TerrainComposite` 的多轮全分辨率帧缓冲拷贝、离屏 `GeometryDepthMask` 与 Angelica 宿主深度重绘。
+- [ ] **将 `gemini/composite-mask-perf` 与 `gemini/godforge-rtx` 合并整理并回馈主干分支**（待实机验收通过后）。

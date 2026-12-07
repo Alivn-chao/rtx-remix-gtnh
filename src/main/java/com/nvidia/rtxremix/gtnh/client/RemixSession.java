@@ -47,7 +47,9 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -216,6 +218,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
     private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
     private static final boolean GODFORGE_RTX = SAME_FRAME_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.godforgeRtx", true);
+    static final String DEFAULT_MIN_NVIDIA_DRIVER = "535.00";
+    static final String MIN_NVIDIA_DRIVER_PROPERTY = "rtxremix.gtnh.minNvidiaDriver";
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
         if (!System.getProperty("os.name").startsWith("Windows")
@@ -237,6 +241,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || !Files.isRegularFile(runtime.resolve("d3d9.dll"))) {
             throw new IllegalStateException("Run tools/Stage-RemixRuntime.ps1 for this game directory");
         }
+        ensureDxvkDriverOverride(gameDirectory, System.getProperty(MIN_NVIDIA_DRIVER_PROPERTY));
         String dll = runtime.resolve("d3d9.dll").toString();
         RemixAPI.redactCommandLineOptions(dll,
                 List.of("--username", "--accessToken", "--uuid", "--xuid", "--clientId", "--userProperties"));
@@ -287,6 +292,57 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 error.addSuppressed(cleanup);
             }
             throw error;
+        }
+    }
+
+    static void ensureDxvkDriverOverride(Path gameDirectory, String configuredProperty) {
+        boolean explicit = configuredProperty != null && !configuredProperty.isBlank();
+        String target = explicit ? configuredProperty.trim() : DEFAULT_MIN_NVIDIA_DRIVER;
+        if ("default".equalsIgnoreCase(target) || "strict".equalsIgnoreCase(target)) return;
+        try {
+            float parsed = Float.parseFloat(target);
+            if (!Float.isFinite(parsed) || parsed < 0f) {
+                RemixClient.LOG.warn("Ignoring invalid {} value '{}'.", MIN_NVIDIA_DRIVER_PROPERTY, target);
+                return;
+            }
+        } catch (NumberFormatException error) {
+            RemixClient.LOG.warn("Ignoring invalid {} value '{}'.", MIN_NVIDIA_DRIVER_PROPERTY, target);
+            return;
+        }
+        Path dxvkConf = gameDirectory.resolve("dxvk.conf");
+        try {
+            if (!Files.exists(dxvkConf)) {
+                Files.createDirectories(gameDirectory);
+                String content = "# Managed by RTX Remix for GTNH to allow testing on older NVIDIA drivers." + System.lineSeparator()
+                        + "# Override with -D" + MIN_NVIDIA_DRIVER_PROPERTY + "=<ver> (e.g. 535.00, 0.00, or default)." + System.lineSeparator()
+                        + "dxvk.nvidiaMinDriver = " + target + System.lineSeparator();
+                Files.writeString(dxvkConf, content, StandardCharsets.UTF_8);
+                RemixClient.LOG.info("Configured dxvk.nvidiaMinDriver = {} in {}.", target, dxvkConf);
+                return;
+            }
+            var lines = new ArrayList<>(Files.readAllLines(dxvkConf, StandardCharsets.UTF_8));
+            int existingIndex = -1;
+            for (int i = 0; i < lines.size(); i++) {
+                String trimmed = lines.get(i).trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+                int eq = trimmed.indexOf('=');
+                if (eq > 0 && "dxvk.nvidiaMinDriver".equals(trimmed.substring(0, eq).trim())) {
+                    existingIndex = i;
+                    break;
+                }
+            }
+            if (existingIndex >= 0) {
+                if (!explicit) return;
+                String updated = "dxvk.nvidiaMinDriver = " + target;
+                if (updated.equals(lines.get(existingIndex).trim())) return;
+                lines.set(existingIndex, updated);
+            } else {
+                lines.add("dxvk.nvidiaMinDriver = " + target);
+            }
+            Files.write(dxvkConf, lines, StandardCharsets.UTF_8);
+            RemixClient.LOG.info("Configured dxvk.nvidiaMinDriver = {} in {}.", target, dxvkConf);
+        } catch (IOException error) {
+            RemixClient.LOG.warn("Unable to write dxvk.nvidiaMinDriver override to {}.", dxvkConf, error);
         }
     }
 

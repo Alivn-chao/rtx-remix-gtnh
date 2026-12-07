@@ -64,6 +64,14 @@ try {
         $output = Join-Path $game $name
         if (!(Test-Path -LiteralPath $output)) { Write-ArchiveEntry ($zip.GetEntry("native/$name")) $output }
     }
+    $dxvkConf = Join-Path $game 'dxvk.conf'
+    if (!(Test-Path -LiteralPath $dxvkConf)) {
+        @(
+            '# Managed by RTX Remix for GTNH to allow testing on older NVIDIA drivers.'
+            '# Override with -Drtxremix.gtnh.minNvidiaDriver=<ver> (e.g. 535.00, 0.00, or default).'
+            'dxvk.nvidiaMinDriver = 535.00'
+        ) | Set-Content -LiteralPath $dxvkConf -Encoding UTF8
+    }
     if ($MaterialsZip -and !(Test-Path -LiteralPath $materialsDestination)) {
         [IO.File]::Copy($materials, $materialsDestination, $false)
     }
