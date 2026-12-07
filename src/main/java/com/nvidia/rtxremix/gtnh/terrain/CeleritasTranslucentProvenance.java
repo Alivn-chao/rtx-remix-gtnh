@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public final class CeleritasTranslucentProvenance {
     public static final String ENABLED_PROPERTY = "rtxremix.gtnh.celeritasTranslucentProvenance";
-    private static final boolean ENABLED = Boolean.getBoolean(ENABLED_PROPERTY);
+    private static final boolean ENABLED = RemixClient.booleanProperty(ENABLED_PROPERTY, true);
 
     private CeleritasTranslucentProvenance() {}
 

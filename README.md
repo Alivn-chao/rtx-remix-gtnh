@@ -13,7 +13,7 @@
     -MaterialsZip "路径\到\RTX-Remix-Materials-0.61.0.zip"
 ```
 
-3. 进入世界后执行 `/rtxremix on`。首次开启需要等待着色器准备和附近区块上传。`/rtxremix status` 显示当前方块光源数，出现 `ray-traced terrain visible` 表示已检测到与当前场景深度吻合的光追像素。`/rtxremix off` 可在同一场景恢复原画面作对照。要在启动游戏后首次进世界时自动开启，可添加 JVM 参数 `-Drtxremix.gtnh.startOnJoin=true`。
+3. **零参数开箱即用**：除原生 Vulkan 窗口/帧生成外，主场景（`primaryScene`）、物理玻璃与模组流体（`physicalGlass`、`modFluids`、`celeritasTranslucentProvenance`）、持久地形与箱子（`retainedTerrain`、`retainedChests`）、异步地形解码（`asyncTerrain`）、Angelica 透明/实体仅深度与跳过透明排序（`angelicaTranslucentDepthOnly`、`angelicaEntityDepthOnly`、`skipTranslucentSort`）、诸神锻炉旋转环光追与恒星光源（`godforgeRtx`、`godforgeStarRadiance=18.0`）、进服自动开启（`startOnJoin`）以及旧驱动测试门限（自动生成 `.minecraft/dxvk.conf` 写入 `dxvk.nvidiaMinDriver = 535.00`）均已内置为默认启用，无需额外填写 JVM 参数（任意项仍可用 `-Drtxremix.gtnh.<项>=false` 单独关闭，或用 `-Drtxremix.gtnh.minNvidiaDriver=0.00|default` 调整驱动校验）。进入世界后默认自动开启，也可随时用 `/rtxremix on` / `/rtxremix off` / `/rtxremix status` 控制。
 4. 游戏设置中可打开「RTX Remix 设置」，也可在世界里输入 `/rtxremix settings`。保存后写入实例的 `config/rtxremixgtnh-graphics.properties`，启动光追时载入。会话内可用 `/rtxremix preset medium` 临时切换画质。`/rtxremix status` 显示运行时实际采用的画质、超分辨率方式和输入输出尺寸。[NVIDIA RTX Remix 画质设置](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/main/docs/SETTINGS.md)
 
 调整「间接光反弹上限」会进入自定义预设，可设为 3、4、6 或 8 次。自定义反弹上限时，随机提前终止前的最少间接反弹数设为 3。低光适应默认使用增强档，为已经进入洞内的微弱光照保留曝光空间，也可手动恢复标准档。「局部对比度」可切换到增强档，饱和度可以单独调节。

@@ -37,7 +37,7 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         boolean modFluids = primaryScene
                 && Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.physicalGlass", "true"))
                 && Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.modFluids", "true"));
-        if (Boolean.getBoolean("rtxremix.gtnh.celeritasTranslucentProvenance") || modFluids) {
+        if (Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.celeritasTranslucentProvenance", "true")) || modFluids) {
             mixins.addAll(List.of("CeleritasTranslucentBuildMixin", "CeleritasTranslucentMeshingMixin",
                     "CeleritasTranslucentFaceBuffersMixin", "CeleritasTranslucentFaceEncoderMixin"));
         }
