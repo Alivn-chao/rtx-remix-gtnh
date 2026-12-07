@@ -1,0 +1,63 @@
+# GTNH + Angelica + RTX Remix 性能优化清单 (`PERFORMANCE_ROADMAP.md`)
+
+基于 `codex/gtnh-rtx-remix` `e06c88c` 的每帧热路径审计整理，聚焦 **Angelica 与 RTX Remix 之间的重复绘制、冗余显存拷贝、离屏通道和主线程 CPU 开销**。
+
+---
+
+## 一、现状开销分布（为什么当前花销偏大）
+
+在默认 `primaryScene=true` + Angelica OpenGL 路径下，一帧内存在三类叠加成本：
+
+1. **几何重复绘制（最多 3 遍）**
+   - **不透明/镂空地形（Pass 0）**：Angelica 虽关闭了颜色写入，但仍每帧执行 `BatchAssembler` + MultiDraw + 顶点变换 + 全输出分辨率镂空 alpha-test，并持续向 GL arenas 上传顶点/索引；RTX 在 Vulkan 侧追踪同一份几何。
+   - **透明地形（Pass 1：水、玻璃、工业玻璃、原油）**：开启仅深度模式前，Angelica 跑 CPU 相机透明排序 + 全色 Alpha Blend（第 1 遍）；`GeometryDepthMask` 在离屏 FBO 再画一遍水/玻璃/清玻璃/回退块（第 2 遍）；RTX 追踪（第 3 遍）。
+   - **实体、箱子与缓存 TESR**：Angelica `ModelPartBatcher` / `TesrBatchRenderer` 画一遍（第 1 遍）；`GeometryDepthMask#renderShapes` 逐部件再画一遍进深度 FBO（第 2 遍）；RTX 追踪（第 3 遍）。
+2. **全分辨率帧缓冲拷贝与驱动状态查询**
+   - `TerrainComposite` 最多执行 10–11 次全分辨率 `glCopyTextureSubImage2D`、每帧重复查询 FBO 附件格式/完整性，以及在 615 行合成着色器中最多保存/恢复 19 个纹理单元。
+3. **GTNH 基地与画质特化开销**
+   - 大基地内海量灯具/发光机器触发 `BlockLights` 每帧重排筛选；
+   - 开启 LabPBR 材质包高度图时，默认 `DEFAULT_POM_DISPLACE_IN = 0.25f` 会给固体表面增加视差遮挡步进光线开销；
+   - 16K 方块图集及多张 PBR 附着图（albedo/normal/roughness/height/emission/SSS）增加显存与采样压力。
+
+---
+
+## 二、分梯队优化路线
+
+### 第一梯队：低风险、即刻收益（本分支已完成 1、2）
+
+| 编号 | 优化项 | 状态 | 具体实现与省掉的开销 |
+| --- | --- | --- | --- |
+| **T1-1** | **削减 `TerrainComposite` 与 `RemixSession` 冗余拷贝及驱动查询** | **已实现**（本分支） | ① `RemixSession#drawAngelicaTranslucency` 在 `beginDeferredTranslucent` 前先检查透明可见段，当视野内无透明区块（地下/室内基地/下界）时直接跳过 `beforeWaterColor` + `beforeWaterDepth` 两次全屏拷贝，且避免绘制前后重复扫描 `translucentDraw`；<br>② 在 `PRIMARY_SCENE` 下默认启用 `angelicaTranslucentDepthOnly=true`（已在 `COMPATIBILITY.md` 通过 RTX 5070 Compact/Vanilla-like/工业玻璃/传送门回退实测，保留 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false` 回退开关），同时省去 Pass 1 颜色着色与 `afterWaterColor` 全屏拷贝；<br>③ `TerrainComposite` 帧内缓存已验证的 FBO 深度格式与颜色附件规格（每帧 `discardTerrainPreview` 清空，仍校验当前绑定 FBO 与附件对象名），`compositeOpaque` 单次查询 `terrainPreviewDepth`；<br>④ `TerrainComposite#draw` 改为按实际绑定的纹理单元位掩码（`usedUnits`）保存/清空采样器/恢复，省去未用纹理单元的 GL 查询与绑定。 |
+| **T1-2** | **`GeometryDepthMask` 全量视锥剔除、空通道跳过与降带宽** | **已实现**（本分支） | ① 为 `renderPhysicalTranslucency`（含来自全驻留世界的 `visibleClearGlass`）、`renderWater`、`renderTranslucentFallback`（含 `unresolved` 包围盒）和 `renderShapes` 全部开启与 `renderLeaves` 一致的 `BOUNDS_PADDING = 2` 视锥剔除；<br>② 在绑定/清空离屏 FBO 前先判断视锥内是否有可见段，若全部在视野外直接返回 `0`，跳过整轮离屏 FBO 绑定、清屏与状态保存（且当水/玻璃/清玻璃全在视锥外时连带跳过 `fallbackTranslucencyMask`）；<br>③ 移除每帧热路径上的 `glCheckNamedFramebufferStatus`（仅在首次创建/调整纹理附件时校验一次），并仅在切换附件时更新 `glNamedFramebufferDrawBuffer`；<br>④ 当视锥内无清玻璃（仅水/染色玻璃/原油）时，物理透明遮罩改用 64-bit **`GL_RG32F`**（8 字节/像素，显存与写带宽减半），仅在视锥内实际存在清玻璃时使用 128-bit `GL_RGBA32F`。 |
+| **T1-3** | **对 RTX 已完整接管的箱子/刚体实体停止 Angelica 重复着色** | 待实施 | `ChestScene` 与静态 `ModelPartBatcher`/`TesrBatchRenderer` 模板在确认 100% 进 RTX 后，优先关闭宿主颜色写入（减少大基地箱子/机器 TESR 的像素着色），并评估合并 `GeometryDepthMask#renderShapes` 的逐部件 draw call（减少每帧数百次 `glVertexArrayVertexBuffer` + `glUniformMatrix4fv` + `glDrawArrays`）。 |
+
+---
+
+### 第二梯队：中期大头（省 CPU、显存与 Angelica 重复绘制）
+
+| 编号 | 优化项 | 目标代码位置 | 预期收益与前提 |
+| --- | --- | --- | --- |
+| **T2-1** | **跳过已完全接管透明层的 Celeritas CPU 透明排序与索引上传** | `RenderSectionManager` / `ChunkBuilderSortTask` 挂钩 | RTX 原生水/玻璃按射线求交，不依赖相机排序；跳过后可消除移动/转头时的透明重排 CPU 抖动和 GL 索引重传。仅对全透明层无宿主回退的区块生效。 |
+| **T2-2** | **缓存 `BlockLights` 基地光源筛选结果** | `BlockLights.java` | GTNH 大基地灯具/发光机器可达上千个；当驻留光源集合版本号未变且相机未跨格时，直接复用上帧筛选的 `256` 个光源列表，避免每帧排序和 `stream()` 分配。 |
+| **T2-3** | **跳过已完全覆盖不透明层的 Angelica GL 上传与绘制（实验路径）** | `CeleritasTerrainDrawMixin`、`RenderRegionManagerMixin` | 先通过开关跳过 `AngelicaRenderSectionManager#renderLayer` 测量省掉 MultiDraw 和镂空 alpha-test 的帧时间；进一步跳过 GL arenas 上传前需确保失败帧同帧回退策略。 |
+| **T2-4** | **主线程区块捕获减少中间拷贝** | `RenderRegionManagerMixin`、`TerrainScene` | 在大量区块并发重建（飞行/传送/重载）时，量化 `copySurfaces` 到 `byte[]` 与主线程分桶耗时，尽量将解码与分桶推入异步准备线程。 |
+
+---
+
+### 第三梯队：长期架构收敛（对齐 NVIDIA 官方 1.21.1）
+
+| 编号 | 优化项 | 上游参考 | 收益 |
+| --- | --- | --- | --- |
+| **T3-1** | **复用官方 `TextureOverlay` + `DepthSeeder` 替代 `TerrainComposite` 与 `GeometryDepthMask`** | NVIDIA `rtx-remix-minecraft` `d5f4a4b`: `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`、`TextureOverlay`、`RemixWeatherRenderer.DepthSeeder` | 当实体、TESR、第一人称手、方块选框与主要透明物全部迁入 RTX 后，帧末直接全屏贴 RTX 颜色并用 10 行着色器把 `RemixDepth` 点采样写入 `gl_FragDepth` 供延迟雨雪/叠层使用，彻底淘汰 615 行合成着色器、10 次全屏拷贝、3 个离屏深度 FBO 和 Angelica 地形深度重绘。 |
+
+---
+
+## 三、不改代码即可先跑的 2 分钟瓶颈定位对照
+
+在实机测试本优化前后，建议用以下 3 组现成参数先区分瓶颈是在 **OpenGL 合成/重复画**、**主线程 CPU** 还是 **RTX 路径追踪本身**：
+
+1. **透明层仅深度对照**：对比默认（已开启）与 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false`。
+2. **LabPBR POM 开销对照**（使用带高度图材质包时）：加 `-Drtxremix.gtnh.pomDisplaceIn=0`，立即判断是否为 POM 步进光线拉低了 GPU 帧率。
+3. **基地实体 3 遍绘制对照**：在大基地固定机位对比默认与 `-Drtxremix.gtnh.captureEntities=false`，量化实体采集 + `GeometryDepthMask#renderShapes` 逐部件绘制的真实占比。
+
+> 固定对照条件（沿用 `BENCHMARKS.md`）：固定分辨率、DLSS 档位、渲染距离、机位/路线、关闭帧生成，分别记录静止、移动与基地三个场景的 p50/p95/p99 帧时间与显存占用。

@@ -62,7 +62,9 @@ final class GeometryDepthMask implements AutoCloseable {
     private final FrustumIntersection frustum = new FrustumIntersection();
     private final Vector3f rasterOffset = new Vector3f();
     private int depth;
+    private int waterGlassSurfaces;
     private int physicalSurfaces;
+    private int attachedColorTexture;
     private int sectionBounds;
     private int width;
     private int height;
@@ -77,16 +79,23 @@ final class GeometryDepthMask implements AutoCloseable {
 
     int render(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, false, forgeExpansion, true);
+        return renderSections(frameWidth, frameHeight, camera, geometry, true, forgeExpansion, true);
     }
 
     int renderShapes(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion, Runnable drawModels) {
         boolean hasSections = sections != null && !sections.isEmpty();
-        return render(frameWidth, frameHeight, hasSections, hasSections && forgeExpansion, () -> {
-            if (hasSections) {
-                setTransform(camera.rasterProjection());
-                drawSections(camera, sections, false);
+        var projection = hasSections ? camera.rasterProjection() : null;
+        if (hasSections) {
+            frustum.set(projection);
+            hasSections = hasVisibleSection(camera, sections);
+        }
+        if (!hasSections && drawModels == null) return 0;
+        boolean drawVisibleSections = hasSections;
+        return render(frameWidth, frameHeight, drawVisibleSections, drawVisibleSections && forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
+            if (drawVisibleSections) {
+                setTransform(projection);
+                drawSections(camera, sections, true);
                 if (drawModels != null) {
                     glDisable(GL_CULL_FACE);
                     glUniform1i(expandSection, 0);
@@ -105,13 +114,24 @@ final class GeometryDepthMask implements AutoCloseable {
     int renderPhysicalTranslucency(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
             List<TerrainScene.DepthGeometry> clearGlass, int previewDepth, boolean forgeExpansion) {
-        return render(frameWidth, frameHeight, true, forgeExpansion, true, () -> {
-            setTransform(camera.rasterProjection());
-            glUniform1f(glassSurface, 0f);
-            drawSections(camera, water, false);
-            glUniform1f(glassSurface, 1f);
-            drawSections(camera, glass, false);
-            if (previewDepth != 0 && !clearGlass.isEmpty()) drawClearGlass(camera, clearGlass, previewDepth);
+        var projection = camera.rasterProjection();
+        frustum.set(projection);
+        boolean hasWater = hasVisibleSection(camera, water);
+        boolean hasGlass = hasVisibleSection(camera, glass);
+        boolean hasClearGlass = previewDepth != 0 && hasVisibleSection(camera, clearGlass);
+        if (!hasWater && !hasGlass && !hasClearGlass) return 0;
+        var mode = hasClearGlass ? SurfaceMode.CLEAR_GLASS : SurfaceMode.WATER_GLASS;
+        return render(frameWidth, frameHeight, true, forgeExpansion, mode, () -> {
+            setTransform(projection);
+            if (hasWater) {
+                glUniform1f(glassSurface, 0f);
+                drawSections(camera, water, true);
+            }
+            if (hasGlass) {
+                glUniform1f(glassSurface, 1f);
+                drawSections(camera, glass, true);
+            }
+            if (hasClearGlass) drawClearGlass(camera, clearGlass, previewDepth);
         });
     }
 
@@ -124,7 +144,7 @@ final class GeometryDepthMask implements AutoCloseable {
             glBindSampler(0, 0);
             glBindTexture(GL_TEXTURE_2D, previewDepth);
             glUniform1f(glassSurface, 2f);
-            drawSections(camera, geometry, false);
+            drawSections(camera, geometry, true);
         } finally {
             glBindTexture(GL_TEXTURE_2D, previousTexture);
             glBindSampler(0, previousSampler);
@@ -134,10 +154,15 @@ final class GeometryDepthMask implements AutoCloseable {
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, List<TerrainSection.Build> unresolved, boolean forgeExpansion) {
-        return render(frameWidth, frameHeight, false, forgeExpansion, () -> {
-            setTransform(camera.rasterProjection());
-            drawSections(camera, geometry, false);
-            if (!unresolved.isEmpty()) drawSectionBounds(camera, unresolved);
+        var projection = camera.rasterProjection();
+        frustum.set(projection);
+        boolean hasGeometry = hasVisibleSection(camera, geometry);
+        boolean hasUnresolved = hasVisibleBounds(camera, unresolved);
+        if (!hasGeometry && !hasUnresolved) return 0;
+        return render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
+            setTransform(projection);
+            if (hasGeometry) drawSections(camera, geometry, true);
+            if (hasUnresolved) drawSectionBounds(camera, unresolved);
         });
     }
 
@@ -169,9 +194,33 @@ final class GeometryDepthMask implements AutoCloseable {
         glUniform1i(expandSection, 0);
         for (var section : unresolved) {
             camera.rasterOffset(section.x(), section.y(), section.z(), rasterOffset);
+            if (!sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) continue;
             glUniform3f(sectionOffset, rasterOffset.x, rasterOffset.y, rasterOffset.z);
             draw(sectionBounds, BOX_TRIANGLES.length);
         }
+    }
+
+    static boolean sectionInFrustum(FrustumIntersection frustum, float x, float y, float z) {
+        return frustum.testAab(x - BOUNDS_PADDING, y - BOUNDS_PADDING, z - BOUNDS_PADDING,
+                x + 16 + BOUNDS_PADDING, y + 16 + BOUNDS_PADDING, z + 16 + BOUNDS_PADDING);
+    }
+
+    private boolean hasVisibleSection(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
+        if (geometry == null || geometry.isEmpty()) return false;
+        for (var mesh : geometry) {
+            camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
+            if (sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasVisibleBounds(SceneCamera camera, List<TerrainSection.Build> unresolved) {
+        if (unresolved == null || unresolved.isEmpty()) return false;
+        for (var section : unresolved) {
+            camera.rasterOffset(section.x(), section.y(), section.z(), rasterOffset);
+            if (sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) return true;
+        }
+        return false;
     }
 
     int renderLeaves(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
@@ -180,10 +229,14 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private int renderSections(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean cullSections, boolean forgeExpansion, boolean cullBackFaces) {
-        return render(frameWidth, frameHeight, cullBackFaces, forgeExpansion, () -> {
-            var projection = camera.rasterProjection();
+        if (geometry == null || geometry.isEmpty()) return 0;
+        var projection = camera.rasterProjection();
+        if (cullSections) {
+            frustum.set(projection);
+            if (!hasVisibleSection(camera, geometry)) return 0;
+        }
+        return render(frameWidth, frameHeight, cullBackFaces, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
             setTransform(projection);
-            if (cullSections) frustum.set(projection);
             drawSections(camera, geometry, cullSections);
         });
     }
@@ -194,31 +247,44 @@ final class GeometryDepthMask implements AutoCloseable {
             float x = rasterOffset.x;
             float y = rasterOffset.y;
             float z = rasterOffset.z;
-            if (cullSections && !frustum.testAab(x - 2, y - 2, z - 2, x + 18, y + 18, z + 18)) continue;
+            if (cullSections && !sectionInFrustum(frustum, x, y, z)) continue;
             glUniform3f(sectionOffset, x, y, z);
             draw(mesh.buffer(), mesh.vertices());
         }
     }
 
+    private enum SurfaceMode { DEPTH_ONLY, WATER_GLASS, CLEAR_GLASS }
+
     int render(int frameWidth, int frameHeight, boolean chunkGeometry, Runnable drawGeometry) {
-        return render(frameWidth, frameHeight, chunkGeometry, chunkGeometry, drawGeometry);
+        return render(frameWidth, frameHeight, chunkGeometry, chunkGeometry, SurfaceMode.DEPTH_ONLY, drawGeometry);
+    }
+
+    private int makeSurfaceTexture(int internalFormat, int textureWidth, int textureHeight) {
+        int texture = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(texture, 1, internalFormat, textureWidth, textureHeight);
+        glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        return texture;
     }
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
-            Runnable drawGeometry) {
-        return render(frameWidth, frameHeight, chunkGeometry, forgeExpansion, false, drawGeometry);
-    }
-
-    private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
-            boolean classify, Runnable drawGeometry) {
+            SurfaceMode mode, Runnable drawGeometry) {
+        boolean classify = mode != SurfaceMode.DEPTH_ONLY;
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);
+            if (waterGlassSurfaces != 0) {
+                glDeleteTextures(waterGlassSurfaces);
+                waterGlassSurfaces = 0;
+            }
             if (physicalSurfaces != 0) {
-                glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, 0, 0);
                 glDeleteTextures(physicalSurfaces);
                 physicalSurfaces = 0;
             }
+            glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, 0, 0);
             glNamedFramebufferDrawBuffer(framebuffer, GL_NONE);
+            attachedColorTexture = 0;
             depth = TerrainComposite.makeDepthTexture(frameWidth, frameHeight);
             glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, depth, 0);
             if (glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -227,14 +293,20 @@ final class GeometryDepthMask implements AutoCloseable {
             width = frameWidth;
             height = frameHeight;
         }
-        if (classify && physicalSurfaces == 0) {
-            physicalSurfaces = glCreateTextures(GL_TEXTURE_2D);
-            glTextureStorage2D(physicalSurfaces, 1, GL_RGBA32F, width, height);
-            glTextureParameteri(physicalSurfaces, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTextureParameteri(physicalSurfaces, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTextureParameteri(physicalSurfaces, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTextureParameteri(physicalSurfaces, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, physicalSurfaces, 0);
+        int targetColorTexture = 0;
+        boolean validateFramebuffer = false;
+        if (mode == SurfaceMode.WATER_GLASS) {
+            if (waterGlassSurfaces == 0) {
+                waterGlassSurfaces = makeSurfaceTexture(GL_RG32F, width, height);
+                validateFramebuffer = true;
+            }
+            targetColorTexture = waterGlassSurfaces;
+        } else if (mode == SurfaceMode.CLEAR_GLASS) {
+            if (physicalSurfaces == 0) {
+                physicalSurfaces = makeSurfaceTexture(GL_RGBA32F, width, height);
+                validateFramebuffer = true;
+            }
+            targetColorTexture = physicalSurfaces;
         }
 
         int oldDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
@@ -255,9 +327,14 @@ final class GeometryDepthMask implements AutoCloseable {
             // Angelica 2.2.43 redirects the buffer overload through a scalar query.
             if (classify) nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(colorMask));
             try {
-                glNamedFramebufferDrawBuffer(framebuffer, classify ? GL_COLOR_ATTACHMENT0 : GL_NONE);
-                if (classify && glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                    throw new IllegalStateException("Physical transparency mask framebuffer is incomplete");
+                if (attachedColorTexture != targetColorTexture) {
+                    glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, targetColorTexture, 0);
+                    glNamedFramebufferDrawBuffer(framebuffer, targetColorTexture != 0 ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+                    attachedColorTexture = targetColorTexture;
+                    if (validateFramebuffer
+                            && glCheckNamedFramebufferStatus(framebuffer, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                        throw new IllegalStateException("Physical transparency mask framebuffer is incomplete");
+                    }
                 }
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
                 glViewport(0, 0, width, height);
@@ -309,7 +386,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
             }
         }
-        return classify ? physicalSurfaces : depth;
+        return classify ? targetColorTexture : depth;
     }
 
     void setTransform(Matrix4fc modelToClip) {
@@ -329,6 +406,7 @@ final class GeometryDepthMask implements AutoCloseable {
         glDeleteFramebuffers(framebuffer);
         glDeleteProgram(program);
         if (depth != 0) glDeleteTextures(depth);
+        if (waterGlassSurfaces != 0) glDeleteTextures(waterGlassSurfaces);
         if (physicalSurfaces != 0) glDeleteTextures(physicalSurfaces);
         if (sectionBounds != 0) glDeleteBuffers(sectionBounds);
     }
