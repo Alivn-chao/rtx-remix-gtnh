@@ -674,9 +674,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target, previewDepth) : null;
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
-                requireTerrainCoverage, deferred)) return false;
+                requireTerrainCoverage, deferred)) {
+            if (godforge != null) godforge.drawDeferredOverlays();
+            return false;
+        }
         weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
                 composite.weatherWorldDepth(), composite.weatherHostColor());
+        if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {
             if (deferred.hostDepthOnly() && deferred.hostDrawCaptured()) translucentDepthOnlyFrames++;
             if (!deferredWaterGeometry.isEmpty()) deferredWaterFrames++;
@@ -722,6 +726,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     boolean wantsChestCapture() { return chestCaptureReady; }
 
     boolean wantsGodforgeCapture() { return godforgeCaptureReady; }
+
+    boolean canDeferGodforgeOverlays() {
+        return godforgeCaptureReady && godforge != null && PRIMARY_SCENE;
+    }
+
+    void deferGodforgeOverlay(Runnable draw) {
+        if (!canDeferGodforgeOverlays()) return;
+        godforge.deferOverlay(draw);
+    }
 
     boolean wantsWorldEntityCapture() { return entityCaptureReady; }
 

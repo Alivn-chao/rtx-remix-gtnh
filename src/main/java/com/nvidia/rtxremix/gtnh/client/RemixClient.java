@@ -543,6 +543,19 @@ public final class RemixClient {
         }
     }
 
+    public static boolean canDeferGodforgeOverlay(TileEntity tile) {
+        return tile != null && worldRenderDepth == 1 && wantsTerrain() && session.canDeferGodforgeOverlays()
+                && tile.getWorldObj() == world;
+    }
+
+    public static boolean deferGodforgeOverlay(TileEntity tile, Runnable draw) {
+        if (canDeferGodforgeOverlay(tile)) {
+            session.deferGodforgeOverlay(draw);
+            return true;
+        }
+        return false;
+    }
+
     public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {
         if (worldRenderDepth == 1 && wantsTerrain()) {
             int captured = session.captureWeatherTessellator(batch);

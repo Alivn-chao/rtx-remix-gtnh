@@ -73,6 +73,7 @@ final class GodforgeScene {
     private final IdentityHashMap<TileEntity, Integer> frameSlots = new IdentityHashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
     private final ArrayList<Part> submitted = new ArrayList<>();
+    private final ArrayList<Runnable> deferredOverlays = new ArrayList<>();
     private final Map<TileEntity, StarLight> capturedStars = new HashMap<>();
     private final Map<TileEntity, StarPlacement> activeStars = new HashMap<>();
     private final Matrix4f partToClip = new Matrix4f();
@@ -185,10 +186,27 @@ final class GodforgeScene {
         }
     }
 
+    void deferOverlay(Runnable draw) {
+        if (draw != null && deferredOverlays.size() < MAX_RING_PARTS) deferredOverlays.add(draw);
+    }
+
+    void drawDeferredOverlays() {
+        if (deferredOverlays.isEmpty()) return;
+        for (var draw : deferredOverlays) {
+            try {
+                draw.run();
+            } catch (RuntimeException | LinkageError error) {
+                RemixClient.LOG.warn("Unable to draw deferred Forge of the Gods overlay.", error);
+            }
+        }
+        deferredOverlays.clear();
+    }
+
     void discardCapture() {
         captured.clear();
         frameSlots.clear();
         capturedStars.clear();
+        deferredOverlays.clear();
     }
 
     void clearWorld() {

@@ -314,7 +314,7 @@ final class TerrainAtlas implements AutoCloseable {
                 .metallicTexture(pbr.metallic())
                 .useDrawCallAlphaState(false)
                 .alphaTestType(4)
-                .alphaReferenceValue(CUTOUT_ALPHA_THRESHOLD);
+                .alphaReferenceValue(DECAL_ALPHA_THRESHOLD);
         return store.create(description.opaqueExt(opaque.build()).build());
     }
 
