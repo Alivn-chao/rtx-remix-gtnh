@@ -302,6 +302,22 @@ final class TerrainAtlas implements AutoCloseable {
         return foliageSss;
     }
 
+    Material createEntityCutoutMaterial(RemixMaterialStore store) {
+        var description = MaterialInfo.builder().hash(nextHash.getAsLong()).albedoTexture(texture)
+                .normalTexture(pbr.normal()).filterMode(0)
+                .emissiveTexture(pbr.emission()).emissiveIntensity(pbr.emission() == 0 ? 0f : 100f);
+        var opaque = MaterialInfoOpaqueEXT.builder()
+                .albedoConstant(1f, 1f, 1f)
+                .roughnessConstant(pbr.roughness() != 0 ? 1f : 0.9f)
+                .metallicConstant(pbr.metallic() != 0 ? 1f : 0f)
+                .roughnessTexture(pbr.roughness())
+                .metallicTexture(pbr.metallic())
+                .useDrawCallAlphaState(false)
+                .alphaTestType(4)
+                .alphaReferenceValue(CUTOUT_ALPHA_THRESHOLD);
+        return store.create(description.opaqueExt(opaque.build()).build());
+    }
+
     private Material createMaterial(boolean alphaTest, boolean useDrawAlpha) {
         return createMaterial(alphaTest, useDrawAlpha, alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0, null, false, false);
     }

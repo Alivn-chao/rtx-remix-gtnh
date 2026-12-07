@@ -94,6 +94,12 @@ public final class SceneCamera {
         return translateModelToScene();
     }
 
+    /** Converts a camera-relative world matrix (offset from renderX/Y/Z) directly into rebased scene coordinates. */
+    public Matrix4f worldRelativeToScene(Matrix4fc modelRelativeToRender) {
+        modelInScene.set(modelRelativeToRender);
+        return translateModelToScene();
+    }
+
     /** Converts the stock hand's eye-space transform to the scene's camera and projection. */
     public Matrix4fc viewModelToScene(Matrix4fc handModelView, float handProjectionX, float handProjectionY) {
         inverseView.scale(VIEW_MODEL_SCALE * handProjectionX / projectionX,

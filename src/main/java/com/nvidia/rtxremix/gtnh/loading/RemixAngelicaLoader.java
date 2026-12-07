@@ -15,9 +15,14 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
 
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
-        if (!FMLLaunchHandler.side().isClient() || !loadedMods.contains("angelica")) return List.of();
+        if (!FMLLaunchHandler.side().isClient()) return List.of();
+        var mixins = new ArrayList<String>();
+        if (hasClass("tectech/thing/block/RenderForgeOfGods.class")) {
+            mixins.add("GodforgeRenderMixin");
+        }
+        if (!loadedMods.contains("angelica")) return mixins;
         String weatherMixin = hasWeatherBatchClass() ? "AngelicaWeatherBatchMixin" : "AngelicaWeatherMixin";
-        var mixins = new ArrayList<>(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
+        mixins.addAll(List.of("RenderRegionManagerMixin", "CeleritasTerrainDrawMixin",
                 "CeleritasSectionVersionMixin", "CeleritasTranslucentSortMixin", "AngelicaChestMeshMixin",
                 weatherMixin, "CeleritasTerrainRangeMixin", "CeleritasOcclusionCullerInvoker"));
         if (hasDynamicLightsClass()) {
@@ -42,15 +47,16 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         return mixins;
     }
 
-    private static boolean hasWeatherBatchClass() {
+    private static boolean hasClass(String resource) {
         var loader = RemixAngelicaLoader.class.getClassLoader();
-        return loader != null
-                && loader.getResource("com/gtnewhorizons/angelica/render/WeatherRenderer$WeatherBatch.class") != null;
+        return loader != null && loader.getResource(resource) != null;
+    }
+
+    private static boolean hasWeatherBatchClass() {
+        return hasClass("com/gtnewhorizons/angelica/render/WeatherRenderer$WeatherBatch.class");
     }
 
     private static boolean hasDynamicLightsClass() {
-        var loader = RemixAngelicaLoader.class.getClassLoader();
-        return loader != null
-                && loader.getResource("com/gtnewhorizons/angelica/dynamiclights/DynamicLights.class") != null;
+        return hasClass("com/gtnewhorizons/angelica/dynamiclights/DynamicLights.class");
     }
 }

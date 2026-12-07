@@ -42,6 +42,7 @@ import net.minecraft.util.MathHelper;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.EnumSkyBlock;
+import org.joml.Matrix4fc;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -93,6 +94,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final GlInterop interop;
     private final TerrainComposite composite;
     private final ChestScene chests;
+    private final GodforgeScene godforge;
     private final WorldEntityCapture worldEntities;
     private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
@@ -153,6 +155,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean chestCaptureReady;
     private boolean chestFailed;
     private int chestParts;
+    private boolean godforgeCaptureReady;
+    private boolean godforgeFailed;
+    private int godforgeRingParts;
     private boolean entityCaptureReady;
     private boolean entityCaptureFailed;
     private boolean templateCaptureFailed;
@@ -210,6 +215,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
     private static final boolean CAPTURE_WORLD_ENTITIES = SAME_FRAME_SCENE || Boolean.getBoolean("rtxremix.gtnh.captureEntities");
+    private static final boolean GODFORGE_RTX = SAME_FRAME_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.godforgeRtx", true);
 
     static RemixSession open(Path gameDirectory, boolean presentHookSeen) {
         if (!System.getProperty("os.name").startsWith("Windows")
@@ -301,6 +307,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         chests = new ChestScene(meshes, scene);
         terrain = new TerrainScene(api, meshes, scene, gameDirectory, RemixClient.wantsPhysicalGlass(),
                 RemixClient.wantsModFluids());
+        godforge = GODFORGE_RTX ? new GodforgeScene(meshes, scene, terrain::createBlockAtlasEntityMaterial) : null;
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo) : null;
         tessellatorColor = TESSELLATOR_RTX_COLOR && !PRIMARY_SCENE && !RemixClient.angelicaLoaded()
@@ -321,6 +328,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         clearDeferredTranslucency();
         chestCaptureReady = false;
         chestParts = 0;
+        if (!godforgeCaptureReady && godforge != null) godforge.discardCapture();
+        godforgeCaptureReady = false;
+        godforgeRingParts = 0;
         if (!entityCaptureReady && worldEntities != null) worldEntities.discardCapture();
         entityCaptureReady = false;
         entityParts = 0;
@@ -486,6 +496,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var view = cameraCapture.capture(camera, frame.minecraft().renderViewEntity, frame.partialTicks());
         horizonCamera = camera;
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
+        godforgeCaptureReady = godforge != null && !godforgeFailed;
         entityCaptureReady = worldEntities != null && !entityCaptureFailed;
         var params = camera.parameters();
         composite.setProjection(params.fovYInDegrees, params.aspect);
@@ -586,6 +597,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public int publishEntities(OpaqueInput frame) {
         chestParts = submitChestParts(frame.minecraft());
+        godforgeRingParts = submitGodforgeParts(frame.minecraft());
         if (worldEntities != null) {
             if (entityCaptureReady) {
                 try {
@@ -597,7 +609,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
             if (!entityCaptureReady || entityCaptureFailed) worldEntities.clearWorld();
         }
-        return chestParts + entityParts;
+        return chestParts + godforgeRingParts + entityParts;
     }
 
     @Override
@@ -631,13 +643,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
         var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
         boolean hasChestDepth = chests.hasVisibleSubmittedDepth(camera);
+        boolean hasGodforgeDepth = godforge != null && godforge.hasVisibleSubmittedDepth(camera);
         boolean hasEntityDepth = worldEntities != null && worldEntities.hasVisibleSubmittedDepth(camera);
         int shapeDepth = 0;
-        if (!machines.isEmpty() || hasChestDepth || hasEntityDepth) {
+        if (!machines.isEmpty() || hasChestDepth || hasGodforgeDepth || hasEntityDepth) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
             shapeDepth = machineMask.renderShapes(target.width(), target.height(), camera, machines,
-                    !RemixClient.angelicaLoaded(), hasChestDepth || hasEntityDepth ? () -> {
+                    !RemixClient.angelicaLoaded(), hasChestDepth || hasGodforgeDepth || hasEntityDepth ? () -> {
                         if (hasChestDepth) chests.drawSubmittedDepth(machineMask, camera);
+                        if (hasGodforgeDepth) godforge.drawSubmittedDepth(machineMask, camera);
                         if (hasEntityDepth) worldEntities.drawSubmittedDepth(machineMask, camera);
                     } : null);
         }
@@ -707,7 +721,47 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     boolean wantsChestCapture() { return chestCaptureReady; }
 
+    boolean wantsGodforgeCapture() { return godforgeCaptureReady; }
+
     boolean wantsWorldEntityCapture() { return entityCaptureReady; }
+
+    void captureGodforgeRing(TileEntity owner, Object ringVao, Matrix4fc ringMatrix) {
+        if (!godforgeCaptureReady || godforge == null) return;
+        try {
+            godforge.captureRing(owner, ringVao, ringMatrix, camera);
+        } catch (RuntimeException | LinkageError error) {
+            disableGodforge(error);
+        }
+    }
+
+    void captureGodforgeStarLight(TileEntity owner) {
+        if (!godforgeCaptureReady || godforge == null) return;
+        try {
+            godforge.captureStarLight(owner);
+        } catch (RuntimeException | LinkageError error) {
+            disableGodforge(error);
+        }
+    }
+
+    private int submitGodforgeParts(Minecraft game) {
+        if (godforge == null) return 0;
+        if (godforgeCaptureReady) {
+            try {
+                return godforge.submit(game.theWorld, camera.originX(), camera.originZ());
+            } catch (RuntimeException | LinkageError error) {
+                disableGodforge(error);
+            }
+        }
+        godforge.clearWorld();
+        return 0;
+    }
+
+    private void disableGodforge(Throwable error) {
+        godforgeFailed = true;
+        godforgeCaptureReady = false;
+        if (godforge != null) godforge.discardCapture();
+        RemixClient.LOG.warn("RTX Remix Forge of the Gods capture unavailable. Using the mod renderer.", error);
+    }
 
     boolean captureWorldModel(Object owner, ModelRenderer model, float scale, boolean allowDepthOnly) {
         try {
@@ -867,8 +921,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void afterEntities(Minecraft game) {
         if (SAME_FRAME_SCENE) {
             if (tessellatorColor == null && !game.gameSettings.anaglyph
-                    && !lateRasterCheckpointFailed && (chestCaptureReady || entityCaptureReady || waterAllowed(game)
-                            || glassAllowed(game))) {
+                    && !lateRasterCheckpointFailed && (chestCaptureReady || godforgeCaptureReady || entityCaptureReady
+                            || waterAllowed(game) || glassAllowed(game))) {
                 if (worldFrame.deferOpaqueCapture(() -> checkpointLateRaster(game))) return;
             }
             if (!worldFrame.hasLateOpaqueCapture()) submitCapturedScene(false);
@@ -1591,12 +1645,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     @Override
-    public void clearSpecialEntityPlacements() { chests.clearWorld(); }
+    public void clearSpecialEntityPlacements() {
+        SceneCleanup.runAll(chests::clearWorld, () -> { if (godforge != null) godforge.clearWorld(); });
+    }
 
     @Override
     public void releaseEntityTextures() {
         angelicaTemplates = null;
-        SceneCleanup.runAll(chests::releaseTextures, () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
+        SceneCleanup.runAll(chests::releaseTextures,
+                () -> { if (godforge != null) godforge.releaseTextures(); },
+                () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
     @Override public void resetTerrainState() { terrain.resetHostState(); }
     @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
@@ -1649,6 +1707,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         waterComposited = false;
         chestCaptureReady = false;
         chestParts = 0;
+        godforgeCaptureReady = false;
+        godforgeRingParts = 0;
         entityCaptureReady = false;
         entityParts = 0;
         entityDepthOnlyParts = 0;
@@ -1841,6 +1901,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")
                 + (chestParts == 0 ? "" : composite.matchedChest() ? ", ray-traced chest visible"
                         : ", " + chestParts + " chest model parts submitted")
+                + (godforge == null || (godforgeRingParts == 0 && godforge.activeStarLightCount() == 0) ? ""
+                        : ", " + godforgeRingParts + " Godforge ring parts ("
+                                + godforge.activeStarLightCount() + " star lights)")
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
                         : ", " + entityParts + " world entity parts submitted"
                                 + (RemixClient.angelicaLoaded() && entityParts > 0 ? ", "

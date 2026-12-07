@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.InstanceInfoBlendEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.core.ChunkManager;
 import com.nvidia.rtxremix.core.MeshUploader;
+import com.nvidia.rtxremix.core.RemixMaterialStore;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCleanup;
@@ -181,6 +182,10 @@ public final class TerrainScene {
 
     public long blockAtlasAlbedo(int hostTexture) {
         return atlas == null ? 0 : atlas.albedoFor(hostTexture);
+    }
+
+    public RemixMaterialStore.Material createBlockAtlasEntityMaterial(RemixMaterialStore store) {
+        return atlas == null ? null : atlas.createEntityCutoutMaterial(store);
     }
 
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, List<DepthGeometry> water,

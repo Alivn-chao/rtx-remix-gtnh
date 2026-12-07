@@ -36,6 +36,7 @@ import net.minecraftforge.client.event.TextureStitchEvent;
 import net.minecraftforge.common.MinecraftForge;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.joml.Matrix4fc;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -524,6 +525,21 @@ public final class RemixClient {
         var owner = currentWorldEntity();
         if (owner != null) {
             session.captureAngelicaTemplate(owner, template, texture, material, true, false, depthOnlyQueued);
+        }
+    }
+
+    public static void renderGodforgeRing(Object ringVao, Matrix4fc ringMatrix, Runnable draw) {
+        if (worldRenderDepth == 1 && wantsTerrain() && session.wantsGodforgeCapture()
+                && renderingWorldEntity.get() instanceof TileEntity tile && tile.getWorldObj() == world) {
+            session.captureGodforgeRing(tile, ringVao, ringMatrix);
+        }
+        draw.run();
+    }
+
+    public static void captureGodforgeStarLight(TileEntity tile) {
+        if (tile != null && worldRenderDepth == 1 && wantsTerrain() && session.wantsGodforgeCapture()
+                && tile.getWorldObj() == world) {
+            session.captureGodforgeStarLight(tile);
         }
     }
 
