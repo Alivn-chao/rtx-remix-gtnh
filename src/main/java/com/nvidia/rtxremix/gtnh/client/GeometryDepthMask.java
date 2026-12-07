@@ -9,6 +9,8 @@ import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.List;
 
@@ -62,7 +64,8 @@ final class GeometryDepthMask implements AutoCloseable {
     private final int framebuffer = glCreateFramebuffers();
     private final FrustumIntersection frustum = new FrustumIntersection();
     private final Vector3f rasterOffset = new Vector3f();
-    private final float[] matrixBuffer = new float[16];
+    private final FloatBuffer matrixBuffer = ByteBuffer.allocateDirect(16 * Float.BYTES)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private int boundBuffer;
     private int depth;
     private int waterGlassSurfaces;
