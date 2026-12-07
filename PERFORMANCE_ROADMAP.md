@@ -23,13 +23,13 @@
 
 ## 二、分梯队优化路线
 
-### 第一梯队：低风险、即刻收益（本分支已完成 1、2）
+### 第一梯队：低风险、即刻收益（本分支已完成 1、2、3）
 
 | 编号 | 优化项 | 状态 | 具体实现与省掉的开销 |
 | --- | --- | --- | --- |
 | **T1-1** | **削减 `TerrainComposite` 与 `RemixSession` 冗余拷贝及驱动查询** | **已实现**（本分支） | ① `RemixSession#drawAngelicaTranslucency` 在 `beginDeferredTranslucent` 前先检查透明可见段，当视野内无透明区块（地下/室内基地/下界）时直接跳过 `beforeWaterColor` + `beforeWaterDepth` 两次全屏拷贝，且避免绘制前后重复扫描 `translucentDraw`；<br>② 在 `PRIMARY_SCENE` 下默认启用 `angelicaTranslucentDepthOnly=true`（已在 `COMPATIBILITY.md` 通过 RTX 5070 Compact/Vanilla-like/工业玻璃/传送门回退实测，保留 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false` 回退开关），同时省去 Pass 1 颜色着色与 `afterWaterColor` 全屏拷贝；<br>③ `TerrainComposite` 帧内缓存已验证的 FBO 深度格式与颜色附件规格（每帧 `discardTerrainPreview` 清空，仍校验当前绑定 FBO 与附件对象名），`compositeOpaque` 单次查询 `terrainPreviewDepth`；<br>④ `TerrainComposite#draw` 改为按实际绑定的纹理单元位掩码（`usedUnits`）保存/清空采样器/恢复，省去未用纹理单元的 GL 查询与绑定。 |
 | **T1-2** | **`GeometryDepthMask` 全量视锥剔除、空通道跳过与降带宽** | **已实现**（本分支） | ① 为 `renderPhysicalTranslucency`（含来自全驻留世界的 `visibleClearGlass`）、`renderWater`、`renderTranslucentFallback`（含 `unresolved` 包围盒）和 `renderShapes` 全部开启与 `renderLeaves` 一致的 `BOUNDS_PADDING = 2` 视锥剔除；<br>② 在绑定/清空离屏 FBO 前先判断视锥内是否有可见段，若全部在视野外直接返回 `0`，跳过整轮离屏 FBO 绑定、清屏与状态保存（且当水/玻璃/清玻璃全在视锥外时连带跳过 `fallbackTranslucencyMask`）；<br>③ 移除每帧热路径上的 `glCheckNamedFramebufferStatus`（仅在首次创建/调整纹理附件时校验一次），并仅在切换附件时更新 `glNamedFramebufferDrawBuffer`；<br>④ 当视锥内无清玻璃（仅水/染色玻璃/原油）时，物理透明遮罩改用 64-bit **`GL_RG32F`**（8 字节/像素，显存与写带宽减半），仅在视锥内实际存在清玻璃时使用 128-bit `GL_RGBA32F`。 |
-| **T1-3** | **对 RTX 已完整接管的箱子/刚体实体停止 Angelica 重复着色** | 待实施 | `ChestScene` 与静态 `ModelPartBatcher`/`TesrBatchRenderer` 模板在确认 100% 进 RTX 后，优先关闭宿主颜色写入（减少大基地箱子/机器 TESR 的像素着色），并评估合并 `GeometryDepthMask#renderShapes` 的逐部件 draw call（减少每帧数百次 `glVertexArrayVertexBuffer` + `glUniformMatrix4fv` + `glDrawArrays`）。 |
+| **T1-3** | **对 RTX 已完整接管的箱子/刚体实体停止 Angelica 重复着色并精简 `machineMask` 绘制** | **已实现**（本分支） | ① 在 `PRIMARY_SCENE` + Angelica 主地形已就绪（`composite.hasDepthOnlyTerrainPreview`）时默认开启 `angelicaEntityDepthOnly=true`（保留 `-Drtxremix.gtnh.angelicaEntityDepthOnly=false` 回退开关），利用 Angelica 原生 `TesrMaterial.depthOnly()`（`DrawState` 关颜色写掩码）及 `GLSMBlend.glColorMask(false×4)` 跳过宿主像素着色：<br>&nbsp;&nbsp;- **箱子**：`VanillaModelMeshes#renderChest`（经 `TesrBatchRenderer#queue` 切换为 `depthOnly` 材质）与非缓存 `ModelChest#renderAll`（如 Iron Chests，经 `GLSMBlend` 仅深度包裹）均在确认 `ChestScene#capture` 完整采集且世界内 `TileEntity` 匹配后停写颜色；同时将 `retainedChests` 提升为默认 `true`（可用 `-Drtxremix.gtnh.retainedChests=false` 回退）；<br>&nbsp;&nbsp;- **缓存 TESR / 实体模板与模型部件**：在 `RemixEntitySubmitter#hasResidentDepthMesh` 确认该不透明部件的 RTX 网格、贴图与深度 VBO 已驻留（首帧热身保持正常宿主着色）且非半透明/无特殊 shader/非 `depthEqual`/`noDepthWrite` 时，将 `TesrBatchRenderer#queue`、`ModelPartBatcher#queueTemplate` 与 `ModelPartBatcher#partDraw` 切入仅深度层；<br>② **优化 `GeometryDepthMask#renderShapes`（第 2 遍深度遮罩）**：上传箱子/实体深度网格时预计算本地包围盒 `DepthBounds`，每帧以零堆分配裁剪空间测试 `boxInClipFrustum` 剔除视锥外箱子与实体，视锥内无可见部件时直接跳过整轮 `machineMask` FBO 绑定与清屏；按 `lid/knob/base` 槽位分组并缓存 `boundBuffer` 消除海量箱子的重复 `glVertexArrayVertexBuffer` 切换，并用复用 `float[16]` 取代逐部件 `MemoryStack` 矩阵上传。（完全移除 `machineMask` 仍留待 `T3-1` 深度重构。） |
 
 ---
 
@@ -58,6 +58,6 @@
 
 1. **透明层仅深度对照**：对比默认（已开启）与 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false`。
 2. **LabPBR POM 开销对照**（使用带高度图材质包时）：加 `-Drtxremix.gtnh.pomDisplaceIn=0`，立即判断是否为 POM 步进光线拉低了 GPU 帧率。
-3. **基地实体 3 遍绘制对照**：在大基地固定机位对比默认与 `-Drtxremix.gtnh.captureEntities=false`，量化实体采集 + `GeometryDepthMask#renderShapes` 逐部件绘制的真实占比。
+3. **基地实体 3 遍绘制对照**：在大基地固定机位对比默认、`-Drtxremix.gtnh.angelicaEntityDepthOnly=false` 与 `-Drtxremix.gtnh.captureEntities=false`，分别量化实体/箱子仅深度着色收益与 `GeometryDepthMask#renderShapes` 采集/遮罩占比。
 
 > 固定对照条件（沿用 `BENCHMARKS.md`）：固定分辨率、DLSS 档位、渲染距离、机位/路线、关闭帧生成，分别记录静止、移动与基地三个场景的 p50/p95/p99 帧时间与显存占用。

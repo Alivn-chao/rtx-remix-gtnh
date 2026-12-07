@@ -40,6 +40,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -58,6 +59,7 @@ public final class RemixClient {
     private static boolean presentHookSeen;
     private static int worldRenderDepth;
     private static TileEntity renderingChest;
+    private static boolean renderingChestDepthOnly;
     private static final ThreadLocal<Object> renderingWorldEntity = new ThreadLocal<>();
     private static String failure;
     private static boolean startOnJoin;
@@ -411,11 +413,13 @@ public final class RemixClient {
         var previous = renderingChest;
         renderingChest = wantsTerrain() && worldRenderDepth == 1 && session.wantsChestCapture() && tile.getWorldObj() == world
                 && isOpaqueChest(tile) ? tile : null;
+        renderingChestDepthOnly = false;
         return previous;
     }
 
     public static void endChestRender(TileEntity previous) {
         renderingChest = previous;
+        renderingChestDepthOnly = false;
     }
 
     private static boolean isOpaqueChest(TileEntity tile) {
@@ -426,13 +430,39 @@ public final class RemixClient {
                 && !type.equals("cpw.mods.ironchest.TileEntityCrystalChest");
     }
 
-    public static void captureChest(ModelChest model, ResourceLocation texture) {
+    public static void renderCachedChest(ModelChest model, ResourceLocation texture, Runnable draw) {
+        boolean previous = renderingChestDepthOnly;
+        boolean depthOnly = false;
         var chest = renderingChest;
-        if (chest == null || !wantsTerrain() || !session.wantsChestCapture()) return;
+        if (chest != null && wantsTerrain() && session.wantsChestCapture()) {
+            try {
+                depthOnly = session.captureChest(chest, model, texture);
+            } catch (RuntimeException | LinkageError error) {
+                session.disableChests(error);
+            }
+        }
+        renderingChestDepthOnly = depthOnly;
         try {
-            session.captureChest(chest, model, texture);
-        } catch (RuntimeException | LinkageError error) {
-            session.disableChests(error);
+            draw.run();
+        } finally {
+            renderingChestDepthOnly = previous;
+        }
+    }
+
+    public static void renderChestModel(ModelChest model, Runnable draw) {
+        boolean depthOnly = false;
+        var chest = renderingChest;
+        if (chest != null && wantsTerrain() && session.wantsChestCapture()) {
+            try {
+                depthOnly = session.captureChest(chest, model, null);
+            } catch (RuntimeException | LinkageError error) {
+                session.disableChests(error);
+            }
+        }
+        if (depthOnly) {
+            RemixSession.drawAngelicaDepthOnly(draw);
+        } else {
+            draw.run();
         }
     }
 
@@ -456,19 +486,39 @@ public final class RemixClient {
 
     public static void captureWorldModel(ModelRenderer model, float scale) {
         var owner = currentWorldEntity();
-        if (owner != null) session.captureWorldModel(owner, model, scale);
+        if (owner != null) session.captureWorldModel(owner, model, scale, false);
     }
 
-    public static void captureCachedTesr(Object template, ResourceLocation texture, Object material,
-            boolean usesTextureMatrix) {
-        if (currentWorldEntity() instanceof TileEntity tile) {
-            session.captureAngelicaTemplate(tile, template, texture, material, usesTextureMatrix, true);
-        }
-    }
-
-    public static void captureInstancedTemplate(Object template, ResourceLocation texture, Object material) {
+    public static boolean renderWorldModelPart(ModelRenderer model, float scale, BooleanSupplier draw) {
         var owner = currentWorldEntity();
-        if (owner != null) session.captureAngelicaTemplate(owner, template, texture, material, true, false);
+        if (owner != null && session.captureWorldModel(owner, model, scale, true)) {
+            return session.drawAngelicaDepthOnly(draw);
+        }
+        return draw.getAsBoolean();
+    }
+
+    public static Object captureCachedTesr(Object template, ResourceLocation texture, Object material,
+            boolean usesTextureMatrix) {
+        if (renderingChest != null && renderingChestDepthOnly && wantsTerrain()) {
+            return session.chestDepthOnlyMaterial(material);
+        }
+        if (currentWorldEntity() instanceof TileEntity tile) {
+            return session.captureAngelicaTemplate(tile, template, texture, material, usesTextureMatrix, true, false);
+        }
+        return material;
+    }
+
+    public static Object prepareInstancedTemplateMaterial(Object template, ResourceLocation texture, Object material) {
+        var owner = currentWorldEntity();
+        return owner != null ? session.prepareInstancedTemplateMaterial(owner, template, texture, material) : material;
+    }
+
+    public static void captureInstancedTemplate(Object template, ResourceLocation texture, Object material,
+            boolean depthOnlyQueued) {
+        var owner = currentWorldEntity();
+        if (owner != null) {
+            session.captureAngelicaTemplate(owner, template, texture, material, true, false, depthOnlyQueued);
+        }
     }
 
     public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {

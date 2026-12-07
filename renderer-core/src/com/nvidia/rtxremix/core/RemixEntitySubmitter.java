@@ -58,6 +58,15 @@ public final class RemixEntitySubmitter<T> {
 
     public boolean hasCaptureRoom() { return captured.size() < MAX_PARTS && capturedVertices < MAX_CAPTURE_VERTICES; }
 
+    public boolean hasCaptureRoom(int vertexCount) {
+        return hasCaptureRoom() && capturedVertices + vertexCount <= MAX_CAPTURE_VERTICES;
+    }
+
+    public boolean hasResidentDepthMesh(T material, CapturedEntityGeometry geometry) {
+        var resident = meshes.get(new MeshKey<>(material, geometry));
+        return resident != null && resident.depth != null;
+    }
+
     public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
             int originX, int originZ) {
         return capture(owner, material, geometry, modelToScene, originX, originZ, null);

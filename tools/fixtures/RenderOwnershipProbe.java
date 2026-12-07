@@ -184,7 +184,7 @@ final class RenderOwnershipProbe {
             int depth = glCreateBuffers();
             try {
                 require(glIsBuffer(depth), "chest depth buffer allocated");
-                meshes.put(null, meshConstructor.newInstance(null, depth, 0));
+                meshes.put(null, meshConstructor.newInstance(null, depth, 0, GeometryDepthMask.DepthBounds.UNBOUNDED));
                 release.invoke(texture);
                 require(meshes.isEmpty() && !glIsBuffer(depth), "chest close releases its depth buffer");
             } finally {

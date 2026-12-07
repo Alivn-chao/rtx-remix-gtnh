@@ -34,6 +34,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -51,7 +52,9 @@ import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_FUNC;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_REF;
 import static org.lwjgl.opengl.GL11.GL_CURRENT_COLOR;
 import static org.lwjgl.opengl.GL11.GL_LIST_INDEX;
+import static org.lwjgl.opengl.GL11.GL_POLYGON_OFFSET_FILL;
 import static org.lwjgl.opengl.GL11.GL_QUADS;
+import static org.lwjgl.opengl.GL11.GL_STENCIL_TEST;
 import static org.lwjgl.opengl.GL45C.*;
 
 /** Adapts ordinary Minecraft model draws to the shared entity scene. */
@@ -107,22 +110,34 @@ final class WorldEntityCapture {
         });
     }
 
-    void captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera) {
-        if (model.cubeList.isEmpty() || !submitter.hasCaptureRoom()) return;
+    boolean captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera,
+            boolean allowDepthOnly) {
+        if (model.cubeList.isEmpty() || !submitter.hasCaptureRoom()) return false;
         boolean angelica = RemixClient.angelicaLoaded();
-        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return;
+        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return false;
         var surface = currentSurface();
-        if (surface == null) return;
+        if (surface == null) return false;
         var geometry = models.get(model);
         if (geometry == null || geometry.scale() != scale) {
             geometry = new ModelGeometry(scale, readModel(model, scale));
             models.put(model, geometry);
         }
         var vertices = geometry.geometry();
-        if (vertices == null) return;
+        if (vertices == null) return false;
         int color = currentColor(angelica);
         if (color != -1) vertices = vertices.withUniformColor(color);
-        capturePart(owner, surface, vertices, source, camera, null);
+        if (!capturePart(owner, surface, vertices, source, camera, null)) return false;
+        return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
+    }
+
+    private boolean canDepthOnlyModelPart(Object owner, Surface surface, CapturedEntityGeometry vertices) {
+        if (!isOwnedDepthOnly(owner, surface, vertices)) return false;
+        if (GLSMEnable.glIsEnabled(GL_STENCIL_TEST) || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return false;
+        Matrix4fc texMatrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
+        if (texMatrix != null && (texMatrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) return false;
+        int alphaRef = surface.state().alphaReference();
+        if (alphaRef >= 0 && Math.abs(GLSMQueries.glGetFloat(GL_ALPHA_TEST_REF) - 0.1f) >= 1.0e-4f) return false;
+        return true;
     }
 
     BatchCapture captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
@@ -166,10 +181,25 @@ final class WorldEntityCapture {
         return (!blended || captureBlended) && submitter.hasCaptureRoom();
     }
 
-    void captureTemplate(Object owner, ResourceLocation texture, EntitySurface state,
-            CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera, boolean tesr) {
-        capturePart(owner, new Surface(0, texture, state), geometry, source, camera,
-                tesr ? countCachedTesrPart : countInstancedTemplatePart);
+    boolean captureTemplate(Object owner, ResourceLocation texture, EntitySurface state,
+            CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera, boolean tesr,
+            boolean allowDepthOnly) {
+        var surface = new Surface(0, texture, state);
+        if (!capturePart(owner, surface, geometry, source, camera,
+                tesr ? countCachedTesrPart : countInstancedTemplatePart)) return false;
+        return allowDepthOnly && isOwnedDepthOnly(owner, surface, geometry);
+    }
+
+    boolean canDepthOnlyTemplate(Object owner, ResourceLocation texture, EntitySurface state,
+            CapturedEntityGeometry geometry) {
+        var surface = new Surface(0, texture, state);
+        return submitter.hasCaptureRoom(geometry.vertexCount()) && isOwnedDepthOnly(owner, surface, geometry);
+    }
+
+    private boolean isOwnedDepthOnly(Object owner, Surface surface, CapturedEntityGeometry geometry) {
+        return owner != viewModelOwner && !surface.state().blended()
+                && isPresent(owner, Minecraft.getMinecraft().theWorld)
+                && submitter.hasResidentDepthMesh(surface, geometry);
     }
 
     static Topology topology(int drawMode) {
@@ -279,22 +309,32 @@ final class WorldEntityCapture {
         return parts;
     }
 
-    boolean hasSubmittedDepth() { return !submitter.submittedDepth().isEmpty(); }
+    boolean hasVisibleSubmittedDepth(SceneCamera camera) {
+        for (var part : submitter.submittedDepth()) {
+            var mesh = (DepthMesh) part.geometry();
+            camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
+            if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) return true;
+        }
+        return false;
+    }
 
     void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
         for (var part : submitter.submittedDepth()) {
             var mesh = (DepthMesh) part.geometry();
-            mask.setTransform(camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip));
+            camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
+            if (!GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) continue;
+            mask.setTransform(partToClip);
             mask.draw(mesh.buffer(), mesh.vertices());
         }
     }
 
     private static DepthMesh uploadDepthGeometry(FloatBuffer positions) {
+        var bounds = GeometryDepthMask.computeBounds(positions);
         int buffer = glCreateBuffers();
         if (buffer == 0) throw new IllegalStateException("Unable to allocate entity depth geometry");
         try {
             glNamedBufferData(buffer, positions, GL_STATIC_DRAW);
-            return new DepthMesh(buffer, positions.remaining() / 3);
+            return new DepthMesh(buffer, positions.remaining() / 3, bounds);
         } catch (RuntimeException | LinkageError error) {
             try {
                 glDeleteBuffers(buffer);
@@ -460,5 +500,5 @@ final class WorldEntityCapture {
     private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
     private record Texture(long handle, int bytes) {}
     private record ModelGeometry(float scale, CapturedEntityGeometry geometry) {}
-    private record DepthMesh(int buffer, int vertices) {}
+    private record DepthMesh(int buffer, int vertices, GeometryDepthMask.DepthBounds bounds) {}
 }

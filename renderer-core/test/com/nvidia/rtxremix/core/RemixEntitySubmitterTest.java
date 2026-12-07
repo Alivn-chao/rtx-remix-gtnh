@@ -143,11 +143,15 @@ class RemixEntitySubmitterTest {
             var hand = new Object();
             var blended = new Object();
 
+            assertFalse(submitter.hasResidentDepthMesh("opaque", geometry));
+            assertTrue(submitter.hasCaptureRoom(geometry.vertexCount()));
             assertTrue(submitter.capture(world, "opaque", geometry, new Matrix4f().translation(3, 4, 5), 16, 32));
             assertTrue(submitter.capture(hand, "opaque", geometry, new Matrix4f(), 16, 32,
                     InstanceCategoryBit.VIEW_MODEL, null));
             assertTrue(submitter.capture(blended, "blended", geometry, new Matrix4f(), 16, 32));
             assertEquals(3, submitter.publish(owner -> true, key -> surface, 16, 32));
+            assertTrue(submitter.hasResidentDepthMesh("opaque", geometry));
+            assertFalse(submitter.hasResidentDepthMesh("blended", geometry));
             assertEquals(List.of("depth-1"), uploaded);
             assertEquals(1, submitter.submittedDepth().size());
             assertEquals("depth-1", submitter.submittedDepth().get(0).geometry());
@@ -159,14 +163,17 @@ class RemixEntitySubmitterTest {
             assertTrue(released.isEmpty());
             assertEquals(0, submitter.publish(owner -> true, key -> surface, 16, 32));
             assertEquals(List.of("depth-1"), released);
+            assertFalse(submitter.hasResidentDepthMesh("opaque", geometry));
 
             // Resource reload (forgetMeshes) also releases active depth geometry.
             assertTrue(submitter.capture(world, "opaque", geometry, new Matrix4f(), 0, 0));
             assertEquals(1, submitter.publish(owner -> true, key -> surface, 0, 0));
+            assertTrue(submitter.hasResidentDepthMesh("opaque", geometry));
             assertEquals(List.of("depth-1", "depth-2"), uploaded);
             submitter.clearWorld();
             meshes.clear();
             submitter.forgetMeshes();
+            assertFalse(submitter.hasResidentDepthMesh("opaque", geometry));
             assertTrue(submitter.submittedDepth().isEmpty());
             assertEquals(List.of("depth-1", "depth-2"), released);
         }

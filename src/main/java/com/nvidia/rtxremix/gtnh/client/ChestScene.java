@@ -59,29 +59,32 @@ final class ChestScene {
     ChestScene(MeshUploader meshUploader, RendererScene scene) {
         this.meshUploader = meshUploader;
         this.scene = scene;
-        retained = Boolean.getBoolean("rtxremix.gtnh.retainedChests")
+        retained = RemixClient.booleanProperty("rtxremix.gtnh.retainedChests", true)
                 ? new RetainedEntityPartRegistry<>(RemixMeshStore.Instance::close) : null;
     }
 
-    void capture(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene, int originX, int originZ) {
-        if (chest.isInvalid() || captured.size() > MAX_PARTS - 3) return;
+    boolean capture(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene, int originX, int originZ) {
+        if (chest.isInvalid() || captured.size() > MAX_PARTS - 3) return false;
         var texture = textures.computeIfAbsent(textureId,
                 id -> uploadTexture(id, RemixClient.angelicaLoaded() ? null : relief(chest)));
-        if (texture == null) return;
-        addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
-        addPart(chest, 1, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
-        addPart(chest, 2, model.chestBelow, texture, modelToScene, model.chestBelow.rotateAngleX, originX, originZ);
+        if (texture == null) return false;
+        int before = captured.size();
+        boolean lid = addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
+        boolean knob = addPart(chest, 1, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
+        boolean below = addPart(chest, 2, model.chestBelow, texture, modelToScene, model.chestBelow.rotateAngleX, originX, originZ);
+        return lid && knob && below && captured.size() > before;
     }
 
-    private void addPart(TileEntity chest, int slot, ModelRenderer model, ChestTexture texture,
+    private boolean addPart(TileEntity chest, int slot, ModelRenderer model, ChestTexture texture,
             Matrix4f modelToScene, float rotationX, int originX, int originZ) {
-        if (model.isHidden || !model.showModel || model.cubeList.isEmpty()) return;
+        if (model.isHidden || !model.showModel || model.cubeList.isEmpty()) return true;
         var mesh = texture.meshes.computeIfAbsent(model, part -> uploadMesh(part, texture.material));
-        if (mesh == null) return;
+        if (mesh == null) return false;
         var transform = new Matrix4f(modelToScene).translate(model.offsetX + model.rotationPointX * SCALE,
                 model.offsetY + model.rotationPointY * SCALE, model.offsetZ + model.rotationPointZ * SCALE)
                 .rotateZ(model.rotateAngleZ).rotateY(model.rotateAngleY).rotateX(rotationX);
         captured.add(new Part(chest, slot, mesh, transform, originX, originZ));
+        return true;
     }
 
     int submit(World world, int originX, int originZ) {
@@ -136,23 +139,48 @@ final class ChestScene {
         if (retained != null) retained.clear();
     }
 
-    boolean hasSubmittedDepth() { return !submitted.isEmpty(); }
+    boolean hasVisibleSubmittedDepth(SceneCamera camera) {
+        for (var part : submitted) {
+            camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
+            if (GeometryDepthMask.boxInClipFrustum(partToClip, part.mesh().bounds())) return true;
+        }
+        return false;
+    }
 
     void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
-        for (var part : submitted) {
-            mask.setTransform(camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip));
-            mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
+        if (submitted.size() <= 3) {
+            for (var part : submitted) drawPartDepth(mask, camera, part);
+            return;
         }
+        // Group lid/knob/base across chests so identical VBOs stay bound across consecutive draws.
+        for (int slot = 0; slot < 3; slot++) {
+            for (var part : submitted) {
+                if (part.slot() == slot) drawPartDepth(mask, camera, part);
+            }
+        }
+    }
+
+    private void drawPartDepth(GeometryDepthMask mask, SceneCamera camera, Part part) {
+        camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
+        if (!GeometryDepthMask.boxInClipFrustum(partToClip, part.mesh().bounds())) return;
+        mask.setTransform(partToClip);
+        mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
     }
 
     int drawDepth(GeometryDepthMask mask, SceneCamera camera, int width, int height) {
         var source = !captured.isEmpty() ? captured : submitted;
         if (source.isEmpty()) return 0;
-        return mask.render(width, height, false, () -> {
-            for (var part : source) {
-                mask.setTransform(camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip));
-                mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
+        boolean visible = false;
+        for (var part : source) {
+            camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
+            if (GeometryDepthMask.boxInClipFrustum(partToClip, part.mesh().bounds())) {
+                visible = true;
+                break;
             }
+        }
+        if (!visible) return 0;
+        return mask.render(width, height, false, () -> {
+            for (var part : source) drawPartDepth(mask, camera, part);
         });
     }
 
@@ -253,15 +281,17 @@ final class ChestScene {
         });
         var upload = meshUploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX,
                 ChestScene::uploadDepthGeometry);
-        return new ChestMesh(upload.mesh(), upload.depthGeometry(), QuadIndexBuffer.indexCount(vertices));
+        var depth = upload.depthGeometry();
+        return new ChestMesh(upload.mesh(), depth.buffer(), QuadIndexBuffer.indexCount(vertices), depth.bounds());
     }
 
-    private static int uploadDepthGeometry(FloatBuffer positions) {
+    private static DepthGeometry uploadDepthGeometry(FloatBuffer positions) {
+        var bounds = GeometryDepthMask.computeBounds(positions);
         int buffer = glCreateBuffers();
         if (buffer == 0) throw new IllegalStateException("Unable to allocate chest depth geometry");
         try {
             glNamedBufferData(buffer, positions, GL_STATIC_DRAW);
-            return buffer;
+            return new DepthGeometry(buffer, bounds);
         } catch (RuntimeException | LinkageError error) {
             try {
                 glDeleteBuffers(buffer);
@@ -306,6 +336,8 @@ final class ChestScene {
         }
     }
 
-    private record ChestMesh(RemixMeshStore.Mesh nativeMesh, int depthBuffer, int depthVertices) {}
+    private record DepthGeometry(int buffer, GeometryDepthMask.DepthBounds bounds) {}
+    private record ChestMesh(RemixMeshStore.Mesh nativeMesh, int depthBuffer, int depthVertices,
+                             GeometryDepthMask.DepthBounds bounds) {}
     private record Part(TileEntity chest, int slot, ChestMesh mesh, Matrix4f transform, int originX, int originZ) {}
 }

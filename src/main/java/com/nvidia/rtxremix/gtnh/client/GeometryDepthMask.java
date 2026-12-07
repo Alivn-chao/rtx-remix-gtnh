@@ -9,6 +9,7 @@ import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
 
+import java.nio.FloatBuffer;
 import java.util.List;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
@@ -61,6 +62,8 @@ final class GeometryDepthMask implements AutoCloseable {
     private final int framebuffer = glCreateFramebuffers();
     private final FrustumIntersection frustum = new FrustumIntersection();
     private final Vector3f rasterOffset = new Vector3f();
+    private final float[] matrixBuffer = new float[16];
+    private int boundBuffer;
     private int depth;
     private int waterGlassSurfaces;
     private int physicalSurfaces;
@@ -198,6 +201,71 @@ final class GeometryDepthMask implements AutoCloseable {
             glUniform3f(sectionOffset, rasterOffset.x, rasterOffset.y, rasterOffset.z);
             draw(sectionBounds, BOX_TRIANGLES.length);
         }
+    }
+
+    record DepthBounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        static final DepthBounds UNBOUNDED = new DepthBounds(
+                Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN);
+
+        boolean valid() {
+            return Float.isFinite(minX) && Float.isFinite(minY) && Float.isFinite(minZ)
+                    && Float.isFinite(maxX) && Float.isFinite(maxY) && Float.isFinite(maxZ)
+                    && minX <= maxX && minY <= maxY && minZ <= maxZ;
+        }
+    }
+
+    static DepthBounds computeBounds(FloatBuffer positions) {
+        if (positions == null || positions.remaining() < 3) return DepthBounds.UNBOUNDED;
+        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+        int start = positions.position();
+        int end = positions.limit();
+        for (int i = start; i + 2 < end; i += 3) {
+            float x = positions.get(i);
+            float y = positions.get(i + 1);
+            float z = positions.get(i + 2);
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return DepthBounds.UNBOUNDED;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
+        }
+        return minX <= maxX ? new DepthBounds(minX, minY, minZ, maxX, maxY, maxZ) : DepthBounds.UNBOUNDED;
+    }
+
+    static boolean boxInClipFrustum(Matrix4fc modelToClip, DepthBounds bounds) {
+        if (bounds == null || !bounds.valid()) return true;
+        return boxInClipFrustum(modelToClip, bounds.minX(), bounds.minY(), bounds.minZ(),
+                bounds.maxX(), bounds.maxY(), bounds.maxZ());
+    }
+
+    static boolean boxInClipFrustum(Matrix4fc m, float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ) {
+        float m00 = m.m00(), m01 = m.m01(), m02 = m.m02(), m03 = m.m03();
+        float m10 = m.m10(), m11 = m.m11(), m12 = m.m12(), m13 = m.m13();
+        float m20 = m.m20(), m21 = m.m21(), m22 = m.m22(), m23 = m.m23();
+        float m30 = m.m30(), m31 = m.m31(), m32 = m.m32(), m33 = m.m33();
+        boolean allLeft = true, allRight = true, allBottom = true, allTop = true, allNear = true, allFar = true;
+        for (int corner = 0; corner < 8; corner++) {
+            float cx = (corner & 1) == 0 ? minX : maxX;
+            float cy = (corner & 2) == 0 ? minY : maxY;
+            float cz = (corner & 4) == 0 ? minZ : maxZ;
+            float x = m00 * cx + m10 * cy + m20 * cz + m30;
+            float y = m01 * cx + m11 * cy + m21 * cz + m31;
+            float z = m02 * cx + m12 * cy + m22 * cz + m32;
+            float w = m03 * cx + m13 * cy + m23 * cz + m33;
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z) || !Float.isFinite(w)) return true;
+            allLeft &= x < -w;
+            allRight &= x > w;
+            allBottom &= y < -w;
+            allTop &= y > w;
+            allNear &= z < -w;
+            allFar &= z > w;
+            if (!(allLeft | allRight | allBottom | allTop | allNear | allFar)) return true;
+        }
+        return false;
     }
 
     static boolean sectionInFrustum(FrustumIntersection frustum, float x, float y, float z) {
@@ -363,8 +431,10 @@ final class GeometryDepthMask implements AutoCloseable {
                 glUniform1i(expandSection, forgeExpansion ? 1 : 0);
                 glUniform3f(sectionOffset, 0, 0, 0);
                 glBindVertexArray(vao);
+                boundBuffer = 0;
                 drawGeometry.run();
             } finally {
+                boundBuffer = 0;
                 glVertexArrayVertexBuffer(vao, 0, 0, 0, 3 * Float.BYTES);
                 glBindVertexArray(oldVao);
                 glUseProgram(oldProgram);
@@ -390,13 +460,14 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     void setTransform(Matrix4fc modelToClip) {
-        try (var stack = MemoryStack.stackPush()) {
-            glUniformMatrix4fv(matrix, false, modelToClip.get(stack.mallocFloat(16)));
-        }
+        glUniformMatrix4fv(matrix, false, modelToClip.get(matrixBuffer));
     }
 
     void draw(int buffer, int vertices) {
-        glVertexArrayVertexBuffer(vao, 0, buffer, 0, 3 * Float.BYTES);
+        if (boundBuffer != buffer) {
+            glVertexArrayVertexBuffer(vao, 0, buffer, 0, 3 * Float.BYTES);
+            boundBuffer = buffer;
+        }
         glDrawArrays(GL_TRIANGLES, 0, vertices);
     }
 

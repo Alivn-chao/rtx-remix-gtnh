@@ -1,6 +1,8 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.gtnewhorizons.angelica.glsm.GLSMBlend;
+import com.gtnewhorizons.angelica.glsm.GLSMEnable;
+import com.gtnewhorizons.angelica.glsm.GLSMQueries;
 import com.nvidia.rtxremix.CameraInfo;
 import com.gtnewhorizons.angelica.glsm.GLSMTextures;
 import com.nvidia.rtxremix.gtnh.client.GraphicsSettings.Option;
@@ -52,6 +54,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -155,6 +158,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean templateCaptureFailed;
     private AngelicaTemplateCapture angelicaTemplates;
     private int entityParts;
+    private int entityDepthOnlyParts;
+    private long entityDepthOnlyFrames;
     private long sameFrameComposites;
     private long lateRasterComposites;
     private long tessellatorHandoffs;
@@ -193,6 +198,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             System.getProperty("rtxremix.gtnh.angelicaChests", PRIMARY_SCENE ? "true" : "false"));
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
+    private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
+            PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaEntityDepthOnly", true);
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -311,6 +318,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!entityCaptureReady && worldEntities != null) worldEntities.discardCapture();
         entityCaptureReady = false;
         entityParts = 0;
+        entityDepthOnlyParts = 0;
     }
 
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
@@ -373,15 +381,51 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         });
     }
 
-    private static int drawAngelicaDepthOnly(IntSupplier draw) {
+    static int drawAngelicaDepthOnly(IntSupplier draw) {
         var mask = GLSMBlend.getColorMask();
         boolean red = mask.red, green = mask.green, blue = mask.blue, alpha = mask.alpha;
+        if (!red && !green && !blue && !alpha) return draw.getAsInt();
         GLSMBlend.glColorMask(false, false, false, false);
         try {
             return draw.getAsInt();
         } finally {
             GLSMBlend.glColorMask(red, green, blue, alpha);
         }
+    }
+
+    static void drawAngelicaDepthOnly(Runnable draw) {
+        var mask = GLSMBlend.getColorMask();
+        boolean red = mask.red, green = mask.green, blue = mask.blue, alpha = mask.alpha;
+        if (!red && !green && !blue && !alpha) {
+            draw.run();
+            return;
+        }
+        GLSMBlend.glColorMask(false, false, false, false);
+        try {
+            draw.run();
+        } finally {
+            GLSMBlend.glColorMask(red, green, blue, alpha);
+        }
+    }
+
+    boolean drawAngelicaDepthOnly(BooleanSupplier draw) {
+        var mask = GLSMBlend.getColorMask();
+        boolean red = mask.red, green = mask.green, blue = mask.blue, alpha = mask.alpha;
+        if (!red && !green && !blue && !alpha) return draw.getAsBoolean();
+        GLSMBlend.glColorMask(false, false, false, false);
+        try {
+            boolean queued = draw.getAsBoolean();
+            if (queued) entityDepthOnlyParts++;
+            return queued;
+        } finally {
+            GLSMBlend.glColorMask(red, green, blue, alpha);
+        }
+    }
+
+    private boolean wantsAngelicaEntityDepthOnly() {
+        if (!ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()) return false;
+        var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
+        return target != null && composite.hasDepthOnlyTerrainPreview(target);
     }
 
     private void checkpointPrimaryTerrain(Minecraft game) {
@@ -566,8 +610,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
         var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
-        boolean hasChestDepth = chests.hasSubmittedDepth();
-        boolean hasEntityDepth = worldEntities != null && worldEntities.hasSubmittedDepth();
+        boolean hasChestDepth = chests.hasVisibleSubmittedDepth(camera);
+        boolean hasEntityDepth = worldEntities != null && worldEntities.hasVisibleSubmittedDepth(camera);
         int shapeDepth = 0;
         if (!machines.isEmpty() || hasChestDepth || hasEntityDepth) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
@@ -606,6 +650,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (!terrain.visibleClearGlass().isEmpty()) clearGlassFrames++;
         }
         if (handoff != null) tessellatorHandoffs += handoff.commit();
+        if (entityDepthOnlyParts > 0) entityDepthOnlyFrames++;
         if (primaryTerrainCovered && previewDepth != 0) primaryTerrainFrames++;
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
@@ -644,24 +689,47 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     boolean wantsWorldEntityCapture() { return entityCaptureReady; }
 
-    void captureWorldModel(Object owner, ModelRenderer model, float scale) {
+    boolean captureWorldModel(Object owner, ModelRenderer model, float scale, boolean allowDepthOnly) {
         try {
-            worldEntities.captureModel(owner, model, scale, cameraCapture, camera);
+            return worldEntities.captureModel(owner, model, scale, cameraCapture, camera,
+                    allowDepthOnly && wantsAngelicaEntityDepthOnly());
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
+            return false;
         }
     }
 
-    void captureAngelicaTemplate(Object owner, Object template, ResourceLocation texture, Object material,
-            boolean usesTextureMatrix, boolean tesr) {
-        if (templateCaptureFailed) return;
+    Object chestDepthOnlyMaterial(Object material) {
+        return wantsAngelicaEntityDepthOnly() ? AngelicaTemplateCapture.toDepthOnlyMaterial(material) : material;
+    }
+
+    Object prepareInstancedTemplateMaterial(Object owner, Object template, ResourceLocation texture, Object material) {
+        if (templateCaptureFailed || !wantsAngelicaEntityDepthOnly()) return material;
         try {
-            if (!RemixClient.canCheckpointWorldRaster()) return;
+            if (!RemixClient.canCheckpointWorldRaster()) return material;
             if (angelicaTemplates == null) angelicaTemplates = new AngelicaTemplateCapture(worldEntities, cameraCapture, camera);
-            angelicaTemplates.capture(owner, template, texture, material, usesTextureMatrix, tesr);
+            return angelicaTemplates.prepareDepthOnlyMaterial(owner, template, texture, material);
         } catch (RuntimeException | LinkageError error) {
             templateCaptureFailed = true;
             RemixClient.LOG.warn("RTX Remix cannot import Angelica's cached geometry.", error);
+            return material;
+        }
+    }
+
+    Object captureAngelicaTemplate(Object owner, Object template, ResourceLocation texture, Object material,
+            boolean usesTextureMatrix, boolean tesr, boolean depthOnlyQueued) {
+        if (templateCaptureFailed) return material;
+        try {
+            if (!RemixClient.canCheckpointWorldRaster()) return material;
+            if (angelicaTemplates == null) angelicaTemplates = new AngelicaTemplateCapture(worldEntities, cameraCapture, camera);
+            var effective = angelicaTemplates.capture(owner, template, texture, material, usesTextureMatrix, tesr,
+                    tesr && wantsAngelicaEntityDepthOnly());
+            if ((tesr && effective != material) || (!tesr && depthOnlyQueued)) entityDepthOnlyParts++;
+            return effective;
+        } catch (RuntimeException | LinkageError error) {
+            templateCaptureFailed = true;
+            RemixClient.LOG.warn("RTX Remix cannot import Angelica's cached geometry.", error);
+            return material;
         }
     }
 
@@ -731,21 +799,30 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RemixClient.LOG.warn("RTX Remix world entity capture unavailable. Using the game's entity renderer.", error);
     }
 
-    void captureChest(TileEntity chest, ModelChest model, ResourceLocation textureLocation) {
+    boolean captureChest(TileEntity chest, ModelChest model, ResourceLocation textureLocation) {
         int textureId;
         if (textureLocation != null) {
             // Cached TESRs can queue draws for a named texture before it is bound.
             var texture = Minecraft.getMinecraft().getTextureManager().getTexture(textureLocation);
-            if (texture == null) return;
+            if (texture == null) return false;
             textureId = texture.getGlTextureId();
         } else {
             textureId = RemixClient.angelicaLoaded() ? GLSMTextures.getBoundTextureForServerState()
                     : glGetInteger(GL_TEXTURE_BINDING_2D);
         }
-        if (textureId > 0) {
-            chests.capture(chest, model, textureId, cameraCapture.currentModelToScene(camera),
-                    camera.originX(), camera.originZ());
+        if (textureId <= 0) return false;
+        boolean captured = chests.capture(chest, model, textureId, cameraCapture.currentModelToScene(camera),
+                camera.originX(), camera.originZ());
+        if (!captured || !wantsAngelicaEntityDepthOnly()) return false;
+        var world = Minecraft.getMinecraft().theWorld;
+        if (world == null || chest.getWorldObj() != world
+                || world.getTileEntity(chest.xCoord, chest.yCoord, chest.zCoord) != chest) return false;
+        if (textureLocation == null && (GLSMEnable.glIsEnabled(GL_BLEND)
+                || !GLSMEnable.glIsEnabled(GL_DEPTH_TEST) || !GLSMQueries.glGetBoolean(GL_DEPTH_WRITEMASK))) {
+            return false;
         }
+        entityDepthOnlyParts++;
+        return true;
     }
 
     private int submitChestParts(Minecraft game) {
@@ -1552,6 +1629,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         chestParts = 0;
         entityCaptureReady = false;
         entityParts = 0;
+        entityDepthOnlyParts = 0;
+        entityDepthOnlyFrames = 0;
         composite.resetCoverage();
     }
 
@@ -1747,6 +1826,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                         + worldEntities.instancedTemplateParts() + " instanced template parts" : "")
                                 + (SAME_FRAME_SCENE && entityParts > 0 ? ", " + worldEntities.blendedParts()
                                         + " blended entity parts" : "")
+                                + (ANGELICA_ENTITY_DEPTH_ONLY && RemixClient.angelicaLoaded()
+                                        ? ", " + entityDepthOnlyParts + " depth-only entity/chest parts ("
+                                                + entityDepthOnlyFrames + " frames)" : "")
                                 + (CAPTURE_FIRST_PERSON ? ", " + worldEntities.viewModelParts() + " first-person parts" : ""))
                 + (SAME_FRAME_SCENE ? ", " + sameFrameComposites + " same-frame scene composites, "
                         + lateRasterComposites + " late raster composites, "
