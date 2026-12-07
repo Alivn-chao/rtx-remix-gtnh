@@ -13,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -257,6 +258,51 @@ class BlockLightsTest {
             assertEquals(64.0 + 4.5 / 16.0, source.lamp().y(), 1e-4);
             assertTrue(source.lamp().blue() > source.lamp().red());
         }
+    }
+
+    @Test
+    void skipsCameraRegatherWhenAllLightsFitBudgetAndHandlesNegativeCells() {
+        var lights = new BlockLights(null);
+        var torchA = new BlockLights.Source(-64, 64, -128, 14, BlockLights.Emitter.TORCH, 5, false);
+        var torchB = new BlockLights.Source(12, 65, 34, 14, BlockLights.Emitter.TORCH, 5, false);
+
+        assertTrue(lights.beginFrame(0, 64, 0, 0, 0));
+        lights.gather(List.of(torchA, torchB));
+        lights.draw();
+        assertEquals(1, lights.reconcileCount());
+        assertEquals(2, lights.activeCount());
+
+        // Under budget with no ranged accents: moving the camera should not trigger re-gather or reconcile.
+        assertFalse(lights.beginFrame(50, 64, 50, 0, 0),
+                "moving camera when all lights fit budget and no ranged accents exist must stay cached");
+        lights.draw();
+        assertEquals(1, lights.reconcileCount());
+
+        // Shifting scene origin invalidates placements even when the source set is unchanged.
+        assertTrue(lights.beginFrame(50, 64, 50, 1024, 0));
+        lights.gather(List.of(torchA, torchB));
+        lights.draw();
+        assertEquals(2, lights.reconcileCount());
+
+        // Explicit invalidate with identical selection & same origin must skip redundant reconcile.
+        lights.invalidate();
+        assertTrue(lights.beginFrame(50, 64, 50, 1024, 0));
+        lights.gather(List.of(torchA, torchB));
+        lights.draw();
+        assertEquals(2, lights.reconcileCount(), "identical light selection at same origin should skip reconcile");
+
+        // Adding a ranged indicator restores 2-block camera responsiveness.
+        var indicator = new BlockLights.Lamp(52.5, 64.5, 50.5, 0.2f, 0.2f,
+                new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 1, 0), new org.joml.Vector3f(0, 0, -1),
+                10f, 10f, 10f).source();
+        lights.invalidate();
+        assertTrue(lights.beginFrame(50, 64, 50, 1024, 0));
+        lights.gather(List.of(torchA, torchB, indicator));
+        lights.draw();
+        assertEquals(3, lights.reconcileCount());
+        assertEquals(1, lights.indicatorCount());
+        assertFalse(lights.beginFrame(51, 64, 50, 1024, 0), "1-block move stays within 2-block indicator threshold");
+        assertTrue(lights.beginFrame(52.1, 64, 50, 1024, 0), "2-block move triggers indicator re-selection");
     }
 
     private static BlockLights.Candidate light(int x, int y, int z, double distanceSquared) {

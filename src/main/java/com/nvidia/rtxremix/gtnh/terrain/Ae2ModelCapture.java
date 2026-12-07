@@ -415,7 +415,7 @@ public final class Ae2ModelCapture {
         for (int i = 0; i < 3; i++) {
             if (counts[i] == 0) continue;
             outBuffers[i] = ByteBuffer.allocate(counts[i] * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
-            result.add(new TerrainScene.RawSurface(format, targets[i], outBuffers[i]));
+            result.add(TerrainScene.RawSurface.owned(format, targets[i], outBuffers[i]));
         }
         for (int quad = 0; quad < quadCount; quad++) {
             var target = outBuffers[bucket[quad]];

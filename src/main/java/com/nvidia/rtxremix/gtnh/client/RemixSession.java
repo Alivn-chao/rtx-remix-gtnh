@@ -181,6 +181,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String translucentPassStatus = "pass not reached";
     private long deferredWaterFrames;
     private long translucentDepthOnlyFrames;
+    private long skippedTranslucentSorts;
+    private long skippedOpaqueTerrainDraws;
     private long deferredGlassFrames;
     private long clearGlassFrames;
     private boolean coveredHostTranslucency;
@@ -200,6 +202,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
     private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaEntityDepthOnly", true);
+    private static final boolean SKIP_TRANSLUCENT_SORT =
+            PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.skipTranslucentSort", true);
+    private static final boolean EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW =
+            PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.experimentalSkipAngelicaOpaqueDraw");
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -375,10 +381,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             draw.run();
             return;
         }
+        if (EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW && primaryTerrainCovered) {
+            skippedOpaqueTerrainDraws++;
+            return;
+        }
         drawAngelicaDepthOnly(() -> {
             draw.run();
             return 0;
         });
+    }
+
+    boolean shouldSkipTranslucentSort(Minecraft game, int x, int y, int z, Object owner, int buildTime) {
+        if (!SKIP_TRANSLUCENT_SORT || deferredTranslucencyFailed || game.renderViewEntity == null) return false;
+        boolean water = waterAllowed(game);
+        boolean glass = glassAllowed(game);
+        if (!water && !glass) return false;
+        if (!terrain.ownsTranslucentSection(x, y, z, owner, buildTime, water, glass)) return false;
+        skippedTranslucentSorts++;
+        return true;
     }
 
     static int drawAngelicaDepthOnly(IntSupplier draw) {
@@ -1617,6 +1637,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         translucentDepthOnlyFrames = 0;
+        skippedTranslucentSorts = 0;
+        skippedOpaqueTerrainDraws = 0;
         deferredGlassFrames = 0;
         clearGlassFrames = 0;
         checkedTranslucentSections = 0;
@@ -1835,6 +1857,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + deferredWaterFrames + " deferred water composites"
                         + (!ANGELICA_TRANSLUCENT_DEPTH_ONLY ? "" : ", " + translucentDepthOnlyFrames
                                 + " depth-only translucent composites (" + translucentPassStatus + ")")
+                        + (!SKIP_TRANSLUCENT_SORT ? "" : ", " + skippedTranslucentSorts + " translucent sorts skipped")
+                        + (!EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW ? ""
+                                : ", " + skippedOpaqueTerrainDraws + " opaque terrain draws skipped (experimental)")
                         + (checkedTranslucentSections == 0 ? ", translucent pass " + translucentPassStatus : ", " + unresolvedTranslucentSections
                                 + "/" + checkedTranslucentSections + " translucent sections pending or host-only")
                         + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "

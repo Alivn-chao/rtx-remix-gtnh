@@ -728,6 +728,27 @@ class CeleritasTranslucentCaptureTest {
         horizontal(output, format, x, x + 1, 1, 4, 5, u, v);
     }
 
+    @Test
+    void copySurfacesReusesOwnedHeapBuffersWithoutCopyingBorrowedBuffers() {
+        int quadBytes = 4 * TerrainVertexFormat.COMPACT.stride;
+        var ownedBuffer = ByteBuffer.allocate(quadBytes);
+        ownedBuffer.put(0, (byte) 42);
+        var borrowedBuffer = ByteBuffer.allocate(quadBytes);
+        borrowedBuffer.put(0, (byte) 77);
+
+        var copied = TerrainScene.copySurfaces(List.of(
+                TerrainScene.RawSurface.owned(TerrainVertexFormat.COMPACT, TerrainScene.Layer.WATER, ownedBuffer),
+                new TerrainScene.RawSurface(TerrainVertexFormat.COMPACT, TerrainScene.Layer.SOLID, borrowedBuffer)),
+                null);
+
+        assertEquals(2, copied.size());
+        assertSame(ownedBuffer.array(), copied.get(0).data(),
+                "owned heap RawSurface must hand off its backing array with zero copy");
+        assertNotSame(borrowedBuffer.array(), copied.get(1).data(),
+                "borrowed RawSurface must still copy defensively");
+        assertEquals((byte) 77, copied.get(1).data()[0]);
+    }
+
     private static void horizontal(ByteBuffer output, TerrainVertexFormat format, float x0, float x1, float y,
             float z0, float z1, float u, float v) {
         vertex(output, format, x0, y, z0, u, v);

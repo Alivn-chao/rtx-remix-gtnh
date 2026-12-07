@@ -502,6 +502,40 @@ class RendererSceneTest {
     }
 
     @Test
+    void ownsTranslucentSectionOnlyWhenLiveNativeOpticsHaveNoFallback() {
+        var fixture = new Fixture(false);
+        var owner = new Object();
+        var section = new TerrainSection(16, 64, 32, owner, () -> false, true, true);
+        var withFallback = new TerrainSection(32, 64, 32, owner, () -> false, true, true);
+        var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection s,
+                    List<String> surfaces) {
+                var water = new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "water-depth");
+                var fallback = s == withFallback ? "fallback-depth" : null;
+                return new TerrainSectionMeshes<>(null, null, null, water, null, null, fallback, "meta");
+            }
+            @Override public void requestRebuild(String frame, TerrainSection s) {}
+            @Override public void releaseDepth(String depth) {}
+            @Override public void sectionChanged(String previous, String replacement) {}
+        }, false, surface -> surface);
+
+        manager.accept(section, 7, 16, 16, () -> List.of("water"));
+        manager.accept(withFallback, 7, 16, 16, () -> List.of("water+fallback"));
+        assertTrue(manager.update("frame", 0, 0, 0));
+
+        assertTrue(manager.ownsTranslucentSection(16, 64, 32, owner, 7, true, true));
+        assertFalse(manager.ownsTranslucentSection(16, 64, 32, owner, 7, false, true),
+                "water disabled must not claim ownership of a water section");
+        assertFalse(manager.ownsTranslucentSection(16, 64, 32, owner, 8, true, true),
+                "stale build version must not claim ownership");
+        assertFalse(manager.ownsTranslucentSection(32, 64, 32, owner, 7, true, true),
+                "section with host translucent fallback must keep host sorting");
+        fixture.scene.close(fixture);
+    }
+
+    @Test
     void unpublishedMeshCanBeDiscardedWithoutWaitingForAFrame() {
         var fixture = new Fixture(true);
         fixture.createMesh().discard();

@@ -51,37 +51,72 @@ public final class CeleritasTranslucentCapture {
 
     public static List<TerrainScene.RawSurface> captureOpaque(World world, TerrainSection section,
             TerrainScene.RawSurface opaque, TerrainOptics optics, boolean clearGlass) {
-        if (!world.getChunkProvider().chunkExists(section.x() >> 4, section.z() >> 4)) return List.of(opaque);
-        var machines = Block.getBlockFromName("gregtech:gt.blockmachines");
-        return captureOpaque(opaque, optics, clearGlass,
-                (x, y, z) -> world.getBlock(section.x() + x, section.y() + y, section.z() + z), machines);
+        int cx = section.x() >> 4, cy = section.y() >> 4, cz = section.z() >> 4;
+        var provider = world.getChunkProvider();
+        if (cy < 0 || !provider.chunkExists(cx, cz)) return List.of(opaque);
+        var storages = provider.provideChunk(cx, cz).getBlockStorageArray();
+        if (cy >= storages.length) return List.of(opaque);
+        var storage = storages[cy];
+        if (storage == null || storage.isEmpty()) return List.of(opaque);
+
+        var glass = Blocks.glass;
+        var glassPane = Blocks.glass_pane;
+        var alloyGlass = optics.ic2GlassBlock();
+        var machines = optics.gtMachineBlock();
+        var grass = Blocks.grass;
+        int present = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    var block = storage.getBlockByExtId(x, y, z);
+                    if (block == Blocks.air) continue;
+                    if (clearGlass && block == glass) present |= 1;
+                    else if (clearGlass && block == glassPane) present |= 2;
+                    else if (alloyGlass != null && block == alloyGlass) present |= 4;
+                    else if (machines != null && block == machines) present |= 8;
+                    else if (block == grass) present |= 16;
+                }
+            }
+        }
+        if (present == 0) return List.of(opaque);
+        return captureOpaque(opaque, optics, clearGlass, storage::getBlockByExtId, machines, present);
     }
 
     static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
             boolean clearGlass, BlockAt blockAt, Block machines) {
-        var cube = clearGlass && Blocks.glass != null
+        return captureOpaque(opaque, optics, clearGlass, blockAt, machines, clearGlass ? 31 : (4 | 8 | 16));
+    }
+
+    private static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
+            boolean clearGlass, BlockAt blockAt, Block machines, int present) {
+        var cube = (present & 1) != 0 && clearGlass && Blocks.glass != null
                 ? GlassSprite.sides(optics.glassLayer(Blocks.glass, 0), Blocks.glass, 0, null) : null;
-        var pane = clearGlass && Blocks.glass_pane != null
+        var pane = (present & 2) != 0 && clearGlass && Blocks.glass_pane != null
                 ? GlassSprite.sides(optics.glassLayer(Blocks.glass_pane, 0), Blocks.glass_pane, 0,
                         ((BlockPane) Blocks.glass_pane).func_150097_e()) : null;
-        var alloyGlass = optics.ic2GlassBlock();
+        var alloyGlass = (present & 4) != 0 ? optics.ic2GlassBlock() : null;
         var alloy = alloyGlass == null ? null : clearGlass
                 ? GlassSprite.sides(optics.glassLayer(alloyGlass, 0), alloyGlass, 0, null)
                 : new GlassSprite(TerrainScene.Layer.HOST_CUTOUT, List.of());
+        boolean hasGlass = cube != null || pane != null || alloy != null;
+        boolean hasOpaque = (present & (8 | 16)) != 0;
+        if (!hasGlass && !hasOpaque) return List.of(opaque);
+        GlassAt glassAt = !hasGlass ? null : (x, y, z) -> {
+            var block = blockAt.at(x, y, z);
+            if (block == null) return null;
+            if (cube != null && block == Blocks.glass) return cube;
+            if (pane != null && block == Blocks.glass_pane) return pane;
+            if (alloy != null && block == alloyGlass) return alloy;
+            return null;
+        };
+        OpaqueAt opaqueAt = !hasOpaque ? null : (x, y, z) -> {
+            var block = blockAt.at(x, y, z);
+            if (block == null) return null;
+            if (machines != null && block == machines) return TerrainScene.Layer.MACHINE;
+            return Blocks.grass != null && block == Blocks.grass ? TerrainScene.Layer.GRASS_BLOCK : null;
+        };
         var surfaces = classify(new Input(opaque.format(), opaque.vertices()), null, null,
-                (x, y, z) -> null, (x, y, z) -> {
-                    var block = blockAt.at(x, y, z);
-                    if (block == null) return null;
-                    if (block == Blocks.glass) return cube;
-                    if (block == Blocks.glass_pane) return pane;
-                    if (alloy != null && block == alloyGlass) return alloy;
-                    return null;
-                }, opaque.layer(), (x, y, z) -> {
-                    var block = blockAt.at(x, y, z);
-                    if (block == null) return null;
-                    if (machines != null && block == machines) return TerrainScene.Layer.MACHINE;
-                    return Blocks.grass != null && block == Blocks.grass ? TerrainScene.Layer.GRASS_BLOCK : null;
-                });
+                (x, y, z) -> null, glassAt, opaque.layer(), opaqueAt);
         return surfaces.isEmpty() ? List.of(opaque) : surfaces;
     }
 
@@ -350,14 +385,14 @@ public final class CeleritasTranslucentCapture {
             if (counts[profile] == 0) continue;
             fallbackQuads -= counts[profile];
             filtered[profile] = ByteBuffer.allocate(counts[profile] * quadBytes);
-            surfaces.add(new TerrainScene.RawSurface(format, PROFILES[profile], filtered[profile]));
+            surfaces.add(TerrainScene.RawSurface.owned(format, PROFILES[profile], filtered[profile]));
         }
         if (fallbackLayer != null && fallbackQuads == profiles.length) {
             return List.of(new TerrainScene.RawSurface(format, fallbackLayer, bytes));
         }
         ByteBuffer fallback = fallbackLayer != null && fallbackQuads > 0 ? ByteBuffer.allocate(fallbackQuads * quadBytes) : null;
         if (fallback != null) {
-            surfaces.add(new TerrainScene.RawSurface(format, fallbackLayer, fallback));
+            surfaces.add(TerrainScene.RawSurface.owned(format, fallbackLayer, fallback));
         }
         for (int quad = 0; quad < profiles.length; quad++) {
             var output = profiles[quad] == 0 ? fallback : filtered[profiles[quad] - 1];

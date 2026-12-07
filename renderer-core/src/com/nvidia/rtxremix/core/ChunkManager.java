@@ -125,6 +125,20 @@ public final class ChunkManager<F, S, D, M> {
         return true;
     }
 
+    /** True when a single section's translucent geometry is completely covered by live RTX optics with no host fallback. */
+    public boolean ownsTranslucentSection(int x, int y, int z, Object owner, int buildTime,
+            boolean water, boolean glass) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null || resident.buildTime() != buildTime) return false;
+        var section = resident.section();
+        var assets = resident.assets();
+        return section.owner() == owner && !section.isDisposed() && section.translucentComplete()
+                && assets.translucentFallback() == null
+                && (assets.water != null || assets.glass != null)
+                && (assets.water == null || (water && available(assets.water) && assets.water.depth != null))
+                && (assets.glass == null || (glass && available(assets.glass) && assets.glass.depth != null));
+    }
+
     private TerrainSectionMeshes<D, M> translucentAssets(TerrainSection.Build build) {
         var resident = sections.resident(TerrainSection.key(build.x(), build.y(), build.z()));
         if (resident == null || resident.buildTime() != build.version()) return null;

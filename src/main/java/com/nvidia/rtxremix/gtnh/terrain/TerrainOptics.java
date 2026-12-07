@@ -25,9 +25,11 @@ public final class TerrainOptics {
     static final String ZTONES_GLASS = "Ztones:tile.glaxx";
     static final String TINKERS_STAINED_GLASS = "TConstruct:GlassBlock.StainedClear";
     static final String TINKERS_STAINED_GLASS_PANE = "TConstruct:GlassPaneClearStained";
+    static final String GT_MACHINES = "gregtech:gt.blockmachines";
 
     private final TranslucentMaterialRegistry registry;
     private final Block ic2GlassBlock;
+    private final Block gtMachineBlock;
     private final Block bwTieredBlock;
     private final Block bwExtraBlock;
     private final Block futureGlassBlock;
@@ -76,6 +78,7 @@ public final class TerrainOptics {
             Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
         this.registry = registry;
         this.ic2GlassBlock = ic2GlassBlock;
+        this.gtMachineBlock = findBlock(GT_MACHINES);
         this.bwTieredBlock = bwTieredBlock;
         this.bwExtraBlock = bwExtraBlock;
         this.futureGlassBlock = findBlock(FUTURE_GLASS);
@@ -185,6 +188,7 @@ public final class TerrainOptics {
     }
 
     Block ic2GlassBlock() { return ic2GlassBlock; }
+    Block gtMachineBlock() { return gtMachineBlock; }
     Block bwTieredBlock() { return bwTieredBlock; }
     Block bwExtraBlock() { return bwExtraBlock; }
     Block futureGlassBlock() { return futureGlassBlock; }

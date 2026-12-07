@@ -373,6 +373,12 @@ public final class RemixClient {
         }
     }
 
+    public static boolean shouldSkipTranslucentSort(int x, int y, int z, Object owner, int buildTime) {
+        if (!wantsDeferredTranslucency() || !wantsTerrainCapture()) return false;
+        var game = Minecraft.getMinecraft();
+        return game.theWorld == world && session.shouldSkipTranslucentSort(game, x, y, z, owner, buildTime);
+    }
+
     public static int renderOpaqueTerrain(float partialTicks, IntSupplier draw) {
         var game = Minecraft.getMinecraft();
         if (wantsTerrain() && worldRenderDepth == 1 && game.theWorld != null && game.theWorld == world

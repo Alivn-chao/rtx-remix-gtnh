@@ -160,7 +160,8 @@ public final class WaterOilContactFaces {
             var result = new ArrayList<TerrainScene.RawSurface>(buffers.size());
             buffers.forEach((layer, builder) -> {
                 if (builder.size > 0) {
-                    result.add(new TerrainScene.RawSurface(TerrainVertexFormat.FORGE, layer, builder.toByteBuffer(), true));
+                    result.add(TerrainScene.RawSurface.ownedSynthesized(TerrainVertexFormat.FORGE, layer,
+                            builder.toByteBuffer()));
                 }
             });
             return result;

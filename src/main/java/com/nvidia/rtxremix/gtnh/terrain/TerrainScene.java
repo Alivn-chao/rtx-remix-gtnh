@@ -131,13 +131,20 @@ public final class TerrainScene {
         });
     }
 
-    private static List<TerrainSurface> copySurfaces(List<RawSurface> sources, TerrainMediaSnapshot media) {
-        var surfaces = new ArrayList<TerrainSurface>(2);
+    static List<TerrainSurface> copySurfaces(List<RawSurface> sources, TerrainMediaSnapshot media) {
+        var surfaces = new ArrayList<TerrainSurface>(sources.size());
         for (RawSurface source : sources) {
             int length = source.vertices().remaining();
             if (source.layer() == Layer.HOST_CUTOUT || !validSurface(source, length)) continue;
-            byte[] data = new byte[length];
-            source.vertices().duplicate().get(data);
+            byte[] data;
+            var vertices = source.vertices();
+            if (source.owned() && vertices.hasArray() && vertices.arrayOffset() == 0
+                    && vertices.position() == 0 && vertices.limit() == vertices.array().length) {
+                data = vertices.array();
+            } else {
+                data = new byte[length];
+                vertices.duplicate().get(data);
+            }
             surfaces.add(new TerrainSurface(source.format(), source.layer(), data, false, media, source.synthesized()));
         }
         return surfaces;
@@ -165,6 +172,11 @@ public final class TerrainScene {
 
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
         return chunks.ownsTranslucentColor(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
+    }
+
+    public boolean ownsTranslucentSection(int x, int y, int z, Object owner, int buildTime, boolean water, boolean glass) {
+        return chunks.ownsTranslucentSection(x, y, z, owner, buildTime, water && !waterUploadFailed,
+                glass && !glassUploadFailed);
     }
 
     public long blockAtlasAlbedo(int hostTexture) {
@@ -748,9 +760,22 @@ public final class TerrainScene {
 
     public record DepthGeometry(int buffer, int vertices, int x, int y, int z) {}
 
-    public record RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices, boolean synthesized) {
+    public record RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices, boolean synthesized,
+                             boolean owned) {
         public RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices) {
-            this(format, layer, vertices, false);
+            this(format, layer, vertices, false, false);
+        }
+
+        public RawSurface(TerrainVertexFormat format, Layer layer, ByteBuffer vertices, boolean synthesized) {
+            this(format, layer, vertices, synthesized, false);
+        }
+
+        public static RawSurface owned(TerrainVertexFormat format, Layer layer, ByteBuffer vertices) {
+            return new RawSurface(format, layer, vertices, false, true);
+        }
+
+        public static RawSurface ownedSynthesized(TerrainVertexFormat format, Layer layer, ByteBuffer vertices) {
+            return new RawSurface(format, layer, vertices, true, true);
         }
     }
 }

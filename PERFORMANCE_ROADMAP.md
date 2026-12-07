@@ -33,14 +33,14 @@
 
 ---
 
-### 第二梯队：中期大头（省 CPU、显存与 Angelica 重复绘制）
+### 第二梯队：中期大头（本分支已完成 1、2、3、4）
 
-| 编号 | 优化项 | 目标代码位置 | 预期收益与前提 |
+| 编号 | 优化项 | 状态 | 具体实现与省掉的开销 |
 | --- | --- | --- | --- |
-| **T2-1** | **跳过已完全接管透明层的 Celeritas CPU 透明排序与索引上传** | `RenderSectionManager` / `ChunkBuilderSortTask` 挂钩 | RTX 原生水/玻璃按射线求交，不依赖相机排序；跳过后可消除移动/转头时的透明重排 CPU 抖动和 GL 索引重传。仅对全透明层无宿主回退的区块生效。 |
-| **T2-2** | **缓存 `BlockLights` 基地光源筛选结果** | `BlockLights.java` | GTNH 大基地灯具/发光机器可达上千个；当驻留光源集合版本号未变且相机未跨格时，直接复用上帧筛选的 `256` 个光源列表，避免每帧排序和 `stream()` 分配。 |
-| **T2-3** | **跳过已完全覆盖不透明层的 Angelica GL 上传与绘制（实验路径）** | `CeleritasTerrainDrawMixin`、`RenderRegionManagerMixin` | 先通过开关跳过 `AngelicaRenderSectionManager#renderLayer` 测量省掉 MultiDraw 和镂空 alpha-test 的帧时间；进一步跳过 GL arenas 上传前需确保失败帧同帧回退策略。 |
-| **T2-4** | **主线程区块捕获减少中间拷贝** | `RenderRegionManagerMixin`、`TerrainScene` | 在大量区块并发重建（飞行/传送/重载）时，量化 `copySurfaces` 到 `byte[]` 与主线程分桶耗时，尽量将解码与分桶推入异步准备线程。 |
+| **T2-1** | **跳过已完全接管透明层的 Celeritas CPU 透明排序与索引上传** | **已实现**（本分支） | 在 `CeleritasOffFrustumMixin` 挂钩 `RenderSectionManager#createSortTask`，配合 `ChunkManager#ownsTranslucentSection` 校验该区块透明层已 100% 由 RTX 水/玻璃接管且无宿主回退（`translucentFallback == null`）后直接返回 `null`（Celeritas 随即清空 pending sort，跳过工作线程 CPU 排序与 GL 索引重传）；水下/岩浆内、热身或含回退块时自动回落正常排序。默认开启，可用 `-Drtxremix.gtnh.skipTranslucentSort=false` 回退。 |
+| **T2-2** | **缓存 `BlockLights` 基地光源筛选结果并消除热路径装箱** | **已实现**（本分支） | ① 当驻留光源未超出预算（`<= MAX_LIGHTS`）且无距离受限指示灯/灯面时，相机移动不再触发全量收集、排序与 `reconcile`（仅在场景原点切换或区块光源变化时刷新）；<br>② 超预算且无近距指示灯时将重选位移阈值放宽至 4 格（有近距指示灯仍保持 2 格），且筛选结果与上帧一致时直接跳过 `placements` 重建与 `active.reconcile`；<br>③ 用可复用原始类型开放寻址表 `CellCounts`（`long -> int`）替代每帧分配的 `HashMap<Cell, Integer>` 与 `new Cell(...)` 装箱，并移除 `selected.stream()`。 |
+| **T2-3** | **跳过已完全覆盖不透明层的 Angelica GL 绘制（实验路径）** | **已实现（实验开关）** | 在 `RemixSession#drawAngelicaOpaqueTerrain` 增加实验开关 **`-Drtxremix.gtnh.experimentalSkipAngelicaOpaqueDraw=true`**（**默认关闭**）：当 `primaryTerrainCovered == true`（可见不透明区块 100% 已驻留 RTX 且非热身/重载/水下）时直接跳过 `AngelicaRenderSectionManager#renderLayer`，供实机 A/B 实测省掉 Pass 0 MultiDraw 与镂空 alpha-test 的帧时间收益。（注：关闭宿主地形深度会导致山体后的实体/水失去宿主遮挡，正式替代宿主地形深度仍需 `T3-1` 深度回填。） |
+| **T2-4** | **主线程区块捕获减少中间拷贝与无效扫面** | **已实现**（本分支） | ① 为 `TerrainScene.RawSurface` 增加 `owned` 标记，来自 `CeleritasTranslucentCapture`、`Ae2ModelCapture` 与 `WaterOilContactFaces` 的新分配堆 `ByteBuffer` 在 `TerrainScene#copySurfaces` 中直接零拷贝移交底层 `byte[]`，省去主线程二次 `new byte[]` 与整块内存拷贝；<br>② `CeleritasTranslucentCapture#captureOpaque` 先直接扫描 `ExtendedBlockStorage` 检查该 16³ 区块是否包含玻璃/玻璃板/工业玻璃/GT 机器/草方块：对占绝大多数的无目标区块直接跳过整轮四顶点解码、法线叉乘、`GlassSprite` 构建与 `AngelicaCtmSprites` 查询；命中时也仅按需构建对应玻璃精灵并用 `storage.getBlockByExtId` 替代每面两次 `world.getBlock`。 |
 
 ---
 
@@ -59,5 +59,7 @@
 1. **透明层仅深度对照**：对比默认（已开启）与 `-Drtxremix.gtnh.angelicaTranslucentDepthOnly=false`。
 2. **LabPBR POM 开销对照**（使用带高度图材质包时）：加 `-Drtxremix.gtnh.pomDisplaceIn=0`，立即判断是否为 POM 步进光线拉低了 GPU 帧率。
 3. **基地实体 3 遍绘制对照**：在大基地固定机位对比默认、`-Drtxremix.gtnh.angelicaEntityDepthOnly=false` 与 `-Drtxremix.gtnh.captureEntities=false`，分别量化实体/箱子仅深度着色收益与 `GeometryDepthMask#renderShapes` 采集/遮罩占比。
+4. **透明排序跳过对照**：在含大面积水/玻璃的基地或海边移动/转头，对比默认与 `-Drtxremix.gtnh.skipTranslucentSort=false`（`/rtxremix` 会显示 `translucent sorts skipped` 计数）。
+5. **不透明地形绘制上限摸底（实验）**：在开阔地形或基地固定机位加 `-Drtxremix.gtnh.experimentalSkipAngelicaOpaqueDraw=true`，实测完全省掉 Angelica Pass 0 绘制的帧时间上限（仅用于基准摸底，正式游玩请保持默认关闭）。
 
 > 固定对照条件（沿用 `BENCHMARKS.md`）：固定分辨率、DLSS 档位、渲染距离、机位/路线、关闭帧生成，分别记录静止、移动与基地三个场景的 p50/p95/p99 帧时间与显存占用。
