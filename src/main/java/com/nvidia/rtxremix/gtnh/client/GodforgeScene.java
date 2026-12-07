@@ -241,8 +241,13 @@ final class GodforgeScene {
         }
 
         var layout = inspectLayout(vbo.getVertexFormat());
-        if (layout == null || !glIsBuffer(vboId)) {
-            logSkipOnce("ring VBO unsupported layout or non-buffer (id={}, format={})", vboId, vbo.getVertexFormat());
+        if (layout == null) {
+            logSkipOnce("ring VBO unsupported layout (id={}, format={}, elements={})",
+                    vboId, vbo.getVertexFormat(), vbo.getVertexFormat() == null ? null : vbo.getVertexFormat().getElements());
+            return null;
+        }
+        if (!glIsBuffer(vboId)) {
+            logSkipOnce("ring VBO handle is not an OpenGL buffer (id={}, format={})", vboId, vbo.getVertexFormat());
             return null;
         }
         int bufferBytes = glGetNamedBufferParameteri(vboId, GL_BUFFER_SIZE);
@@ -382,38 +387,68 @@ final class GodforgeScene {
 
     static VertexLayout inspectLayout(VertexFormat format) {
         if (format == null) return null;
-        int stride = format.getVertexSize();
-        if (stride <= 0) return null;
+        var elements = format.getElements();
+        var specs = new ArrayList<ElementSpec>(elements.size());
+        for (var element : elements) {
+            var usage = element.getUsage();
+            var type = element.getType();
+            var writer = element.getWriter();
+            specs.add(new ElementSpec(
+                    usage == null ? "" : usage.name(),
+                    type == null ? "" : type.name(),
+                    writer == null ? "" : writer.getClass().getSimpleName(),
+                    element.getCount(),
+                    element.getVertexBit(),
+                    element.getByteSize()));
+        }
+        return inspectLayout(format.getVertexSize(), specs);
+    }
+
+    static VertexLayout inspectLayout(int stride, List<ElementSpec> elements) {
+        if (stride <= 0 || elements == null) return null;
         int posOffset = -1;
         int uvOffset = -1;
         int colorOffset = -1;
         int normalOffset = -1;
         boolean normalFloat = false;
         int offset = 0;
-        for (var element : format.getElements()) {
-            var usage = element.getUsage();
-            var type = element.getType();
-            int count = element.getCount();
-            if (usage == VertexFormatElement.Usage.POSITION && type == VertexFormatElement.Type.FLOAT && count >= 3) {
+        for (var element : elements) {
+            String usage = element.usageName();
+            String type = element.typeName();
+            String writer = element.writerSimpleName();
+            int count = element.count();
+            int vertexBit = element.vertexBit();
+            boolean generic = "GENERIC".equals(usage);
+            if (("POSITION".equals(usage) || (generic && "PositionVertexAttributeWriter".equals(writer)))
+                    && "FLOAT".equals(type) && count >= 3) {
                 posOffset = offset;
-            } else if (usage == VertexFormatElement.Usage.PRIMARY_UV && type == VertexFormatElement.Type.FLOAT && count >= 2) {
+            } else if (("PRIMARY_UV".equals(usage)
+                    || (generic && ("TextureVertexAttributeWriter".equals(writer) || vertexBit == 1)))
+                    && "FLOAT".equals(type) && count >= 2) {
                 uvOffset = offset;
-            } else if (usage == VertexFormatElement.Usage.COLOR && type == VertexFormatElement.Type.UBYTE && count >= 4) {
+            } else if (("COLOR".equals(usage)
+                    || (generic && ("ColorVertexAttributeWriter".equals(writer) || vertexBit == 2)))
+                    && "UBYTE".equals(type) && count >= 4) {
                 colorOffset = offset;
-            } else if (usage == VertexFormatElement.Usage.NORMAL && count >= 3) {
-                if (type == VertexFormatElement.Type.BYTE) {
+            } else if (("NORMAL".equals(usage)
+                    || (generic && ("NormalVertexAttributeWriter".equals(writer) || vertexBit == 4)))
+                    && count >= 3) {
+                if ("BYTE".equals(type)) {
                     normalOffset = offset;
                     normalFloat = false;
-                } else if (type == VertexFormatElement.Type.FLOAT) {
+                } else if ("FLOAT".equals(type)) {
                     normalOffset = offset;
                     normalFloat = true;
                 }
             }
-            offset += element.getByteSize();
+            offset += element.byteSize();
         }
         if (posOffset < 0 || uvOffset < 0 || offset > stride) return null;
         return new VertexLayout(stride, posOffset, uvOffset, colorOffset, normalOffset, normalFloat);
     }
+
+    record ElementSpec(String usageName, String typeName, String writerSimpleName,
+            int count, int vertexBit, int byteSize) {}
 
     /** Expands an indexed GL_TRIANGLES VBO/EBO pair into Remix {@link HardcodedVertex} layout. */
     static void transcodeIndexedTriangles(ByteBuffer rawVertices, int vboVertexCount, ByteBuffer rawIndices,

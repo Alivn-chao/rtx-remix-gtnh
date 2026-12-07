@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -114,5 +115,19 @@ class GodforgeSceneTest {
         assertEquals(1f, output.getFloat(2 * HardcodedVertex.STRIDE + 4), 1e-6f);
         assertEquals(1f, output.getFloat(4 * HardcodedVertex.STRIDE + 4), 1e-6f);
         assertEquals(1f, output.getFloat(20), 1e-5f);
+    }
+
+    @Test
+    void inspectsGenericShaderVertexFormatUsedByGregTechShaderRecipe() {
+        var layout = GodforgeScene.inspectLayout(20, List.of(
+                new GodforgeScene.ElementSpec("GENERIC", "FLOAT", "PositionVertexAttributeWriter", 3, 0, 12),
+                new GodforgeScene.ElementSpec("GENERIC", "FLOAT", "TextureVertexAttributeWriter", 2, 1, 8)));
+
+        assertNotNull(layout);
+        assertEquals(20, layout.stride());
+        assertEquals(0, layout.posOffset());
+        assertEquals(12, layout.uvOffset());
+        assertEquals(-1, layout.colorOffset());
+        assertEquals(-1, layout.normalOffset());
     }
 }
