@@ -493,8 +493,14 @@ final class TerrainComposite implements AutoCloseable {
                 if (directProofGroups != 0u && all(equal(texelFetch(terrainSections, 0).rg, uvec2(0u, directProofGroups)))) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     ivec2 ray = ivec2(pixel.x, textureSize(remixColor, 0).y - pixel.y - 1);
-                    color = vec4(texelFetch(remixColor, ray, 0).rgb, 1.0);
-                    gl_FragDepth = texelFetch(remixDepth, ray, 0).r;
+                    vec3 rgb = texelFetch(remixColor, ray, 0).rgb;
+                    float rayDepth = texelFetch(remixDepth, ray, 0).r;
+                    if (surface(rayDepth) && aerialDensity > 0.0) {
+                        float hostDepth = texelFetch(terrainDepth, pixel, 0).r;
+                        rgb = applyAerialPerspective(rgb, viewDepth(surface(hostDepth) ? hostDepth : rayDepth));
+                    }
+                    color = vec4(rgb, 1.0);
+                    gl_FragDepth = rayDepth;
                     return;
                 }
                 if (!writtenColor(tracedUv)) discard;
@@ -692,6 +698,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int directProofGroups;
     private DirectFrameProof directProof;
     private boolean directProofFailed;
+    private long hybridOutputFrames;
     private final int translucent;
     private final int repairEdges;
     private final int specialOnly;
@@ -1093,6 +1100,15 @@ final class TerrainComposite implements AutoCloseable {
 
     enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED }
 
+    record DirectOutputStats(long direct, long fallback, long rejected, int pending, long unmeasured) {}
+
+    DirectOutputStats directOutputStats() {
+        if (directProof == null) return new DirectOutputStats(0, hybridOutputFrames, 0, 0, 0);
+        long rejected = directProof.rejected();
+        return new DirectOutputStats(directProof.direct(), hybridOutputFrames + rejected, rejected,
+                directProof.pending(), directProof.unmeasured());
+    }
+
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster,
             boolean requireTerrainCoverage, DeferredTranslucency lateTranslucency, boolean seedNativeDepth) {
@@ -1308,9 +1324,11 @@ final class TerrainComposite implements AutoCloseable {
             if (shape != 0) {
                 glBindTextureUnit(7, shape);
             }
+            if (output != WorldOutput.HYBRID && directProof != null) directProof.pollResults();
             int proof = direct ? checkDirectFrame(width, height) : 0;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
-            glProgramUniform1ui(program, directProofGroups, proof != 0 ? DirectFrameProof.groupCount(width, height) : 0);
+            int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
+            glProgramUniform1ui(program, directProofGroups, proofGroups);
             if (checkCoverage) glBeginQuery(GL_ANY_SAMPLES_PASSED, special ? chestQuery : water ? waterQuery : coverageQuery);
             try {
                 glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1322,6 +1340,8 @@ final class TerrainComposite implements AutoCloseable {
                     else coveragePending = true;
                 }
             }
+            if (proof != 0) directProof.queueResult(proofGroups);
+            else if (output != WorldOutput.HYBRID) hybridOutputFrames++;
             if (leaves != 0 && keepTerrainDepth) {
                 glCopyTextureSubImage2D(terrainBeforeEntities, 0, 0, 0, 0, 0, width, height);
             }
@@ -1626,6 +1646,8 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void resetCoverage() {
+        hybridOutputFrames = 0;
+        if (directProof != null) directProof.resetResults();
         if (coverageQuery != 0) glDeleteQueries(coverageQuery);
         coverageQuery = 0;
         coveragePending = false;

@@ -134,6 +134,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long compositedFrames;
     private long primaryTerrainFrames;
     private long directOutputCandidates;
+    private long directOutputHostFallbacks;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
@@ -708,9 +709,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
             boolean keepHostDepth, boolean preserveLaterRaster) {
-        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
         boolean verifyNativeOutput = directOutputExperiment && !directOutputFailed;
+        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) {
+            if (verifyNativeOutput) directOutputHostFallbacks++;
+            return false;
+        }
         if (verifyNativeOutput && !interop.colorOutputMarked()) {
+            directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
@@ -765,6 +770,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
                 requireTerrainCoverage, deferred, seedNativeDepth, output)) {
+            if (verifyNativeOutput) directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
@@ -1806,6 +1812,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         compositedFrames = 0;
         primaryTerrainFrames = 0;
         directOutputCandidates = 0;
+        directOutputHostFallbacks = 0;
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         translucentDepthOnlyFrames = 0;
@@ -2007,11 +2014,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         } + (nativePresent ? ", Vulkan presentation" : "");
     }
 
+    private String directOutputStatus() {
+        if (!directOutputExperiment) return "";
+        var stats = composite.directOutputStats();
+        return directOutputCandidates + " direct output candidates, "
+                + stats.direct() + " actual direct output frames, "
+                + (stats.fallback() + directOutputHostFallbacks) + " direct output fallbacks ("
+                + stats.rejected() + " proof rejected, " + directOutputHostFallbacks + " host-only), "
+                + stats.pending() + " proof pending, " + stats.unmeasured() + " proof unmeasured, "
+                + (directOutputFailed ? "direct output disabled after error, " : "");
+    }
+
     String status() {
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
                 + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
-                + (!directOutputExperiment ? "" : directOutputFailed ? "direct output disabled after error, "
-                        : directOutputCandidates + " direct output candidates, ")
+                + directOutputStatus()
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")

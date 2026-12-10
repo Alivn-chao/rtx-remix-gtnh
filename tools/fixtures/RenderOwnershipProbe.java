@@ -980,6 +980,7 @@ final class RenderOwnershipProbe {
         int rayColor = texture(GL_RGBA8);
         int rayDepth = texture(GL_R32F);
         int reducedDepth = texture(GL_R32F, 11);
+        int sky = texture(GL_RGBA8);
         int indexed = glCreateBuffers();
         int generic = glCreateBuffers();
         glNamedBufferStorage(indexed, 256, 0);
@@ -1015,6 +1016,38 @@ final class RenderOwnershipProbe {
                     && glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, 0) == indexed
                     && glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, 0) == 128
                     && glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, 0) == 64, "proof restores the host buffer range");
+
+            // The same distant opaque surface must keep its fog when switching output modes.
+            glClearTexImage(sky, 0, GL_RGBA, GL_FLOAT, stack.floats(1f, 1f, 1f, 1f));
+            float near = 0.05f, far = 256f;
+            float distant = (far - far * near / 96f) / (far - near);
+            Arrays.fill(raster, distant);
+            Arrays.fill(traced, distant);
+            depths(hostDepth, raster);
+            depths(rayDepth, traced);
+            colors(hostColor, host);
+            composite.captureTerrainPreview(target);
+            composite.setProjection(70f, 1f);
+            composite.setAerialPerspective(com.nvidia.rtxremix.CameraInfoParameterizedEXT.builder()
+                    .forward(0, 0, 1).right(1, 0, 0).up(0, 1, 0).build(), sky, 0.025f);
+            require(composite.checkpointLateRaster(target), "fog checkpoint");
+            require(composite.drawTerrain(target, rayColor, rayDepth, near, far, false, 0, 0, null,
+                    true, true, null, false, direct), "fog direct");
+            int directFog = readColor(WIDTH / 2);
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            require(composite.checkpointLateRaster(target), "fog hybrid checkpoint");
+            require(composite.drawTerrain(target, rayColor, rayDepth, near, far, false, 0, 0, null,
+                    true, true, null, false, TerrainComposite.WorldOutput.CHECK_ALPHA), "fog hybrid");
+            require(directFog != RTX && directFog != HOST_BACKGROUND && directFog == readColor(WIDTH / 2),
+                    "direct and hybrid produce the same fogged color");
+            composite.setAerialPerspective(null, 0, 0f);
+            Arrays.fill(raster, OPAQUE);
+            Arrays.fill(traced, 0.4f);
+            depths(hostDepth, raster);
+            depths(rayDepth, traced);
+            colors(hostColor, host);
+            composite.captureTerrainPreview(target);
 
             host[1] = HOST_OVERLAY;
             colors(hostColor, host);
@@ -1052,6 +1085,14 @@ final class RenderOwnershipProbe {
                     true, true, null, false, direct), "unmatched-size fallback draw");
             require(readColor(0) == HOST_BACKGROUND && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "lower-resolution primary depth is never broadcast to the whole frame");
+            glFinish(); // The production readback only polls already-completed fences.
+            require(composite.drawTerrain(target, rayColor, reducedDepth, near, far, false, 0, 0, null,
+                    true, true, null, false, TerrainComposite.WorldOutput.CHECK_ALPHA), "poll proof results on fallback");
+            require(composite.directOutputStats().equals(new TerrainComposite.DirectOutputStats(2, 6, 4, 0, 0)),
+                    "actual direct, rejected proof and hybrid counts match the output branches");
+            composite.resetCoverage();
+            require(composite.directOutputStats().equals(new TerrainComposite.DirectOutputStats(0, 0, 0, 0, 0)),
+                    "world reset clears output statistics");
             require(glGetError() == GL_NO_ERROR, "whole-frame compositor OpenGL state");
         } finally {
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
@@ -1059,9 +1100,9 @@ final class RenderOwnershipProbe {
             glDeleteBuffers(generic);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
-            glDeleteTextures(new int[] {hostColor, hostDepth, rayColor, rayDepth, reducedDepth});
+            glDeleteTextures(new int[] {hostColor, hostDepth, rayColor, rayDepth, reducedDepth, sky});
         }
-        System.out.println("PASS whole-frame RTX color/depth with same-frame color, depth, alpha and size fallbacks");
+        System.out.println("PASS whole-frame RTX color/depth, fog parity, same-frame fallbacks and asynchronous output counts");
     }
 
     private static void verifyShapeMaskReuse() {

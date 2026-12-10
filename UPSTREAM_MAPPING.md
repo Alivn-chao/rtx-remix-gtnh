@@ -79,10 +79,10 @@
 ### 整帧 RTX 颜色与深度直出的第一轮实验
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ac8b958717d8514e24eb0fb67475fca859a343c5`、发行 `v0.1.1` / Runtime `a00da12a`、Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
-- **Reference Files** `MinecraftOpenGlGraphicsIntegration#compositeOutput`、`TextureOverlay#renderTextureOverlay`、`RemixWeatherRenderer.DepthSeeder#seed`，及 NVIDIA [9fc4800](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/9fc4800b14898bbd926cceb323b0901eb3df15e0) 的共享图像 Alpha 标记与天气采样保护。
-- **Porting Strategy** 原生分辨率下按像素直接输出 RTX RGB 和主深度，Native Present 在交还共享图像前标记 Alpha。帧末复查 Celeritas 区块版本，`DirectFrameProof` 在 GPU 上对照已有地形和终帧宿主快照。所有工作组完成且检测通过才执行整帧直出。检查失败的同一帧继续原合成，无需 CPU 读回。
-- **Required Differences** 首版仅允许 Angelica 的受支持主世界、Native Present 和原生分辨率候选。宿主颜色和深度以及合成快照仍用于失败回退、识别未知叠层与证明输出正确，暂未停止宿主场景绘制。渲染了实体、水、玻璃或天气的场景仍走兼容合成。`/rtxremix status` 中的 `direct output candidates` 只记录候选帧。
-- **Tests** 离线 `build :renderer-core:test reobfJar` 与 RTX 3060 OpenGL 4.5 离屏探针，覆盖直出 RGB 和深度、宿主颜色与深度叠层、无效 Alpha、低分辨率回退及 GL 绑定恢复。Native Present 的共享图像生命周期、游戏画面和 RTX 5070 性能待实测。
+- **Reference Files** `MinecraftOpenGlGraphicsIntegration#compositeOutput`、`TextureOverlay#renderTextureOverlay`、`RemixWeatherRenderer.DepthSeeder#seed`，及 NVIDIA [9fc4800](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/9fc4800b14898bbd926cceb323b0901eb3df15e0) 的共享图像 Alpha 标记与天气采样保护。统计沿用上游 `AtmosphericSkyGenerator#consumeCompletedReadback` 的零超时 fence 查询方式，本地实现见 `DirectFrameProof#queueResult,pollResults`。
+- **Porting Strategy** 原生分辨率下按像素直接输出 RTX RGB 和主深度，Native Present 在交还共享图像前标记 Alpha。帧末复查 Celeritas 区块版本，`DirectFrameProof` 在 GPU 上对照已有地形和终帧宿主快照。所有工作组完成且检测通过才执行整帧直出。检查失败的同一帧继续原合成，GPU 独立选择合成路径。
+- **Required Differences** 首版仅允许 Angelica 的受支持主世界、Native Present 和原生分辨率候选。宿主颜色和深度以及合成快照仍用于失败回退、识别未知叠层与证明输出正确，暂未停止宿主场景绘制。渲染了实体、水、玻璃或天气的场景仍走兼容合成。直出共享现有 `applyAerialPerspective`，有效宿主表面优先提供雾距离，天空像素保持 RTX 天空输出。统计在合成绘制后复制同一份 GPU 判定，待 fence 完成后读取。候选、确认直出、已回退、待回读及未采样分别计数。正式替换混合合成后可移除这套实验对照统计。
+- **Tests** 离线 `test :renderer-core:test reobfJar` 与 RTX 5070 OpenGL 4.5 离屏探针，覆盖直出 RGB 和深度、直出与混合雾色一致、宿主颜色与深度叠层、无效 Alpha、低分辨率回退、GL 绑定恢复及异步统计与重置。
 
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
