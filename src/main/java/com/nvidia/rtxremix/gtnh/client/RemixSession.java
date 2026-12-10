@@ -1999,7 +1999,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + "/" + checkedTranslucentSections + " translucent sections pending or host-only")
                         + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "
                                 + clearGlassFrames + " clear glass composites" : "") : "")
-                + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses")
+                + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses, "
+                        + machineMask.savedShapeDraws() + " batched depth draws avoided")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight

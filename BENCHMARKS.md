@@ -1,5 +1,7 @@
 # RTX 5070 基准与对照
 
+实例化遮罩对照使用 `-Drtxremix.gtnh.batchShapeDepthDraws=false`，保持静止遮罩复用和其余参数一致。记录移动机位的 `batched depth draws avoided`、P50/P95/P99 及 GPU 时间。离屏构造的 70 个部件缩减至 5 次 GL 绘制，深度逐像素一致。此数据只代表离屏绘制次数。
+
 2026-12-10 的单项开关对照使用同一构建。固定视角和移动路线各比较默认值与 `-Drtxremix.gtnh.reuseShapeDepthMasks=false`，记录 `entity/chest depth mask reuses`、P50/P95/P99 帧时间及显存。验证 RTX 深度回填时单独开启 `-Drtxremix.gtnh.seedRemixDepth=true` 并确保内部深度与输出同分辨率，移动检查箱子、实体、玻璃、水及延迟叠层的遮挡。RTX 3060 离屏结果仅验证 GL 行为，游戏帧时间待记录。
 
 | 对照 | 构建 | GPU 数据 |

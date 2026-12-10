@@ -23,6 +23,10 @@ import static org.lwjgl.system.MemoryUtil.memAddress;
 @Lwjgl3Aware
 final class GeometryDepthMask implements AutoCloseable {
     private static final int BOUNDS_PADDING = 2;
+    // Leave room for the section uniforms within the minimum vertex uniform limit.
+    private static final int MAX_SHAPE_INSTANCES = 32;
+    private static final int MIN_SHAPE_INSTANCES = 3;
+    private static final int MATRIX_FLOATS = 16;
     private static final int[] BOX_TRIANGLES = {
             0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6,
             0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5,
@@ -32,14 +36,17 @@ final class GeometryDepthMask implements AutoCloseable {
             #version 330 core
             layout(location = 0) in vec3 position;
             uniform mat4 modelToClip;
+            uniform mat4 shapeToClip[%d];
+            uniform bool instancedShapes;
             uniform vec3 sectionOffset;
             uniform bool expandSection;
             void main() {
                 // Match the slight expansion in Forge's chunk display lists.
                 vec3 vertex = expandSection ? (position + 8.0) * 1.000001 - 8.0 : position;
-                gl_Position = modelToClip * vec4(vertex + sectionOffset, 1.0);
+                mat4 transform = instancedShapes ? shapeToClip[gl_InstanceID] : modelToClip;
+                gl_Position = transform * vec4(vertex + sectionOffset, 1.0);
             }
-            """;
+            """.formatted(MAX_SHAPE_INSTANCES);
     private static final String FRAGMENT = """
             #version 330 core
             uniform float glassSurface;
@@ -59,6 +66,8 @@ final class GeometryDepthMask implements AutoCloseable {
             (glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
     private final int program = GlProgram.graphics(VERTEX, FRAGMENT);
     private final int matrix = glGetUniformLocation(program, "modelToClip");
+    private final int shapeMatrices = glGetUniformLocation(program, "shapeToClip[0]");
+    private final int instancedShapes = glGetUniformLocation(program, "instancedShapes");
     private final int sectionOffset = glGetUniformLocation(program, "sectionOffset");
     private final int expandSection = glGetUniformLocation(program, "expandSection");
     private final int glassSurface = glGetUniformLocation(program, "glassSurface");
@@ -66,8 +75,10 @@ final class GeometryDepthMask implements AutoCloseable {
     private final int framebuffer = glCreateFramebuffers();
     private final FrustumIntersection frustum = new FrustumIntersection();
     private final Vector3f rasterOffset = new Vector3f();
-    private final FloatBuffer matrixBuffer = ByteBuffer.allocateDirect(16 * Float.BYTES)
+    private final FloatBuffer matrixBuffer = ByteBuffer.allocateDirect(MATRIX_FLOATS * Float.BYTES)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final boolean batchShapeDraws;
+    private FloatBuffer shapeMatrixBuffer;
     private int boundBuffer;
     private int depth;
     private int waterGlassSurfaces;
@@ -78,10 +89,16 @@ final class GeometryDepthMask implements AutoCloseable {
     private int height;
     private final ShapeBatch cachedShapes = new ShapeBatch();
     private long reusedShapeMasks;
+    private long savedShapeDraws;
     private static final boolean REUSE_SHAPE_MASKS = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.reuseShapeDepthMasks", "true"));
 
     GeometryDepthMask() {
+        this(RemixClient.booleanProperty("rtxremix.gtnh.batchShapeDepthDraws", true));
+    }
+
+    GeometryDepthMask(boolean batchShapeDraws) {
+        this.batchShapeDraws = batchShapeDraws;
         glEnableVertexArrayAttrib(vao, 0);
         glVertexArrayAttribFormat(vao, 0, 3, GL_FLOAT, false, 0);
         glVertexArrayAttribBinding(vao, 0, 0);
@@ -120,11 +137,7 @@ final class GeometryDepthMask implements AutoCloseable {
                     glUniform3f(sectionOffset, 0, 0, 0);
                 }
             }
-            for (int i = 0; i < models.count; i++) {
-                var draw = models.draws.get(i);
-                setTransform(draw.transform);
-                draw(draw.buffer, draw.vertices);
-            }
+            drawShapeModels(models);
         });
         if (rendered != 0 && cacheable) cachedShapes.copyFrom(models);
         return rendered;
@@ -132,12 +145,50 @@ final class GeometryDepthMask implements AutoCloseable {
 
     long reusedShapeMasks() { return reusedShapeMasks; }
 
+    long savedShapeDraws() { return savedShapeDraws; }
+
+    private void drawShapeModels(ShapeBatch models) {
+        for (int first = 0; first < models.count;) {
+            var shape = models.draws.get(first);
+            int end = first + 1;
+            if (batchShapeDraws) {
+                int limit = Math.min(models.count, first + MAX_SHAPE_INSTANCES);
+                while (end < limit && shape.sharesGeometry(models.draws.get(end))) end++;
+            }
+            int instances = end - first;
+            if (instances < MIN_SHAPE_INSTANCES) {
+                setTransform(shape.transform);
+                draw(shape.buffer, shape.vertices);
+                end = first + 1;
+            } else {
+                if (shapeMatrixBuffer == null) {
+                    shapeMatrixBuffer = ByteBuffer.allocateDirect(MAX_SHAPE_INSTANCES * MATRIX_FLOATS * Float.BYTES)
+                            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+                }
+                shapeMatrixBuffer.limit(instances * MATRIX_FLOATS);
+                for (int index = first; index < end; index++) {
+                    models.draws.get(index).transform.get((index - first) * MATRIX_FLOATS, shapeMatrixBuffer);
+                }
+                glUniformMatrix4fv(shapeMatrices, false, shapeMatrixBuffer);
+                bindPositionBuffer(shape.buffer);
+                glUniform1i(instancedShapes, 1);
+                try {
+                    glDrawArraysInstanced(GL_TRIANGLES, 0, shape.vertices, instances);
+                } finally {
+                    glUniform1i(instancedShapes, 0);
+                }
+                savedShapeDraws += instances - 1;
+            }
+            first = end;
+        }
+    }
+
     private boolean standardShapeDepthState() {
         if (glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT || glGetInteger(GL_CLIP_DEPTH_MODE) != GL_NEGATIVE_ONE_TO_ONE
                 || glIsEnabled(GL_DEPTH_CLAMP)) return false;
         try (var stack = MemoryStack.stackPush()) {
             var depthRange = stack.mallocDouble(2);
-            var polygon = stack.mallocInt(2);
+            var polygon = stack.callocInt(2);
             glGetDoublev(GL_DEPTH_RANGE, depthRange);
             // Core contexts expose a single polygon mode. Compatibility profiles can differ by face.
             nglGetIntegerv(GL_POLYGON_MODE, memAddress(polygon));
@@ -191,6 +242,10 @@ final class GeometryDepthMask implements AutoCloseable {
             private Object mesh;
             private int buffer;
             private int vertices;
+
+            private boolean sharesGeometry(ShapeDraw other) {
+                return buffer == other.buffer && vertices == other.vertices;
+            }
         }
     }
 
@@ -550,11 +605,15 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     void draw(int buffer, int vertices) {
+        bindPositionBuffer(buffer);
+        glDrawArrays(GL_TRIANGLES, 0, vertices);
+    }
+
+    private void bindPositionBuffer(int buffer) {
         if (boundBuffer != buffer) {
             glVertexArrayVertexBuffer(vao, 0, buffer, 0, 3 * Float.BYTES);
             boundBuffer = buffer;
         }
-        glDrawArrays(GL_TRIANGLES, 0, vertices);
     }
 
     @Override

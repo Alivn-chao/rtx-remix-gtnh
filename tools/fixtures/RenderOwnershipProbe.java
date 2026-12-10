@@ -77,6 +77,7 @@ final class RenderOwnershipProbe {
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
                 verifyShapeMaskReuse();
+                verifyBatchedShapeDepth();
                 verifyPartialTerrainColorOwnership();
                 verifyClearGlassWithPendingTerrain();
                 verifyClearCenterPass1GlassOverGlass(false);
@@ -106,6 +107,7 @@ final class RenderOwnershipProbe {
         try {
             glfwMakeContextCurrent(compatWindow);
             GL.createCapabilities();
+            verifyBatchedShapeDepth();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
             glEnable(GL_BLEND);
@@ -1011,6 +1013,42 @@ final class RenderOwnershipProbe {
             glGetTextureSubImage(texture, 0, WIDTH / 2, 0, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
             return depth.get(0);
         }
+    }
+
+    private static void verifyBatchedShapeDepth() {
+        int buffer = glCreateBuffers();
+        glNamedBufferStorage(buffer, new float[] {
+                -0.20f, -1f, 0f, 0.20f, -1f, 0f, 0f, 1f, 0f,
+                -1f, -1f, 0f, -0.5f, -1f, 0f, -0.75f, 1f, 0f
+        }, 0);
+        var commands = new GeometryDepthMask.ShapeBatch();
+        var mesh = new Object();
+        var matrix = new Matrix4f();
+        for (int i = 0; i < 65; i++) {
+            float x = (i % 11 - 5) * 0.16f;
+            commands.add(mesh, buffer, 3, matrix.translation(x, 0, 0.7f - i * 0.014f));
+        }
+        // Same VBO, different range. This draw must keep its own transform and vertex count.
+        commands.add(mesh, buffer, 6, matrix.translation(0, 0, -0.62f));
+        for (int i = 0; i < 4; i++) {
+            commands.add(mesh, buffer, 3, matrix.translation(0.80f, 0, -0.32f - i * 0.08f));
+        }
+        try (var reference = new GeometryDepthMask(false); var batched = new GeometryDepthMask(true)) {
+            int plainDepth = reference.renderShapes(WIDTH, 1, null, List.of(), false, commands);
+            int batchedDepth = batched.renderShapes(WIDTH, 1, null, List.of(), false, commands);
+            var plain = new float[WIDTH];
+            var result = new float[WIDTH];
+            glGetTextureImage(plainDepth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, plain);
+            glGetTextureImage(batchedDepth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, result);
+            require(Arrays.equals(plain, result), "batched shape depth equals individual draws");
+            require(plain[WIDTH / 2] < 0.3f && plain[2] < 0.2f, "fixture covers separate depths and the six-vertex draw");
+            require(reference.savedShapeDraws() == 0 && batched.savedShapeDraws() == 65,
+                    "70 shapes are drawn in five calls, including the changed range");
+            require(glGetError() == GL_NO_ERROR, "batched shape mask OpenGL errors");
+        } finally {
+            glDeleteBuffers(buffer);
+        }
+        System.out.println("Batched shape masks: exact depth match with 5 draw calls instead of 70");
     }
 
     private static void verifyTerrainColorOwnership() {

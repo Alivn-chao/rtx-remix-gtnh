@@ -68,6 +68,14 @@
 - **Required Differences** 1.7.10 仍有宿主独占的实体、TESR、透明层及第一人称绘制。配对 JNI 的 `InteropInfo` 提供颜色和主深度，缺少逐像素对象归属。因此实验只对确认使用 RTX 颜色的原生分辨率不透明像素写入深度，保留水、玻璃及宿主绘制的已有深度。低分辨率深度、原版手部背景和仍需宿主深度的早期合成不启用。开关 `-Drtxremix.gtnh.seedRemixDepth=true` 默认关闭，不能与跳过 Pass 0 绘制的实验同时启用。
 - **Tests** `build :renderer-core:test reobfJar` 离线 251/251 JVM 用例通过，RTX 3060 Laptop GPU 的 OpenGL 4.5 `RenderOwnershipProbe` 验证深度写入、宿主遮挡、低分辨率回退、GL 状态恢复及实体遮罩复用。已完成独立源码复审。游戏内 RTX 5070 遮挡和帧时间 A/B 待验证。
 
+### 箱子和实体深度遮罩的实例化提交
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ac8b958717d8514e24eb0fb67475fca859a343c5`，发行配对 `v0.1.1` / `a00da12a`。Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA [`WorldRendererMixin#rtxremix$captureEntityInPlace`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L356) 按采集结果决定是否运行宿主绘制，保留宿主描边。Angelica [`InstancedTemplateRenderer#drawTemplates,uploadStaging,bindRingTo`](https://github.com/GTNewHorizons/Angelica/blob/2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6/src/main/java/com/gtnewhorizons/angelica/rendering/tesr/InstancedTemplateRenderer.java#L76) 将同模板的变换打包后按组执行 `glDrawArraysInstanced`，参见历史提交 `b446968e` 和 `InstancedFFPDrawGLTest`。
+- **Porting Strategy** 最小移植同模板共用一次实例化提交的方式到 `GeometryDepthMask#drawShapeModels`。连续使用同一位置 VBO 和顶点范围的遮罩批次保持原遍历顺序。每批最多 32 个经 `SceneCamera` 计算的裁剪空间矩阵，小批或不同顶点范围维持单独绘制。上轮的静止遮罩复用仍在实例化之前判断。
+- **Required Differences** Angelica 的完整实例数据包含固定功能着色所需属性并走自己的环形缓冲。GTNH 合成遮罩只需要 RTX 已提交网格的位置和裁剪空间矩阵，沿用遮罩的纯深度着色器和位置 VBO。现有宿主透明阶段先于 RTX 终帧合成，需要已有实体深度做遮挡。此阶段减少遮罩提交，在对应宿主依赖迁移前保留深度测试和覆盖校验。
+- **Tests** `build :renderer-core:test reobfJar` 离线 251/251 JVM 用例通过。RTX 3060 Laptop GPU 的 OpenGL 4.5 Core 和 Compatibility 探针用 70 次单独深度绘制作基准，实例化后实际发出 5 次绘制，逐像素深度完全相同，覆盖跨批次和同一 VBO 的不同顶点范围。实际游戏帧时间和 RTX 5070 验收待测。
+
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
 ### Angelica 2.2.43 基础材质和地形颜色归属
