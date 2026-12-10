@@ -92,6 +92,12 @@
 - 透明地形继续以同一场景验证玻璃边框、额外覆盖层和水面。用快速更换方块和元数据验收 Gemini 的 Pass 1 网格版本校验，再决定合入范围。BartWorks 和 IC2 已接入，GregTech 工业玻璃继续以 `RenderOverlay` 增删、同面重复和 `meta 6` 格栅为验收对照。 [透明版本实验](https://github.com/Alivn-chao/rtx-remix-gtnh/commit/36f074eb51aa1f84c3ede1232e6b96502236ceba) · [工业玻璃交接](GEMINI_HANDOFF.md)
 - 视锥外地形补采单独验收镜面反射、墙外阴影和快速转头。记录两种顶点布局下区块建造是否跟上视角变化，以及对应的帧时间。 [视野外区块实验](https://github.com/Alivn-chao/rtx-remix-gtnh/commit/aabeccfbdb1d493b94e688ee073ee231d14a6ab7)
 
+## 2026-12-11
+
+- 通过原生 RTX 球形灯接入手持物品、远端玩家、掉落物、着火实体、烈焰人、火球、火焰箭、动力矿车、闪电和爆炸。灯光随当前坐标更新，客户端区块网格沿用原有生命周期。 [动态光源](LIGHT_SOURCES.md#动态光源)
+
+- 独立复核核对了整帧直出的雾效、异步读回与资源清理，以及动态灯的上游复用、提交时机和世界切换清理。Forge-only 与真实多人服务器的动态灯实机验证待完成。
+
 ## 2026-12-02
 
 - Angelica 的 Pass 1 实验记录每个透明四边形的来源方块和编码用图块。按 Celeritas 最终的方向分组绑定网格，来源缺失或玻璃图块未通过核对时走宿主路径。离线发布构建、167 项 JVM 测试及 OpenGL 离屏合成通过。 [源码映射](UPSTREAM_MAPPING.md#angelica-透明四边形的方块和贴图来源)

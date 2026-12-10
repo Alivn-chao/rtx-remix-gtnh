@@ -8,6 +8,7 @@ import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.RemixMaterialStore;
 import com.nvidia.rtxremix.core.RemixMeshStore;
 import com.nvidia.rtxremix.core.RendererScene;
+import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionMeshes;
@@ -44,6 +45,7 @@ public final class TerrainScene {
     private final RemixMeshStore terrainMeshes;
     private final MeshUploader meshUploader;
     private final BlockLights lights;
+    private final EntityLights entityLights;
     private final WaterMaterial waterMaterial;
     private final Path gameDirectory;
     private final boolean physicalGlassEnabled;
@@ -75,6 +77,7 @@ public final class TerrainScene {
         this.modFluids = modFluids;
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(rendererScene.terrainLights());
+        entityLights = new EntityLights(rendererScene.terrainLights());
         waterMaterial = new WaterMaterial(rendererScene);
         distantLeafBlend.textureAlphaArg1Source = InstanceInfoBlendEXT.RT_TEXTURE_ARG_VERTEX_COLOR;
         distantLeafBlend.textureAlphaOperation = InstanceInfoBlendEXT.RT_TEX_OP_SELECT_ARG1;
@@ -157,6 +160,14 @@ public final class TerrainScene {
 
     public boolean prepare(Minecraft game, double x, double y, double z) {
         return chunks.update(game, x, y, z);
+    }
+
+    public void drawEntityLights(Minecraft game, SceneCamera camera, float partialTicks) {
+        entityLights.draw(game, camera, partialTicks, atlas == null ? null : atlas.pbr);
+    }
+
+    public void recordExplosion(World world, double x, double y, double z, float strength) {
+        entityLights.explosion(world, x, y, z, strength);
     }
 
     public boolean coversOpaque(int x, int y, int z, Object owner, int buildTime) {
@@ -639,6 +650,7 @@ public final class TerrainScene {
         visibleMachines.clear();
         distantLeaves.clear();
         lights.reset();
+        entityLights.reset();
     }
 
     public void closeHostResources() {
@@ -657,7 +669,7 @@ public final class TerrainScene {
                 + (terrainMeshes.retained() ? terrainMeshes.retirementCount() + " retiring meshes, " : "")
                 + chunks.submittedDistance() + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
-                + lights.indicatorCount() + " machine lamps, "
+                + lights.indicatorCount() + " machine lamps, " + entityLights.activeCount() + " dynamic lights, "
                 + (atlas == null ? 0 : atlas.animations.updatedRegions()) + " animated atlas updates, "
                 + distantLeaves.size() + " solid leaf sections";
     }

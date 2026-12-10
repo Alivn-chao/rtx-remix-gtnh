@@ -698,6 +698,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         target.width(), target.height(), error);
             }
         }
+        terrain.drawEntityLights(frame.minecraft(), camera, frame.partialTicks());
         submitSky(frame.minecraft(), frame.partialTicks());
         prepareAerialPerspective(frame.minecraft(), frame.partialTicks());
         updateMachineBloom(frame.minecraft());

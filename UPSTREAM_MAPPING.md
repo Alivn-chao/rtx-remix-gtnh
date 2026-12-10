@@ -86,6 +86,14 @@
 
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
+### 手持、实体及瞬时 RTX 光源
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `51cd562e745ad7ff7951e4e3e93eaad7b0227cb0`，仍使用 `v0.1.1` / `a00da12a` 发行配对。Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA `LightManager#updateEntityLights,itemLightSpec,submitEntityLight`、`light/RetainedLightRegistry#touch,endFrame,draw`，配对头文件的 `LightInfoSphereEXT`、`CreateLight` 和 `DrawLightInstance`。Angelica `DynamicLights#getLuminanceFromItemStack,updateAll,processChunkRebuilds`。 [上游实体光源](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/light/LightManager.java)
+- **Porting Strategy** B。保留上游按实体槽登记、更新球形灯并在帧末退役缺席槽的顺序。GTNH 的 `EntityLights` 使用现有 `RetainedLightRegistry`，在 `RemixSession#prepareEnvironment` 和原生提交之间发布状态。Angelica 的纯物品发光查询提供元数据及模组接口，灯光更新只经过原生 RTX。
+- **Required Differences** 1.7.10 的实体列表、手部位置和 Origin Rebase 由宿主适配。瞬时光使用客户端 `Explosion#doExplosionB` 与 `EntityLightningBolt` 的活跃状态。熔炉矿车适配从服务端同步的 DataWatcher 槽读取状态，跳过客户端 tick 为原版燃料计数更新同一槽的回调。已核对 GTNH 2.9.0 的 Extra Utilities 1.2.12、Et Futurum 2.6.65-GTNH 和 Angelica 2.2.43 JAR。 `AngelicaDynamicLightsMixin` 保留原有重建抑制。
+- **Tests** 离线构建及 251 项 JVM 测试通过。RTX 5070 在 GTNH 2.9.0、Angelica 2.2.43 及 2560×1440 原生输出下通过 22 项客户端场景检查。包括移动和换手、远端玩家模型、矿车服务端状态同步、爆炸和闪电点亮及退役。各检查点均为 89 个驻留区块段和 0 个排队区块段。 [实机记录](LIGHT_SOURCES.md#动态光源)
+
 ### Angelica 2.2.43 基础材质和地形颜色归属
 
 - **Upstream Reference** NVIDIA Minecraft `d5f4a4b7b68fa1412ae96215895c7f989ff8f0c8`，发行 ABI 仍用 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` / `a00da12a`。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 与 Celeritas `6b4f28a7b71a2048cd59c609b32b0131470d9329`。

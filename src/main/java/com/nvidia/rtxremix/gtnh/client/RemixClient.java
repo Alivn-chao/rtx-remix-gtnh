@@ -30,6 +30,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.World;
 import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.TextureStitchEvent;
@@ -263,6 +264,12 @@ public final class RemixClient {
     public static boolean suppressesIrisShaders() { return irisSuppressed; }
 
     public static boolean wantsTerrain() { return requested && session != null; }
+
+    public static void recordExplosion(World sourceWorld, double x, double y, double z, float strength) {
+        if (wantsTerrain() && sourceWorld == world) {
+            session.terrain.recordExplosion(sourceWorld, x, y, z, strength);
+        }
+    }
 
     public static boolean wantsTerrainCapture() { return wantsTerrain() && !terrainReload.pending(); }
 
