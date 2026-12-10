@@ -11,6 +11,7 @@ uniform sampler2D HostDepth;
 uniform sampler2D HostColor;
 uniform vec2 FramebufferSize;
 uniform bool HasRemixImage;
+uniform bool CheckRemixAlpha;
 uniform bool HasHostDepth;
 uniform bool HasLightmap;
 uniform bool HasHostColor;
@@ -57,12 +58,13 @@ void main() {
 
     vec2 hostUv = gl_FragCoord.xy / FramebufferSize;
     vec2 screenUv = vec2(hostUv.x, 1.0 - hostUv.y);
+    bool useRemix = HasRemixImage && (!CheckRemixAlpha || texture(Sampler1, screenUv).a == 1.0);
     if (HasHostDepth && gl_FragCoord.z > texture(HostDepth, hostUv).r) discard;
-    if (HasRemixImage) {
+    if (useRemix) {
         float depth = texture(RemixDepth, screenUv).r;
         if (depth > 0.0 && gl_FragCoord.z > depth) discard;
     }
-    if (Snow || !HasRemixImage) {
+    if (Snow || !useRemix) {
         vec3 light = HasLightmap ? texture(Lightmap, lightmapUv).rgb : vec3(1.0);
         fragColor = vec4(rainTexture.rgb * vertexColor.rgb * light, coverage);
         return;
@@ -125,14 +127,16 @@ void main() {
         discard;
     }
     vec3 sourceColor = source.rgb;
-    vec3 refractedColor = sceneColor(refractedUv).rgb;
+    vec4 refractedSample = sceneColor(refractedUv);
+    vec3 refractedColor = CheckRemixAlpha && refractedSample.a != 1.0 ? sourceColor : refractedSample.rgb;
 
     vec3 reflectedDirection = reflect(incident, lensNormal);
     vec2 reflectedUv = projectedUv(reflectedDirection);
     reflectedUv.y = 1.0 - reflectedUv.y;
     float reflectionValidity = step(reflectedDirection.z, -0.01)
         * screenFade(reflectedUv);
-    vec3 reflectedColor = sceneColor(clamp(reflectedUv, vec2(0.0), vec2(1.0))).rgb;
+    vec4 reflectedSample = sceneColor(clamp(reflectedUv, vec2(0.0), vec2(1.0)));
+    vec3 reflectedColor = CheckRemixAlpha && reflectedSample.a != 1.0 ? sourceColor : reflectedSample.rgb;
     reflectedColor = mix(sourceColor, reflectedColor, reflectionValidity);
 
     vec3 rainTint = vec3(0.76, 0.86, 1.0);

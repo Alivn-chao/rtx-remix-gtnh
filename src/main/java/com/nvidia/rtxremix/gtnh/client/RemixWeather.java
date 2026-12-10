@@ -192,6 +192,11 @@ final class RemixWeather implements AutoCloseable {
     }
 
     void draw(CompositeDepthFrame.Target current, int color, int depth, int hostDepth, int hostColor) {
+        draw(current, color, depth, hostDepth, hostColor, false);
+    }
+
+    void draw(CompositeDepthFrame.Target current, int color, int depth, int hostDepth, int hostColor,
+            boolean checkRemixAlpha) {
         if (batches.isEmpty() || !target.equals(current)) return;
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         int previousVao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
@@ -229,6 +234,7 @@ final class RemixWeather implements AutoCloseable {
                 glProgramUniformMatrix4fv(id, program.projection, false, projection.get(matrix));
                 glProgramUniform2f(id, program.framebufferSize, current.width(), current.height());
                 glProgramUniform1i(id, program.hasRemix, color != 0 && depth != 0 ? 1 : 0);
+                glProgramUniform1i(id, program.checkRemixAlpha, checkRemixAlpha ? 1 : 0);
                 glProgramUniform1i(id, program.hasHostDepth, hostDepth != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.hasLightmap, lightmap != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.hasHostColor, hostColor != 0 && hostDepth != 0 ? 1 : 0);
@@ -428,7 +434,7 @@ final class RemixWeather implements AutoCloseable {
     @Lwjgl3Aware
     private static final class Program {
         final int id, model, projection, framebufferSize, hasRemix, hasHostDepth, hasLightmap, snow;
-        final int weather0, weather1, weather2, weather3, hasHostColor;
+        final int weather0, weather1, weather2, weather3, hasHostColor, checkRemixAlpha;
 
         Program(String vertex, String fragment) {
             id = GlProgram.graphics(vertex, fragment);
@@ -436,6 +442,7 @@ final class RemixWeather implements AutoCloseable {
             projection = uniform("ProjMat");
             framebufferSize = uniform("FramebufferSize");
             hasRemix = uniform("HasRemixImage");
+            checkRemixAlpha = uniform("CheckRemixAlpha");
             hasHostDepth = uniform("HasHostDepth");
             hasLightmap = uniform("HasLightmap");
             hasHostColor = uniform("HasHostColor");

@@ -100,6 +100,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final WorldEntityCapture worldEntities;
     private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
+    private final boolean directOutputExperiment;
+    private boolean directOutputFailed;
     private final OffscreenResizeWindow resizeWindow;
     private final WorldCamera cameraCapture = new WorldCamera();
     private final SceneCamera camera = new SceneCamera();
@@ -131,11 +133,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean atmosphereCloudLighting;
     private long compositedFrames;
     private long primaryTerrainFrames;
+    private long directOutputCandidates;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
+    private Predicate<TerrainSection.OpaqueCoverage> directTerrainCoverage;
     private Predicate<TerrainSection> angelicaTerrainRange;
     private final SectionColorCoverage sectionColorCoverage = new SectionColorCoverage();
     private long lastPartialCoverageLogNanos;
@@ -216,6 +220,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.experimentalSkipAngelicaOpaqueDraw");
     private static final boolean SEED_REMIX_DEPTH =
             PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.seedRemixDepth");
+    private static final boolean DIRECT_RTX_OUTPUT =
+            PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.directRtxOutput");
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -356,6 +362,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.interop = interop;
         this.composite = composite;
         this.nativePresent = nativePresent;
+        directOutputExperiment = DIRECT_RTX_OUTPUT && nativePresent && RemixClient.angelicaLoaded()
+                && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW;
         this.resizeWindow = resizeWindow;
         scene = new RendererScene(api, RemixClient.booleanProperty("rtxremix.gtnh.retainedTerrain", true));
         directionalLights = scene.skyLights().registry(Function.identity());
@@ -379,6 +387,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         weather.reset();
         composite.discardTerrainPreview();
         angelicaTerrainCoverage = null;
+        directTerrainCoverage = null;
         angelicaTerrainRange = null;
         primaryTerrainCovered = false;
         waterComposited = false;
@@ -429,6 +438,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         angelicaTerrainRange = withinRange;
         if (!reloadPending) {
             assessPrimaryTerrain(game, covered);
+            if (directOutputExperiment && !directOutputFailed && primaryTerrainCovered) directTerrainCoverage = covered;
             if (!primaryTerrainCovered && angelicaDepthOnlyTarget != null) angelicaTerrainCoverage = collectCoverage;
             return;
         }
@@ -446,7 +456,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void drawAngelicaOpaqueTerrain(Runnable draw) {
-        if (angelicaDepthOnlyTarget == null) {
+        if (angelicaDepthOnlyTarget == null || directOutputExperiment && !directOutputFailed) {
             draw.run();
             return;
         }
@@ -522,7 +532,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
             if (target != null && (target.equals(angelicaDepthOnlyTarget) || worldFrame.hasOpaqueCapture(target))) {
-                composite.captureTerrainPreview(target, primaryTerrainCovered && target.equals(angelicaDepthOnlyTarget));
+                composite.captureTerrainPreview(target, primaryTerrainCovered && target.equals(angelicaDepthOnlyTarget)
+                        && (!directOutputExperiment || directOutputFailed));
             }
         } catch (RuntimeException | LinkageError error) {
             clearGlassPreviewFailed = true;
@@ -698,6 +709,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
             boolean keepHostDepth, boolean preserveLaterRaster) {
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) return false;
+        boolean verifyNativeOutput = directOutputExperiment && !directOutputFailed;
+        if (verifyNativeOutput && !interop.colorOutputMarked()) {
+            if (godforge != null) godforge.drawDeferredOverlays();
+            return false;
+        }
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
         var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
@@ -731,14 +747,29 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean seedNativeDepth = SEED_REMIX_DEPTH && requireTerrainCoverage && preserveLaterRaster
                 && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW
                 && images.depthWidth == target.width() && images.depthHeight == target.height();
+        var output = TerrainComposite.WorldOutput.HYBRID;
+        if (verifyNativeOutput) {
+            boolean opaqueOnly = directTerrainCoverage != null && preserveLaterRaster && !keepHostDepth
+                    && !composite.hasHandBackground() && previewDepth != 0 && terrainSections != 0 && !coveredHostTranslucency
+                    && terrain.visibleClearGlass().isEmpty() && deferred == null
+                    && entityParts == 0 && chestParts == 0 && godforgeRingParts == 0 && !weather.hasPendingDraws();
+            boolean matchingImages = images.width == target.width() && images.height == target.height()
+                    && images.depthWidth == target.width() && images.depthHeight == target.height();
+            output = TerrainComposite.WorldOutput.CHECK_ALPHA;
+            if (opaqueOnly && matchingImages && supportsAtmosphere(Minecraft.getMinecraft())
+                    && directTerrainCoverage.test(terrain::coversOpaque)) {
+                output = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
+                directOutputCandidates++;
+            }
+        }
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
-                requireTerrainCoverage, deferred, seedNativeDepth)) {
+                requireTerrainCoverage, deferred, seedNativeDepth, output)) {
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
         weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
-                composite.weatherWorldDepth(), composite.weatherHostColor());
+                composite.weatherWorldDepth(), composite.weatherHostColor(), verifyNativeOutput);
         if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {
             if (deferred.hostDepthOnly() && deferred.hostDrawCaptured()) translucentDepthOnlyFrames++;
@@ -1413,7 +1444,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void presentNativeFrame(boolean interopAcquired, boolean showWindow) {
-        if (interopAcquired) interop.signalDone();
+        if (interopAcquired) {
+            if (directOutputExperiment && !directOutputFailed) {
+                try {
+                    interop.markColorOutputUnwritten();
+                } catch (RuntimeException | LinkageError error) {
+                    directOutputFailed = true;
+                    RemixClient.LOG.warn("RTX direct output cannot mark the shared image. Using hybrid output.", error);
+                }
+            }
+            interop.signalDone();
+        }
         boolean swapchain = interopAcquired && (showWindow || offscreenResizePending);
         present.skipVulkanSwapchain = swapchain ? 0 : 1;
         present.interopFlipY = showWindow ? 1 : 0;
@@ -1764,6 +1805,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (weatherLook != null) weatherLook.restore();
         compositedFrames = 0;
         primaryTerrainFrames = 0;
+        directOutputCandidates = 0;
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         translucentDepthOnlyFrames = 0;
@@ -1968,6 +2010,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     String status() {
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
                 + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
+                + (!directOutputExperiment ? "" : directOutputFailed ? "direct output disabled after error, "
+                        : directOutputCandidates + " direct output candidates, ")
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")

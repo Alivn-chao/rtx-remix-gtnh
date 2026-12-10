@@ -76,6 +76,14 @@
 - **Required Differences** Angelica 的完整实例数据包含固定功能着色所需属性并走自己的环形缓冲。GTNH 合成遮罩只需要 RTX 已提交网格的位置和裁剪空间矩阵，沿用遮罩的纯深度着色器和位置 VBO。现有宿主透明阶段先于 RTX 终帧合成，需要已有实体深度做遮挡。此阶段减少遮罩提交，在对应宿主依赖迁移前保留深度测试和覆盖校验。
 - **Tests** `build :renderer-core:test reobfJar` 离线 251/251 JVM 用例通过。RTX 3060 Laptop GPU 的 OpenGL 4.5 Core 和 Compatibility 探针用 70 次单独深度绘制作基准，实例化后实际发出 5 次绘制，逐像素深度完全相同，覆盖跨批次和同一 VBO 的不同顶点范围。实际游戏帧时间和 RTX 5070 验收待测。
 
+### 整帧 RTX 颜色与深度直出的第一轮实验
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ac8b958717d8514e24eb0fb67475fca859a343c5`、发行 `v0.1.1` / Runtime `a00da12a`、Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** `MinecraftOpenGlGraphicsIntegration#compositeOutput`、`TextureOverlay#renderTextureOverlay`、`RemixWeatherRenderer.DepthSeeder#seed`，及 NVIDIA [9fc4800](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/commit/9fc4800b14898bbd926cceb323b0901eb3df15e0) 的共享图像 Alpha 标记与天气采样保护。
+- **Porting Strategy** 原生分辨率下按像素直接输出 RTX RGB 和主深度，Native Present 在交还共享图像前标记 Alpha。帧末复查 Celeritas 区块版本，`DirectFrameProof` 在 GPU 上对照已有地形和终帧宿主快照。所有工作组完成且检测通过才执行整帧直出。检查失败的同一帧继续原合成，无需 CPU 读回。
+- **Required Differences** 首版仅允许 Angelica 的受支持主世界、Native Present 和原生分辨率候选。宿主颜色和深度以及合成快照仍用于失败回退、识别未知叠层与证明输出正确，暂未停止宿主场景绘制。渲染了实体、水、玻璃或天气的场景仍走兼容合成。`/rtxremix status` 中的 `direct output candidates` 只记录候选帧。
+- **Tests** 离线 `build :renderer-core:test reobfJar` 与 RTX 3060 OpenGL 4.5 离屏探针，覆盖直出 RGB 和深度、宿主颜色与深度叠层、无效 Alpha、低分辨率回退及 GL 绑定恢复。Native Present 的共享图像生命周期、游戏画面和 RTX 5070 性能待实测。
+
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
 ### Angelica 2.2.43 基础材质和地形颜色归属

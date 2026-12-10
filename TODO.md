@@ -44,5 +44,6 @@
 
 ### P2 — 长期架构收敛
 - [x] **T3-1 第一阶段**：实现并离屏验证原生分辨率终帧 RTX 深度回填，保留宿主遮挡和低分辨率回退。实验开关 `-Drtxremix.gtnh.seedRemixDepth=true` 默认关闭。
+- [x] **T3-1 整帧直出实验**：支持已证实覆盖的 Angelica 原生分辨率纯不透明场景。在 Native Present 下用 `-Drtxremix.gtnh.directRtxOutput=true` 启用，保留同帧混合回退。 [上游映射与验证](UPSTREAM_MAPPING.md#整帧-rtx-颜色与深度直出的第一轮实验)
 - [ ] **T3-1 整帧直出**：按绘制阶段确认实体、TESR、第一人称及透明层的场景覆盖和宿主深度依赖，验证后用上游 `TextureOverlay` + `DepthSeeder` 替代相应合成、深度遮罩和 Angelica 宿主深度重绘。
 - [ ] **将 `gemini/composite-mask-perf` 与 `gemini/godforge-rtx` 合并整理并回馈主干分支**（待实机验收通过后）。

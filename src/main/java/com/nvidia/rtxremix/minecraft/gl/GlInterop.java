@@ -9,6 +9,7 @@ import com.nvidia.rtxremix.RemixBridge;
 import com.nvidia.rtxremix.TextureFormat;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.opengl.GL11C;
+import org.lwjgl.system.MemoryStack;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
@@ -18,6 +19,7 @@ import static org.lwjgl.opengl.EXTMemoryObjectWin32.glImportMemoryWin32HandleEXT
 import static org.lwjgl.opengl.EXTSemaphore.*;
 import static org.lwjgl.opengl.EXTSemaphoreWin32.glImportSemaphoreWin32HandleEXT;
 import static org.lwjgl.opengl.GL45C.*;
+import static org.lwjgl.system.MemoryUtil.memAddress;
 
 /**
  * Imports Remix color and primary-depth images into OpenGL under one semaphore pair.
@@ -37,6 +39,7 @@ public final class GlInterop {
     private long lastWaitedVkDoneSemaphoreValue = -1;
     private int[] barrierTextures = new int[0];
     private int[] barrierLayouts = new int[0];
+    private boolean colorOutputMarked;
 
     public GlInterop(InteropInfo interopInfo) {
         if (interopInfo.dxvkDoneSemaphore_Handle == 0
@@ -92,6 +95,7 @@ public final class GlInterop {
         if (recreated) {
             rebuildBarrierArrays();
             lastWaitedVkDoneSemaphoreValue = -1;
+            colorOutputMarked = false;
         }
         return recreated;
     }
@@ -145,6 +149,30 @@ public final class GlInterop {
         checkGlError("glSignalSemaphoreEXT");
         glFlush();
     }
+
+    /** Marks the shared presentation image before releasing it to Remix for the next frame. */
+    public void markColorOutputUnwritten() {
+        colorOutputMarked = false;
+        int target = colorImage.framebuffer();
+        boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        try (var stack = MemoryStack.stackPush()) {
+            var mask = stack.malloc(4);
+            nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(mask));
+            drainStaleGlErrors();
+            try {
+                glDisable(GL_SCISSOR_TEST);
+                glColorMaski(0, false, false, false, true);
+                glClearNamedFramebufferfv(target, GL_COLOR, 0, stack.floats(0f, 0f, 0f, 0f));
+                checkGlError("mark shared color as unwritten");
+                colorOutputMarked = true;
+            } finally {
+                glColorMaski(0, mask.get(0) != 0, mask.get(1) != 0, mask.get(2) != 0, mask.get(3) != 0);
+                if (scissor) glEnable(GL_SCISSOR_TEST);
+            }
+        }
+    }
+
+    public boolean colorOutputMarked() { return colorOutputMarked; }
 
     /** Returns false while the shared color image is unavailable. */
     public boolean copyFromFramebuffer(int sourceFbo, int sourceWidth, int sourceHeight) {

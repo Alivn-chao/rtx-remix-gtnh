@@ -76,6 +76,7 @@ final class RenderOwnershipProbe {
                 verifyCutoutFrameOverGlass();
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
+                verifyDirectFrameOutput();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyPartialTerrainColorOwnership();
@@ -970,6 +971,97 @@ final class RenderOwnershipProbe {
             glReadPixels(pixel, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
             return depth.get(0);
         }
+    }
+
+    private static void verifyDirectFrameOutput() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8);
+        int rayDepth = texture(GL_R32F);
+        int reducedDepth = texture(GL_R32F, 11);
+        int indexed = glCreateBuffers();
+        int generic = glCreateBuffers();
+        glNamedBufferStorage(indexed, 256, 0);
+        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, indexed, 128, 64);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, generic);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>()); var stack = stackPush()) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "whole-frame output framebuffer");
+            int[] host = new int[WIDTH];
+            int[] rtx = new int[WIDTH];
+            float[] raster = new float[WIDTH];
+            float[] traced = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
+            Arrays.fill(raster, OPAQUE);
+            Arrays.fill(traced, 0.4f);
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            colors(rayColor, rtx);
+            depths(rayDepth, traced);
+            composite.captureTerrainPreview(target);
+            require(composite.checkpointLateRaster(target), "direct frame checkpoint");
+
+            var direct = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "whole-frame compositor draw");
+            require(readColor(0) == RTX && readColor(WIDTH - 1) == RTX && Math.abs(readDepth(0) - 0.4f) < 1e-6f,
+                    "whole-frame output copies native RGB and depth even across raster depth differences");
+            require(glGetInteger(GL_SHADER_STORAGE_BUFFER_BINDING) == generic
+                    && glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, 0) == indexed
+                    && glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, 0) == 128
+                    && glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, 0) == 64, "proof restores the host buffer range");
+
+            host[1] = HOST_OVERLAY;
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            require(composite.checkpointLateRaster(target), "checkpoint including a color-only entity");
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "color overlay fallback draw");
+            require(readColor(1) == HOST_OVERLAY && readColor(0) == HOST_BACKGROUND,
+                    "a color-only host overlay prevents full output across the whole frame");
+
+            host[1] = HOST_BACKGROUND;
+            raster[1] = GLASS;
+            colors(hostColor, host);
+            depths(hostDepth, raster);
+            require(composite.checkpointLateRaster(target), "checkpoint including unowned depth");
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "depth-only overlay fallback draw");
+            require(Math.abs(readDepth(1) - GLASS) < 1e-6f && readColor(0) == HOST_BACKGROUND,
+                    "unowned depth also prevents whole-frame output");
+
+            raster[1] = OPAQUE;
+            depths(hostDepth, raster);
+            require(composite.checkpointLateRaster(target), "checkpoint with covered terrain again");
+            glClearTexSubImage(rayColor, 0, 1, 0, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(1f, 0f, 0f, 0f));
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "unwritten native output fallback draw");
+            require(readColor(0) == HOST_BACKGROUND && readColor(1) == HOST_BACKGROUND,
+                    "an unwritten pixel rejects direct output and preserves the host pixel");
+
+            colors(rayColor, rtx);
+            float[] reduced = new float[11];
+            Arrays.fill(reduced, 0.4f);
+            depths(reducedDepth, reduced);
+            require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
+                    true, true, null, false, direct), "unmatched-size fallback draw");
+            require(readColor(0) == HOST_BACKGROUND && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
+                    "lower-resolution primary depth is never broadcast to the whole frame");
+            require(glGetError() == GL_NO_ERROR, "whole-frame compositor OpenGL state");
+        } finally {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+            glDeleteBuffers(indexed);
+            glDeleteBuffers(generic);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rayColor, rayDepth, reducedDepth});
+        }
+        System.out.println("PASS whole-frame RTX color/depth with same-frame color, depth, alpha and size fallbacks");
     }
 
     private static void verifyShapeMaskReuse() {
