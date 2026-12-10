@@ -60,6 +60,14 @@
 
 ## 复用候选与验收参考
 
+### 终帧 RTX 深度回填与宿主遮罩复用
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ac8b958717d8514e24eb0fb67475fca859a343c5`，实际发行配对仍为 `v0.1.1` / `a00da12a`。Angelica 2.2.43 对应 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** [`RemixWeatherRenderer.DepthSeeder#seed`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/weather/RemixWeatherRenderer.java#L300) 在延迟天气前将 RTX 主深度写入 GL 深度。 [`MinecraftOpenGlGraphicsIntegration#compositeOutput`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/MinecraftOpenGlGraphicsIntegration.java#L93) 通过 `TextureOverlay#renderTextureOverlay` 输出世界颜色，之后执行宿主叠层，参照上游 `TextureOverlayShaderTest` 和 `9fc4800` 的无效帧保护。
+- **Porting Strategy** 最小移植深度点采样及 GL 深度状态恢复，在 `TerrainComposite#drawTerrain` 的同一次终帧着色写入 `gl_FragDepth`。`RendererFrameCoordinator#renderScene` 将已验证的目标传给 `RemixSession#publishTerrain`，宿主绘制前后仍校验 FBO。`GeometryDepthMask#renderShapes` 复用同尺寸、同网格及变换的箱子和实体遮罩，移动和网格变更时继续回放。
+- **Required Differences** 1.7.10 仍有宿主独占的实体、TESR、透明层及第一人称绘制。配对 JNI 的 `InteropInfo` 提供颜色和主深度，缺少逐像素对象归属。因此实验只对确认使用 RTX 颜色的原生分辨率不透明像素写入深度，保留水、玻璃及宿主绘制的已有深度。低分辨率深度、原版手部背景和仍需宿主深度的早期合成不启用。开关 `-Drtxremix.gtnh.seedRemixDepth=true` 默认关闭，不能与跳过 Pass 0 绘制的实验同时启用。
+- **Tests** `build :renderer-core:test reobfJar` 离线 251/251 JVM 用例通过，RTX 3060 Laptop GPU 的 OpenGL 4.5 `RenderOwnershipProbe` 验证深度写入、宿主遮挡、低分辨率回退、GL 状态恢复及实体遮罩复用。已完成独立源码复审。游戏内 RTX 5070 遮挡和帧时间 A/B 待验证。
+
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
 ### Angelica 2.2.43 基础材质和地形颜色归属

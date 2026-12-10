@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.joml.FrustumIntersection;
+import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
@@ -12,6 +13,7 @@ import org.lwjgl.system.MemoryStack;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
@@ -74,6 +76,10 @@ final class GeometryDepthMask implements AutoCloseable {
     private int sectionBounds;
     private int width;
     private int height;
+    private final ShapeBatch cachedShapes = new ShapeBatch();
+    private long reusedShapeMasks;
+    private static final boolean REUSE_SHAPE_MASKS = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.reuseShapeDepthMasks", "true"));
 
     GeometryDepthMask() {
         glEnableVertexArrayAttrib(vao, 0);
@@ -89,27 +95,103 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int renderShapes(int frameWidth, int frameHeight, SceneCamera camera,
-            List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion, Runnable drawModels) {
+            List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion, ShapeBatch models) {
         boolean hasSections = sections != null && !sections.isEmpty();
         var projection = hasSections ? camera.rasterProjection() : null;
         if (hasSections) {
             frustum.set(projection);
             hasSections = hasVisibleSection(camera, sections);
         }
-        if (!hasSections && drawModels == null) return 0;
+        if (!hasSections && models.isEmpty()) return 0;
+        boolean cacheable = REUSE_SHAPE_MASKS && !forgeExpansion && !hasSections && standardShapeDepthState();
+        if (cacheable && width == frameWidth && height == frameHeight && cachedShapes.matches(models)) {
+            reusedShapeMasks++;
+            return depth;
+        }
         boolean drawVisibleSections = hasSections;
-        return render(frameWidth, frameHeight, drawVisibleSections, drawVisibleSections && forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
+        int rendered = render(frameWidth, frameHeight, drawVisibleSections, drawVisibleSections && forgeExpansion,
+                SurfaceMode.DEPTH_ONLY, () -> {
             if (drawVisibleSections) {
                 setTransform(projection);
                 drawSections(camera, sections, true);
-                if (drawModels != null) {
+                if (!models.isEmpty()) {
                     glDisable(GL_CULL_FACE);
                     glUniform1i(expandSection, 0);
                     glUniform3f(sectionOffset, 0, 0, 0);
                 }
             }
-            if (drawModels != null) drawModels.run();
+            for (int i = 0; i < models.count; i++) {
+                var draw = models.draws.get(i);
+                setTransform(draw.transform);
+                draw(draw.buffer, draw.vertices);
+            }
         });
+        if (rendered != 0 && cacheable) cachedShapes.copyFrom(models);
+        return rendered;
+    }
+
+    long reusedShapeMasks() { return reusedShapeMasks; }
+
+    private boolean standardShapeDepthState() {
+        if (glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT || glGetInteger(GL_CLIP_DEPTH_MODE) != GL_NEGATIVE_ONE_TO_ONE
+                || glIsEnabled(GL_DEPTH_CLAMP)) return false;
+        try (var stack = MemoryStack.stackPush()) {
+            var depthRange = stack.mallocDouble(2);
+            var polygon = stack.mallocInt(2);
+            glGetDoublev(GL_DEPTH_RANGE, depthRange);
+            // Core contexts expose a single polygon mode. Compatibility profiles can differ by face.
+            nglGetIntegerv(GL_POLYGON_MODE, memAddress(polygon));
+            return depthRange.get(0) == 0 && depthRange.get(1) == 1
+                    && polygon.get(0) == GL_FILL && (!compatibilityProfile || polygon.get(1) == GL_FILL);
+        }
+    }
+
+    /** Ordered visible replay commands. Matrices are copied because callers reuse their scratch transforms. */
+    static final class ShapeBatch {
+        private final List<ShapeDraw> draws = new ArrayList<>();
+        private int count;
+
+        boolean isEmpty() { return count == 0; }
+
+        void clear() {
+            for (int i = 0; i < count; i++) draws.get(i).mesh = null;
+            count = 0;
+        }
+
+        void add(Object mesh, int buffer, int vertices, Matrix4fc transform) {
+            if (count == draws.size()) draws.add(new ShapeDraw());
+            var draw = draws.get(count++);
+            draw.mesh = mesh;
+            draw.buffer = buffer;
+            draw.vertices = vertices;
+            draw.transform.set(transform);
+        }
+
+        void copyFrom(ShapeBatch source) {
+            clear();
+            for (int i = 0; i < source.count; i++) {
+                var draw = source.draws.get(i);
+                add(draw.mesh, draw.buffer, draw.vertices, draw.transform);
+            }
+        }
+
+        boolean matches(ShapeBatch other) {
+            if (count != other.count) return false;
+            for (int i = 0; i < count; i++) {
+                var a = draws.get(i);
+                var b = other.draws.get(i);
+                if (a.mesh != b.mesh || a.buffer != b.buffer || a.vertices != b.vertices
+                        || !a.transform.equals(b.transform)) return false;
+            }
+            return true;
+        }
+
+        private static final class ShapeDraw {
+            private final Matrix4f transform = new Matrix4f();
+            private Object mesh;
+            private int buffer;
+            private int vertices;
+        }
     }
 
     int renderWater(int frameWidth, int frameHeight, SceneCamera camera,
@@ -342,6 +424,7 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
             SurfaceMode mode, Runnable drawGeometry) {
+        cachedShapes.clear();
         boolean classify = mode != SurfaceMode.DEPTH_ONLY;
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);

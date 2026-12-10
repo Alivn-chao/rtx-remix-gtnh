@@ -198,6 +198,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean clearGlassPreviewFailed;
     private boolean clearGlassCaptureFailed;
     private GeometryDepthMask machineMask;
+    private final GeometryDepthMask.ShapeBatch submittedShapes = new GeometryDepthMask.ShapeBatch();
     private GeometryDepthMask leafMask;
     private boolean leafMaskFailed;
     private String[] roomBloomBaseline;
@@ -213,6 +214,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.skipTranslucentSort", true);
     private static final boolean EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW =
             PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.experimentalSkipAngelicaOpaqueDraw");
+    private static final boolean SEED_REMIX_DEPTH =
+            PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.seedRemixDepth");
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -560,7 +563,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     @Override
-    public int publishTerrain(OpaqueInput frame, boolean capturedTranslucency) {
+    public int publishTerrain(OpaqueInput frame, CompositeDepthFrame.Target target, boolean capturedTranslucency) {
         var minecraft = frame.minecraft();
         if (!terrain.prepare(minecraft, camera.eyeX(), camera.eyeY(), camera.eyeZ())) return 0;
         boolean canUseWater = waterAllowed(minecraft);
@@ -581,7 +584,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         boolean deferredWater = coveredHostTranslucency && !deferredWaterGeometry.isEmpty();
         boolean deferredGlass = coveredHostTranslucency && !deferredGlassGeometry.isEmpty();
-        boolean terrainPreview = composite.terrainPreviewDepth(currentCompositeTarget(minecraft.getFramebuffer())) != 0;
+        boolean terrainPreview = composite.terrainPreviewDepth(target) != 0;
         boolean partialAngelica = terrainPreview && angelicaTerrainCoverage != null;
         if (partialAngelica) collectSectionColorCoverage();
         boolean clearGlass = canUseGlass && submittingLateScene && terrainPreview && !deferredTranslucencyFailed
@@ -698,18 +701,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
         var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
-        boolean hasChestDepth = chests.hasVisibleSubmittedDepth(camera);
-        boolean hasGodforgeDepth = godforge != null && godforge.hasVisibleSubmittedDepth(camera);
-        boolean hasEntityDepth = worldEntities != null && worldEntities.hasVisibleSubmittedDepth(camera);
+        submittedShapes.clear();
+        chests.collectSubmittedDepth(submittedShapes, camera);
+        if (godforge != null) godforge.collectSubmittedDepth(submittedShapes, camera);
+        if (worldEntities != null) worldEntities.collectSubmittedDepth(submittedShapes, camera);
         int shapeDepth = 0;
-        if (!machines.isEmpty() || hasChestDepth || hasGodforgeDepth || hasEntityDepth) {
+        if (!machines.isEmpty() || !submittedShapes.isEmpty()) {
             if (machineMask == null) machineMask = new GeometryDepthMask();
             shapeDepth = machineMask.renderShapes(target.width(), target.height(), camera, machines,
-                    !RemixClient.angelicaLoaded(), hasChestDepth || hasGodforgeDepth || hasEntityDepth ? () -> {
-                        if (hasChestDepth) chests.drawSubmittedDepth(machineMask, camera);
-                        if (hasGodforgeDepth) godforge.drawSubmittedDepth(machineMask, camera);
-                        if (hasEntityDepth) worldEntities.drawSubmittedDepth(machineMask, camera);
-                    } : null);
+                    !RemixClient.angelicaLoaded(), submittedShapes);
         }
         int leafDepth = 0;
         if (!composite.hasHandBackground() && !terrain.distantLeaves().isEmpty() && !leafMaskFailed) {
@@ -728,9 +728,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         var handoff = tessellatorColor != null && tessellatorColor.attempted() ? tessellatorColor : null;
         var deferred = preserveLaterRaster ? prepareDeferredTranslucentComposite(target, previewDepth) : null;
+        boolean seedNativeDepth = SEED_REMIX_DEPTH && requireTerrainCoverage && preserveLaterRaster
+                && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW
+                && images.depthWidth == target.width() && images.depthHeight == target.height();
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 params.farPlane, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
-                requireTerrainCoverage, deferred)) {
+                requireTerrainCoverage, deferred, seedNativeDepth)) {
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
@@ -1996,6 +1999,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + "/" + checkedTranslucentSections + " translucent sections pending or host-only")
                         + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "
                                 + clearGlassFrames + " clear glass composites" : "") : "")
+                + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight

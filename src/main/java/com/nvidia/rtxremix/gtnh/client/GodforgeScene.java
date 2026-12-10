@@ -169,20 +169,13 @@ final class GodforgeScene {
         return parts;
     }
 
-    boolean hasVisibleSubmittedDepth(SceneCamera camera) {
+    void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
         for (var part : submitted) {
+            var mesh = part.mesh();
             camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
-            if (GeometryDepthMask.boxInClipFrustum(partToClip, part.mesh().bounds())) return true;
-        }
-        return false;
-    }
-
-    void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
-        for (var part : submitted) {
-            camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
-            if (!GeometryDepthMask.boxInClipFrustum(partToClip, part.mesh().bounds())) continue;
-            mask.setTransform(partToClip);
-            mask.draw(part.mesh().depthBuffer(), part.mesh().depthVertices());
+            if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
+                shapes.add(mesh, mesh.depthBuffer(), mesh.depthVertices(), partToClip);
+            }
         }
     }
 

@@ -347,7 +347,7 @@ class RendererFrameCoordinatorTest {
             calls.add("camera");
             return camera;
         }
-        @Override public int publishTerrain(String frame, boolean capturedTranslucency) {
+        @Override public int publishTerrain(String frame, String target, boolean capturedTranslucency) {
             calls.add(capturedTranslucency ? "terrain with captured translucency" : "terrain");
             return 1;
         }

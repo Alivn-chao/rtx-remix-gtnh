@@ -139,24 +139,24 @@ final class ChestScene {
         if (retained != null) retained.clear();
     }
 
-    boolean hasVisibleSubmittedDepth(SceneCamera camera) {
-        for (var part : submitted) {
-            camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
-            if (GeometryDepthMask.boxInClipFrustum(partToClip, part.mesh().bounds())) return true;
-        }
-        return false;
-    }
-
-    void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
+    void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
         if (submitted.size() <= 3) {
-            for (var part : submitted) drawPartDepth(mask, camera, part);
+            for (var part : submitted) collectPartDepth(shapes, camera, part);
             return;
         }
         // Group lid/knob/base across chests so identical VBOs stay bound across consecutive draws.
         for (int slot = 0; slot < 3; slot++) {
             for (var part : submitted) {
-                if (part.slot() == slot) drawPartDepth(mask, camera, part);
+                if (part.slot() == slot) collectPartDepth(shapes, camera, part);
             }
+        }
+    }
+
+    private void collectPartDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera, Part part) {
+        var mesh = part.mesh();
+        camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
+        if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
+            shapes.add(mesh, mesh.depthBuffer(), mesh.depthVertices(), partToClip);
         }
     }
 

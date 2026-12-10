@@ -75,6 +75,8 @@ final class RenderOwnershipProbe {
                 verifyReducedPhysicalEdges(true, true);
                 verifyCutoutFrameOverGlass();
                 verifyTerrainColorOwnership();
+                verifyRemixDepthHandoff();
+                verifyShapeMaskReuse();
                 verifyPartialTerrainColorOwnership();
                 verifyClearGlassWithPendingTerrain();
                 verifyClearCenterPass1GlassOverGlass(false);
@@ -296,7 +298,7 @@ final class RenderOwnershipProbe {
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    machines, 0, null, true, requireTerrainCoverage, state), "world composite draw");
+                    machines, 0, null, true, requireTerrainCoverage, state, false), "world composite draw");
             var rgba = stack.malloc(WIDTH * 4);
             var depth = stack.mallocFloat(WIDTH);
             glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -319,7 +321,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, mixedHost);
             depths(rtxDepth, new float[WIDTH]);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    machines, 0, null, true, requireTerrainCoverage, state), "physical warmup draw");
+                    machines, 0, null, true, requireTerrainCoverage, state, false), "physical warmup draw");
             for (int x = 0; x < WIDTH; x++) {
                 if (readColor(x) != mixedHost[x]) {
                     failures.add("%s: unwritten warmup must preserve color for %s".formatted(mode, CASES[x]));
@@ -374,7 +376,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, host);
             var state = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, false, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, true, true, state), "partial clear glass composite");
+                    0, 0, null, true, true, state, false), "partial clear glass composite");
             require(readColor(0) == RTX, "verified clear glass refracts through to a different RTX depth");
             require(readColor(1) == HOST_OVERLAY, "partial clear glass preserves a late raster overlay");
             require(readColor(2) == HOST_BACKGROUND, "partial clear glass rejects a nearer RTX hit");
@@ -457,7 +459,7 @@ final class RenderOwnershipProbe {
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0, translucentDepthOnly);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, true, true, state), "stacked Pass 1 glass composite");
+                    0, 0, null, true, true, state, false), "stacked Pass 1 glass composite");
             require(readColor(0) == RTX, "clear-center Pass 1 glass over stained glass keeps RTX (" + translucentDepthOnly + ")");
             require(readColor(1) == RTX, "clear-center Pass 1 glass over stained glass against sky keeps RTX (" + translucentDepthOnly + ")");
             require(readColor(2) == hostAfterPass, "closer host Pass 1 depth in front of glass still preserves host");
@@ -559,7 +561,7 @@ final class RenderOwnershipProbe {
             var state = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    entityShape, 0, null, true, true, state), "entity ownership composite");
+                    entityShape, 0, null, true, true, state, false), "entity ownership composite");
             require(readColor(0) == RTX, "captured entity/chest gets RTX shading under requireTerrainCoverage");
             require(readColor(1) == HOST_OVERLAY, "uncaptured modded entity preserves host color");
             require(readColor(2) == RTX, "cutout entity transparent hole over terrain keeps RTX terrain");
@@ -652,7 +654,7 @@ final class RenderOwnershipProbe {
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, writesDepth, true, true,
                     new CameraInfoParameterizedEXT(), 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    machines, 0, null, true, requireTerrainCoverage, state), "adversarial depth-only composite draw");
+                    machines, 0, null, true, requireTerrainCoverage, state, false), "adversarial depth-only composite draw");
             var rgba = stack.malloc(WIDTH * 4);
             var depth = stack.mallocFloat(WIDTH);
             glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -757,7 +759,7 @@ final class RenderOwnershipProbe {
                     colors(hostColor, current);
                     glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask);
                     require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                            0, 0, null, true, true, state), "reduced-resolution optical edge composite");
+                            0, 0, null, true, true, state, false), "reduced-resolution optical edge composite");
                     int expected = trial == 1 ? RTX : current[pixel];
                     require(readColor(pixel) == expected, "optical edge material " + material + ": " + cases[trial]);
                 }
@@ -775,7 +777,7 @@ final class RenderOwnershipProbe {
                         colors(hostColor, current);
                         depths(fallback, fallbackDepth);
                         require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                                0, 0, null, true, true, state), "clear texel composite");
+                                0, 0, null, true, true, state, false), "clear texel composite");
                         int expected = material == 1 && trial == 0 ? RTX_SHADOW : current[pixel];
                         require(readColor(pixel) == expected, "clear texel material " + material + ", trial " + trial);
                     }
@@ -852,7 +854,7 @@ final class RenderOwnershipProbe {
                 rays[1] = frameBar;
                 depths(rtxDepth, rays);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, state), "cutout frame over glass draw");
+                        0, 0, null, true, true, state, false), "cutout frame over glass draw");
                 require(readColor(10) == RTX,
                         "enclosed cutout hole over glass keeps RTX instead of flashing host/sky (material=" + material + ")");
                 require(readColor(4) == RTX,
@@ -863,7 +865,7 @@ final class RenderOwnershipProbe {
                 withOverlay[10] = HOST_OVERLAY;
                 colors(hostColor, withOverlay);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, state), "cutout hole late overlay draw");
+                        0, 0, null, true, true, state, false), "cutout hole late overlay draw");
                 require(readColor(10) == HOST_OVERLAY,
                         "late overlay over enclosed cutout glass hole stays preserved (material=" + material + ")");
             }
@@ -876,6 +878,140 @@ final class RenderOwnershipProbe {
         }
     }
 
+
+    private static void verifyRemixDepthHandoff() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8);
+        int rayDepth = texture(GL_R32F);
+        int reducedDepth = texture(GL_R32F, 11);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "native depth handoff framebuffer");
+            glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, 0, 0);
+            require(TerrainComposite.currentTarget(fbo, WIDTH, 1) == null, "detached depth is rejected");
+            glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+
+            int[] rasterColor = new int[WIDTH];
+            int[] tracedColor = new int[WIDTH];
+            float[] raster = new float[WIDTH];
+            float[] traced = new float[WIDTH];
+            Arrays.fill(rasterColor, HOST_BACKGROUND);
+            Arrays.fill(tracedColor, RTX);
+            Arrays.fill(raster, OPAQUE);
+            float rayHit = OPAQUE - 0.001f;
+            Arrays.fill(traced, rayHit);
+            traced[2] = 0f;
+            traced[3] = OPAQUE + 0.001f;
+            colors(hostColor, rasterColor);
+            colors(rayColor, tracedColor);
+            depths(hostDepth, raster);
+            depths(rayDepth, traced);
+            composite.captureTerrainPreview(target, true);
+            rasterColor[1] = HOST_OVERLAY;
+            raster[1] = GLASS;
+            colors(hostColor, rasterColor);
+            depths(hostDepth, raster);
+            require(composite.checkpointLateRaster(target), "checkpoint before native depth handoff");
+
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f,
+                    false, 0, 0, null, true, true, null, false), "reference draw without depth handoff");
+            require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f, "default depth stays host-owned");
+
+            colors(hostColor, rasterColor);
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(false);
+            glDepthFunc(GL_GREATER);
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f,
+                    false, 0, 0, null, true, true, null, true), "native depth handoff");
+            require(readColor(0) == RTX && Math.abs(readDepth(0) - rayHit) < 1e-6f, "owned RTX depth is written");
+            require(readColor(1) == HOST_OVERLAY && Math.abs(readDepth(1) - GLASS) < 1e-6f, "host foreground stays intact");
+            require(readColor(2) == HOST_BACKGROUND && Math.abs(readDepth(2) - OPAQUE) < 1e-6f, "invalid RTX pixel stays host-owned");
+            require(Math.abs(readDepth(3) - OPAQUE) < 1e-6f, "RTX depth cannot weaken existing occlusion");
+            require(glIsEnabled(GL_DEPTH_TEST) && !glGetBoolean(GL_DEPTH_WRITEMASK)
+                    && glGetInteger(GL_DEPTH_FUNC) == GL_GREATER, "depth state is restored after handoff");
+
+            colors(hostColor, rasterColor);
+            depths(hostDepth, raster);
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f,
+                    true, 0, 0, null, false, true, null, true), "early pass with downstream host depth reads");
+            require(Math.abs(readDepth(0) - OPAQUE) < 1e-6f, "early handoff leaves downstream host depth intact");
+
+            float[] reduced = new float[11];
+            Arrays.fill(reduced, rayHit);
+            depths(reducedDepth, reduced);
+            colors(hostColor, rasterColor);
+            depths(hostDepth, raster);
+            require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f,
+                    false, 0, 0, null, true, true, null, true), "reduced depth compatibility draw");
+            require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
+                    "reduced resolution retains host depth");
+            require(glGetError() == GL_NO_ERROR, "depth handoff OpenGL errors");
+        } finally {
+            glDepthFunc(GL_LESS);
+            glDepthMask(true);
+            glDisable(GL_DEPTH_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rayColor, rayDepth, reducedDepth});
+        }
+        System.out.println("RTX depth handoff: owned hit, host fallback, reduced resolution, and GL state verified");
+    }
+
+    private static float readDepth(int pixel) {
+        try (var stack = stackPush()) {
+            var depth = stack.mallocFloat(1);
+            glReadPixels(pixel, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            return depth.get(0);
+        }
+    }
+
+    private static void verifyShapeMaskReuse() {
+        int buffer = glCreateBuffers();
+        glNamedBufferStorage(buffer, new float[] {-1f, -1f, 0f, 1f, -1f, 0f, 0f, 1f, 0f}, 0);
+        var commands = new GeometryDepthMask.ShapeBatch();
+        var mesh = new Object();
+        var matrix = new Matrix4f();
+        try (var mask = new GeometryDepthMask()) {
+            commands.add(mesh, buffer, 3, matrix);
+            int depth = mask.renderShapes(WIDTH, 1, null, List.of(), false, commands);
+            require(depth != 0 && mask.reusedShapeMasks() == 0, "initial entity mask replay");
+            require(Math.abs(readMaskDepth(depth) - 0.5f) < 1e-6f, "entity depth covers the center pixel");
+            matrix.translation(2, 0, 0);
+            require(mask.renderShapes(WIDTH, 1, null, List.of(), false, commands) == depth
+                    && mask.reusedShapeMasks() == 1, "identical recorded part reuses depth mask");
+
+            commands.clear();
+            commands.add(mesh, buffer, 3, matrix);
+            require(mask.renderShapes(WIDTH, 1, null, List.of(), false, commands) == depth
+                    && mask.reusedShapeMasks() == 1, "moving the part replays its mask");
+            require(readMaskDepth(depth) == 1f, "moving the part clears the previous silhouette");
+            commands.clear();
+            commands.add(new Object(), buffer, 3, matrix);
+            mask.renderShapes(WIDTH, 1, null, List.of(), false, commands);
+            require(mask.reusedShapeMasks() == 1, "new mesh using the same GL buffer name replays its mask");
+            mask.renderShapes(WIDTH, 2, null, List.of(), false, commands);
+            require(mask.reusedShapeMasks() == 1, "resized framebuffer replays the mask");
+            commands.clear();
+            require(mask.renderShapes(WIDTH, 2, null, List.of(), false, commands) == 0, "empty replay skips the mask");
+            require(glGetError() == GL_NO_ERROR, "shape mask OpenGL errors");
+        } finally {
+            glDeleteBuffers(buffer);
+        }
+        System.out.println("Shape mask reuse: static, moved, replaced, resized, and empty draws verified");
+    }
+
+    private static float readMaskDepth(int texture) {
+        try (var stack = stackPush()) {
+            var depth = stack.mallocFloat(1);
+            glGetTextureSubImage(texture, 0, WIDTH / 2, 0, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
+            return depth.get(0);
+        }
+    }
 
     private static void verifyTerrainColorOwnership() {
         int fbo = glCreateFramebuffers();
@@ -906,13 +1042,13 @@ final class RenderOwnershipProbe {
             require(target != null, "terrain ownership framebuffer");
 
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, false, null), "legacy compatibility draw");
+                    0, 0, null, false, false, null, false), "legacy compatibility draw");
             int legacyColor = readColor(0);
             require(legacyColor != HOST_BACKGROUND && legacyColor != RTX, "fixture exercises legacy color mixing");
 
             colors(hostColor, host);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "uncovered terrain draw");
+                    0, 0, null, false, true, null, false), "uncovered terrain draw");
             require(readColor(0) == HOST_BACKGROUND, "compatible depth alone keeps host color without terrain coverage");
 
             composite.captureTerrainPreview(target);
@@ -922,7 +1058,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, host);
             depths(hostDepth, rasterDepth);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "covered terrain draw");
+                    0, 0, null, false, true, null, false), "covered terrain draw");
             require(readColor(0) == RTX, "covered terrain uses only RTX color with fractional confidence");
             require(readColor(1) == HOST_OVERLAY, "same-depth host overlays stay visible");
             require(readColor(2) == HOST_OVERLAY, "host depth changes stay visible");
@@ -931,7 +1067,7 @@ final class RenderOwnershipProbe {
             Arrays.fill(tracedDepth, 1f);
             depths(rtxDepth, tracedDepth);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "covered terrain with missing RTX depth");
+                    0, 0, null, false, true, null, false), "covered terrain with missing RTX depth");
             require(readColor(0) == HOST_BACKGROUND, "missing RTX depth preserves the host frame");
             Arrays.fill(host, HOST_BACKGROUND);
             for (int x = 0; x < WIDTH; x++) rasterDepth[x] = 0.993f + x * 0.00035f;
@@ -943,14 +1079,14 @@ final class RenderOwnershipProbe {
             grazingDepth[5] = rasterDepth[10] + 0.00024f;
             depths(lowResolutionDepth, grazingDepth);
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "covered grazing plane draw");
+                    0, 0, null, false, true, null, false), "covered grazing plane draw");
             require(readColor(10) == RTX, "same-plane jitter at half resolution keeps RTX color");
 
             colors(hostColor, host);
             grazingDepth[5] = rasterDepth[10] - 0.001f;
             depths(lowResolutionDepth, grazingDepth);
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "foreign grazing depth draw");
+                    0, 0, null, false, true, null, false), "foreign grazing depth draw");
             require(readColor(10) == HOST_BACKGROUND, "depth outside the projected plane footprint keeps host color");
 
             // An unproven terrain draw still needs depth correspondence, even at reduced resolution.
@@ -962,7 +1098,7 @@ final class RenderOwnershipProbe {
             Arrays.fill(grazingDepth, 0.99f); // Unrelated distant RTX background behind missing chunk.
             depths(lowResolutionDepth, grazingDepth);
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "unproven foreground chunk draw");
+                    0, 0, null, false, true, null, false), "unproven foreground chunk draw");
             require(readColor(0) == HOST_BACKGROUND && readColor(10) == HOST_BACKGROUND,
                     "missing foreground chunk must stay empty instead of borrowing distant RTX background");
 
@@ -990,7 +1126,7 @@ final class RenderOwnershipProbe {
             grazingDepth[5] = 0.25f;
             depths(lowResolutionDepth, grazingDepth);
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "depth-only reduced-resolution cutout draw");
+                    0, 0, null, false, true, null, false), "depth-only reduced-resolution cutout draw");
             require(readColor(0) == RTX, "covered edge with no matching nearby ray uses reconstructed RTX color");
             require(readColor(20) == RTX, "covered edge with a sky ray uses reconstructed RTX color");
             require(readColor(8) == RTX, "covered edge with a nearer ray uses reconstructed RTX color");
@@ -1010,7 +1146,7 @@ final class RenderOwnershipProbe {
             tracedDepth[16] = tracedDepth[17] = 0.99f;
             depths(rtxDepth, tracedDepth);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "depth-only native-resolution cutout draw");
+                    0, 0, null, false, true, null, false), "depth-only native-resolution cutout draw");
             require(readColor(0) == RTX && readColor(1) == HOST_OVERLAY && readColor(2) == HOST_OVERLAY,
                     "native-resolution terrain uses RTX color and preserves host overlays");
             require(readColor(16) == RTX && readColor(17) == HOST_OVERLAY && readColor(18) == HOST_BACKGROUND,
@@ -1020,7 +1156,7 @@ final class RenderOwnershipProbe {
             Arrays.fill(tracedDepth, 0f);
             depths(rtxDepth, tracedDepth);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "depth-only unwritten RTX warmup draw");
+                    0, 0, null, false, true, null, false), "depth-only unwritten RTX warmup draw");
             require(readColor(0) == HOST_BACKGROUND && readColor(16) == HOST_BACKGROUND,
                     "unwritten RTX depth still skips both covered host surfaces and cutout gaps");
             require(glGetError() == GL_NO_ERROR, "terrain ownership OpenGL error");
@@ -1076,7 +1212,7 @@ final class RenderOwnershipProbe {
             background[4] = HOST_OVERLAY;
             colors(hostColor, background);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "partial terrain composite");
+                    0, 0, null, false, true, null, false), "partial terrain composite");
             require(readColor(0) == HOST_BACKGROUND, "an unwritten ray leaves the host background");
             require(readColor(2) == RTX, "an RTX cutout hit uses the ready section when the host sees sky");
             require(readColor(4) == HOST_OVERLAY, "partial coverage preserves a host overlay");
@@ -1089,7 +1225,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, background);
             composite.captureTerrainPreview(target, false);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "fresh unverified checkpoint");
+                    0, 0, null, false, true, null, false), "fresh unverified checkpoint");
             require(readColor(6) == HOST_BACKGROUND && readColor(9) == HOST_BACKGROUND,
                     "unverified terrain has no stale section ownership");
 
@@ -1107,7 +1243,7 @@ final class RenderOwnershipProbe {
             depths(rtxDepth, rays);
             composite.captureTerrainPreview(target, true);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "sky silhouette bleed guard");
+                    0, 0, null, false, true, null, false), "sky silhouette bleed guard");
             require(readColor(4) == RTX && readColor(11) == RTX, "solid silhouette pixels keep RTX color");
             require(readColor(5) == HOST_BACKGROUND, "coarse ray texel shared with solid edge must not overwrite host sky");
             require(readColor(12) == HOST_BACKGROUND, "jittered ray hitting adjacent solid edge next to open sky must keep host sky");
@@ -1120,7 +1256,7 @@ final class RenderOwnershipProbe {
             depths(rtxDepth, rays);
             composite.captureTerrainPreview(target, true);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "interior cutout draw");
+                    0, 0, null, false, true, null, false), "interior cutout draw");
             require(readColor(5) == RTX, "shared depth texel must not suppress an interior cutout without open sky");
 
             Arrays.fill(raster, 1f);
@@ -1134,13 +1270,13 @@ final class RenderOwnershipProbe {
             depths(rtxDepth, rays);
             composite.captureTerrainPreview(target, true);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "inner silhouette draw");
+                    0, 0, null, false, true, null, false), "inner silhouette draw");
             require(readColor(4) == RTX, "inner silhouette uses a neighboring ray on the same foreground");
             colors(hostColor, background);
             rays[1] = 1f;
             depths(rtxDepth, rays);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null), "inner silhouette without a foreground ray");
+                    0, 0, null, false, true, null, false), "inner silhouette without a foreground ray");
             require(readColor(4) == HOST_BACKGROUND, "inner silhouette must not use dome color without a matching ray");
 
             // Distant section boundary with 24-bit depth quantization landing slightly short of Z=160 still resolves its section.
@@ -1163,7 +1299,7 @@ final class RenderOwnershipProbe {
             composite.captureTerrainPreview(target, false);
             composite.setSectionColorCoverage(sections, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
-                    0, 0, null, false, true, null), "distant section boundary draw");
+                    0, 0, null, false, true, null, false), "distant section boundary draw");
             require(readColor(10) == RTX, "distant section boundary with 24-bit quantization keeps RTX color");
             require(readColor(11) == HOST_BACKGROUND, "matching depth alone does not grant an unmarked section ownership");
 
@@ -1171,7 +1307,7 @@ final class RenderOwnershipProbe {
             colors(hostColor, background);
             composite.setSectionColorCoverage(sections, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
-                    0, 0, null, false, true, null), "pending foreground at a section boundary");
+                    0, 0, null, false, true, null, false), "pending foreground at a section boundary");
             require(readColor(10) == HOST_BACKGROUND,
                     "the ready section behind a pending foreground must not supply its color");
 
@@ -1182,7 +1318,7 @@ final class RenderOwnershipProbe {
             depths(rtxDepth, rays);
             composite.setSectionColorCoverage(sections, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
-                    0, 0, null, false, true, null), "unconfirmed section boundary");
+                    0, 0, null, false, true, null, false), "unconfirmed section boundary");
             require(readColor(10) == HOST_BACKGROUND, "an ambiguous boundary without a matching RTX hit stays empty");
 
             // Quantization at a horizontal section boundary can put a grazing ray just over the ground.
@@ -1195,13 +1331,13 @@ final class RenderOwnershipProbe {
             colors(hostColor, background);
             composite.setSectionColorCoverage(sections, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
-                    0, 0, null, false, true, null), "grazing horizontal section boundary");
+                    0, 0, null, false, true, null, false), "grazing horizontal section boundary");
             require(readColor(10) == RTX, "matching ray recovers the ready ground below Y=64");
             sections.mark(0, 64, 144, false);
             colors(hostColor, background);
             composite.setSectionColorCoverage(sections, camera, 0, 0);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
-                    0, 0, null, false, true, null), "pending foreground at a horizontal boundary");
+                    0, 0, null, false, true, null, false), "pending foreground at a horizontal boundary");
             require(readColor(10) == HOST_BACKGROUND, "pending geometry at Y=64 cannot borrow the ground below");
 
             require(glGetError() == GL_NO_ERROR, "partial coverage OpenGL error");

@@ -26,7 +26,7 @@ public final class RendererFrameCoordinator<T> {
     public interface OpaqueHost<F, T> {
         T prepareTarget(F frame);
         CameraInfo captureCamera(F frame);
-        int publishTerrain(F frame, boolean capturedTranslucency);
+        int publishTerrain(F frame, T target, boolean capturedTranslucency);
         int publishEntities(F frame);
         void prepareEnvironment(F frame, T target);
         boolean hasTranslucentGeometry();
@@ -194,7 +194,7 @@ public final class RendererFrameCoordinator<T> {
             boolean entitiesDrawLater, boolean preserveLaterRaster) {
         setupCamera.accept(camera);
         if (phase != Phase.OPAQUE) return;
-        int terrainSections = host.publishTerrain(frame, preserveLaterRaster && hostDepth.hasTranslucent(target));
+        int terrainSections = host.publishTerrain(frame, target, preserveLaterRaster && hostDepth.hasTranslucent(target));
         if (phase != Phase.OPAQUE) return;
         int entityParts = host.publishEntities(frame);
         if (phase != Phase.OPAQUE) return;

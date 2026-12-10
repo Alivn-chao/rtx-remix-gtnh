@@ -1,5 +1,7 @@
 # RTX 5070 基准与对照
 
+2026-12-10 的单项开关对照使用同一构建。固定视角和移动路线各比较默认值与 `-Drtxremix.gtnh.reuseShapeDepthMasks=false`，记录 `entity/chest depth mask reuses`、P50/P95/P99 帧时间及显存。验证 RTX 深度回填时单独开启 `-Drtxremix.gtnh.seedRemixDepth=true` 并确保内部深度与输出同分辨率，移动检查箱子、实体、玻璃、水及延迟叠层的遮挡。RTX 3060 离屏结果仅验证 GL 行为，游戏帧时间待记录。
+
 | 对照 | 构建 | GPU 数据 |
 | --- | --- | --- |
 | A | `27d4b279ccf17868ea27ece0591436015b7ea02e`，现有旧架构 | RTX 5070 初测，记录见下文 |

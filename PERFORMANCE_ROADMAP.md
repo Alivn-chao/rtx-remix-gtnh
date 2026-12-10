@@ -46,6 +46,10 @@
 
 ### 第三梯队：长期架构收敛（对齐 NVIDIA 官方 1.21.1）
 
+2026-12-10 已落实两项收尾。地形提交复用帧协调器当次验证的 FBO，跨宿主渲染边界继续重新验证。Angelica 箱子和实体的离屏遮罩在可见网格、变换和尺寸完全一致时跳过重绘，可用 `-Drtxremix.gtnh.reuseShapeDepthMasks=false` 做对照。`/rtxremix status` 记录复用次数。
+
+T3-1 第一阶段已实现原生分辨率终帧深度回填，通过 `-Drtxremix.gtnh.seedRemixDepth=true` 单独启用。整帧 `TextureOverlay` 直出和移除宿主深度重绘仍依赖剩余的场景覆盖。 [源码映射](UPSTREAM_MAPPING.md#终帧-rtx-深度回填与宿主遮罩复用)
+
 | 编号 | 优化项 | 上游参考 | 收益 |
 | --- | --- | --- | --- |
 | **T3-1** | **复用官方 `TextureOverlay` + `DepthSeeder` 替代 `TerrainComposite` 与 `GeometryDepthMask`** | NVIDIA `rtx-remix-minecraft` `d5f4a4b`: `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`、`TextureOverlay`、`RemixWeatherRenderer.DepthSeeder` | 当实体、TESR、第一人称手、方块选框与主要透明物全部迁入 RTX 后，帧末直接全屏贴 RTX 颜色并用 10 行着色器把 `RemixDepth` 点采样写入 `gl_FragDepth` 供延迟雨雪/叠层使用，彻底淘汰 615 行合成着色器、10 次全屏拷贝、3 个离屏深度 FBO 和 Angelica 地形深度重绘。 |

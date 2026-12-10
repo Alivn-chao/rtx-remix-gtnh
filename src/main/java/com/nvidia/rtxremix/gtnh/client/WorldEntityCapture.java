@@ -309,22 +309,13 @@ final class WorldEntityCapture {
         return parts;
     }
 
-    boolean hasVisibleSubmittedDepth(SceneCamera camera) {
+    void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
         for (var part : submitter.submittedDepth()) {
             var mesh = (DepthMesh) part.geometry();
             camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
-            if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) return true;
-        }
-        return false;
-    }
-
-    void drawSubmittedDepth(GeometryDepthMask mask, SceneCamera camera) {
-        for (var part : submitter.submittedDepth()) {
-            var mesh = (DepthMesh) part.geometry();
-            camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
-            if (!GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) continue;
-            mask.setTransform(partToClip);
-            mask.draw(mesh.buffer(), mesh.vertices());
+            if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
+                shapes.add(mesh, mesh.buffer(), mesh.vertices(), partToClip);
+            }
         }
     }
 
