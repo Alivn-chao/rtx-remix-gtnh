@@ -100,6 +100,15 @@
 - **Porting Strategy** 保留 1.7.10 的按注册项拼接与独立 PBR 读取。NVIDIA #114 的过滤入口针对现代 Minecraft 图集的目录枚举，本次复现包未触发它解决的故障。未修改渲染或材质代码。
 - **Required Differences** 在实际 mip 0 图集上做离线盒式降采样，`stone` 邻域有紫色的 Thaumcraft 污染草贴图，`minecraft:stone` 邻域也检出紫色 CTM 图块。两张石头基图均为灰色，降采样已能在其边缘采样邻域产生紫色样本。这证明共享图集存在跨精灵采样的条件，游戏远景紫纹还需通过原生 RTX 输出与终帧的同机位对照归因。配对的 `TextureFromMemoryInfo` 接收单级像素，mip 由 Runtime 生成。NVIDIA #114 也记录了 UV bounds looping 无法限制低级 mip 的取样范围。
 
+#### 独立石头 mip 链实验
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`，配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA `BlockTextureManager` 的颜色图集上传、`LabPBRSidecarFilter` 和配对头文件的 `TextureFromMemoryInfo`。GTNH 使用 `TerrainAtlas#acquire`、`AtlasMaterials#load`、`StoneSpriteTexture` 及 `TerrainScene#uploadLayer`。
+- **Porting Strategy** C。接着沿用 Runtime 的纹理上传和 mip 生成。读取原版石头实际绑定的已上传精灵，单独上传方形、全不透明的 mip 0 区域，并把完全落在该精灵内的普通实心四边形映射到独立纹理。网格仍由原有地形流程提交。
+- **Required Differences** 配对 ABI 从内存接收单级像素。当前包的普通相邻精灵也能在共享图集的低 mip 互相污染，剔除 LabPBR 伴随图不能解决这类邻接。仅隔离静态且没有有效法线、镜面或其他 PBR 侧图的石头。动态图、相邻材质、跨界 UV、PBR 石头以及从低级 mip 开始读取的图集沿用原材质。核对原生调用、图集上传和重载后网格、材质、纹理的释放顺序。
+
+- **Tests** 254 项 JVM 测试、发布打包和 RTX 5070 OpenGL 离屏探针通过。独立复核确认上游上传复用、实际精灵匹配、PBR 回退和资源释放顺序。原生 720p Pass 0 实机对照确认石头网格使用独立材质。远处红线经深度和射线对齐定位为 GregTech 红色花岗岩。隔离保持实验开关，原始紫纹待复现。[对照结果](COMPATIBILITY.md#远景石头-mipmap-隔离实验)
+
 ### Angelica Pass 0 提前交付颜色和深度
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`，当前配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。

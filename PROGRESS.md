@@ -74,6 +74,8 @@
 
 2026-12-02 将原版草方块侧面接到 NVIDIA 原生静态贴花，按图块和共面几何匹配底图，在 RTX 3060 上通过同机位白边复测。 [游戏验收](COMPATIBILITY.md#草方块侧面草边) · [源码映射](UPSTREAM_MAPPING.md#草方块侧面静态贴花)
 
+2026-12-11 在 RTX 5070 上完成 1280×720、早期 Pass 0 的独立石头 mipmap 对照。独立纹理可上传并随资源重载恢复。当前场景的远处红线经原生深度与宿主射线对齐，确认对应 GregTech 红色花岗岩。原 RTX 3060 Laptop 机位的紫纹待复现，隔离由显式开关启用。 [实机记录](COMPATIBILITY.md#远景石头-mipmap-隔离实验)
+
 ## 接手清单
 
 实机验收从 `codex/renderer-next` 的 `532058c` 开始。地形核心迁移构建 `1eac06b` 已通过 Gradle 构建和 59 项 JVM 测试，实机证据见[兼容矩阵](COMPATIBILITY.md#地形接入-renderer-core-后的验证)。旧版对照使用 `codex/gtnh-rtx-remix` 的 `27d4b27`。两个版本的模组 JAR 文件名相同，按提交分别保存和安装。

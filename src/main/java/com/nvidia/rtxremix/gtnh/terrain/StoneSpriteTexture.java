@@ -8,6 +8,7 @@ import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.core.RemixMaterialStore;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.SceneCleanup;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -16,8 +17,8 @@ import java.util.BitSet;
 import java.util.function.LongSupplier;
 
 /** Keeps the confirmed stone sprite and its mip chain independent of adjacent atlas sprites. */
+@Lwjgl3Aware
 final class StoneSpriteTexture implements AutoCloseable {
-    static final String SPRITE_NAME = "stone";
     private static final int U_OFFSET = 24;
     private static final int V_OFFSET = 28;
 

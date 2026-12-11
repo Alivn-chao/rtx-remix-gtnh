@@ -100,8 +100,8 @@ final class TerrainAtlas implements AutoCloseable {
             // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
             int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             if (mipLevel == 0) {
-                var sprites = ((TextureMapAccessor) game.getTextureMapBlocks()).remixGtnh$sprites();
-                var stoneSprite = sprites.get(StoneSpriteTexture.SPRITE_NAME);
+                var stoneSprite = RemixClient.booleanProperty("rtxremix.gtnh.isolateStoneMipmaps", false)
+                        && Blocks.stone.getIcon(1, 0) instanceof TextureAtlasSprite sprite ? sprite : null;
                 resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, !angelica, stoneSprite);
                 if (resource.pbr.hasPlainStaticStone()) {
                     resource.createStoneTexture(stoneSprite, pixels, width, height, albedoFormat);
@@ -168,8 +168,8 @@ final class TerrainAtlas implements AutoCloseable {
         try {
             stone = StoneSpriteTexture.create(bounds, pixels, format, roughness, nextHash, textures, materials);
             if (stone != null) {
-                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix isolated the {}x{} stone sprite mip chain.",
-                        bounds.width(), bounds.height());
+                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix isolated the {}x{} stone sprite mip chain ({}).",
+                        bounds.width(), bounds.height(), sprite.getIconName());
             }
         } catch (RuntimeException | LinkageError failure) {
             LogManager.getLogger("RTXRemixGTNH").warn("Unable to isolate stone mipmaps. Using the terrain atlas.", failure);

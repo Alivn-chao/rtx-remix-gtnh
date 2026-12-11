@@ -45,6 +45,9 @@ final class RenderOwnershipProbe {
         var chestTexture = Class.forName("com.nvidia.rtxremix.gtnh.client.ChestScene$ChestTexture", false,
                 RenderOwnershipProbe.class.getClassLoader());
         require(chestTexture.isAnnotationPresent(Lwjgl3Aware.class), "chest texture cleanup must use LWJGL 3");
+        var stoneTexture = Class.forName("com.nvidia.rtxremix.gtnh.terrain.StoneSpriteTexture", false,
+                RenderOwnershipProbe.class.getClassLoader());
+        require(stoneTexture.isAnnotationPresent(Lwjgl3Aware.class), "stone sprite upload must use LWJGL 3");
         require(glfwInit(), "GLFW initialization");
         try {
             glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
