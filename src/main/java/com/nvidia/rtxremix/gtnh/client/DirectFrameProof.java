@@ -10,7 +10,6 @@ import static org.lwjgl.opengl.GL45C.*;
 final class DirectFrameProof implements AutoCloseable {
     private static final int WORKGROUP_SIZE = 16;
     private static final int RESULT_BYTES = 2 * Integer.BYTES;
-    private static final int READBACK_SLOTS = 8;
     private static final String SHADER = """
             #version 430 core
             layout(local_size_x = %d, local_size_y = %d) in;
@@ -50,18 +49,9 @@ final class DirectFrameProof implements AutoCloseable {
     private final int program = GlProgram.compute(SHADER);
     private final int result = glCreateBuffers();
     private final int texture = glCreateTextures(GL_TEXTURE_BUFFER);
-    private final int readback = glCreateBuffers();
-    private final long[] fences = new long[READBACK_SLOTS];
-    private final int[] expectedGroups = new int[READBACK_SLOTS];
-    private int oldest;
-    private int pending;
-    private long direct;
-    private long rejected;
-    private long unmeasured;
 
     DirectFrameProof() {
         glNamedBufferStorage(result, RESULT_BYTES, GL_DYNAMIC_STORAGE_BIT);
-        glNamedBufferStorage(readback, (long) READBACK_SLOTS * RESULT_BYTES, 0);
         glTextureBuffer(texture, GL_RG32UI, result);
     }
 
@@ -83,61 +73,6 @@ final class DirectFrameProof implements AutoCloseable {
 
     private static int groups(int pixels) { return (pixels + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE; }
 
-    // Copy after the draw so a signaled fence covers the same result that the compositor consumed.
-    void queueResult(int groups) {
-        if (pending == READBACK_SLOTS) {
-            unmeasured++;
-            return;
-        }
-        int slot = (oldest + pending) % READBACK_SLOTS;
-        glCopyNamedBufferSubData(result, readback, 0, (long) slot * RESULT_BYTES, RESULT_BYTES);
-        long fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (fence == 0) {
-            unmeasured++;
-            return;
-        }
-        fences[slot] = fence;
-        expectedGroups[slot] = groups;
-        pending++;
-    }
-
-    void pollResults() {
-        if (pending == 0) return;
-        try (var stack = MemoryStack.stackPush()) {
-            var values = stack.mallocInt(2);
-            while (pending != 0) {
-                long fence = fences[oldest];
-                int status = glClientWaitSync(fence, 0, 0);
-                if (status == GL_TIMEOUT_EXPIRED) return;
-                if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
-                    glGetNamedBufferSubData(readback, (long) oldest * RESULT_BYTES, values);
-                    if (values.get(0) == 0 && values.get(1) == expectedGroups[oldest]) direct++;
-                    else rejected++;
-                } else {
-                    unmeasured++;
-                }
-                glDeleteSync(fence);
-                fences[oldest] = 0;
-                oldest = (oldest + 1) % READBACK_SLOTS;
-                pending--;
-            }
-        }
-    }
-
-    long direct() { return direct; }
-    long rejected() { return rejected; }
-    int pending() { return pending; }
-    long unmeasured() { return unmeasured; }
-
-    void resetResults() {
-        for (int i = 0; i < fences.length; i++) {
-            if (fences[i] != 0) glDeleteSync(fences[i]);
-            fences[i] = 0;
-        }
-        oldest = pending = 0;
-        direct = rejected = unmeasured = 0;
-    }
-
     @Lwjgl3Aware
     private static final class Binding implements AutoCloseable {
         private final int previousBuffer = glGetInteger(GL_SHADER_STORAGE_BUFFER_BINDING);
@@ -156,10 +91,8 @@ final class DirectFrameProof implements AutoCloseable {
     }
 
     @Override public void close() {
-        resetResults();
         glDeleteTextures(texture);
         glDeleteBuffers(result);
-        glDeleteBuffers(readback);
         glDeleteProgram(program);
     }
 }

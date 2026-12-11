@@ -2017,12 +2017,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private String directOutputStatus() {
         if (!directOutputExperiment) return "";
-        var stats = composite.directOutputStats();
         return directOutputCandidates + " direct output candidates, "
-                + stats.direct() + " actual direct output frames, "
-                + (stats.fallback() + directOutputHostFallbacks) + " direct output fallbacks ("
-                + stats.rejected() + " proof rejected, " + directOutputHostFallbacks + " host-only), "
-                + stats.pending() + " proof pending, " + stats.unmeasured() + " proof unmeasured, "
+                + directOutputHostFallbacks + " host-only direct output fallbacks, "
                 + (directOutputFailed ? "direct output disabled after error, " : "");
     }
 

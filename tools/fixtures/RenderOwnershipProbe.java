@@ -1085,14 +1085,6 @@ final class RenderOwnershipProbe {
                     true, true, null, false, direct), "unmatched-size fallback draw");
             require(readColor(0) == HOST_BACKGROUND && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "lower-resolution primary depth is never broadcast to the whole frame");
-            glFinish(); // The production readback only polls already-completed fences.
-            require(composite.drawTerrain(target, rayColor, reducedDepth, near, far, false, 0, 0, null,
-                    true, true, null, false, TerrainComposite.WorldOutput.CHECK_ALPHA), "poll proof results on fallback");
-            require(composite.directOutputStats().equals(new TerrainComposite.DirectOutputStats(2, 6, 4, 0, 0)),
-                    "actual direct, rejected proof and hybrid counts match the output branches");
-            composite.resetCoverage();
-            require(composite.directOutputStats().equals(new TerrainComposite.DirectOutputStats(0, 0, 0, 0, 0)),
-                    "world reset clears output statistics");
             require(glGetError() == GL_NO_ERROR, "whole-frame compositor OpenGL state");
         } finally {
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
