@@ -46,6 +46,7 @@ final class TerrainAtlas implements AutoCloseable {
     final AtlasMaterials pbr;
     final AtlasAnimations animations;
     private long texture;
+    StoneSpriteTexture stone;
     private Material solid;
     private Material solidSss;
     private Material cutout;
@@ -96,8 +97,15 @@ final class TerrainAtlas implements AutoCloseable {
         try {
             readPixels(atlas, mipLevel, pixels);
             boolean angelica = RemixClient.angelicaLoaded();
+            // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
+            int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             if (mipLevel == 0) {
-                resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, !angelica);
+                var sprites = ((TextureMapAccessor) game.getTextureMapBlocks()).remixGtnh$sprites();
+                var stoneSprite = sprites.get(StoneSpriteTexture.SPRITE_NAME);
+                resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, !angelica, stoneSprite);
+                if (resource.pbr.hasPlainStaticStone()) {
+                    resource.createStoneTexture(stoneSprite, pixels, width, height, albedoFormat);
+                }
                 resource.loadGlassTints(pixels, readWidth, readHeight);
                 int dilatedSprites = dilateAtlasTransparentRgb(game, pixels, readWidth, readHeight);
                 if (dilatedSprites > 0) {
@@ -110,8 +118,6 @@ final class TerrainAtlas implements AutoCloseable {
                         "RTX Remix sampled terrain atlas {}x{} from mip level {} ({}x{}).",
                         width, height, mipLevel, readWidth, readHeight);
             }
-            // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
-            int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             int uploadWidth = readWidth;
             int uploadHeight = readHeight;
             try {
@@ -151,6 +157,22 @@ final class TerrainAtlas implements AutoCloseable {
             throw error;
         } finally {
             MemoryUtil.memFree(pixels);
+        }
+    }
+
+    private void createStoneTexture(TextureAtlasSprite sprite, ByteBuffer pixels, int width, int height, int format) {
+        if (sprite.getIconWidth() != sprite.getIconHeight()) return;
+        var bounds = new StoneSpriteTexture.Bounds(sprite.getOriginX(), sprite.getOriginY(),
+                sprite.getIconWidth(), sprite.getIconHeight(), width, height);
+        float roughness = pbr.roughness() != 0 ? 230f / 255f : 0.9f;
+        try {
+            stone = StoneSpriteTexture.create(bounds, pixels, format, roughness, nextHash, textures, materials);
+            if (stone != null) {
+                LogManager.getLogger("RTXRemixGTNH").info("RTX Remix isolated the {}x{} stone sprite mip chain.",
+                        bounds.width(), bounds.height());
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            LogManager.getLogger("RTXRemixGTNH").warn("Unable to isolate stone mipmaps. Using the terrain atlas.", failure);
         }
     }
 
@@ -507,6 +529,7 @@ final class TerrainAtlas implements AutoCloseable {
     public void close() {
         animations.invalidate();
         SceneCleanup.runAll(
+                () -> { if (stone != null) { stone.close(); stone = null; } },
                 () -> { if (solid != null) { solid.close(); solid = null; } },
                 () -> { if (solidSss != null) { solidSss.close(); solidSss = null; } },
                 () -> { if (cutout != null) { cutout.close(); cutout = null; } },

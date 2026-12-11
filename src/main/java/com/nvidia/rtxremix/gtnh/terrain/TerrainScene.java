@@ -544,8 +544,21 @@ public final class TerrainScene {
         var surfaces = new ArrayList<MeshUploader.Source>();
         boolean hasHostWater = group == DrawGroup.WATER
                 && sources.stream().anyMatch(source -> source.layer().isWater() && !source.synthesized());
-        for (var source : sources) {
+        for (var captured : sources) {
+            var source = captured;
             if (source.layer().group() != group && !(source.layer().isClearGlass() && group == DrawGroup.CLEAR_CUTOUT)) continue;
+            var stone = atlas.stone;
+            if (stone != null && source.layer() == Layer.SOLID && source.emission() == null && !source.subsurface()) {
+                var split = stone.split(source);
+                var part = split.stone();
+                if (part != null) {
+                    surfaces.add(new MeshUploader.Source(part.vertexCount(), false, vertices ->
+                            new MeshUploader.WrittenSurface(part.vertexCount(), stone.write(part, vertices))));
+                }
+                source = split.atlas();
+                if (source == null) continue;
+            }
+            var regular = source;
             boolean includeInDepth = group == DrawGroup.WATER
                     ? (!source.synthesized() || !hasHostWater)
                     : (group != DrawGroup.OPAQUE && group != DrawGroup.CLEAR_CUTOUT && group != DrawGroup.DECAL)
@@ -558,7 +571,7 @@ public final class TerrainScene {
                 }
             } else {
                 surfaces.add(new MeshUploader.Source(source.vertexCount(), includeInDepth, vertices ->
-                        prepareSurface(vertices, section, source, group, game, atlasCells, meshLights, -1)));
+                        prepareSurface(vertices, section, regular, group, game, atlasCells, meshLights, -1)));
             }
         }
         if (surfaces.isEmpty()) return null;

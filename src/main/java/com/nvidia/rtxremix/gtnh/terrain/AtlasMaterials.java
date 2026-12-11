@@ -103,13 +103,14 @@ final class AtlasMaterials implements AutoCloseable {
     private long emission;
     private long sssThickness;
     private long sssAlbedo;
+    private boolean plainStaticStone;
 
     AtlasMaterials(RemixTextureStore textures) {
         this.textures = textures;
     }
 
     void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo,
-            boolean loadProceduralRelief) {
+            boolean loadProceduralRelief, TextureAtlasSprite stone) {
         this.atlasWidth = atlasWidth;
         this.atlasHeight = atlasHeight;
         var accessor = (TextureMapAccessor) game.getTextureMapBlocks();
@@ -152,7 +153,11 @@ final class AtlasMaterials implements AutoCloseable {
                 var mask = vertexTintedAe2 ? EmissionMask.NONE : emissionMask(id, specular);
                 boolean hasMask = mask != EmissionMask.NONE;
                 if (normalMap == null && specular == null && sssMap == null
-                        && relief == null && glassNormal == null && !hasMask) continue;
+                        && relief == null && glassNormal == null && !hasMask) {
+                    // TextureMap discards static CPU frame data after uploading the atlas.
+                    if (sprite == stone) plainStaticStone = !sprite.hasAnimationMetadata();
+                    continue;
+                }
                 boolean authoredHeight = loadAuthoredPbr && normalMap != null
                         && supportsPomHeight(sprite.getIconWidth(), sprite.getIconHeight())
                         && hasAuthoredHeight(normalMap);
@@ -1208,6 +1213,7 @@ final class AtlasMaterials implements AutoCloseable {
     long normal() { return normal; }
     long height() { return height; }
     long roughness() { return roughness; }
+    boolean hasPlainStaticStone() { return plainStaticStone; }
     long metallic() { return metallic; }
     long emission() { return emission; }
     long sssThickness() { return sssThickness; }
