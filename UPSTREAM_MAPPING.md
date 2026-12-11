@@ -92,6 +92,28 @@
 - **Required Differences** 原版 1.7.10 的后续宿主阶段需要地形深度。首版只针对受支持、无遮挡模式的 Angelica 主世界，要求第一人称、无额外加载实体或方块实体、无降水、无可见透明层，以及对应 GPU 网格版本完整。Native Present、颜色和主深度原生分辨率是启用条件。除 `-Drtxremix.gtnh.directRtxOutput=true` 外，还需要显式开启 `-Drtxremix.gtnh.angelicaPass0Handoff=true`。`early pass-0 candidates` 表示已送入 GPU 决策的帧。下一步验证游戏内混合内容、回退与条件绘制的实际成本。
 - **Tests** 发布构建、251 项 JVM 用例和 CPU Shaderc OpenGL 目标编译通过。离屏夹具覆盖连续两层宿主绘制的跳过，以及前一帧成功后当前帧未写入时颜色和深度的同帧回退。当前机异常重启后暂未重新运行原生 GL 渲染，仍需 RTX 5070 验收。
 
+#### Pass 0 资格条件与全屏复制审计
+
+源码审计沿用本节同一组上游提交。NVIDIA `RemixRenderer#compositeHostOutput` 调用 `MinecraftOpenGlGraphicsIntegration#compositeOutput`，由 `TextureOverlay#render` 显示 RTX 颜色后执行宿主后置绘制。`RemixWeatherRenderer.DepthSeeder#seed` 为天气一次性写入 RTX 深度。`MinecraftOpenGlGraphicsIntegration#present` 的 `copyHostFramebuffer` 仍承担最终含宿主叠层画面的跨 API 提交。
+
+| 本地资格条件 | 用途与后续放宽边界 |
+| --- | --- |
+| `tryAngelicaPass0` 核对 Native Present、共享图像标记、前一帧尺寸 | 当前帧在 `compositeOpaque` 复查颜色及主深度全尺寸，`DirectFrameProof#check` 在 GPU 上核验整帧。缩放模式需要可供后置宿主使用的目标尺寸深度，不能只放宽比较。 |
+| `CeleritasTerrainCoverage#covers` 核对可见绘制列表、实例、网格版本与纹理覆盖 | `coversOpaqueWithoutOptics` 和 `hasEmptyTranslucentDraw` 共同排除 Pass 0 镂空玻璃、Pass 1 水和未知层。未来可以接受已作为同帧 RTX 场景提交且不需要宿主颜色的透明层，仍需检查所有可绘制区块的覆盖。 |
+| 第一人称、同一相机实体、无额外加载实体或方块实体 | 现有实体及 TESR 捕获发生在宿主后续绘制阶段。在 RTX 世界提交前取得完整实体数据和变换之后，才可按对象的实际颜色归属放宽。仅按视锥放行会漏掉参与阴影、反射的场景对象。手持物另有采集及相机约束。 |
+| 主世界、无自定义天空、无降水 | 当前早期输出只验证原生颜色和深度交付。允许降水或自定义天空前，先按上游顺序明确后置绘制和深度来源。 |
+| `TerrainComposite#drawPass0` 核对主帧缓冲附件、活动查询、裁剪距离与多边形模式 | 当前帧无法完成整屏写入时，条件绘制应继续执行两层 Celeritas 宿主绘制。该检查应与共享图像 Alpha 校验一起保留。 |
+
+| `TerrainComposite` 全屏复制 | 早期直出覆盖时的处理 |
+| --- | --- |
+| `captureTerrainPreview` 地形 RGB 和深度，各 1 次 | `renderHostOpaqueTerrain` 看到 `pass0Target` 后不拍地形快照。低分辨率、部分覆盖、尚需 Clear Glass 覆盖证据的混合路径仍使用。 |
+| `checkpointLateRaster` 宿主后置阶段前的 RGB 和深度，各 1 次 | 早期已消费帧，`afterEntities` 没有待延后的场景。混合路径使用这份数据保护实体和其他宿主叠层。 |
+| `draw` 的终帧 `rasterColor` 和 `depthCopy`，各 1 次 | `EARLY_PASS0` 分支直接采共享颜色和深度。普通的终帧直出候选仍需两份快照供 GPU 检查及同帧混合回退。 |
+| `captureDeferredTranslucency` 与手持背景 | 透明颜色仍由宿主绘制时有最多 4 次透明阶段复制。仅写深度已省下绘制后的颜色复制。全透明层由 RTX 同帧拥有后才可省去这些快照。手持背景有独立颜色和深度检查。 |
+| `GlInterop#copyFromFramebuffer` | 当前 Native Present 仍需要把包含 HUD 和兼容层的最终 GL 帧交还 Runtime。上游也执行这一步。 |
+
+现有 Pass 0 路径省去前三组每组两份的全屏快照，具体收益取决于同机位对照帧原来命中哪些混合阶段。下一项源码实现可先将资格检查按输出、场景和宿主 GL 状态拆成直接可诊断的分支，沿用 CPU 已有信息和现有 GPU 判断。场景优先接入一个能在提交前保证采集完整的对象类别，再扩大覆盖。此审计只核对源码及调用顺序。
+
 ### Angelica 直出实验在低分辨率下的颜色归属
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`、发行配对 `v0.1.1` / `a00da12a`、Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。

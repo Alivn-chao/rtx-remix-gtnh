@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-11 对照 NVIDIA 的 `TextureOverlay`、`DepthSeeder` 和 Native Present 审计 Angelica Pass 0 的准入与回退。当前早期直出省去地形预览、后置绘制前检查点和终帧合成输入三组颜色与深度快照。实体、透明层及最终呈现的剩余依赖已记录，未修改渲染代码。 [源码审计](UPSTREAM_MAPPING.md#pass-0-资格条件与全屏复制审计)
+
 2026-12-11 GTNH 2.9.0 测试图出现昼夜植被亮边。日志显示 DLSS Quality 下未进入 Pass 0 直出，开启直出实验却使宿主恢复了已覆盖地形的颜色绘制。按帧校验原生尺寸，恢复低分辨率下既有地形深度和 RTX 颜色归属，保留共享图像的 GPU Alpha 校验。发布构建与 251 项 JVM 用例通过，GPU 夹具待运行。用户实机复测确认大片亮边已消退，清晨斜视坡面的零星接缝亮线待定位，原生 Pass 0 仍待实机验证。 [源码映射](UPSTREAM_MAPPING.md#angelica-直出实验在低分辨率下的颜色归属) · [复测记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
 2026-12-11 移除整帧直出的逐帧统计读回，GPU 继续选择当帧直出或混合回退。加入默认关闭的 Angelica Pass 0 提前接管实验，在已完整覆盖的纯不透明场景先提供 RTX 颜色和深度，GPU 条件执行宿主回退。发布构建、JVM 测试和离线着色器编译通过，游戏内画面与性能待测。 [源码映射](UPSTREAM_MAPPING.md#angelica-pass-0-提前交付颜色和深度)
