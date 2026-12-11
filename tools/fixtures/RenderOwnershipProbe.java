@@ -77,6 +77,7 @@ final class RenderOwnershipProbe {
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
+                verifyEarlyPass0Fallback();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyPartialTerrainColorOwnership();
@@ -1130,6 +1131,74 @@ final class RenderOwnershipProbe {
             glDeleteBuffers(buffer);
         }
         System.out.println("Shape mask reuse: static, moved, replaced, resized, and empty draws verified");
+    }
+
+    private static void verifyEarlyPass0Fallback() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8);
+        int replacementColor = texture(GL_RGBA8);
+        int hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8);
+        int rayDepth = texture(GL_R32F);
+        int vao = glCreateVertexArrays();
+        int hostProgram = GlProgram.fullscreen("""
+                #version 330 core
+                out vec4 color;
+                void main() {
+                    color = vec4(1.0, 0.0, 0.0, 1.0);
+                    gl_FragDepth = 0.2;
+                }
+                """);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(true);
+        glDepthFunc(GL_ALWAYS);
+        glUseProgram(hostProgram);
+        glBindVertexArray(vao);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>()); var stack = stackPush()) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            int[] host = new int[WIDTH], ray = new int[WIDTH];
+            float[] traced = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(ray, RTX);
+            Arrays.fill(traced, OPAQUE);
+            colors(hostColor, host);
+            colors(rayColor, ray);
+            depths(rayDepth, traced);
+            var raster = (Runnable) () -> glDrawArrays(GL_TRIANGLES, 0, 3);
+
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "schedule RTX before Pass 0");
+            require(composite.drawPass0Fallback(target, raster), "conditional solid draw");
+            require(composite.drawPass0Fallback(target, raster), "conditional cutout draw");
+            require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
+                    "both opaque draws skip when RTX writes color and depth");
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, replacementColor, 0);
+            require(!composite.drawPass0Fallback(target, raster), "replaced host color must draw normally");
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+
+            glClearTexSubImage(rayColor, 0, 1, 0, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 0f, 0f));
+            colors(hostColor, host);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "schedule unwritten RTX image");
+            require(readColor(0) == HOST_BACKGROUND, "incomplete RTX output leaves the whole host target intact");
+            require(composite.drawPass0Fallback(target, raster), "conditional fallback draw");
+            require(readColor(0) == 0xff0000 && Math.abs(readDepth(0) - 0.2f) < 1e-6f,
+                    "current-frame fallback writes host color and depth even after a previous accepted frame");
+            require(glGetError() == GL_NO_ERROR, "conditional Pass 0 OpenGL state");
+        } finally {
+            glUseProgram(0);
+            glBindVertexArray(0);
+            glDepthFunc(GL_LESS);
+            glDisable(GL_DEPTH_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteProgram(hostProgram);
+            glDeleteVertexArrays(vao);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, replacementColor, hostDepth, rayColor, rayDepth});
+        }
+        System.out.println("PASS Angelica Pass 0 early RTX output and same-frame GPU conditional fallback");
     }
 
     private static float readMaskDepth(int texture) {

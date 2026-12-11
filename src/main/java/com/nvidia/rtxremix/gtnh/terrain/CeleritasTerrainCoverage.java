@@ -91,6 +91,14 @@ public final class CeleritasTerrainCoverage {
         return builds;
     }
 
+    public static boolean hasEmptyTranslucentDraw(AngelicaRenderSectionManager manager) {
+        var stages = manager.getRenderPassConfiguration().vanillaRenderStages();
+        var passes = stages.getOrDefault(BlockRenderLayer.TRANSLUCENT, List.of());
+        if (passes.size() != 1) return false;
+        var builds = translucentDraw(manager, passes.iterator().next());
+        return builds != null && builds.isEmpty();
+    }
+
     private static boolean hasOpaqueData(RenderRegion region, List<TerrainRenderPass> passes, int index) {
         for (var pass : passes) {
             var storage = region.getStorage(pass);

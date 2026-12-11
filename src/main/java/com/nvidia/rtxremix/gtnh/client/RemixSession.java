@@ -135,6 +135,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long primaryTerrainFrames;
     private long directOutputCandidates;
     private long directOutputHostFallbacks;
+    private long pass0OutputCandidates;
+    private boolean submittingPass0;
+    private CompositeDepthFrame.Target pass0Target;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
@@ -223,6 +226,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.seedRemixDepth");
     private static final boolean DIRECT_RTX_OUTPUT =
             PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.directRtxOutput");
+    private static final boolean ANGELICA_PASS0_HANDOFF = DIRECT_RTX_OUTPUT
+            && Boolean.getBoolean("rtxremix.gtnh.angelicaPass0Handoff");
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -389,6 +394,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         composite.discardTerrainPreview();
         angelicaTerrainCoverage = null;
         directTerrainCoverage = null;
+        pass0Target = null;
         angelicaTerrainRange = null;
         primaryTerrainCovered = false;
         waterComposited = false;
@@ -419,7 +425,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         angelicaDepthOnlyTarget = null;
         try {
             int rendered = RemixClient.angelicaLoaded() ? draw.getAsInt() : renderHorizonFog(game, partialTicks, draw);
-            if (primaryTerrainCovered || angelicaDepthOnlyTarget != null) checkpointPrimaryTerrain(game);
+            if (pass0Target == null && (primaryTerrainCovered || angelicaDepthOnlyTarget != null)) {
+                checkpointPrimaryTerrain(game);
+            }
             return rendered;
         } finally {
             primaryTerrainTicks = Float.NaN;
@@ -456,7 +464,28 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
     }
 
+    void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency) {
+        if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || directOutputFailed || CAPTURE_FIRST_PERSON
+                || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
+                || !composite.canTryPass0() || !previousImagesMatchTarget(angelicaDepthOnlyTarget)
+                || game.gameSettings.thirdPersonView != 0 || game.renderViewEntity != game.thePlayer
+                || !supportsAtmosphere(game) || game.theWorld.getRainStrength(primaryTerrainTicks) > 0f
+                || !game.theWorld.loadedTileEntityList.isEmpty()) return;
+        for (Object entity : game.theWorld.loadedEntityList) {
+            if (entity != game.renderViewEntity) return;
+        }
+        if (!emptyTranslucency.getAsBoolean() || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)) return;
+        submittingPass0 = true;
+        try {
+            worldFrame.submitCapturedOpaque();
+        } finally {
+            submittingPass0 = false;
+        }
+    }
+
     void drawAngelicaOpaqueTerrain(Runnable draw) {
+        if (pass0Target != null && pass0Target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))
+                && composite.drawPass0Fallback(pass0Target, draw)) return;
         if (angelicaDepthOnlyTarget == null || directOutputExperiment && !directOutputFailed) {
             draw.run();
             return;
@@ -720,6 +749,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
+        if (submittingPass0) {
+            var params = camera.parameters();
+            if (terrainSections == 0 || keepHostDepth || preserveLaterRaster
+                    || !imagesMatchTarget(images, target) || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)
+                    || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
+                            params.nearPlane, params.farPlane)) return false;
+            pass0Target = target;
+            pass0OutputCandidates++;
+            compositedFrames++;
+            return true;
+        }
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
         boolean requireTerrainCoverage = PRIMARY_SCENE && RemixClient.angelicaLoaded();
         var machines = requireTerrainCoverage ? List.<TerrainScene.DepthGeometry>of() : terrain.visibleMachines();
@@ -759,10 +799,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     && !composite.hasHandBackground() && previewDepth != 0 && terrainSections != 0 && !coveredHostTranslucency
                     && terrain.visibleClearGlass().isEmpty() && deferred == null
                     && entityParts == 0 && chestParts == 0 && godforgeRingParts == 0 && !weather.hasPendingDraws();
-            boolean matchingImages = images.width == target.width() && images.height == target.height()
-                    && images.depthWidth == target.width() && images.depthHeight == target.height();
             output = TerrainComposite.WorldOutput.CHECK_ALPHA;
-            if (opaqueOnly && matchingImages && supportsAtmosphere(Minecraft.getMinecraft())
+            if (opaqueOnly && imagesMatchTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
                     && directTerrainCoverage.test(terrain::coversOpaque)) {
                 output = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
                 directOutputCandidates++;
@@ -791,6 +829,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
         return true;
+    }
+
+    private static boolean imagesMatchTarget(InteropInfo images, CompositeDepthFrame.Target target) {
+        return images.width == target.width() && images.height == target.height()
+                && images.depthWidth == target.width() && images.depthHeight == target.height();
+    }
+
+    private boolean previousImagesMatchTarget(CompositeDepthFrame.Target target) {
+        return target != null && outputWidth == target.width() && outputHeight == target.height()
+                && traceWidth == target.width() && traceHeight == target.height();
     }
 
     private TerrainComposite.DeferredTranslucency prepareDeferredTranslucentComposite(CompositeDepthFrame.Target target,
@@ -1432,6 +1480,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void beforeWindowChange() {
+        pass0Target = null;
         composite.discardTerrainPreview();
         if (SAME_FRAME_SCENE) {
             worldFrame.invalidate();
@@ -1814,6 +1863,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainFrames = 0;
         directOutputCandidates = 0;
         directOutputHostFallbacks = 0;
+        pass0OutputCandidates = 0;
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         translucentDepthOnlyFrames = 0;
@@ -2018,6 +2068,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String directOutputStatus() {
         if (!directOutputExperiment) return "";
         return directOutputCandidates + " direct output candidates, "
+                + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, " : "")
                 + directOutputHostFallbacks + " host-only direct output fallbacks, "
                 + (directOutputFailed ? "direct output disabled after error, " : "");
     }

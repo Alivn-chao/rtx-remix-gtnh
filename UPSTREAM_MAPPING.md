@@ -84,6 +84,14 @@
 - **Required Differences** 首版仅允许 Angelica 的受支持主世界、Native Present 和原生分辨率候选。宿主颜色和深度以及合成快照仍用于失败回退、识别未知叠层与证明输出正确，暂未停止宿主场景绘制。渲染了实体、水、玻璃或天气的场景仍走兼容合成。直出共享现有 `applyAerialPerspective`，有效宿主表面优先提供雾距离，天空像素保持 RTX 天空输出。`DirectFrameProof` 的判定只由合成着色器消费，已移除统计专用复制、fence 和读回，状态中的候选帧与宿主回退计数来自 CPU。
 - **Tests** 离线 `test :renderer-core:test reobfJar` 与 OpenGL 4.5 离屏探针覆盖直出 RGB 和深度、直出与混合雾色一致、宿主颜色与深度叠层、无效 Alpha、低分辨率回退与 GL 绑定恢复。移除统计读回后的 RTX 5070 帧时间待复测。
 
+### Angelica Pass 0 提前交付颜色和深度
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`，当前配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** NVIDIA [`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L499) 与 `RemixWeatherRenderer.DepthSeeder#seed`。Angelica `CeleritasWorldRenderer#drawChunkLayer`、`AngelicaRenderSectionManager#renderLayer` 和 `GLSMDraws#glMultiDrawElementsBaseVertex`。
+- **Porting Strategy** 最小适配。`RemixSession#tryAngelicaPass0` 在第一层不透明宿主地形进入前提交一次当前原生帧。`TerrainComposite#drawPass0` 核对原生输出尺寸、Alpha、深度后直接输出颜色和深度。既有固体和镂空层绘制进入 GL 反向条件绘制，当 RTX 画面未写入或深度无效时在同帧按原顺序绘制。结果只由 GPU 消费。此路径省去地形预览和终帧全屏快照，宿主提交和兼容资源仍用于当帧回退。
+- **Required Differences** 原版 1.7.10 的后续宿主阶段需要地形深度。首版只针对受支持、无遮挡模式的 Angelica 主世界，要求第一人称、无额外加载实体或方块实体、无降水、无可见透明层，以及对应 GPU 网格版本完整。Native Present、颜色和主深度原生分辨率是启用条件。除 `-Drtxremix.gtnh.directRtxOutput=true` 外，还需要显式开启 `-Drtxremix.gtnh.angelicaPass0Handoff=true`。`early pass-0 candidates` 表示已送入 GPU 决策的帧。下一步验证游戏内混合内容、回退与条件绘制的实际成本。
+- **Tests** 发布构建、251 项 JVM 用例和 CPU Shaderc OpenGL 目标编译通过。离屏夹具覆盖连续两层宿主绘制的跳过，以及前一帧成功后当前帧未写入时颜色和深度的同帧回退。当前机异常重启后暂未重新运行原生 GL 渲染，仍需 RTX 5070 验收。
+
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
 ### 手持、实体及瞬时 RTX 光源

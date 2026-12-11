@@ -19,24 +19,30 @@ final class DirectFrameProof implements AutoCloseable {
             layout(binding = 6) uniform sampler2D rasterColor;
             layout(binding = 16) uniform sampler2D terrainColor;
             layout(binding = 17) uniform sampler2D terrainDepth;
+            uniform bool compareHost;
+            uniform ivec2 frameSize;
             layout(std430, binding = 0) buffer FrameOutputProof { uint rejected; uint completedGroups; };
             shared uint groupRejected;
 
             bool pixelUncovered(ivec2 pixel, ivec2 size) {
                 if (any(notEqual(size, textureSize(remixDepth, 0)))
                         || any(notEqual(size, textureSize(remixColor, 0)))) return true;
+                if (compareHost && (any(notEqual(size, textureSize(rasterDepth, 0)))
+                        || any(notEqual(size, textureSize(terrainDepth, 0)))
+                        || any(notEqual(size, textureSize(rasterColor, 0)))
+                        || any(notEqual(size, textureSize(terrainColor, 0))))) return true;
                 ivec2 ray = ivec2(pixel.x, size.y - pixel.y - 1);
                 float depth = texelFetch(remixDepth, ray, 0).r;
                 if (!(depth > 0.0 && depth <= 1.0) || texelFetch(remixColor, ray, 0).a != 1.0) return true;
-                return texelFetch(rasterDepth, pixel, 0).r != texelFetch(terrainDepth, pixel, 0).r
-                        || any(notEqual(texelFetch(rasterColor, pixel, 0), texelFetch(terrainColor, pixel, 0)));
+                return compareHost && (texelFetch(rasterDepth, pixel, 0).r != texelFetch(terrainDepth, pixel, 0).r
+                        || any(notEqual(texelFetch(rasterColor, pixel, 0), texelFetch(terrainColor, pixel, 0))));
             }
 
             void main() {
                 if (gl_LocalInvocationIndex == 0u) groupRejected = 0u;
                 barrier();
                 ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-                ivec2 size = textureSize(rasterDepth, 0);
+                ivec2 size = frameSize;
                 if (all(lessThan(pixel, size)) && pixelUncovered(pixel, size)) atomicOr(groupRejected, 1u);
                 barrier();
                 if (gl_LocalInvocationIndex == 0u) {
@@ -47,6 +53,8 @@ final class DirectFrameProof implements AutoCloseable {
             """.formatted(WORKGROUP_SIZE, WORKGROUP_SIZE);
 
     private final int program = GlProgram.compute(SHADER);
+    private final int compareHost = glGetUniformLocation(program, "compareHost");
+    private final int frameSize = glGetUniformLocation(program, "frameSize");
     private final int result = glCreateBuffers();
     private final int texture = glCreateTextures(GL_TEXTURE_BUFFER);
 
@@ -55,12 +63,14 @@ final class DirectFrameProof implements AutoCloseable {
         glTextureBuffer(texture, GL_RG32UI, result);
     }
 
-    int check(int width, int height) {
+    int check(int width, int height, boolean compareSnapshots) {
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         try (var binding = new Binding(); var stack = MemoryStack.stackPush()) {
             glNamedBufferSubData(result, 0, stack.ints(0, 0));
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, result);
             glUseProgram(program);
+            glProgramUniform1i(program, compareHost, compareSnapshots ? 1 : 0);
+            glProgramUniform2i(program, frameSize, width, height);
             glDispatchCompute(groups(width), groups(height), 1);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
             return texture;

@@ -167,6 +167,9 @@ class RendererSceneTest {
         assertEquals(List.of("create", "destroy mesh", "create"), fixture.calls);
         assertFalse(manager.coversOpaque(0, 0, 0, section.owner(), 1));
         assertTrue(manager.coversOpaque(0, 0, 0, section.owner(), 2));
+        assertFalse(manager.coversOpaqueWithoutOptics(0, 0, 0, section.owner(), 1));
+        assertTrue(manager.coversOpaqueWithoutOptics(0, 0, 0, section.owner(), 2));
+        assertFalse(manager.coversOpaqueWithoutOptics(0, 0, 0, new Object(), 2));
         assertEquals(0, manager.captureStatus().pending());
         fixture.scene.clearTerrain();
     }
@@ -324,6 +327,7 @@ class RendererSceneTest {
         manager.accept(section, 1, 1, 1, () -> List.of("vertices"));
         assertTrue(manager.update("world", 0, 0, 0));
         assertTrue(manager.coversOpaque(16, 0, 0, section.owner(), 1));
+        assertFalse(manager.coversOpaqueWithoutOptics(16, 0, 0, section.owner(), 1));
         assertFalse(manager.coversOpaque(16, 0, 0, section.owner(), 2));
         var preview = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, false, false, 23, 0);
         var full = new ChunkManager.DrawState(0, 0, 0, 0, 0, false, false, true, false, 23, 0);

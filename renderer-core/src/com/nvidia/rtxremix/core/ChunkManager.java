@@ -73,6 +73,15 @@ public final class ChunkManager<F, S, D, M> {
         return hasLiveOpaqueAssets(resident, owner);
     }
 
+    /** Early presentation cannot rely on a later optical pass to fill in visible glass or liquid. */
+    public boolean coversOpaqueWithoutOptics(int x, int y, int z, Object owner, int buildTime) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null || resident.buildTime() != buildTime || !hasLiveOpaqueAssets(resident, owner)) return false;
+        var assets = resident.assets();
+        return assets.clearGlass == null && assets.water == null && assets.glass == null
+                && assets.translucentFallback() == null;
+    }
+
     /** True when this section already has a live resident opaque mesh for the same owner while a rebuild is queued. */
     public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
         var resident = sections.resident(TerrainSection.key(x, y, z));
