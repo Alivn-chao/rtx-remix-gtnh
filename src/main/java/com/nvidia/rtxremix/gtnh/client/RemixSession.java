@@ -142,6 +142,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
+    private boolean retainedTerrainColorForDirectOutput;
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
     private Predicate<TerrainSection.OpaqueCoverage> directTerrainCoverage;
     private Predicate<TerrainSection> angelicaTerrainRange;
@@ -395,6 +396,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         angelicaTerrainCoverage = null;
         directTerrainCoverage = null;
         pass0Target = null;
+        retainedTerrainColorForDirectOutput = false;
         angelicaTerrainRange = null;
         primaryTerrainCovered = false;
         waterComposited = false;
@@ -484,9 +486,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void drawAngelicaOpaqueTerrain(Runnable draw) {
-        if (pass0Target != null && pass0Target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))
-                && composite.drawPass0Fallback(pass0Target, draw)) return;
-        if (angelicaDepthOnlyTarget == null || directOutputExperiment && !directOutputFailed) {
+        if (pass0Target != null) {
+            if (pass0Target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))
+                    && composite.drawPass0Fallback(pass0Target, draw)) return;
+            draw.run();
+            return;
+        }
+        if (angelicaDepthOnlyTarget == null) {
+            draw.run();
+            return;
+        }
+        // Fully covered terrain can use the existing depth-only path at reduced RTX resolution.
+        // Pending sections, uninitialized output and native-resolution candidates need raster fallback color.
+        if (directOutputExperiment && !directOutputFailed && (!primaryTerrainCovered || !interop.colorOutputMarked()
+                || previousImagesMatchTarget(angelicaDepthOnlyTarget))) {
+            retainedTerrainColorForDirectOutput = true;
             draw.run();
             return;
         }
@@ -563,7 +577,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             var target = currentCompositeTarget(game.getFramebuffer());
             if (target != null && (target.equals(angelicaDepthOnlyTarget) || worldFrame.hasOpaqueCapture(target))) {
                 composite.captureTerrainPreview(target, primaryTerrainCovered && target.equals(angelicaDepthOnlyTarget)
-                        && (!directOutputExperiment || directOutputFailed));
+                        && !retainedTerrainColorForDirectOutput);
             }
         } catch (RuntimeException | LinkageError error) {
             clearGlassPreviewFailed = true;
@@ -739,12 +753,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
             boolean keepHostDepth, boolean preserveLaterRaster) {
-        boolean verifyNativeOutput = directOutputExperiment && !directOutputFailed;
+        boolean directOutputAvailable = directOutputExperiment && !directOutputFailed;
+        boolean verifyNativeOutput = directOutputAvailable && (submittingPass0 || retainedTerrainColorForDirectOutput);
+        boolean checkNativeAlpha = directOutputAvailable && interop.colorOutputMarked();
         if (interop.getTexture() == 0 || interop.getDepthTexture() == 0) {
             if (verifyNativeOutput) directOutputHostFallbacks++;
             return false;
         }
-        if (verifyNativeOutput && !interop.colorOutputMarked()) {
+        if (verifyNativeOutput && !checkNativeAlpha) {
             directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
@@ -793,13 +809,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean seedNativeDepth = SEED_REMIX_DEPTH && requireTerrainCoverage && preserveLaterRaster
                 && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW
                 && images.depthWidth == target.width() && images.depthHeight == target.height();
-        var output = TerrainComposite.WorldOutput.HYBRID;
+        var output = checkNativeAlpha ? TerrainComposite.WorldOutput.CHECK_ALPHA : TerrainComposite.WorldOutput.HYBRID;
         if (verifyNativeOutput) {
             boolean opaqueOnly = directTerrainCoverage != null && preserveLaterRaster && !keepHostDepth
                     && !composite.hasHandBackground() && previewDepth != 0 && terrainSections != 0 && !coveredHostTranslucency
                     && terrain.visibleClearGlass().isEmpty() && deferred == null
                     && entityParts == 0 && chestParts == 0 && godforgeRingParts == 0 && !weather.hasPendingDraws();
-            output = TerrainComposite.WorldOutput.CHECK_ALPHA;
             if (opaqueOnly && imagesMatchTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
                     && directTerrainCoverage.test(terrain::coversOpaque)) {
                 output = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
@@ -814,7 +829,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return false;
         }
         weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
-                composite.weatherWorldDepth(), composite.weatherHostColor(), verifyNativeOutput);
+                composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha);
         if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {
             if (deferred.hostDepthOnly() && deferred.hostDrawCaptured()) translucentDepthOnlyFrames++;

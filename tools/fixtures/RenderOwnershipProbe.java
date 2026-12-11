@@ -1358,7 +1358,8 @@ final class RenderOwnershipProbe {
             grazingDepth[5] = 0.25f;
             depths(lowResolutionDepth, grazingDepth);
             require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
-                    0, 0, null, false, true, null, false), "depth-only reduced-resolution cutout draw");
+                    0, 0, null, false, true, null, false, TerrainComposite.WorldOutput.CHECK_ALPHA),
+                    "depth-only reduced-resolution cutout draw with marked RTX output");
             require(readColor(0) == RTX, "covered edge with no matching nearby ray uses reconstructed RTX color");
             require(readColor(20) == RTX, "covered edge with a sky ray uses reconstructed RTX color");
             require(readColor(8) == RTX, "covered edge with a nearer ray uses reconstructed RTX color");
@@ -1372,6 +1373,16 @@ final class RenderOwnershipProbe {
             }
             require(readColor(1) == HOST_OVERLAY, "depth-only terrain still preserves same-depth host overlays");
             require(readColor(2) == HOST_OVERLAY, "depth-only terrain still preserves foreground host entities");
+
+            colors(hostColor, host);
+            glClearTexImage(rtxColor, 0, GL_RGBA, GL_FLOAT,
+                    new float[] {0x17 / 255f, 0xdc / 255f, 0x64 / 255f, 0f});
+            require(composite.drawTerrain(target, rtxColor, lowResolutionDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false, TerrainComposite.WorldOutput.CHECK_ALPHA),
+                    "depth-only reduced-resolution draw with unwritten RTX output");
+            require(readColor(16) == HOST_BACKGROUND && readColor(17) == HOST_OVERLAY,
+                    "unwritten RTX output cannot fill the sky or overwrite host overlays");
+            colors(rtxColor, rtx);
 
             colors(hostColor, host);
             Arrays.fill(tracedDepth, 1f);
