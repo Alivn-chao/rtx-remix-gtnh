@@ -253,6 +253,7 @@ class RendererSceneTest {
         assertEquals(3, fixture.scene.terrain().retirementCount());
         assertFalse(fixture.calls.contains("destroy mesh"));
         fixture.scene.terrain().framePresented();
+        manager.beginFrame();
         manager.update("world", 110, 72, -40);
         assertEquals(0, fixture.scene.terrain().retirementCount());
         assertEquals(3, fixture.calls.stream().filter("destroy mesh"::equals).count());

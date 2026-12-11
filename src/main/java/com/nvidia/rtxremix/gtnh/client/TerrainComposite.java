@@ -724,6 +724,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int hasGlass;
     private final int hasTranslucentFallback;
     private int depthCopy;
+    private int weatherDepth;
     private int depthWidth;
     private int depthHeight;
     private int depthCopyFormat;
@@ -921,7 +922,7 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     boolean hasHandBackground() { return handBackground; }
-    int weatherWorldDepth() { return depthCopy; }
+    int weatherWorldDepth() { return weatherDepth; }
     int weatherHostColor() { return rasterColor; }
     void markHandDrawn() { handDrawn = true; }
 
@@ -1252,23 +1253,26 @@ final class TerrainComposite implements AutoCloseable {
         try {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
             if (preserveRaster && glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
+            int opaqueDepth = depthCopy;
+            if (keepTerrainDepth) {
+                if (terrainBeforeEntities == 0) terrainBeforeEntities = makeCopy(depthCopyFormat, width, height);
+                // Without a hand checkpoint or a foliage depth write, both stages need the same pre-entity depth.
+                if (leaves == 0 && !hand) opaqueDepth = terrainBeforeEntities;
+            }
             if (!early && hand && handDrawn) {
                 if (handDepth == 0) handDepth = makeCopy(depthCopyFormat, width, height);
                 glCopyTextureSubImage2D(handDepth, 0, 0, 0, 0, 0, width, height);
             } else if (!early && !water && !hand) {
-                glCopyTextureSubImage2D(depthCopy, 0, 0, 0, 0, 0, width, height);
+                glCopyTextureSubImage2D(opaqueDepth, 0, 0, 0, 0, 0, width, height);
             }
             if (!early) {
                 if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
                 glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
             }
-            if (handoff != null && !handoff.validate(target, depthCopy, rasterColor, depth, near, far)) return false;
-            if (keepTerrainDepth) {
-                if (terrainBeforeEntities == 0) terrainBeforeEntities = makeDepthTexture(width, height);
-                if (leaves == 0) {
-                    glCopyImageSubData(depthCopy, GL_TEXTURE_2D, 0, 0, 0, 0,
-                            terrainBeforeEntities, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
-                }
+            if (handoff != null && !handoff.validate(target, opaqueDepth, rasterColor, depth, near, far)) return false;
+            if (keepTerrainDepth && hand && leaves == 0) {
+                glCopyImageSubData(opaqueDepth, GL_TEXTURE_2D, 0, 0, 0, 0,
+                        terrainBeforeEntities, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
             }
             if (water && DIAGNOSTICS && ++waterFrames == 60) logWaterDepth(depth, width, height, mask);
             if (special && DIAGNOSTICS && matchedTerrain && !loggedChestDepth) {
@@ -1276,7 +1280,7 @@ final class TerrainComposite implements AutoCloseable {
                 loggedChestDepth = true;
             }
             if (!early && !water && DIAGNOSTICS && matchedTerrain && !loggedDepth) {
-                logDepth(depth, width, height, near, far);
+                logDepth(opaqueDepth, depth, width, height, near, far);
                 loggedDepth = true;
             }
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
@@ -1319,7 +1323,7 @@ final class TerrainComposite implements AutoCloseable {
             glBindTextureUnit(0, color);
             glBindTextureUnit(1, depth);
             if (!early) {
-                glBindTextureUnit(2, water ? waterDepth : depthCopy);
+                glBindTextureUnit(2, water ? waterDepth : opaqueDepth);
                 glBindTextureUnit(6, rasterColor);
             }
             if (ownedTerrain) {
@@ -1388,6 +1392,7 @@ final class TerrainComposite implements AutoCloseable {
             if (leaves != 0 && keepTerrainDepth) {
                 glCopyTextureSubImage2D(terrainBeforeEntities, 0, 0, 0, 0, 0, width, height);
             }
+            if (!early && !water && !special) weatherDepth = opaqueDepth;
             return true;
         } finally {
             for (int bits = usedUnits; bits != 0; bits &= bits - 1) {
@@ -1588,7 +1593,7 @@ final class TerrainComposite implements AutoCloseable {
         return true;
     }
 
-    private void logDepth(int traced, int width, int height, float near, float far) {
+    private void logDepth(int rasterDepth, int traced, int width, int height, float near, float far) {
         int tw = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_WIDTH);
         int th = glGetTextureLevelParameteri(traced, 0, GL_TEXTURE_HEIGHT);
         int pbo = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
@@ -1597,7 +1602,7 @@ final class TerrainComposite implements AutoCloseable {
             var point = stack.mallocFloat(1);
             for (int y = 1; y <= 3; y++) {
                 for (int x = 1; x <= 3; x++) {
-                    glGetTextureSubImage(depthCopy, 0, x * width / 4, y * height / 4, 0,
+                    glGetTextureSubImage(rasterDepth, 0, x * width / 4, y * height / 4, 0,
                             1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, point);
                     float raster = point.get(0);
                     glGetTextureSubImage(traced, 0, x * tw / 4, th - 1 - y * th / 4, 0,
@@ -1753,6 +1758,7 @@ final class TerrainComposite implements AutoCloseable {
         if (handDepth != 0) glDeleteTextures(handDepth);
         waterFramebuffer = 0;
         waterDepth = 0;
+        weatherDepth = 0;
         terrainBeforeEntities = 0;
         terrainPreviewDepth = 0;
         terrainPreviewColor = 0;

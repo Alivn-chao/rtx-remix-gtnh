@@ -75,6 +75,9 @@ public final class SceneCamera {
     public double eyeX() { return eyeX; }
     public double eyeY() { return eyeY; }
     public double eyeZ() { return eyeZ; }
+    public double renderX() { return renderX; }
+    public double renderY() { return renderY; }
+    public double renderZ() { return renderZ; }
     public int originX() { return originX; }
     public int originZ() { return originZ; }
     public Matrix4fc rasterProjection() { return rasterProjection; }

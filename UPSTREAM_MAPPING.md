@@ -76,6 +76,14 @@
 - **Required Differences** Angelica 的完整实例数据包含固定功能着色所需属性并走自己的环形缓冲。GTNH 合成遮罩只需要 RTX 已提交网格的位置和裁剪空间矩阵，沿用遮罩的纯深度着色器和位置 VBO。现有宿主透明阶段先于 RTX 终帧合成，需要已有实体深度做遮挡。此阶段减少遮罩提交，在对应宿主依赖迁移前保留深度测试和覆盖校验。
 - **Tests** `build :renderer-core:test reobfJar` 离线 251/251 JVM 用例通过。RTX 3060 Laptop GPU 的 OpenGL 4.5 Core 和 Compatibility 探针用 70 次单独深度绘制作基准，实例化后实际发出 5 次绘制，逐像素深度完全相同，覆盖跨批次和同一 VBO 的不同顶点范围。实际游戏帧时间和 RTX 5070 验收待测。
 
+### 静止透明地形遮罩复用
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ac8b958717d8514e24eb0fb67475fca859a343c5`，发行配对 `v0.1.1`（`7d2ba9f18415a6b518b9824a3b8faa79da0d96ac`）/ Runtime `a00da12a`。Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / Celeritas 2.5.14-GTNH。
+- **Reference Files** NVIDIA `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer` 将透明地形交给 RTX，`MinecraftOpenGlGraphicsIntegration#compositeOutput` 在世界颜色输出后再运行宿主叠层。GTNH 复用 `GeometryDepthMask#renderShapes` 已有的网格身份和 GL 状态检查方法。 [上游世界绘制](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L499)
+- **Porting Strategy** C。混合路径在相同尺寸、相机矩阵、宿主渲染坐标和标准 GL 深度状态下，按有序网格对象身份复用水深度及染色玻璃分类纹理。对象身份能区分 GL 缓冲名被回收后重用的区块构建。相机在移动时跳过缓存专用的 GL 状态查询和网格清单拷贝。
+- **Required Differences** 当前 GTNH 的合成仍读取宿主阶段快照处理遮挡。清玻璃遮罩直接读取当帧地形深度，照常重画。未知透明层、未就绪区块和宿主颜色归属仍用原有帧内校验。完整透明层的宿主遮挡能从 RTX 世界深度直接取得后，可取消该地形遮罩回放。
+- **Tests** 257 项 JVM 测试、发布构建、RTX 5070 OpenGL 4.5 Core 与 Compatibility 离屏验证通过。离屏对照验证遮罩逐像素一致，以及深度范围、替换网格、相机移动、窗口尺寸和清玻璃宿主深度变化。GTNH 2.9.0 实机四轮对照中，复用开启的 1,035 帧全部命中，移除染色玻璃后恢复 Pass 0。 [实机计时](BENCHMARKS.md#2026-12-11-静止透明地形遮罩)
+
 ### 整帧 RTX 颜色与深度直出的第一轮实验
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ac8b958717d8514e24eb0fb67475fca859a343c5`、发行 `v0.1.1` / Runtime `a00da12a`、Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
@@ -149,6 +157,14 @@
 4. GPU 拒绝早期输出是另一条路径。已进入早期候选的帧可通过 `TerrainComposite#drawPass0Fallback` 条件执行宿主地形绘制。`early pass-0 candidates` 记录提交候选，GPU 结果仍由 GPU 消费。水、玻璃和箱子的验收针对第 1 步的场景资格，以及第 2 至 3 步的画面连续性。 [验收清单](COMPATIBILITY.md#angelica-pass-0-混合场景回退验收)
 
 **验证** `RendererFrameCoordinatorTest` 与 `RendererSceneTest` 共 30 个 JVM 用例通过，覆盖晚期提交、目标切换、区块版本与清玻璃排除早期覆盖。GTNH 2.9.0 的混合场景画面与计数变化待实机补录。
+
+#### 同帧地形调度与深度快照复用
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`、发行配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / Celeritas 2.5.14-GTNH。
+- **Reference Files** NVIDIA `ChunkManager#updateVisibleChunks` 推进一次地形帧并调用 `ColumnPublicationOrchestrator#beginFrame,installReadyMeshes`。`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer` 在宿主地形开始前决定归属，`MinecraftOpenGlGraphicsIntegration#compositeOutput,present` 保留后置宿主绘制与跨 API 呈现。
+- **Porting Strategy** B。GTNH 在外层世界绘制开始时重置地形预算，覆盖检查和场景发布共享各 4 个上传、异步准备和补采名额，并共用一轮到期网格释放。Pass 0 资格只在首个宿主不透明绘制前判定，Pass 1 查询遇到首个有效绘制就返回。宿主深度在合成前后相同时，当前合成、天气与后续实体和透明层共用一次写入，保留宿主的深度格式。
+- **Required Differences** 兼容合成仍需分阶段观察宿主深度。会改变深度的树叶绘制以及手部背景继续按阶段留存，后续阶段使用独立的暂存纹理。区块卸载及构建世代在两处原有入口继续核验。Pass 0 保留提交时的区块版本复查和 GPU 同帧回退。
+- **Tests** 257 项 JVM 测试通过，回归覆盖两个入口共用预算、异步准备、补采以及下一帧的网格退役。RTX 5070 OpenGL 离屏探针覆盖 D24、D32F、晚期深度更新和 Pass 0 同帧回退。GTNH 2.9.0 原生 720p 同一机位验证纯不透明场景、染色玻璃回退和移除后的直出恢复。 [实机记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
 ### Angelica 直出实验在低分辨率下的颜色归属
 

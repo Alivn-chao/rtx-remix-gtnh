@@ -51,6 +51,7 @@ public final class ChunkManager<F, S, D, M> {
     private final Transform placement = new Transform();
     private long generation;
     private int submittedDistance;
+    private boolean releaseReadyPending = true;
 
     ChunkManager(RemixMeshStore meshes, Host<F, S, D, M> host, boolean asynchronous, UnaryOperator<S> prepare) {
         this.meshes = meshes;
@@ -191,10 +192,19 @@ public final class ChunkManager<F, S, D, M> {
         if (accepts(section, buildTime)) capture.accept(section, buildTime, bytes, preparedBytes, copy);
     }
 
+    /** Shares terrain maintenance limits between coverage and scene publication in the same world render. */
+    public void beginFrame() {
+        capture.beginFrame();
+        releaseReadyPending = true;
+    }
+
     /** Runs before draw. A reentrant scene transition invalidates the old frame. */
     public boolean update(F frame, double x, double y, double z) {
         long frameGeneration = generation;
-        meshes.releaseReady();
+        if (releaseReadyPending) {
+            releaseReadyPending = false;
+            meshes.releaseReady();
+        }
         capture.pruneDisposed();
         sections.pruneDisposed();
         if (capture.pendingCount() != 0 && host.prepareMaterials(frame) && generation == frameGeneration) {

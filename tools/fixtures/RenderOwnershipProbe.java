@@ -81,6 +81,9 @@ final class RenderOwnershipProbe {
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
                 verifyEarlyPass0Fallback();
+                verifySharedOpaqueDepth(GL_DEPTH_COMPONENT24);
+                verifySharedOpaqueDepth(GL_DEPTH_COMPONENT32F);
+                verifyTranslucentMaskReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyPartialTerrainColorOwnership();
@@ -113,6 +116,7 @@ final class RenderOwnershipProbe {
             glfwMakeContextCurrent(compatWindow);
             GL.createCapabilities();
             verifyBatchedShapeDepth();
+            verifyTranslucentMaskReuse();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
             glEnable(GL_BLEND);
@@ -1210,6 +1214,119 @@ final class RenderOwnershipProbe {
             glGetTextureSubImage(texture, 0, WIDTH / 2, 0, 0, 1, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
             return depth.get(0);
         }
+    }
+
+    private static void verifySharedOpaqueDepth(int format) {
+        int framebuffer = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(format);
+        int rayColor = texture(GL_RGBA8), rayDepth = texture(GL_R32F);
+        glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            glClearTexImage(hostColor, 0, GL_RGBA, GL_FLOAT, new float[] {1f, 1f, 1f, 1f});
+            glClearTexImage(rayColor, 0, GL_RGBA, GL_FLOAT, new float[] {0f, 1f, 0f, 1f});
+            glClearTexImage(rayDepth, 0, GL_RED, GL_FLOAT, new float[] {OPAQUE});
+            glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, new float[] {OPAQUE});
+            var target = TerrainComposite.currentTarget(framebuffer, WIDTH, 1);
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, true, 0, 0, null,
+                    false, true, null, false), "capture opaque terrain for late draws");
+            int opaque = composite.weatherWorldDepth();
+            require(glGetTextureLevelParameteri(opaque, 0, GL_TEXTURE_INTERNAL_FORMAT) == format,
+                    "opaque snapshot preserves host depth precision");
+            require(Math.abs(readMaskDepth(opaque) - OPAQUE) < 1e-6f, "weather sees original opaque depth");
+
+            glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, new float[] {GLASS});
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
+                    false, true, null, false), "capture later depth into the scratch texture");
+            require(Math.abs(readMaskDepth(composite.weatherWorldDepth()) - GLASS) < 1e-6f,
+                    "the scratch snapshot holds the updated depth");
+            require(Math.abs(readMaskDepth(opaque) - OPAQUE) < 1e-6f,
+                    "later depth capture leaves the shared opaque snapshot intact");
+            require(glGetError() == GL_NO_ERROR, "opaque snapshot supports the host depth format");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(framebuffer);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rayColor, rayDepth});
+        }
+        System.out.println("PASS shared opaque depth snapshot, hex format " + Integer.toHexString(format));
+    }
+
+    private static void verifyTranslucentMaskReuse() {
+        int buffer = glCreateBuffers(), preview = glCreateTextures(GL_TEXTURE_2D);
+        float[] triangles = {
+                -8f, -5f, -20f, 8f, -5f, -20f, 8f, 5f, -20f,
+                -8f, -5f, -20f, 8f, 5f, -20f, -8f, 5f, -20f
+        };
+        glNamedBufferStorage(buffer, triangles, GL_DYNAMIC_STORAGE_BIT);
+        glTextureStorage2D(preview, 1, GL_DEPTH_COMPONENT32F, 64, 32);
+        try (var mask = new GeometryDepthMask()) {
+            var camera = new SceneCamera();
+            var view = new Matrix4f();
+            var projection = new Matrix4f().ortho(-16, 16, -8, 8, 1, 64);
+            camera.update(view, projection, 0, 0, 0);
+            var glass = List.of(new TerrainScene.DepthGeometry(buffer, 6, 0, 0, 0));
+            var expected = new float[64 * 32 * 2];
+            var actual = new float[expected.length];
+
+            int physical = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+            glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, expected);
+            mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+            int reused = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+            glGetTextureImage(reused, 0, GL_RG, GL_FLOAT, actual);
+            int center = (16 * 64 + 32) * 2;
+            require(reused == physical && mask.reusedTranslucentMasks() == 1 && Arrays.equals(expected, actual),
+                    "static physical mask reuses all depth and classification pixels");
+            require(expected[center] < 1f && expected[center + 1] == 1f, "center starts with stained glass");
+
+            glDepthRange(0, 0.5);
+            try {
+                mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+                glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, actual);
+                require(mask.reusedTranslucentMasks() == 1 && Math.abs(actual[center] * 2f - expected[center]) < 1e-6f,
+                        "changed depth range redraws the physical mask");
+            } finally {
+                glDepthRange(0, 1);
+            }
+            mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+            for (int i = 2; i < triangles.length; i += 3) triangles[i] = -12f;
+            glNamedBufferSubData(buffer, 0, triangles);
+            glass = List.of(new TerrainScene.DepthGeometry(buffer, 6, 0, 0, 0));
+            mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+            glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, actual);
+            require(mask.reusedTranslucentMasks() == 1 && actual[center] < expected[center],
+                    "replacement geometry with the same buffer name redraws the mask");
+            float movedMeshDepth = actual[center];
+
+            camera.update(view, projection, 0, 0, 2);
+            mask.renderPhysicalTranslucency(64, 32, camera, List.of(), glass, List.of(), 0, false);
+            glGetTextureImage(physical, 0, GL_RG, GL_FLOAT, actual);
+            require(mask.reusedTranslucentMasks() == 1 && actual[center] > movedMeshDepth,
+                    "camera translation redraws even when its projection matrix is unchanged");
+
+            try (var stack = stackPush()) {
+                var rgba = stack.mallocFloat(4);
+                for (float background : new float[] {0.3f, 0.8f}) {
+                    glClearTexImage(preview, 0, GL_DEPTH_COMPONENT, GL_FLOAT, new float[] {background});
+                    int clear = mask.renderPhysicalTranslucency(64, 32, camera, List.of(), List.of(), glass, preview, false);
+                    glGetTextureSubImage(clear, 0, 32, 16, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, rgba);
+                    require(rgba.get(1) == 2f && rgba.get(2) == background && mask.reusedTranslucentMasks() == 1,
+                            "clear glass always samples the current host depth, even when its texture name is unchanged");
+                }
+            }
+            int water = mask.renderWater(64, 32, camera, glass, true);
+            for (int i = 0; i < 2; i++) require(mask.renderWater(64, 32, camera, glass, true) == water,
+                    "stationary water reuses the depth-only texture");
+            require(mask.reusedTranslucentMasks() == 2, "water-only mask also reuses one draw");
+            int resized = mask.renderWater(32, 16, camera, glass, true);
+            require(glGetTextureLevelParameteri(resized, 0, GL_TEXTURE_WIDTH) == 32
+                    && mask.reusedTranslucentMasks() == 2, "viewport resize invalidates the cache");
+            require(glGetError() == GL_NO_ERROR, "translucent mask cache OpenGL state");
+        } finally {
+            glDeleteTextures(preview);
+            glDeleteBuffers(buffer);
+        }
+        System.out.println("PASS translucent mask reuse, geometry and camera invalidation, and current clear-glass depth");
     }
 
     private static void verifyBatchedShapeDepth() {

@@ -158,6 +158,8 @@ public final class TerrainScene {
         return length > 0 && length <= MAX_MESH_BYTES && length % (source.format().stride * 4) == 0;
     }
 
+    public void beginFrame() { chunks.beginFrame(); }
+
     public boolean prepare(Minecraft game, double x, double y, double z) {
         return chunks.update(game, x, y, z);
     }

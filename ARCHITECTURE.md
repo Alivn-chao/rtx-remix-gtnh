@@ -98,6 +98,8 @@ BuildCraft 原油实验把 Forge 流体绘制发出的静止、流动和侧面�
 
 冰、玻璃与水合成使用同一张前景深度与材质分类遮罩，按原版透明绘制前后的颜色、深度及区块版本选用 RTX 的结果。水面保持已有水面合成处理，冰与玻璃直接取 Runtime 输出。未知透明面、后续叠层及深度对不上时保留该像素的宿主画面。这一阶段原版透明层仍绘制一次作为回退。透明层内的复杂遮挡、相邻边界、彩色阴影和真实透射待 RTX 5070 验证。工业材料尚待接入。
 
+`GeometryDepthMask` 的水和染色玻璃缓存绑定遮罩对象及有序的区块深度网格身份。窗口、相机或网格变动会重新绘制，其他遮罩绘制会作废同一对象上的缓存。清玻璃的分类纹理带有当帧地形深度，因此每帧更新。 [遮罩验证](UPSTREAM_MAPPING.md#静止透明地形遮罩复用)
+
 几何分类和 `TerrainAtlas` 共用 `config/rtxremixgtnh-translucent.properties` 中的原版材质规则。玻璃、冰和水可用 `host_raster` 退出物理采集，染色材质和水可按元数据回退。无色玻璃或玻璃板退出采集时，其可见区块保留整层宿主首轮绘制。玻璃板仍使用有两面的体积网格，启用薄壁设置时保留现有体积拓扑及其余光学参数。改写到其他材质 ID 的规则、工业采集及薄壁单面拓扑留待后续接入。 [双方接口与审查记录](GEMINI_HANDOFF.md#8-后续并行开发约定)
 
 `-Drtxremix.gtnh.tessellatorRtxColor=true` 启用同帧提交，并在 Forge 兼容帧缓冲上尝试接管每帧最多四个合格 `Tessellator` 批次。批次仍执行原版深度及 alpha 测试，关闭原版颜色写入。批次共用一套临时快照和 GPU 像素记录。若中间没有其他颜色或深度写入，靠近相机的批次可以覆盖早先批次已标记的像素。合成前核对每个批次的原生发布与深度写入样本，再对照最终宿主颜色、宿主深度及同帧 RTX 深度。通过后，已确认的像素使用 RTX 颜色；失败则恢复实体阶段开始前的颜色与深度，再以原版方式重绘一次实体阶段。额外快照、同步覆盖检查、重绘副作用及 Angelica 批处理仍待实机验证。
@@ -120,7 +122,7 @@ BuildCraft 原油实验把 Forge 流体绘制发出的静止、流动和侧面�
 
 Forge 与 Celeritas 的适配层在核心确认快照有容量后复制游戏顶点。启用 `-Drtxremix.gtnh.asyncTerrain=true` 时，渲染线程以当前图集拆分 Celeritas 植被，再由核心按相机距离将任务交给单个 worker。worker 只调用顶点和法线转换。生物群系读取、材质解析、静态灯采集、GL 遮罩与 JNI 发布留在渲染线程。
 
-`TerrainSectionStore` 按区块段坐标保存已发布资产，并用宿主对象身份和构建版本筛掉旧结果。替换前检查宿主是否已卸载该区块段或场景资源是否已换代。旧资产退役失败时回收本次未发布的资产。Core 清除地形时先结束原生网格生命周期，再由区块段记录释放宿主深度几何。正在上传的旧快照不会移除同坐标后续收到的新快照。[NVIDIA 地形发布协调器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java)
+`TerrainSectionStore` 按区块段坐标保存已发布资产，并用宿主对象身份和构建版本筛掉旧结果。替换前检查宿主是否已卸载该区块段或场景资源是否已换代。旧资产退役失败时回收本次未发布的资产。Core 清除地形时先结束原生网格生命周期，再由区块段记录释放宿主深度几何。正在上传的旧快照不会移除同坐标后续收到的新快照。外层世界绘制重置区块预算，覆盖检查和场景发布共享该帧剩余名额。[NVIDIA 地形发布协调器](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/a37b3b48602fe990e2672dd3168aa8fe82f9c3b0/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ColumnPublicationOrchestrator.java)
 
 `ChunkManager` 为每个区块段持有不透明、树叶和水面的原生网格，负责按场景原点摆放实例、切换远处实心树叶以及隐藏关闭的水面。核心向宿主提供当帧实际提交的各层深度遮罩和图集使用状态。核心按宿主本帧提交的区块版本验证透明覆盖，并在区块替换、退役及重载中释放水面和宿主透明遮罩。GTNH 适配层提供材质选择、群系着色、动画图集、光源采集和 OpenGL 遮罩。
 

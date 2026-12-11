@@ -136,6 +136,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long directOutputCandidates;
     private long directOutputHostFallbacks;
     private long pass0OutputCandidates;
+    private boolean pass0Attempted;
     private boolean submittingPass0;
     private CompositeDepthFrame.Target pass0Target;
     private float primaryTerrainTicks = Float.NaN;
@@ -395,10 +396,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void beginWorldFrame() {
         worldFrame.beginWorld();
+        terrain.beginFrame();
         weather.reset();
         composite.discardTerrainPreview();
         angelicaTerrainCoverage = null;
         directTerrainCoverage = null;
+        pass0Attempted = false;
         pass0Target = null;
         retainedTerrainColorForDirectOutput = false;
         angelicaTerrainRange = null;
@@ -474,7 +477,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency) {
-        if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || directOutputFailed || CAPTURE_FIRST_PERSON
+        if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || pass0Attempted || !Float.isFinite(primaryTerrainTicks)) return;
+        // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
+        pass0Attempted = true;
+        if (directOutputFailed || CAPTURE_FIRST_PERSON
                 || cameraUnderwater || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
                 || !composite.canTryPass0() || !previousImagesMatchTarget(angelicaDepthOnlyTarget)
                 || game.gameSettings.thirdPersonView != 0 || game.renderViewEntity != game.thePlayer
@@ -2154,6 +2160,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + clearGlassFrames + " clear glass composites" : "") : "")
                 + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses, "
                         + machineMask.savedShapeDraws() + " batched depth draws avoided")
+                + (specialMask == null ? "" : ", " + specialMask.reusedTranslucentMasks() + " translucent terrain mask reuses")
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight

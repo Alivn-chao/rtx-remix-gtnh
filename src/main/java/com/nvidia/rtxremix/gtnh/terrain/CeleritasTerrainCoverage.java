@@ -64,13 +64,7 @@ public final class CeleritasTerrainCoverage {
     }
 
     public static List<TerrainSection.Build> translucentDraw(AngelicaRenderSectionManager manager, TerrainRenderPass pass) {
-        var stage = manager.getRenderPassConfiguration().vanillaRenderStages().getOrDefault(
-                BlockRenderLayer.TRANSLUCENT, List.of());
-        if (stage.size() != 1 || !stage.contains(pass) || !pass.name().equals("translucent")
-                || pass.primitiveType() != QuadPrimitiveType.TRIANGULATED
-                || (pass.vertexType() != ChunkMeshFormats.COMPACT && pass.vertexType() != ChunkMeshFormats.VANILLA_LIKE)) {
-            return null;
-        }
+        if (!isSupportedTranslucentPass(pass) || !pass.equals(configuredTranslucentPass(manager))) return null;
         var builds = new ArrayList<TerrainSection.Build>();
         var lists = manager.getRenderLists().iterator(false);
         while (lists.hasNext()) {
@@ -92,11 +86,30 @@ public final class CeleritasTerrainCoverage {
     }
 
     public static boolean hasEmptyTranslucentDraw(AngelicaRenderSectionManager manager) {
+        var pass = configuredTranslucentPass(manager);
+        if (!isSupportedTranslucentPass(pass)) return false;
+        var lists = manager.getRenderLists().iterator(false);
+        while (lists.hasNext()) {
+            var list = lists.next();
+            var storage = list.getRegion().getStorage(pass);
+            if (storage == null) continue;
+            var sections = list.getSectionsWithGeometry();
+            for (int i = 0; i < list.getSectionsWithGeometryCount(); i++) {
+                if (storage.getSliceMask(Byte.toUnsignedInt(sections[i])) != 0) return false;
+            }
+        }
+        return true;
+    }
+
+    private static TerrainRenderPass configuredTranslucentPass(AngelicaRenderSectionManager manager) {
         var stages = manager.getRenderPassConfiguration().vanillaRenderStages();
         var passes = stages.getOrDefault(BlockRenderLayer.TRANSLUCENT, List.of());
-        if (passes.size() != 1) return false;
-        var builds = translucentDraw(manager, passes.iterator().next());
-        return builds != null && builds.isEmpty();
+        return passes.size() == 1 ? passes.iterator().next() : null;
+    }
+
+    private static boolean isSupportedTranslucentPass(TerrainRenderPass pass) {
+        return pass != null && pass.name().equals("translucent") && pass.primitiveType() == QuadPrimitiveType.TRIANGULATED
+                && (pass.vertexType() == ChunkMeshFormats.COMPACT || pass.vertexType() == ChunkMeshFormats.VANILLA_LIKE);
     }
 
     private static boolean hasOpaqueData(RenderRegion region, List<TerrainRenderPass> passes, int index) {

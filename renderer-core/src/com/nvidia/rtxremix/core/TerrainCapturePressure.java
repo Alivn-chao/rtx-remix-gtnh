@@ -13,6 +13,9 @@ final class TerrainCapturePressure {
     private static final int RECAPTURES_PER_FRAME = 4;
 
     private final Map<Long, Deferred> deferred = new LinkedHashMap<>();
+    private int recapturesRemaining = RECAPTURES_PER_FRAME;
+
+    void beginFrame() { recapturesRemaining = RECAPTURES_PER_FRAME; }
 
     boolean fits(int count, long bytes) {
         return count == 1 || (count <= MAX_SNAPSHOTS && bytes <= MAX_BYTES);
@@ -31,21 +34,24 @@ final class TerrainCapturePressure {
 
     void drain(int queued, long queuedBytes, boolean uploadAllowed, Consumer<TerrainSection> rebuild) {
         if (deferred.isEmpty()) return;
-        boolean retry = uploadAllowed && queued <= MAX_SNAPSHOTS / 2 && queuedBytes <= MAX_BYTES / 2;
-        List<Deferred> requests = retry ? new ArrayList<>(RECAPTURES_PER_FRAME) : null;
+        boolean retry = recapturesRemaining > 0 && uploadAllowed
+                && queued <= MAX_SNAPSHOTS / 2 && queuedBytes <= MAX_BYTES / 2;
+        List<Deferred> requests = retry ? new ArrayList<>(recapturesRemaining) : null;
         for (var it = deferred.values().iterator(); it.hasNext();) {
             var request = it.next();
             if (request.section().isDisposed()) {
                 it.remove();
-            } else if (requests != null && requests.size() < RECAPTURES_PER_FRAME) {
+            } else if (requests != null && requests.size() < recapturesRemaining) {
                 requests.add(request);
             }
         }
         if (requests == null) return;
         // A host rebuild can complete immediately or invalidate this scene through a reload.
         for (var request : requests) {
+            if (recapturesRemaining == 0) break;
             long key = request.section().key();
             if (deferred.get(key) != request) continue;
+            recapturesRemaining--;
             rebuild.accept(request.section());
             if (deferred.get(key) == request) deferred.remove(key);
         }

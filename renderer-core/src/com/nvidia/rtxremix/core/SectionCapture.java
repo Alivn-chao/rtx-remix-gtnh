@@ -18,10 +18,18 @@ public final class SectionCapture<T> implements AutoCloseable {
     private final TerrainCapturePressure pressure;
     private long bytes;
     private long generation;
+    private int uploadsRemaining = SECTIONS_PER_FRAME;
+    private int preparationsRemaining = SECTIONS_PER_FRAME;
 
     public SectionCapture(boolean async, UnaryOperator<T> prepare) {
         preparation = async ? new TerrainSectionPreparer<>(prepare) : null;
         pressure = async ? new TerrainCapturePressure() : null;
+    }
+
+    void beginFrame() {
+        uploadsRemaining = SECTIONS_PER_FRAME;
+        preparationsRemaining = SECTIONS_PER_FRAME;
+        if (pressure != null) pressure.beginFrame();
     }
 
     public boolean hasNewerBuild(TerrainSection section, int buildTime) {
@@ -61,9 +69,10 @@ public final class SectionCapture<T> implements AutoCloseable {
     public void upload(double x, double y, double z, BooleanSupplier uploadAllowed,
             UnaryOperator<List<T>> split, BiConsumer<Snapshot<T>, List<T>> publish) {
         long uploadGeneration = generation;
-        for (int i = 0; i < SECTIONS_PER_FRAME && uploadAllowed.getAsBoolean(); i++) {
+        while (uploadsRemaining > 0 && uploadAllowed.getAsBoolean()) {
             var snapshot = nearest(x, y, z, false);
             if (snapshot == null) break;
+            uploadsRemaining--;
             long key = snapshot.section().key();
             var surfaces = preparation == null ? split.apply(snapshot.surfaces()) : preparation.take(key);
             if (generation != uploadGeneration) return;
@@ -73,9 +82,10 @@ public final class SectionCapture<T> implements AutoCloseable {
             if (isCurrent(snapshot)) remove(key);
         }
         if (preparation == null) return;
-        for (int i = 0; i < SECTIONS_PER_FRAME && preparation.canQueue(0); i++) {
+        while (preparationsRemaining > 0 && preparation.canQueue(0)) {
             var snapshot = nearest(x, y, z, true);
             if (snapshot == null || !preparation.canQueue(snapshot.preparedBytes())) return;
+            preparationsRemaining--;
             var surfaces = split.apply(snapshot.surfaces());
             if (generation != uploadGeneration) return;
             long key = snapshot.section().key();
