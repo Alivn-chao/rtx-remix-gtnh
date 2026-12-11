@@ -38,6 +38,21 @@ GTNH 2.9.0 / Angelica 2.2.43 Compact / RTX 5070 的独立存档对照中，左�
 
 主世界河岸转头仍可能闪白。第一次扫过约 24° 时，截图 02 的抽样区域有 6,334 个显著亮于同帧 RTX 原图的像素，6,331 个匹配宿主背景，只有 48 个点没有宿主地形深度。同一阶段的提交计数显示新增了 3 帧，其中 0 帧走地形完全覆盖路径。第二次相同角度的抓帧记录到完全覆盖，同一抽样区域为 7 个显著变亮像素。待将当前整帧覆盖门槛收敛为已就绪区块的颜色归属。证据在 `.local/physical-edge/river-foliage-sweep-qa/`、`.local/physical-edge/river-foliage-sweep-ownership/`。
 
+### Angelica Pass 0 混合场景回退验收
+
+沿用 GTNH 2.9.0 的独立石墙存档和已能触发早期 Pass 0 的构建。固定第一人称机位和时间，使用 1280×720 原生分辨率与 Vulkan Native Present，关闭升频及帧生成。保持 `primaryScene`、`directRtxOutput`、`angelicaPass0Handoff`、`physicalGlass` 和折射水开启。使用原版材质，箱子采集保持主场景默认设置。第 1 项测试工具会持续清理方块实体，箱子用例需要停用该清理。
+
+每种对象单独测试。先在干燥基线连续读两次 `/rtxremix status`，确认 `early pass-0 candidates` 持续增长。放入对象后等待区块重建和 RTX 发布队列稳定，在同一机位连续读取两次状态，并保存截图。预期早期候选增量为零，`late raster composites` 继续增长。保留水、玻璃或箱子的前景遮挡与表面效果，两次状态只判断路径和提交进展。
+
+| 用例 | 绘制与计数预期 | 画面验收 |
+| --- | --- | --- |
+| 石边围住的小片原版静水，相机在水面外 | Celeritas 的 Pass 1 绘制列表含有效区块。回到终帧合成后，覆盖完整时 `deferred water composites` 增长。 | 看见池底或水后方的参照块，水岸边界完整，前景石墙仍遮住水。 |
+| 原版染色玻璃 | Celeritas 的 Pass 1 列表含透明区块。物理玻璃捕获及终帧合成成功时 `stained glass/ice composites` 增长。 | 背景标记经玻璃可见，前景石墙遮住玻璃，玻璃边框保持连续。 |
+| 原版无色玻璃方块 | 默认 CUTOUT_MIPPED 下用可见区块中驻留的清玻璃网格触发回退，`clear glass composites` 在终帧合成时增长。`translucent pass no transparent sections` 可以与该结果同时出现。 | 玻璃仍可见，且背景与前后遮挡随视角一致。 |
+| 原版单箱，位于石墙旁，箱体一侧被遮挡 | 客户端已加载箱子的方块实体触发回退，视锥外但仍加载的箱子也有此效果。主场景成功捕获箱子时，状态可显示 `chest model parts submitted` 或 `ray-traced chest visible`。部件数是当帧状态。 | 箱体完整，前景遮挡正确。箱盖开合时，箱盖与墙之间的遮挡随模型变化。 |
+
+移除对象后清理本次测试产生的掉落物，确认已加载列表中没有额外实体或方块实体，待对应区块版本发布后再次读取两次状态。早期候选应恢复增长。`host-only direct output fallbacks` 统计特定的输出及合成失败，场景对象使早期直出被拒绝时，该计数可以保持原值。原生模式下保留宿主地形颜色也可能显示 `captured with host color (primary terrain not ready)`，此文案表示预览未处于仅深度模式，仍需结合终帧合成计数和截图判断。混合场景实机结果待补录。[回退源码映射](UPSTREAM_MAPPING.md#pass-0-混合场景的回退顺序)
+
 ## BuildCraft 原油实验
 
 GTNH 2.9.0、BuildCraft 7.1.65 的世界原油（Forge 流体名 `oil`）可通过以下参数启用。Angelica 2.2.43 自动随该实验打开透明面来源校验。

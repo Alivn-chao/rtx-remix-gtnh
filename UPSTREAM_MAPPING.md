@@ -114,6 +114,17 @@
 
 现有 Pass 0 路径省去前三组每组两份的全屏快照，具体收益取决于同机位对照帧原来命中哪些混合阶段。下一项源码实现可先将资格检查按输出、场景和宿主 GL 状态拆成直接可诊断的分支，沿用 CPU 已有信息和现有 GPU 判断。场景优先接入一个能在提交前保证采集完整的对象类别，再扩大覆盖。此审计只核对源码及调用顺序。
 
+#### Pass 0 混合场景的回退顺序
+
+沿用本节记录的版本。NVIDIA 的 `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer` 和 `RemixRenderer#renderBlockEntityInPlace` 依赖该版本的世界绘制与实体采集流程。GTNH 1.7.10 继续以 Angelica `CeleritasWorldRenderer#drawChunkLayer` 为地形入口，借实际绘制列表和客户端世界状态判断早期提交资格。
+
+1. `CeleritasTerrainDrawMixin` 在固体和镂空地形原本绘制之前调用 `RemixSession#tryAngelicaPass0`。水与染色玻璃主要由 `CeleritasTerrainCoverage#hasEmptyTranslucentDraw` 处理，只允许受支持且实际为空的 Pass 1 列表。驻留区块的清玻璃可来自 Pass 0，此时 `ChunkManager#coversOpaqueWithoutOptics` 仍检查区块版本、具有有效覆盖的网格及光学材质或回退网格。箱子由 `loadedTileEntityList` 检查，范围是客户端已加载对象。
+2. 场景资格未满足时，早期调用在 `submitCapturedOpaque` 之前返回。原生尺寸下 `drawAngelicaOpaqueTerrain` 保留 Celeritas 的地形颜色与深度，`checkpointPrimaryTerrain` 拍摄这两份数据。`EntityRendererMixin` 随后执行宿主实体和方块实体绘制。箱子的已有采集路径在此收集模型，参与后续场景发布。`afterEntities` 在晚期检查点成功时保留待提交场景。
+3. `drawAngelicaTranslucency` 用实际 Pass 1 列表记录半透明区块版本和绘制前后数据。`publishTerrain` 在版本、覆盖和材质可用时提交水和染色玻璃，并用地形预览提交清玻璃。`publishEntities` 提交箱子。`beforeRenderLast` 通常在宿主后置阶段之前触发 `submitCapturedScene(true)`，由 `compositeOpaque` 使用透明遮罩、已提交箱子的模型深度及宿主快照合成。缺少覆盖时保留对应的宿主绘制。晚期检查点失败时仍有 `afterEntities` 的兼容提交。
+4. GPU 拒绝早期输出是另一条路径。已进入早期候选的帧可通过 `TerrainComposite#drawPass0Fallback` 条件执行宿主地形绘制。`early pass-0 candidates` 记录提交候选，GPU 结果仍由 GPU 消费。水、玻璃和箱子的验收针对第 1 步的场景资格，以及第 2 至 3 步的画面连续性。 [验收清单](COMPATIBILITY.md#angelica-pass-0-混合场景回退验收)
+
+**验证** `RendererFrameCoordinatorTest` 与 `RendererSceneTest` 共 30 个 JVM 用例通过，覆盖晚期提交、目标切换、区块版本与清玻璃排除早期覆盖。GTNH 2.9.0 的混合场景画面与计数变化待实机补录。
+
 ### Angelica 直出实验在低分辨率下的颜色归属
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`、发行配对 `v0.1.1` / `a00da12a`、Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。

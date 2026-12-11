@@ -1,5 +1,7 @@
 # 开发进度
 
+2026-12-11 完成 Angelica Pass 0 混合场景的源码审计，记录原版水、染色玻璃、无色玻璃和原版箱子的早期排除条件、终帧绘制顺序及实机验收指标。两组核心 JVM 测试共 30 项通过。 [验收清单](COMPATIBILITY.md#angelica-pass-0-混合场景回退验收)
+
 2026-12-11 RTX 3060 Laptop 上完成 Angelica 早期 Pass 0 的纯不透明场景验证。Vulkan Native Present 的颜色和主深度同为 1280×720，共提交 36 个早期候选，三个角度各抽查一帧且 GPU 判定均通过。近处石墙遮挡与阴影正常，远处细紫纹待定位。混合场景回退、实际性能和 RTX 5070 验收待完成。 [实机记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
 2026-12-11 对照 NVIDIA 的 `TextureOverlay`、`DepthSeeder` 和 Native Present 审计 Angelica Pass 0 的准入与回退。当前早期直出省去地形预览、后置绘制前检查点和终帧合成输入三组颜色与深度快照。实体、透明层及最终呈现的剩余依赖已记录，未修改渲染代码。 [源码审计](UPSTREAM_MAPPING.md#pass-0-资格条件与全屏复制审计)
