@@ -111,7 +111,7 @@ class TranslucentMaterialRegistryTest {
         var normalWater = registry.waterProfile(TerrainScene.Layer.WATER);
         var coldWater = registry.waterProfile(TerrainScene.Layer.WATER_COLD);
         var swampWater = registry.waterProfile(TerrainScene.Layer.WATER_SWAMP);
-        assertEquals(3.5f, normalWater.surface().measurementDistance());
+        assertEquals(1f, normalWater.surface().measurementDistance());
         assertEquals(3.2f, coldWater.surface().measurementDistance());
         assertEquals(2.1f, swampWater.surface().measurementDistance());
         assertEquals(1, normalWater.filterMode());

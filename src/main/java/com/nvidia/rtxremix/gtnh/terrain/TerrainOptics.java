@@ -7,6 +7,7 @@ import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import com.nvidia.rtxremix.gtnh.terrain.TranslucentMaterialRegistry.GeometryKind;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
+import net.minecraft.util.MathHelper;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.BlockFluidClassic;
@@ -242,6 +243,32 @@ public final class TerrainOptics {
 
     public boolean isVanillaWater(Block block) {
         return block != null && (block == waterBlock || block == flowingWaterBlock);
+    }
+
+    public boolean isWaterAtCamera(IBlockAccess world, double eyeX, double eyeY, double eyeZ) {
+        return isWaterAtCamera(world::getBlock, world::getBlockMetadata, eyeX, eyeY, eyeZ);
+    }
+
+    boolean isWaterAtCamera(CeleritasTranslucentCapture.BlockAt blocks, CeleritasTranslucentCapture.MetaAt metas,
+            double eyeX, double eyeY, double eyeZ) {
+        int x = MathHelper.floor_double(eyeX), y = MathHelper.floor_double(eyeY), z = MathHelper.floor_double(eyeZ);
+        var block = blocks.at(x, y, z);
+        if (!isVanillaWater(block) || !waterEnabled(block, metas.at(x, y, z))) return false;
+        if (isVanillaWater(blocks.at(x, y + 1, z))) return true;
+
+        // Use the host liquid quad's corner heights and its (0, 0) to (1, 1) diagonal.
+        double u = eyeX - x, v = eyeZ - z;
+        float northwest = WaterOilContactFaces.vanillaCornerHeight(blocks, metas, x, y, z);
+        float southeast = WaterOilContactFaces.vanillaCornerHeight(blocks, metas, x + 1, y, z + 1);
+        double surface;
+        if (u <= v) {
+            float southwest = WaterOilContactFaces.vanillaCornerHeight(blocks, metas, x, y, z + 1);
+            surface = northwest * (1.0 - v) + southwest * (v - u) + southeast * u;
+        } else {
+            float northeast = WaterOilContactFaces.vanillaCornerHeight(blocks, metas, x + 1, y, z);
+            surface = northwest * (1.0 - u) + northeast * (u - v) + southeast * v;
+        }
+        return eyeY < y + surface - WaterOilContactFaces.FLUID_INSET;
     }
 
     public boolean waterEnabled(Block block, int meta) {

@@ -4,6 +4,7 @@ import com.nvidia.rtxremix.core.MaterialClass;
 import com.nvidia.rtxremix.core.TranslucentFallbackPolicy;
 import com.nvidia.rtxremix.core.TranslucentMaterialProfile;
 import com.nvidia.rtxremix.core.TranslucentSurface;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene.Layer;
 import net.minecraft.block.Block;
 
 import java.util.ArrayList;
@@ -322,19 +323,19 @@ public final class TranslucentMaterialRegistry {
             putProfile(new TranslucentMaterialProfile(
                     "vanilla:water",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.WATER_IOR, 0.71f, 0.86f, 0.94f, 3.5f, 0f, false),
+                    WaterMaterial.surface(Layer.WATER),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
             putProfile(new TranslucentMaterialProfile(
                     "vanilla:water_cold",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.WATER_IOR, 0.65f, 0.81f, 0.94f, 3.2f, 0f, false),
+                    WaterMaterial.surface(Layer.WATER_COLD),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
             putProfile(new TranslucentMaterialProfile(
                     "vanilla:water_swamp",
                     MaterialClass.PHYSICAL_TRANSLUCENT,
-                    new TranslucentSurface(TranslucentMaterialProfile.WATER_IOR, 0.76f, 0.80f, 0.70f, 2.1f, 0f, false),
+                    WaterMaterial.surface(Layer.WATER_SWAMP),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
             // BuildCraft crude oil: near-black volumetric liquid with heavy-crude IOR (1.55) for strong

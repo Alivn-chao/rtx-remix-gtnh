@@ -284,6 +284,10 @@ public final class RemixClient {
 
     public static boolean wantsWater() { return WATER_ENABLED; }
 
+    public static boolean drewUnderwater() {
+        return worldRenderDepth == 1 && wantsTerrain() && session.drewUnderwater();
+    }
+
     static boolean primarySceneEnabled() { return PRIMARY_SCENE; }
 
     public static boolean wantsCeleritasWater() { return WATER_ENABLED && (CELERITAS_WATER || PRIMARY_SCENE); }

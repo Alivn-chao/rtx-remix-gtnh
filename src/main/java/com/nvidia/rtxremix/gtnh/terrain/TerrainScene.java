@@ -166,6 +166,8 @@ public final class TerrainScene {
         entityLights.draw(game, camera, partialTicks, atlas == null ? null : atlas.pbr);
     }
 
+    public long waterCameraMedium() { return waterMaterial.cameraMedium(); }
+
     public void recordExplosion(World world, double x, double y, double z, float strength) {
         entityLights.explosion(world, x, y, z, strength);
     }

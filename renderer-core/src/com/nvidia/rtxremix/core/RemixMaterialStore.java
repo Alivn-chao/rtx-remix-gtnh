@@ -46,7 +46,7 @@ public final class RemixMaterialStore {
         return material;
     }
 
-    long handleOf(Material material) {
+    public long handleOf(Material material) {
         if (!live.contains(material)) throw new IllegalArgumentException("Material is outside this scene");
         return material.handle;
     }

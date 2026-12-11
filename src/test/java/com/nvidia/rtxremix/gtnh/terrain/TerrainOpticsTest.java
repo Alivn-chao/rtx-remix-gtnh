@@ -14,6 +14,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainOpticsTest {
     @Test
+    void cameraMediumFollowsWaterSurfaceAndExcludesOilAndHostRasterWater() throws IOException {
+        var water = new Block(Material.water) {};
+        var flow = new Block(Material.water) {};
+        var oil = new Block(Material.water) {};
+        var air = new Block(Material.air) {};
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null, oil, water, flow);
+        CeleritasTranslucentCapture.BlockAt surface = (x, y, z) -> y == 0 ? (x <= 0 ? water : flow) : air;
+        CeleritasTranslucentCapture.MetaAt metadata = (x, y, z) -> x <= 0 ? 0 : 7;
+        assertTrue(optics.isWaterAtCamera(surface, metadata, 0.1, 0.85, 0.25));
+        assertFalse(optics.isWaterAtCamera(surface, metadata, 0.9, 0.85, 0.25));
+        assertFalse(optics.isWaterAtCamera(surface, metadata, -0.5, 0.95, 0.5));
+        assertTrue(optics.isWaterAtCamera((x, y, z) -> y <= 1 ? water : air, metadata, -0.5, 0.99, 0.5));
+        assertFalse(optics.isWaterAtCamera((x, y, z) -> oil, metadata, 0.5, 0.3, 0.5));
+
+        var hostWater = TranslucentMaterialConfig.parse(new StringReader("rule.minecraft:water=host_raster"));
+        var disabled = new TerrainOptics(hostWater, null, null, null, oil, water, flow);
+        assertFalse(disabled.isWaterAtCamera(surface, metadata, -0.5, 0.3, 0.5));
+    }
+
+    @Test
     void buildCraftOilUsesNativeVolumeAndHonorsOptOut() throws IOException {
         var oil = new Block(Material.water) {};
         var otherFluid = new Block(Material.water) {};
@@ -91,9 +111,9 @@ class TerrainOpticsTest {
         assertEquals(0L, nativeInfo.translucentExt.transmittanceTexture);
         assertEquals(0, nativeInfo.translucentExt.thinWallThickness_hasvalue);
 
-        // Existing water and glass defaults stay unchanged when oil is overridden.
+        // Oil overrides are independent of the upstream water defaults and the glass profiles.
         assertEquals(1.33f, overridden.waterProfile(Layer.WATER).surface().refractiveIndex());
-        assertEquals(3.5f, overridden.waterProfile(Layer.WATER).surface().measurementDistance());
+        assertEquals(1f, overridden.waterProfile(Layer.WATER).surface().measurementDistance());
         assertEquals(1.50f, optics.volumeProfile(Layer.CLEAR_GLASS).surface().refractiveIndex());
         assertEquals(1.40f, optics.volumeProfile(Layer.STAINED_GLASS).surface().measurementDistance());
         assertEquals(0.35f, optics.volumeProfile(Layer.STAINED_GLASS_PANE).surface().measurementDistance());

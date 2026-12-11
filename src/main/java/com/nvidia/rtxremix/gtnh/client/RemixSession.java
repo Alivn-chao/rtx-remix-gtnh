@@ -163,6 +163,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean waterComposited;
     private final RemixWeather weather = new RemixWeather();
     private WeatherLook weatherLook;
+    private final UnderwaterLook underwaterLook;
+    private boolean cameraUnderwater;
+    private boolean underwaterComposited;
     private boolean chestCaptureReady;
     private boolean chestFailed;
     private int chestParts;
@@ -368,6 +371,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.api = api;
         this.interop = interop;
         this.composite = composite;
+        underwaterLook = new UnderwaterLook(api, gameDirectory);
         this.nativePresent = nativePresent;
         directOutputExperiment = DIRECT_RTX_OUTPUT && nativePresent && RemixClient.angelicaLoaded()
                 && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW;
@@ -399,6 +403,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         retainedTerrainColorForDirectOutput = false;
         angelicaTerrainRange = null;
         primaryTerrainCovered = false;
+        cameraUnderwater = false;
+        underwaterComposited = false;
         waterComposited = false;
         deferredTranslucencyAttempted = false;
         translucentPassStatus = "pass not reached";
@@ -462,13 +468,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean beginTerrainAssessment(Minecraft game) {
         if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return false;
         primaryTerrainAttempted = true;
-        return RemixClient.canCheckpointWorldRaster() && !game.renderViewEntity.isInsideOfMaterial(Material.water)
+        return RemixClient.canCheckpointWorldRaster()
+                && (underwaterEnabled() || !game.renderViewEntity.isInsideOfMaterial(Material.water))
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
     }
 
     void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency) {
         if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || directOutputFailed || CAPTURE_FIRST_PERSON
-                || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
+                || cameraUnderwater || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
                 || !composite.canTryPass0() || !previousImagesMatchTarget(angelicaDepthOnlyTarget)
                 || game.gameSettings.thirdPersonView != 0 || game.renderViewEntity != game.thePlayer
                 || !supportsAtmosphere(game) || game.theWorld.getRainStrength(primaryTerrainTicks) > 0f
@@ -608,6 +615,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public CameraInfo captureCamera(OpaqueInput frame) {
         applyGraphicsSettings();
         var view = cameraCapture.capture(camera, frame.minecraft().renderViewEntity, frame.partialTicks());
+        boolean submerged = underwaterEnabled() && terrain.optics().isWaterAtCamera(frame.minecraft().theWorld,
+                camera.eyeX(), camera.eyeY(), camera.eyeZ());
+        if (submerged && weatherLook != null) weatherLook.restore();
+        underwaterLook.update(submerged, terrain::waterCameraMedium);
+        cameraUnderwater = underwaterLook.active();
         horizonCamera = camera;
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
         godforgeCaptureReady = godforge != null && !godforgeFailed;
@@ -691,18 +703,26 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private boolean waterAllowed(Minecraft game) {
         return enabled(Option.REFRACTIVE_WATER) && !waterFailed && RemixClient.supportsWater()
-                && !game.renderViewEntity.isInsideOfMaterial(Material.water)
+                && (cameraUnderwater || !game.renderViewEntity.isInsideOfMaterial(Material.water))
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
     }
 
     private boolean glassAllowed(Minecraft game) {
-        return RemixClient.wantsPhysicalGlass() && !game.renderViewEntity.isInsideOfMaterial(Material.water)
+        return RemixClient.wantsPhysicalGlass() && (cameraUnderwater || !game.renderViewEntity.isInsideOfMaterial(Material.water))
                 && !game.renderViewEntity.isInsideOfMaterial(Material.lava);
     }
+
+    private boolean underwaterEnabled() {
+        return PRIMARY_SCENE && enabled(Option.REFRACTIVE_WATER) && !waterFailed
+                && RemixClient.supportsWater() && underwaterLook.available();
+    }
+
+    boolean drewUnderwater() { return underwaterComposited; }
 
     @Override
     public boolean prepareTerrainCoverage(OpaqueInput frame, CompositeDepthFrame.Target target) {
         if (!composite.supportsPrimaryTerrain(target)) return false;
+        if (!cameraUnderwater && frame.minecraft().renderViewEntity.isInsideOfMaterial(Material.water)) return false;
         // Retain the host depths even if part of the current terrain generation is still being built.
         if (RemixClient.angelicaLoaded()) angelicaDepthOnlyTarget = target;
         return terrain.prepare(frame.minecraft(), camera.eyeX(), camera.eyeY(), camera.eyeZ());
@@ -728,7 +748,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void prepareEnvironment(OpaqueInput frame, CompositeDepthFrame.Target target) {
-        if (pendingGraphics.isEmpty()) {
+        if (!cameraUnderwater && pendingGraphics.isEmpty()) {
             if (weatherLook == null) weatherLook = new WeatherLook(api);
             var world = frame.minecraft().theWorld;
             weatherLook.update(world.getRainStrength(frame.partialTicks()), world.getWeightedThunderStrength(frame.partialTicks()));
@@ -811,7 +831,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 && images.depthWidth == target.width() && images.depthHeight == target.height();
         var output = checkNativeAlpha ? TerrainComposite.WorldOutput.CHECK_ALPHA : TerrainComposite.WorldOutput.HYBRID;
         if (verifyNativeOutput) {
-            boolean opaqueOnly = directTerrainCoverage != null && preserveLaterRaster && !keepHostDepth
+            boolean opaqueOnly = !cameraUnderwater && directTerrainCoverage != null && preserveLaterRaster && !keepHostDepth
                     && !composite.hasHandBackground() && previewDepth != 0 && terrainSections != 0 && !coveredHostTranslucency
                     && terrain.visibleClearGlass().isEmpty() && deferred == null
                     && entityParts == 0 && chestParts == 0 && godforgeRingParts == 0 && !weather.hasPendingDraws();
@@ -828,6 +848,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
+        underwaterComposited = underwaterLook.active() && primaryTerrainCovered && previewDepth != 0
+                && composite.matchedTerrain();
         weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
                 composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha);
         if (godforge != null) godforge.drawDeferredOverlays();
@@ -1360,7 +1382,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private float waterDaylight(Minecraft game) {
-        if (game.theWorld.provider.hasNoSky) return 0f;
+        if (cameraUnderwater || game.theWorld.provider.hasNoSky) return 0f;
         return Math.min(1f, Math.max(0f, sunY) * 2f) * cameraSkylight(game)
                 * (1f - 0.45f * game.theWorld.getRainStrength(1f));
     }
@@ -1396,7 +1418,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private void prepareAerialPerspective(Minecraft game, float partialTicks) {
         var viewer = game.renderViewEntity;
-        if (atmosphere == null || !supportsAtmosphere(game) || viewer.isInsideOfMaterial(Material.water)
+        if (atmosphere == null || !supportsAtmosphere(game) || cameraUnderwater || viewer.isInsideOfMaterial(Material.water)
                 || viewer.isInsideOfMaterial(Material.lava)) {
             composite.setAerialPerspective(camera.parameters(), 0, 0f);
             return;
@@ -1842,7 +1864,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
     @Override public void resetTerrainState() { terrain.resetHostState(); }
     @Override public void releaseBlockAtlas() { terrain.releaseAtlas(); }
-    @Override public void releaseWaterMaterials() { terrain.releaseWaterMaterials(); }
+    @Override public void releaseWaterMaterials() {
+        underwaterLook.clear();
+        terrain.releaseWaterMaterials();
+    }
     @Override public void closeTerrainHostResources() { terrain.closeHostResources(); }
     @Override public void clearCloudShadows() { cloudShadows.clear(); }
     @Override public void closeCloudShadows() { cloudShadows.close(); }
@@ -1874,6 +1899,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     public void resetWorldCoverage() {
         weather.reset();
         if (weatherLook != null) weatherLook.restore();
+        underwaterLook.clear();
+        cameraUnderwater = false;
+        underwaterComposited = false;
         compositedFrames = 0;
         primaryTerrainFrames = 0;
         directOutputCandidates = 0;
@@ -2094,6 +2122,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + directOutputStatus()
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
+                + (underwaterLook.active() ? ", RTX underwater medium" : "")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")
                 + (chestParts == 0 ? "" : composite.matchedChest() ? ", ray-traced chest visible"
                         : ", " + chestParts + " chest model parts submitted")
@@ -2145,7 +2174,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (machineMask != null) machineMask.close(); },
                 () -> { if (leafMask != null) leafMask.close(); },
                 () -> { if (atmosphere != null) atmosphere.close(); },
-                weather::close, () -> { if (weatherLook != null) weatherLook.restore(); },
+                weather::close, underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.
                 () -> { if (nativePresent) MainThreadExec.runOnMainThread(api::shutdown); });
