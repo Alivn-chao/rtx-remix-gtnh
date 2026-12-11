@@ -98,7 +98,7 @@
 - **Reference Files** `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer` 按当前渲染路径确定宿主地形颜色归属，`RemixWeatherRenderer.DepthSeeder#seed` 提供后续绘制用的深度。上游 `9fc4800` 的共享图像 Alpha 标记同时保护合成和天气。本地沿用 `TerrainComposite#drawTerrain` 已有的镂空边缘和部分覆盖分支，包括 `c2206c8` 与 `923263b`。
 - **Porting Strategy** 兼容桥接。`RemixSession#drawAngelicaOpaqueTerrain` 在区块覆盖不全、共享图像预热或颜色和深度尺寸允许尝试直出时保留宿主颜色。完整覆盖的低分辨率帧复用既有地形深度绘制及颜色归属。`checkpointPrimaryTerrain` 记录本帧实际绘制模式，`compositeOpaque` 仅在已经保留完整回退颜色时尝试终帧直出。已标记的共享图像继续通过 GPU 校验 Alpha，包含低分辨率混合合成和天气。
 - **Required Differences** GTNH 1.7.10 的兼容合成仍依赖宿主深度。Angelica Pass 0 的原生尺寸校验和 GPU 同帧回退继续独立于低分辨率混合。GTNH 2.9.0 用户日志两次显示 `early pass-0 candidates = 0`，DLSS Quality 的主深度分别为 377×291、362×291，直出开关仍使已覆盖的地形恢复宿主上色并绕过既有镂空边缘路径。
-- **Tests** 交叉审查核对了区块覆盖不全时的宿主颜色以及 Alpha 保护。离线发布构建和 251 项 JVM 用例通过。离屏夹具已编译，增加检查低分辨率地形启用 Alpha 防护后仍保留镂空边缘取色，并拒绝共享图像中未写入的颜色。本轮待运行 GPU 夹具及游戏内同机位复验。
+- **Tests** 交叉审查核对了区块覆盖不全时的宿主颜色以及 Alpha 保护。离线发布构建和 251 项 JVM 用例通过。离屏夹具已编译，增加检查低分辨率地形启用 Alpha 防护后仍保留镂空边缘取色，并拒绝共享图像中未写入的颜色。游戏内 DLSS Quality 昼夜复测通过大面积植被亮边项，清晨坡面细亮线和原生 Pass 0 待单独验证。 [复测记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
 [Angelica 职责与性能审计](ANGELICA_FUNCTION_AUDIT.md) 补充了 Angelica 2.2.43 内嵌 Celeritas `2.5.14-GTNH` 的具体提交、CPU 区块构建与 GL 上传边界、实体模板留驻，以及光栅可见性影响 RTX 构建范围的证据。后续所有权迁移先复用现有区块调度与模组求值，验证视锥外场景覆盖和同帧回退，再逐步省略独占层的 GL 绘制、上传和透明排序。
 
