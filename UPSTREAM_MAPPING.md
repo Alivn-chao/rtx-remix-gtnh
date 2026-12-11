@@ -92,6 +92,14 @@
 - **Required Differences** 发行版 JNI 包含相机介质和配置层导出，`generateWaterNormals` 从 `3e09f37` 起新增，需要配套 JNI。本轮使用该发行原有 DDS 与程序法线回退。Minecraft 1.7.10 用 `RenderBlocks#getLiquidHeight` 的角点高度、网格对角线和当前相机坐标替代 `Camera#getFluidInCamera`，按注册的原版静水和流水判断。冷水、沼泽水保留独立透射参数。水下继续通过混合合成验证实际覆盖。
 - **Tests** 独立源码复核确认水面三角形、介质激活及清除顺序。发布构建和 252 项 JVM 测试通过，新增用例覆盖斜流水面、叠层水、油和关闭原版水捕获。核对配对 JNI 导出、DDS 尺寸及发布 JAR 中的资源和叠层 Mixin 映射。实际着色与进出水待 RTX 游戏验收。 [兼容性记录](COMPATIBILITY.md#高版本水面与水下介质)
 
+### 远景紫纹与颜色图集
+
+- **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93` 与图集过滤修复 `e88eb50257c2e288136e43d4d850b44e968b9bdc`。GTNH 配对发行仍为 `v0.1.1` / Runtime `a00da12a`，测试使用 Angelica 2.2.43（`2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。[NVIDIA #114](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/pull/114)
+- **Reference Files** NVIDIA `LabPBRSidecarFilter#run,isSidecar` 在现代 `SpriteSourceList` 中删除同域、同基名的 `_n`、`_s`、`_sss` 项，原始资源仍供 PBR 读取。Forge 1.7.10 `TextureMap#loadTextureAtlas` 遍历已注册的精灵。Angelica `MixinTextureMap_ParallelLoad` 和 `AtlasLoadSession` 复用注册集合，`AtlasPBRLoader#createPBRSprite` 另读伴随图。GTNH `TerrainAtlas#acquire,dilateTransparentRgb` 读取宿主颜色图集并在精灵内部填充透明 RGB，`AtlasMaterials#load,read` 单独读取伴随图。 [上游过滤代码](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/e88eb50257c2e288136e43d4d850b44e968b9bdc/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/texture/LabPBRSidecarFilter.java)
+- **Tests** 离线扫描复现包的 250 个模组 JAR 和启用的 5 个资源包，唯一同归档的方块贴图配对为 GregTech `MACHINE_COIL_TRINIUM_FOREGROUND_s`。在独立 QA 实例的标题画面读取实际上传的 `4096×4096` 颜色图集及 24,224 个精灵。线圈基图存在，`_s` 伴随图未拼入。图集中共有四个带 `_n` 或 `_s` 后缀的独立精灵，分别是 Automagy 的方块方向图和 Modern Markings 的字母图。
+- **Porting Strategy** 保留 1.7.10 的按注册项拼接与独立 PBR 读取。NVIDIA #114 的过滤入口针对现代 Minecraft 图集的目录枚举，本次复现包未触发它解决的故障。未修改渲染或材质代码。
+- **Required Differences** 在实际 mip 0 图集上做离线盒式降采样，`stone` 邻域有紫色的 Thaumcraft 污染草贴图，`minecraft:stone` 邻域也检出紫色 CTM 图块。两张石头基图均为灰色，降采样已能在其边缘采样邻域产生紫色样本。这证明共享图集存在跨精灵采样的条件，游戏远景紫纹还需通过原生 RTX 输出与终帧的同机位对照归因。配对的 `TextureFromMemoryInfo` 接收单级像素，mip 由 Runtime 生成。NVIDIA #114 也记录了 UV bounds looping 无法限制低级 mip 的取样范围。
+
 ### Angelica Pass 0 提前交付颜色和深度
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`，当前配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
