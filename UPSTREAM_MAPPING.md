@@ -2,6 +2,12 @@
 
 ## Pass 0 实体提前采集对照
 
+### 可见性和纹理对照
+
+沿用下列上游与发行配对。官方 RemixBlockEntityPass 在宿主分派时采集可见区段内的对象，RemixEntityPass 还可在结束阶段补充视锥外的对象。这里仅预测主视图的正常回调。B 类适配读取 Angelica 2.2.43 的 CeleritasWorldRenderer.isEntityVisible、getLastViewport 和 SimpleWorldRenderer.blockEntityIterator，核对 renderBlockEntities 与 dispatchTE 的列表、裁剪和距离路径。Forge 1.7.10 AbstractTexture.getGlTextureId 可能分配新编号，AbstractTextureAccessor 直接读取字段，避免改变首次加载。只检查纹理编号与猪的透明测试及混合状态，不声称验证 PBR、着色器或所有 TESR 材质。未改变 Runtime 调用。EarlyEntityProbeTest 覆盖可见性反例和互斥统计，实机结果见 [提前采集对照](BENCHMARKS.md#提前采集对照)。
+
+### 几何与姿态
+
 - **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main `aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19`，发行配对 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` 与 Runtime `a00da12a`。GTNewHorizons/Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。公开 NVIDIAGameWorks/dxvk-remix `d454fd0814f84cfd92390469da998732fea20c02` 仅核对 `public/include/remix/remix_c.h` 的 DrawInstance 边界，本次不增加任何原生实例或改变发行配对。
 - **Reference Files**　main 的 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `RemixRenderer`、`entity/RemixEntityPass.captureAndSubmit` 和 `entity/RemixBlockEntityPass.capture`，发行版的 `src/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer`。Angelica 的 `rendering/tesr/ModelPartBatcher.templateFor` 和 `VanillaModelMeshes` 分离模型缓存和每帧姿态。1.7.10 核对 `RendererLivingEntity.doRender`、`ModelQuadruped.setRotationAngles` 和 `TileEntityChestRenderer.renderTileEntityAt`。
 - **Porting Strategy**　B 类宿主时序适配。保留官方按对象采集和统一发布的边界。对照模式在 Angelica 首次不透明回调复用 WorldEntityCapture 的模型缓存和原版 ModelPig 角度计算，记录当前姿态。原有 Angelica 回调仍提供实际模型，按对象身份匹配，晚期 publishEntities 时统计，跨帧清除候选。未新增第二次渲染器调用。

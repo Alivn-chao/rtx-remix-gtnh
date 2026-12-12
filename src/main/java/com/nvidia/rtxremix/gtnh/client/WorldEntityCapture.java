@@ -166,7 +166,7 @@ final class WorldEntityCapture {
         boolean viewModel = owner == viewModelOwner;
         boolean blended = surface.state().blended();
         var pose = viewModel ? source.currentViewModelToScene(camera) : source.currentModelToScene(camera);
-        if (earlyProbe != null) earlyProbe.observe(owner, pose, geometry);
+        if (earlyProbe != null) earlyProbe.observe(owner, pose, geometry, surface.texture(), surface.state());
         Runnable receipt = viewModel || blended ? () -> {
             if (viewModel) viewModelParts++;
             if (blended) blendedParts++;

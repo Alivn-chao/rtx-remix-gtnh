@@ -2,7 +2,7 @@
 
 ### 实体提前采集诊断
 
-默认关闭。Angelica 主场景开启 directRtxOutput 和 angelicaPass0Handoff 时，用 `-Drtxremix.gtnh.probeEarlyEntities=true` 对照首只符合条件的普通成年猪和首个已确认相邻关系的原版单箱子。每 120 个有候选且进入发布的帧输出累计值。missing 表示未观察到采集回调，可能源于裁剪或加载。mismatch 包括重复回调、网格或姿态不符。匹配只覆盖几何与变换，未验证材质、特效或实体可见性，不能据此关闭宿主绘制。
+默认关闭。Angelica 主场景开启 directRtxOutput 和 angelicaPass0Handoff 时，用 `-Drtxremix.gtnh.probeEarlyEntities=true` 对照首只符合条件的普通成年猪和首个已确认相邻关系的原版单箱子。每 120 个有候选且进入发布的帧输出累计值。分数为匹配数除以预测可见数。可见候选依次区分 missing（无采集回调）、geometry（重复、网格或姿态不符）、cold（提前读取时无纹理编号）、material（纹理编号或猪的透明状态不符）。culled 单独记录预测不可见对象，unexpected 表示仍观察到绘制。unlisted 记录未进入 Angelica 区段渲染列表的箱子，unlistedDraws 记录其中仍有绘制的次数。dispatched 和 unresolved 分别记录箱子的分派和按名称查找纹理失败次数。只验证首个候选，不据此关闭宿主绘制。
 
 ### 夜间远墙与完整覆盖
 

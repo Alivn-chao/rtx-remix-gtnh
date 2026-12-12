@@ -1121,12 +1121,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RemixClient.LOG.warn("RTX Remix world entity capture unavailable. Using the game's entity renderer.", error);
     }
 
+    void observeChestDispatch(TileEntity tile) {
+        if (earlyProbe != null) earlyProbe.dispatched(tile);
+    }
+
     boolean captureChest(TileEntity chest, ModelChest model, ResourceLocation textureLocation) {
         int textureId;
         if (textureLocation != null) {
             // Cached TESRs can queue draws for a named texture before it is bound.
             var texture = Minecraft.getMinecraft().getTextureManager().getTexture(textureLocation);
-            if (texture == null) return false;
+            if (texture == null) {
+                if (earlyProbe != null) earlyProbe.unresolved(chest);
+                return false;
+            }
             textureId = texture.getGlTextureId();
         } else {
             textureId = RemixClient.angelicaLoaded() ? GLSMTextures.getBoundTextureForServerState()
@@ -1134,7 +1141,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         if (textureId <= 0) return false;
         var pose = cameraCapture.currentModelToScene(camera);
-        if (earlyProbe != null) earlyProbe.observeChest(chest, pose, model, worldEntities);
+        if (earlyProbe != null) earlyProbe.observeChest(chest, pose, model, worldEntities, textureId);
         boolean captured = chests.capture(chest, model, textureId, pose,
                 camera.originX(), camera.originZ());
         if (!captured || !wantsAngelicaEntityDepthOnly()) return false;

@@ -433,6 +433,7 @@ public final class RemixClient {
         var previous = renderingChest;
         renderingChest = wantsTerrain() && worldRenderDepth == 1 && session.wantsChestCapture() && tile.getWorldObj() == world
                 && isOpaqueChest(tile) ? tile : null;
+        if (renderingChest != null) session.observeChestDispatch(tile);
         renderingChestDepthOnly = false;
         return previous;
     }

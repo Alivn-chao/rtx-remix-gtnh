@@ -1,14 +1,20 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
+import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.SceneCamera;
+import com.nvidia.rtxremix.gtnh.mixin.AbstractTextureAccessor;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelChest;
 import net.minecraft.client.model.ModelPig;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.entity.passive.EntityPig;
 import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.MathHelper;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -29,7 +35,55 @@ final class EarlyEntityProbe {
     private float lid;
     private int matches, draws, chestDraws;
     private boolean chestMatch;
-    private int frames, pigs, pigMissing, pigMismatch, chests, chestMissing, chestMismatch;
+    private static final ResourceLocation PIG = new ResourceLocation("textures/entity/pig/pig.png");
+    private static final ResourceLocation CHEST = new ResourceLocation("textures/entity/chest/normal.png");
+    private final Samples pigs = new Samples(), chests = new Samples();
+    private int frames, pigTexture, chestTexture, unlisted, unlistedDraws, dispatched, unresolved;
+    private boolean pigVisible, chestVisible, listed, pigMaterial, chestMaterial;
+
+    static final class Samples {
+        int visible, culled, unexpected, missing, mismatch, cold, material, matched;
+
+        void record(boolean expected, int callbacks, boolean geometry, boolean ready, boolean surface) {
+            if (!expected) {
+                culled++;
+                if (callbacks > 0) unexpected++;
+                return;
+            }
+            visible++;
+            if (callbacks == 0) missing++;
+            else if (!geometry) mismatch++;
+            else if (!ready) cold++;
+            else if (!surface) material++;
+            else matched++;
+        }
+
+        @Override
+        public String toString() {
+            return matched + "/" + visible + " missing=" + missing + " geometry=" + mismatch + " cold=" + cold
+                    + " material=" + material + " culled=" + culled + " unexpected=" + unexpected;
+        }
+    }
+
+    // AbstractTexture.getGlTextureId can allocate a GL name. Never warm a texture from the probe.
+    private static int texture(ResourceLocation name) {
+        var texture = Minecraft.getMinecraft().getTextureManager().getTexture(name);
+        return texture instanceof AbstractTextureAccessor access ? access.remixGtnh$textureId() : -1;
+    }
+
+    private static boolean inView(CeleritasWorldRenderer renderer, AxisAlignedBB box) {
+        var viewport = renderer.getLastViewport();
+        return viewport != null && box != null && viewport.isBoxVisible(
+                box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ);
+    }
+
+    void dispatched(Object tile) {
+        if (tile != null && tile == chest) dispatched++;
+    }
+
+    void unresolved(Object tile) {
+        if (tile != null && tile == chest) unresolved++;
+    }
 
     EarlyEntityProbe() {
         for (int i = 0; i < poses.length; i++) poses[i] = new Matrix4f();
@@ -40,9 +94,13 @@ final class EarlyEntityProbe {
         chest = null;
         matches = draws = chestDraws = 0;
         chestMatch = false;
+        pigMaterial = chestMaterial = true;
+        listed = false;
     }
 
     void capture(World world, SceneCamera camera, float tick, WorldEntityCapture cache) {
+        var renderer = CeleritasWorldRenderer.getInstanceOrNull();
+        if (renderer == null) return;
         for (Object owner : world.loadedEntityList) {
             if (!(owner instanceof EntityPig p) || p.getClass() != EntityPig.class || p.isChild()
                     || p.getSaddled() || p.isRiding() || p.riddenByEntity != null || p.isInvisible()
@@ -64,6 +122,9 @@ final class EarlyEntityProbe {
                 poses[i].set(root).translate(part.rotationPointX * SCALE, part.rotationPointY * SCALE,
                         part.rotationPointZ * SCALE).rotateZYX(part.rotateAngleZ, part.rotateAngleY, part.rotateAngleX);
             }
+            pigVisible = p.isInRangeToRender3d(camera.renderX(), camera.renderY(), camera.renderZ())
+                    && renderer.isEntityVisible(p) && (p.ignoreFrustumCheck || inView(renderer, p.boundingBox));
+            pigTexture = texture(PIG);
             pig = p;
             break;
         }
@@ -80,6 +141,16 @@ final class EarlyEntityProbe {
             baseMesh = cache.modelGeometry(box.chestBelow, SCALE);
             lidMesh = cache.modelGeometry(box.chestLid, SCALE);
             knobMesh = cache.modelGeometry(box.chestKnob, SCALE);
+            var tiles = renderer.blockEntityIterator();
+            while (tiles.hasNext()) {
+                if (tiles.next() == c) {
+                    listed = true;
+                    break;
+                }
+            }
+            chestVisible = listed && inView(renderer, c.getRenderBoundingBox())
+                    && c.getDistanceFrom(camera.renderX(), camera.renderY(), camera.renderZ()) < c.getMaxRenderDistanceSquared();
+            chestTexture = texture(CHEST);
             chest = c;
             break;
         }
@@ -94,9 +165,10 @@ final class EarlyEntityProbe {
         return -(1 - closed * closed * closed) * (float) Math.PI / 2;
     }
 
-    void observe(Object owner, Matrix4fc pose, CapturedEntityGeometry geometry) {
+    void observe(Object owner, Matrix4fc pose, CapturedEntityGeometry geometry, int id, EntitySurface state) {
         if (pig == null || owner != pig) return;
         draws++;
+        pigMaterial &= id == pigTexture && !state.blended() && state.alphaReference() == 26;
         for (int i = 0; i < poses.length; i++) {
             if ((matches & (1 << i)) == 0 && geometry.equals(meshes[i])
                     && poses[i].equals(pose, EPSILON)) {
@@ -106,9 +178,10 @@ final class EarlyEntityProbe {
         }
     }
 
-    void observeChest(Object owner, Matrix4fc pose, ModelChest actual, WorldEntityCapture cache) {
+    void observeChest(Object owner, Matrix4fc pose, ModelChest actual, WorldEntityCapture cache, int id) {
         if (chest == null || chest != owner) return;
         chestDraws++;
+        chestMaterial &= id == chestTexture;
         chestMatch = chestPose.equals(pose, EPSILON) && Math.abs(actual.chestLid.rotateAngleX - lid) <= EPSILON
                 && baseMesh != null && baseMesh.equals(cache.modelGeometry(actual.chestBelow, SCALE))
                 && lidMesh != null && lidMesh.equals(cache.modelGeometry(actual.chestLid, SCALE))
@@ -118,18 +191,19 @@ final class EarlyEntityProbe {
     void finish() {
         if (pig == null && chest == null) return;
         if (pig != null) {
-            pigs++;
-            if (draws == 0) pigMissing++;
-            else if (draws != poses.length || matches != (1 << poses.length) - 1) pigMismatch++;
+            pigs.record(pigVisible, draws, draws == poses.length && matches == (1 << poses.length) - 1,
+                    pigTexture > 0, pigMaterial);
         }
         if (chest != null) {
-            chests++;
-            if (chestDraws == 0) chestMissing++;
-            else if (chestDraws != 1 || !chestMatch) chestMismatch++;
+            if (!listed) {
+                unlisted++;
+                if (chestDraws != 0) unlistedDraws++;
+            }
+            chests.record(chestVisible, chestDraws, chestDraws == 1 && chestMatch, chestTexture > 0, chestMaterial);
         }
         if (++frames % 120 == 0) {
-            RemixClient.LOG.info("Early pose probe pig={} missing={} mismatch={} chest={} missing={} mismatch={} lastMask={}",
-                    pigs, pigMissing, pigMismatch, chests, chestMissing, chestMismatch, matches);
+            RemixClient.LOG.info("Early pose probe pig={} chest={} unlisted={} unlistedDraws={} dispatched={} unresolved={}",
+                    pigs, chests, unlisted, unlistedDraws, dispatched, unresolved);
         }
         reset();
     }

@@ -6,6 +6,34 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class EarlyEntityProbeTest {
     @Test
+    void excludedCandidatesStillDetectUnexpectedDraws() {
+        var samples = new EarlyEntityProbe.Samples();
+        samples.record(false, 0, false, false, false);
+        samples.record(false, 1, true, true, true);
+        assertEquals(2, samples.culled);
+        assertEquals(1, samples.unexpected);
+        assertEquals(0, samples.visible);
+        assertEquals(0, samples.missing);
+        assertEquals(0, samples.matched);
+    }
+
+    @Test
+    void visibleCandidatesRequireCallbacksGeometryAndWarmMaterial() {
+        var samples = new EarlyEntityProbe.Samples();
+        samples.record(true, 0, false, false, false);
+        samples.record(true, 6, false, true, true);
+        samples.record(true, 6, true, false, false);
+        samples.record(true, 6, true, true, false);
+        samples.record(true, 6, true, true, true);
+        assertEquals(5, samples.visible);
+        assertEquals(1, samples.missing);
+        assertEquals(1, samples.mismatch);
+        assertEquals(1, samples.cold);
+        assertEquals(1, samples.material);
+        assertEquals(1, samples.matched);
+    }
+
+    @Test
     void followsShortestYawAcrossWrap() {
         assertEquals(180f, EarlyEntityProbe.yaw(179f, -179f, 0.5f));
         assertEquals(-180f, EarlyEntityProbe.yaw(-179f, 179f, 0.5f));
