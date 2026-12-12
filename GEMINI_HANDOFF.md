@@ -1,5 +1,7 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+2026-12-12 待 Gemini 复核 codex/stone-mip-handoff 的 [独立合成](UPSTREAM_MAPPING.md#独立水面与箱子合成)。请核对水面提前返回、箱子形状未匹配时丢弃、边缘修复及天气快照的依赖。离屏输出已验证，Forge-only 游戏内对照待补，尚未合入。
+
 ## GregTech 输入总线黑色开口与 BuildCraft 原油专项：`gemini/gt-input-bus-oil`（基于 `cffa1fe`）
 
 - **基准 Commit**：`cffa1fe`（`cffa1feced9b88b1a352c870353fbbbcd3bbe76c`，含原油上传修复 `1df09a8`、GregTech 矿斑贴花 `be28edf` 及 Angelica 部分区块地形颜色修复 `cffa1fe`；未触碰 Codex 现有分支、工作区与测试存档）

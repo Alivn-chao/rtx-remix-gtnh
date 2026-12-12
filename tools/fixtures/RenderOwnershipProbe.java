@@ -1216,14 +1216,23 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verifySharedOpaqueDepth(int format) {
+    private static void verifyHostSnapshot(int texture) {
+        try (var stack = stackPush()) {
+            var rgba = stack.malloc(4);
+            glGetTextureSubImage(texture, 0, WIDTH / 2, 0, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            require(rgba.getInt(0) == -1, "standalone draws must leave the white host snapshot intact");
+        }
+    }
+
+    private static void verifySharedOpaqueDepth(int format) throws ReflectiveOperationException {
         int framebuffer = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8), hostDepth = texture(format);
         int rayColor = texture(GL_RGBA8), rayDepth = texture(GL_R32F);
         glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, hostColor, 0);
         glNamedFramebufferTexture(framebuffer, GL_DEPTH_ATTACHMENT, hostDepth, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+        var frame = new CompositeDepthFrame<CompositeDepthFrame.Target>();
+        try (var composite = new TerrainComposite(frame)) {
             glClearTexImage(hostColor, 0, GL_RGBA, GL_FLOAT, new float[] {1f, 1f, 1f, 1f});
             glClearTexImage(rayColor, 0, GL_RGBA, GL_FLOAT, new float[] {0f, 1f, 0f, 1f});
             glClearTexImage(rayDepth, 0, GL_RED, GL_FLOAT, new float[] {OPAQUE});
@@ -1236,6 +1245,33 @@ final class RenderOwnershipProbe {
                     "opaque snapshot preserves host depth precision");
             require(Math.abs(readMaskDepth(opaque) - OPAQUE) < 1e-6f, "weather sees original opaque depth");
 
+            // Simulate the coordinator publishing a successful opaque pass.
+            var publish = CompositeDepthFrame.class.getDeclaredMethod("opaqueCaptured", Object.class);
+            publish.setAccessible(true);
+            publish.invoke(frame, target);
+            glClearTexImage(hostColor, 0, GL_RGBA, GL_FLOAT, new float[] {1f, 0f, 0f, 1f});
+            glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, new float[] {GLASS});
+            glClearTexImage(rayDepth, 0, GL_RED, GL_FLOAT, new float[] {GLASS});
+            composite.drawChest(target, rayColor, rayDepth, 0.05f, 256f, opaque);
+            require(readColor(WIDTH / 2) == 0xff0000, "occluded chest keeps host color");
+            composite.drawChest(target, rayColor, rayDepth, 0.05f, 256f, rayDepth);
+            require(readColor(WIDTH / 2) == 0x00ff00, "visible chest uses RTX color");
+            verifyHostSnapshot(composite.weatherHostColor());
+
+            glClearTexImage(hostColor, 0, GL_RGBA, GL_FLOAT, new float[] {1f, 0f, 0f, 1f});
+            glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, new float[] {OPAQUE});
+            // A foreground entity covers only the first water pixel.
+            glTextureSubImage2D(hostDepth, 0, 0, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, new float[] {GLASS});
+            var capture = composite.captureBeforeTranslucent(target);
+            glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, new float[] {WATER});
+            composite.captureAfterTranslucent(capture);
+            glClearTexImage(rayDepth, 0, GL_RED, GL_FLOAT, new float[] {WATER});
+            require(composite.drawWater(target, rayColor, rayDepth, rayDepth, new CameraInfoParameterizedEXT(), 1f, 0f),
+                    "standalone water capture");
+            require(readColor(0) == 0xff0000, "occluded water keeps host color");
+            require(readColor(WIDTH / 2) == 0x00ff00, "visible water uses RTX color");
+            verifyHostSnapshot(composite.weatherHostColor());
+            System.out.println("PASS standalone chest and water preserve opaque host color");
             glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, new float[] {GLASS});
             require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
                     false, true, null, false), "capture later depth into the scratch texture");

@@ -489,7 +489,6 @@ final class TerrainComposite implements AutoCloseable {
             }
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
-                float traced = texture(remixDepth, tracedUv).r;
                 // The coverage table is unused in whole-frame mode, so its texture unit holds the proof.
                 if (directProofGroups != 0u && all(equal(texelFetch(terrainSections, 0).rg, uvec2(0u, directProofGroups)))) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -505,6 +504,7 @@ final class TerrainComposite implements AutoCloseable {
                     return;
                 }
                 if (earlyPass0) discard;
+                float traced = texture(remixDepth, tracedUv).r;
                 if (!writtenColor(tracedUv)) discard;
                 if (preserveHand) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -557,7 +557,7 @@ final class TerrainComposite implements AutoCloseable {
                 gl_FragDepth = rasterDepth;
                 bool seedDepth = seedRemixDepth && all(equal(textureSize(remixDepth, 0), textureSize(terrainDepth, 0)));
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
-                if (changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
+                if (hasTerrainPreview && changedSinceTerrain(pixel, rasterDepth, texelFetch(rasterColor, pixel, 0))) discard;
                 bool matchesOwnedShape = false;
                 if (requireTerrainCoverage && !coveredTerrain) {
                     if (!preserveColor || !surface(rasterDepth)) discard;
@@ -1202,7 +1202,10 @@ final class TerrainComposite implements AutoCloseable {
         boolean ownedTerrain = !early && !special && !water && terrainPreviewDepth(target) != 0;
         boolean useSections = ownedTerrain && partialTerrainReady && !terrainPreviewDepthOnly;
         int usedUnits = (1 << 0) | (1 << 1);
-        if (!early) usedUnits |= (1 << 2) | (1 << 6);
+        if (!early) usedUnits |= (1 << 2);
+        // Standalone water returns before blending. Chest pixels must match their shape or discard.
+        boolean needsRasterColor = !early && !water && !special;
+        if (needsRasterColor) usedUnits |= (1 << 6);
         if (ownedTerrain) usedUnits |= (1 << 16) | (1 << 17);
         if (useSections) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         if (preserveRaster) usedUnits |= (1 << 10) | (1 << 11);
@@ -1265,7 +1268,7 @@ final class TerrainComposite implements AutoCloseable {
             } else if (!early && !water && !hand) {
                 glCopyTextureSubImage2D(opaqueDepth, 0, 0, 0, 0, 0, width, height);
             }
-            if (!early) {
+            if (needsRasterColor) {
                 if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
                 glCopyTextureSubImage2D(rasterColor, 0, 0, 0, 0, 0, width, height);
             }
@@ -1324,7 +1327,7 @@ final class TerrainComposite implements AutoCloseable {
             glBindTextureUnit(1, depth);
             if (!early) {
                 glBindTextureUnit(2, water ? waterDepth : opaqueDepth);
-                glBindTextureUnit(6, rasterColor);
+                if (needsRasterColor) glBindTextureUnit(6, rasterColor);
             }
             if (ownedTerrain) {
                 glBindTextureUnit(16, terrainPreviewColor);
@@ -1392,7 +1395,7 @@ final class TerrainComposite implements AutoCloseable {
             if (leaves != 0 && keepTerrainDepth) {
                 glCopyTextureSubImage2D(terrainBeforeEntities, 0, 0, 0, 0, 0, width, height);
             }
-            if (!early && !water && !special) weatherDepth = opaqueDepth;
+            if (needsRasterColor) weatherDepth = opaqueDepth;
             return true;
         } finally {
             for (int bits = usedUnits; bits != 0; bits &= bits - 1) {

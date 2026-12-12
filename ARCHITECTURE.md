@@ -1,5 +1,7 @@
 # 渲染架构与上游版本
 
+主地形合成保存宿主颜色供混合与天气使用。独立箱子与水面以深度及形状判断覆盖，未命中时保留帧缓冲原色。[调用边界](UPSTREAM_MAPPING.md#独立水面与箱子合成)
+
 开发遵循 [Upstream First 规范](AGENTS.md)。完整提交、源码方法、兼容边界和当前差异等级见 [上游源码映射](UPSTREAM_MAPPING.md)。
 
 `:renderer-core` 是独立编译的 Gradle 模块。场景、资源存储、帧状态、地形快照和持久实例使用 `renderer-core/src` 中的实现，与现有 Java facade 一起生成 Java 17 字节码。GTNH 模组通过模块依赖调用这些实现，构建时将其装入同一个模组 JAR。Forge、Angelica、LWJGL3ify 和游戏钩子由宿主提供。需要直接内存的四边形索引缓冲使用宿主传入的分配与释放函数。

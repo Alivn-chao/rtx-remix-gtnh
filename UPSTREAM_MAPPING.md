@@ -158,6 +158,14 @@
 
 **验证** `RendererFrameCoordinatorTest` 与 `RendererSceneTest` 共 30 个 JVM 用例通过，覆盖晚期提交、目标切换、区块版本与清玻璃排除早期覆盖。GTNH 2.9.0 的混合场景画面与计数变化待实机补录。
 
+#### 独立水面与箱子合成
+
+- **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files** NVIDIA versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft 下 mixin/WorldRendererMixin#rtxremix$skipVanillaTerrainLayer 和 gl/MinecraftOpenGlGraphicsIntegration#compositeOutput,present。发行 rtxremix-java/src/com/nvidia/rtxremix/RemixAPI#present 与公开 public/include/remix/remix_c.h 的 PresentInfo 分开核对。Angelica early/celeritas/terrain/MixinRenderGlobal 分层提交地形。
+- **Porting Strategy** B。上游先接管地形再追加宿主绘制。GTNH TerrainComposite#draw 中独立水面直接输出或丢弃，独立箱子仅在形状匹配后独占颜色。两者跳过宿主颜色快照和纹理单元 6 的操作。整帧校验通过时只读取直出所需的 RTX 深度。
+- **Required Differences** C。旧版宿主实体和透明几何未全部接管，继续比较实体前深度、当前深度及遮罩。若以后引入宿主混色，须恢复颜色采集。晚期混合、地形预览、手部、天气和同帧回退保持现有输入，待场景覆盖完整后移除独立路径。保留发行信号量和呈现顺序。
+- **Tests** JVM 257 项通过。RenderOwnershipProbe 在 RTX 5070 验证可见与遮挡像素以及原始白色快照，旧包在快照断言失败，新包 D24、D32F 均通过。另测 1440p 离屏和 GTNH 720p Native Present，见 [基准](BENCHMARKS.md#2026-12-12-独立箱子和水面合成)。待 Gemini 交叉复核后再合入。
+
 #### 同帧地形调度与深度快照复用
 
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`、公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`、发行配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / Celeritas 2.5.14-GTNH。
