@@ -1199,6 +1199,7 @@ final class RenderOwnershipProbe {
             require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "schedule RTX before Pass 0");
             require(composite.drawPass0Fallback(target, raster), "conditional solid draw");
             require(composite.drawPass0Fallback(target, raster), "conditional cutout draw");
+            require(composite.pass0Written(target), "entity ownership requires the same accepted frame");
             require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "both opaque draws skip when RTX writes color and depth");
             host[1] = 0x101820;
@@ -1223,6 +1224,7 @@ final class RenderOwnershipProbe {
             require(readColor(1) == ray[1], "night sky ownership expires with the frame");
             glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, replacementColor, 0);
             require(!composite.drawPass0Fallback(target, raster), "replaced host color must draw normally");
+            require(!composite.pass0Written(target), "replacement attachment cannot inherit model ownership");
             glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
 
             Arrays.fill(traced, 1f);
@@ -1241,6 +1243,7 @@ final class RenderOwnershipProbe {
             require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "schedule unwritten RTX image");
             require(readColor(0) == HOST_BACKGROUND, "incomplete RTX output leaves the whole host target intact");
             require(composite.drawPass0Fallback(target, raster), "conditional fallback draw");
+            require(!composite.pass0Written(target), "failed Pass 0 must draw the host models too");
             require(readColor(0) == 0xff0000 && Math.abs(readDepth(0) - 0.2f) < 1e-6f,
                     "current-frame fallback writes host color and depth even after a previous accepted frame");
             require(glGetError() == GL_NO_ERROR, "conditional Pass 0 OpenGL state");

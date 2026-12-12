@@ -2,6 +2,10 @@
 
 ## Pass 0 实体提前采集对照
 
+### 实验直出
+
+沿用下方 NVIDIA main、发行配对与 Angelica 版本。B 类适配复用 RemixEntitySubmitter.capture/publish 和 ChestScene.capture/submit，保持官方 RemixEntityPass 和 RemixBlockEntityPass 按对象发布的语义。1.7.10 的 Angelica ModelPartBatcher.partDraw 与 VanillaModelMeshes.renderChest 晚于地形。提前计算仅用于先经正常回调验证的同一对象和纹理，姿态每帧重新计算。通过组件计数和 TerrainComposite.drawPass0 的同帧 GPU 查询限制宿主跳过。原生证明失效保留宿主绘制，禁止沿用上一帧结果。EarlyEntityProbeTest 验证部件完整性，RenderOwnershipProbe.verifyEarlyPass0Fallback 验证实际 GPU 证明。见 [首轮实机](BENCHMARKS.md#实体直出首轮)。
+
 ### 可见性和纹理对照
 
 沿用下列上游与发行配对。官方 RemixBlockEntityPass 在宿主分派时采集可见区段内的对象，RemixEntityPass 还可在结束阶段补充视锥外的对象。这里仅预测主视图的正常回调。B 类适配读取 Angelica 2.2.43 的 CeleritasWorldRenderer.isEntityVisible、getLastViewport 和 SimpleWorldRenderer.blockEntityIterator，核对 renderBlockEntities 与 dispatchTE 的列表、裁剪和距离路径。Forge 1.7.10 AbstractTexture.getGlTextureId 可能分配新编号，AbstractTextureAccessor 直接读取字段，避免改变首次加载。只检查纹理编号与猪的透明测试及混合状态，不声称验证 PBR、着色器或所有 TESR 材质。未改变 Runtime 调用。EarlyEntityProbeTest 覆盖可见性反例和互斥统计，实机结果见 [提前采集对照](BENCHMARKS.md#提前采集对照)。

@@ -98,7 +98,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final ChestScene chests;
     private final GodforgeScene godforge;
     private final WorldEntityCapture worldEntities;
-    private final EarlyEntityProbe earlyProbe = Boolean.getBoolean("rtxremix.gtnh.probeEarlyEntities")
+    private static final boolean DIRECT_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.pass0Entities");
+    private final EarlyEntityProbe earlyProbe = DIRECT_ENTITIES || Boolean.getBoolean("rtxremix.gtnh.probeEarlyEntities")
             ? new EarlyEntityProbe() : null;
     private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
@@ -142,6 +143,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long pass0OutputCandidates;
     private boolean pass0Attempted;
     private boolean submittingPass0;
+    private boolean stagedEntities;
+    private boolean earlyEntityFailed;
+    private Boolean entityProof;
+    private long entityProofs, rejectedProofs, skippedPigParts, skippedChestModels, proofNanos;
     private CompositeDepthFrame.Target pass0Target;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
@@ -414,6 +419,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         partialTerrainVisible = false;
         directTerrainCoverage = null;
         pass0Attempted = false;
+        stagedEntities = false;
+        entityProof = null;
         if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
         retainedTerrainColorForDirectOutput = false;
@@ -507,19 +514,36 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
         // Early draws bypass the coverage query that enables the visible sky.
         pass0Attempted = true;
-        if (earlyProbe != null && entityCaptureReady && worldFrame.hasOpaqueCapture()) {
-            earlyProbe.capture(game.theWorld, camera, primaryTerrainTicks, worldEntities);
+        if (earlyProbe != null && !earlyEntityFailed && entityCaptureReady && worldFrame.hasOpaqueCapture()) {
+            try {
+                earlyProbe.capture(game.theWorld, camera, primaryTerrainTicks, worldEntities);
+            } catch (RuntimeException | LinkageError error) {
+                disableEarlyEntities(error);
+            }
         }
         if (!composite.matchedTerrain() || directOutputFailed || CAPTURE_FIRST_PERSON
                 || cameraUnderwater || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
                 || !composite.canTryPass0() || !previousImagesMatchTarget(angelicaDepthOnlyTarget)
                 || game.gameSettings.thirdPersonView != 0 || game.renderViewEntity != game.thePlayer
-                || !supportsAtmosphere(game) || game.theWorld.getRainStrength(primaryTerrainTicks) > 0f
-                || !game.theWorld.loadedTileEntityList.isEmpty()) return;
+                || !supportsAtmosphere(game) || game.theWorld.getRainStrength(primaryTerrainTicks) > 0f) return;
+        boolean populated = !game.theWorld.loadedTileEntityList.isEmpty();
         for (Object entity : game.theWorld.loadedEntityList) {
-            if (entity != game.renderViewEntity) return;
+            if (entity != game.renderViewEntity) {
+                populated = true;
+                break;
+            }
         }
+        if (populated && (!DIRECT_ENTITIES || earlyEntityFailed || !entityCaptureReady || !chestCaptureReady)) return;
         if (!emptyTranslucency.getAsBoolean() || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)) return;
+        if (populated) {
+            try {
+                if (!earlyProbe.stage(game.theWorld, game.renderViewEntity, worldEntities, chests, camera)) return;
+            } catch (RuntimeException | LinkageError error) {
+                disableEarlyEntities(error);
+                return;
+            }
+            stagedEntities = true;
+        }
         submittingPass0 = true;
         try {
             worldFrame.submitCapturedOpaque();
@@ -608,7 +632,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean wantsAngelicaEntityDepthOnly() {
-        if (!ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()) return false;
+        if (stagedEntities || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()) return false;
         var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
         return target != null && composite.hasDepthOnlyTerrainPreview(target);
     }
@@ -781,7 +805,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public int publishEntities(OpaqueInput frame) {
-        if (earlyProbe != null) earlyProbe.finish();
+        if (earlyProbe != null && !stagedEntities) earlyProbe.finish();
         chestParts = submitChestParts(frame.minecraft());
         godforgeRingParts = submitGodforgeParts(frame.minecraft());
         if (worldEntities != null) {
@@ -839,6 +863,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         if (submittingPass0) {
             var params = camera.parameters();
+            if (stagedEntities && !earlyProbe.published(entityParts, chestParts)) return false;
             if (terrainSections == 0 || keepHostDepth || preserveLaterRaster
                     || !imagesMatchTarget(images, target) || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)
                     || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
@@ -1119,6 +1144,34 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         entityCaptureFailed = true;
         worldEntities.discardCapture();
         RemixClient.LOG.warn("RTX Remix world entity capture unavailable. Using the game's entity renderer.", error);
+    }
+
+    private void disableEarlyEntities(Throwable error) {
+        earlyEntityFailed = true;
+        earlyProbe.invalidate();
+        earlyProbe.reset();
+        RemixClient.LOG.warn("Pass 0 entity experiment unavailable. Keeping host model draws.", error);
+    }
+
+    boolean skipPass0Model(Object owner) {
+        if (!stagedEntities || pass0Target == null || !earlyProbe.owns(owner)
+                || !pass0Target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))) return false;
+        if (entityProof == null) {
+            long start = System.nanoTime();
+            try {
+                entityProof = composite.pass0Written(pass0Target);
+            } catch (RuntimeException | LinkageError error) {
+                entityProof = false;
+                disableEarlyEntities(error);
+            }
+            proofNanos += System.nanoTime() - start;
+            if (entityProof) entityProofs++;
+            else rejectedProofs++;
+        }
+        if (!entityProof) return false;
+        if (owner instanceof TileEntity) skippedChestModels++;
+        else skippedPigParts++;
+        return true;
     }
 
     void observeChestDispatch(TileEntity tile) {
@@ -1977,6 +2030,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         directOutputCandidates = 0;
         directOutputHostFallbacks = 0;
         pass0OutputCandidates = 0;
+        entityProofs = rejectedProofs = skippedPigParts = skippedChestModels = proofNanos = 0;
+        if (earlyProbe != null) earlyProbe.invalidate();
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         translucentDepthOnlyFrames = 0;
@@ -2002,6 +2057,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void atlasRestitched() {
+        if (earlyProbe != null) earlyProbe.invalidate();
         scene.reloadResources(this);
     }
 
@@ -2182,6 +2238,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!directOutputExperiment) return "";
         return directOutputCandidates + " direct output candidates, "
                 + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, " : "")
+                + (DIRECT_ENTITIES ? "entity proofs=" + entityProofs + " rejected=" + rejectedProofs
+                        + " meanProofUs=" + proofNanos / Math.max(1, entityProofs + rejectedProofs) / 1000
+                        + " skippedPigParts=" + skippedPigParts + " skippedChestModels=" + skippedChestModels + ", " : "")
                 + directOutputHostFallbacks + " host-only direct output fallbacks, "
                 + (directOutputFailed ? "direct output disabled after error, " : "");
     }

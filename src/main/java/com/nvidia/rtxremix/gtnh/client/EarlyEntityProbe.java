@@ -19,7 +19,9 @@ import net.minecraft.world.World;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 
-/** Opt-in, CPU-only Pass 0 comparison against this frame's real renderer callbacks. */
+import java.lang.ref.WeakReference;
+
+/** Opt-in Pass 0 capture. Only previously verified vanilla objects can enter the direct experiment. */
 final class EarlyEntityProbe {
     private static final float SCALE = 1f / 16;
     private static final float EPSILON = 0.001f;
@@ -35,6 +37,9 @@ final class EarlyEntityProbe {
     private float lid;
     private int matches, draws, chestDraws;
     private boolean chestMatch;
+    private WeakReference<EntityPig> verifiedPig = new WeakReference<>(null);
+    private WeakReference<TileEntityChest> verifiedChest = new WeakReference<>(null);
+    private int verifiedPigTexture, verifiedChestTexture;
     private static final ResourceLocation PIG = new ResourceLocation("textures/entity/pig/pig.png");
     private static final ResourceLocation CHEST = new ResourceLocation("textures/entity/chest/normal.png");
     private final Samples pigs = new Samples(), chests = new Samples();
@@ -156,6 +161,58 @@ final class EarlyEntityProbe {
         }
     }
 
+    // Reuse only the identity and texture approval. Geometry and poses come from this frame.
+    boolean stage(World world, Object viewer, WorldEntityCapture entities, ChestScene chests, SceneCamera camera) {
+        if (pig == null && chest == null) return false;
+        if (world.loadedTileEntityList.size() != (chest == null ? 0 : 1)) return false;
+        for (Object other : world.loadedEntityList) {
+            if (other != viewer && other != pig) return false;
+        }
+        if (pig != null && (!pigVisible || pig != verifiedPig.get() || pigTexture != verifiedPigTexture
+                || pig.hurtTime != 0 || pig.isBurning() || !pig.getActivePotionEffects().isEmpty()
+                || pig.riddenByEntity != null || pig.ticksExisted == 0)) return false;
+        if (chest != null && (!chestVisible || chest != verifiedChest.get() || chestTexture != verifiedChestTexture
+                || world.getTileEntity(chest.xCoord, chest.yCoord, chest.zCoord) != chest)) return false;
+        boolean complete = false;
+        try {
+            if (pig != null) {
+                for (int i = 0; i < parts.length; i++) {
+                    if (meshes[i] == null || !entities.captureEarlyPigPart(pig, pigTexture, meshes[i], poses[i], camera)) {
+                        return false;
+                    }
+                }
+            }
+            if (chest != null) {
+                box.chestLid.rotateAngleX = lid;
+                if (!chests.capture(chest, box, chestTexture, chestPose, camera.originX(), camera.originZ())) return false;
+            }
+            complete = true;
+            return true;
+        } finally {
+            if (!complete) {
+                entities.discardCapture();
+                chests.discardCapture();
+            }
+        }
+    }
+
+    boolean published(int entityParts, int chestParts) {
+        return completePublication(pig != null, chest != null, entityParts, chestParts);
+    }
+
+    static boolean completePublication(boolean hasPig, boolean hasChest, int entityParts, int chestParts) {
+        return entityParts == (hasPig ? 6 : 0) && chestParts == (hasChest ? 3 : 0);
+    }
+
+    boolean owns(Object owner) {
+        return owner != null && (owner == pig || owner == chest);
+    }
+
+    void invalidate() {
+        verifiedPig.clear();
+        verifiedChest.clear();
+    }
+
     static float yaw(float previous, float current, float tick) {
         return previous + MathHelper.wrapAngleTo180_float(current - previous) * tick;
     }
@@ -189,17 +246,27 @@ final class EarlyEntityProbe {
     }
 
     void finish() {
+        invalidate();
         if (pig == null && chest == null) return;
         if (pig != null) {
-            pigs.record(pigVisible, draws, draws == poses.length && matches == (1 << poses.length) - 1,
-                    pigTexture > 0, pigMaterial);
+            boolean exact = draws == poses.length && matches == (1 << poses.length) - 1;
+            pigs.record(pigVisible, draws, exact, pigTexture > 0, pigMaterial);
+            if (pigVisible && exact && pigTexture > 0 && pigMaterial) {
+                verifiedPig = new WeakReference<>(pig);
+                verifiedPigTexture = pigTexture;
+            }
         }
         if (chest != null) {
             if (!listed) {
                 unlisted++;
                 if (chestDraws != 0) unlistedDraws++;
             }
-            chests.record(chestVisible, chestDraws, chestDraws == 1 && chestMatch, chestTexture > 0, chestMaterial);
+            boolean exact = chestDraws == 1 && chestMatch;
+            chests.record(chestVisible, chestDraws, exact, chestTexture > 0, chestMaterial);
+            if (chestVisible && exact && chestTexture > 0 && chestMaterial) {
+                verifiedChest = new WeakReference<>(chest);
+                verifiedChestTexture = chestTexture;
+            }
         }
         if (++frames % 120 == 0) {
             RemixClient.LOG.info("Early pose probe pig={} chest={} unlisted={} unlistedDraws={} dispatched={} unresolved={}",

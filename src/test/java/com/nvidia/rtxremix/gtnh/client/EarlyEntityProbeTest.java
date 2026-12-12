@@ -3,8 +3,21 @@ package com.nvidia.rtxremix.gtnh.client;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EarlyEntityProbeTest {
+    @Test
+    void directOutputRequiresEveryPartAndNoUnexpectedParts() {
+        assertTrue(EarlyEntityProbe.completePublication(true, false, 6, 0));
+        assertTrue(EarlyEntityProbe.completePublication(false, true, 0, 3));
+        assertTrue(EarlyEntityProbe.completePublication(true, true, 6, 3));
+        assertFalse(EarlyEntityProbe.completePublication(true, true, 5, 3));
+        assertFalse(EarlyEntityProbe.completePublication(true, true, 6, 2));
+        assertFalse(EarlyEntityProbe.completePublication(true, false, 6, 1));
+        assertFalse(EarlyEntityProbe.completePublication(false, true, 1, 3));
+    }
+
     @Test
     void excludedCandidatesStillDetectUnexpectedDraws() {
         var samples = new EarlyEntityProbe.Samples();

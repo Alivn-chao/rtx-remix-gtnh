@@ -456,6 +456,7 @@ public final class RemixClient {
         boolean depthOnly = false;
         var chest = renderingChest;
         if (chest != null && wantsTerrain() && session.wantsChestCapture()) {
+            if (session.skipPass0Model(chest)) return;
             try {
                 depthOnly = session.captureChest(chest, model, texture);
             } catch (RuntimeException | LinkageError error) {
@@ -474,6 +475,7 @@ public final class RemixClient {
         boolean depthOnly = false;
         var chest = renderingChest;
         if (chest != null && wantsTerrain() && session.wantsChestCapture()) {
+            if (session.skipPass0Model(chest)) return;
             try {
                 depthOnly = session.captureChest(chest, model, null);
             } catch (RuntimeException | LinkageError error) {
@@ -512,6 +514,7 @@ public final class RemixClient {
 
     public static boolean renderWorldModelPart(ModelRenderer model, float scale, BooleanSupplier draw) {
         var owner = currentWorldEntity();
+        if (owner != null && session.skipPass0Model(owner)) return true;
         if (owner != null && session.captureWorldModel(owner, model, scale, true)) {
             return session.drawAngelicaDepthOnly(draw);
         }
