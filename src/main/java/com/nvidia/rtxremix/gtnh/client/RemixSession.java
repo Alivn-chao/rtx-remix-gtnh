@@ -149,6 +149,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long underwaterDepthOnlyDraws;
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
     private boolean retainedTerrainColorForDirectOutput;
+    private boolean keepBlockEntityBackground;
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
     private Predicate<TerrainSection.OpaqueCoverage> directTerrainCoverage;
     private Predicate<TerrainSection> angelicaTerrainRange;
@@ -441,6 +442,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     int renderHostOpaqueTerrain(Minecraft game, float partialTicks, IntSupplier draw) {
         if (PRIMARY_SCENE) primaryTerrainTicks = partialTicks;
         primaryTerrainAttempted = false;
+        keepBlockEntityBackground = false;
         primaryTerrainCovered = false;
         angelicaDepthOnlyTarget = null;
         try {
@@ -471,16 +473,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             BooleanSupplier blockEntityDraws, boolean reloadPending) {
         angelicaTerrainRange = withinRange;
         if (!reloadPending) {
-            // With reduced depth, a color-only machine effect would alternate between blending
-            // on sky and on raster terrain as unrelated sections rebuild. Keep the same section
-            // list and color background for both frames. The camera is captured before this test.
+            // Blending a block entity needs raster color, but does not invalidate verified terrain.
             assessPrimaryTerrain(game, coverage -> {
-                if (useSectionBackground(directOutputExperiment && !directOutputFailed, cameraUnderwater,
-                        previousImagesMatchTarget(angelicaDepthOnlyTarget), blockEntityDraws)) return false;
+                keepBlockEntityBackground = useSectionBackground(directOutputExperiment && !directOutputFailed,
+                        cameraUnderwater, previousImagesMatchTarget(angelicaDepthOnlyTarget), blockEntityDraws);
                 return covered.test(coverage);
             });
             if (directOutputExperiment && !directOutputFailed && primaryTerrainCovered) directTerrainCoverage = covered;
-            if (!primaryTerrainCovered && angelicaDepthOnlyTarget != null) angelicaTerrainCoverage = collectCoverage;
+            if ((!primaryTerrainCovered || keepBlockEntityBackground) && angelicaDepthOnlyTarget != null) {
+                angelicaTerrainCoverage = collectCoverage;
+            }
             return;
         }
         if (!beginTerrainAssessment(game)) return;
@@ -533,7 +535,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         // Fully covered terrain can use the existing depth-only path at reduced RTX resolution.
         // Submerged views never use whole-frame direct output. Keep depth for water and entity occlusion.
-        if (directOutputExperiment && !directOutputFailed && (!primaryTerrainCovered || !interop.colorOutputMarked()
+        if (directOutputExperiment && !directOutputFailed && (keepBlockEntityBackground
+                || !primaryTerrainCovered || !interop.colorOutputMarked()
                 || (!cameraUnderwater && previousImagesMatchTarget(angelicaDepthOnlyTarget)))) {
             retainedTerrainColorForDirectOutput = true;
             draw.run();
@@ -692,15 +695,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return terrain.drawPrepared(camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(), enableWater,
                 deferredGlass, clearGlass,
                 enabled(Option.SOLID_LEAVES) && !RemixClient.angelicaLoaded() && !leafMaskFailed, angelicaTerrainRange,
-                partialAngelica ? section -> sectionColorCoverage.ready(section.x(), section.y(), section.z()) : null);
+                partialAngelica && !primaryTerrainCovered
+                        ? section -> sectionColorCoverage.ready(section.x(), section.y(), section.z()) : null);
     }
 
     private void collectSectionColorCoverage() {
         sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
         int[] counts = new int[2]; // [0]=ready, [1]=pending
         StringBuilder samples = null;
-        long now = DIAGNOSTICS ? System.nanoTime() : 0L;
-        boolean logSample = DIAGNOSTICS && now - lastPartialCoverageLogNanos >= 2_000_000_000L;
+        long now = System.nanoTime();
+        long interval = DIAGNOSTICS ? 2_000_000_000L : 30_000_000_000L;
+        boolean logSample = now - lastPartialCoverageLogNanos >= interval;
         if (logSample) samples = new StringBuilder();
         final StringBuilder sampleOut = samples;
         boolean recognized = angelicaTerrainCoverage.test((x, y, z, owner, buildTime) -> {
@@ -715,8 +720,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     double dx = x + 8 - camera.eyeX();
                     double dz = z + 8 - camera.eyeZ();
                     int dist = (int) Math.round(Math.hypot(dx, dz));
-                    sampleOut.append('(').append(x >> 4).append(',').append(y >> 4).append(',').append(z >> 4)
-                            .append(" d=").append(dist).append("m ")
+                    sampleOut.append('(');
+                    if (DIAGNOSTICS) sampleOut.append(x >> 4).append(',').append(y >> 4).append(',').append(z >> 4);
+                    sampleOut.append(" d=").append(dist).append("m ")
                             .append(terrain.diagnoseOpaque(x, y, z, owner, buildTime)).append(')');
                 }
             }
@@ -726,6 +732,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
         if (logSample) {
             lastPartialCoverageLogNanos = now;
+            if (!DIAGNOSTICS) {
+                if (!recognized || counts[1] != 0) {
+                    RemixClient.LOG.info("RTX terrain coverage: recognized={}, ready={}, pending={}, samples=[{}]",
+                            recognized, counts[0], counts[1], sampleOut);
+                }
+                return;
+            }
             RemixClient.LOG.info("RTX partial terrain coverage: recognized={}, ready={}, pending={}, eye=({}, {}, {}), samples=[{}]",
                     recognized, counts[0], counts[1],
                     Math.round(camera.eyeX()), Math.round(camera.eyeY()), Math.round(camera.eyeZ()),

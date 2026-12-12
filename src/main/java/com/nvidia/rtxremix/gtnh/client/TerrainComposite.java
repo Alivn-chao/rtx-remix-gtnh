@@ -220,7 +220,7 @@ final class TerrainComposite implements AutoCloseable {
                         if (!depthMatches(nearby, raster, slope)
                                 || !depthMatches(candidate, nearby, slope)
                                 || !depthMatches(candidate, raster, 1.5 * slope)) continue;
-                        if (terrainOnly && partialTerrain && !sectionOwnsColor(nearby, rasterUv, true)) continue;
+                        if (terrainOnly && partialTerrain && !fullyCoveredTerrain && !sectionOwnsColor(nearby, rasterUv, true)) continue;
                         // Prefer the closer depth match, using the pixel offset as a small tie-breaker.
                         float score = abs(viewDepth(candidate) - distance) / tolerance + 0.25 * float(x*x + y*y);
                         if (score < best) {
@@ -332,18 +332,21 @@ final class TerrainComposite implements AutoCloseable {
             }
             // The two-sided gradient vanishes at open sky. Verify a one-sided plane before
             // borrowing an interior sample, including when the coarse depth hit is jittered.
-            bool recoverSkyline(ivec2 pixel, ivec2 size, vec2 raySize, float depth, out vec2 recovered) {
+            bool recoverDistantPlane(ivec2 pixel, ivec2 size, vec2 raySize, float depth, bool interior, out vec2 recovered) {
                 const ivec2 axes[4] = ivec2[4](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1));
                 for (int i = 0; i < 4; i++) {
                     ivec2 step = axes[i];
                     ivec2 outside = pixel - step, inside = pixel + 2 * step;
                     if (any(lessThan(min(outside, inside), ivec2(0))) || any(greaterThanEqual(max(outside, inside), size))) continue;
-                    if (texelFetch(terrainPreviewDepth, outside, 0).r < 1.0) continue;
+                    float opposite = texelFetch(terrainPreviewDepth, outside, 0).r;
+                    if (!interior && opposite < 1.0) continue;
                     float d1 = texelFetch(terrainPreviewDepth, pixel + step, 0).r;
                     float d2 = texelFetch(terrainPreviewDepth, inside, 0).r;
                     if (!surface(d1) || !surface(d2)) continue;
                     float gradient = 0.5 * (d2 - depth);
-                    if (abs(d1 - depth - gradient) > max(2.0 / 16777216.0, abs(gradient) * 0.125)) continue;
+                    float tolerance = max(2.0 / 16777216.0, abs(gradient) * 0.125);
+                    if (abs(d1 - depth - gradient) > tolerance) continue;
+                    if (interior && (!surface(opposite) || abs(depth - opposite - gradient) > tolerance)) continue;
                     if (d2 != texelFetch(terrainDepth, inside, 0).r
                             || changedSinceTerrain(inside, d2, texelFetch(rasterColor, inside, 0))) continue;
                     if (deferredWater || hasGlass) {
@@ -351,7 +354,7 @@ final class TerrainComposite implements AutoCloseable {
                         if (surface(optical) && optical <= d2) continue;
                     }
                     vec2 point = (vec2(inside) + 0.5) / vec2(size);
-                    if (partialTerrain && !sectionOwnsColor(d2, point, true)) continue;
+                    if (partialTerrain && !fullyCoveredTerrain && !sectionOwnsColor(d2, point, true)) continue;
                     point.y = 1.0 - point.y;
                     float candidate = texture(remixDepth, point).r;
                     if (!surface(candidate) || !writtenColor(point)) continue;
@@ -459,7 +462,7 @@ final class TerrainComposite implements AutoCloseable {
                 // cannot find a clean neighbor glass ray; keep the reconstructed RTX frame+glass pixel
                 // instead of discarding to raw sky or un-raytraced host glass on alternating jitter frames.
                 if (enclosedCutoutForeground(pixel, size, traced)) {
-                    if (partialTerrain && !sectionOwnsColor(traced, uv, true)) return false;
+                    if (partialTerrain && !fullyCoveredTerrain && !sectionOwnsColor(traced, uv, true)) return false;
                     if (physical.g > 1.5) {
                         return visibleClearGlass(pixel, physical.r, physical.b, physical.r,
                                 texelFetch(beforeLateDepth, pixel, 0).r);
@@ -614,8 +617,10 @@ final class TerrainComposite implements AutoCloseable {
                         vec2 rayCenter = (floor(tracedUv * raySize) + 0.5) / raySize;
                         if (partialTerrain && !sectionOwnsColor(traced, vec2(rayCenter.x, 1.0 - rayCenter.y), false)) discard;
                     } else {
-                        if (partialTerrain) {
-                            bool matchingRay = depthMatches(traced, rasterDepth, 0.0);
+                        bool checkSection = partialTerrain && !fullyCoveredTerrain;
+                        bool matchingRay = false;
+                        if (checkSection) {
+                            matchingRay = depthMatches(traced, rasterDepth, 0.0);
                             if (!matchingRay && surface(traced)) {
                                 vec2 depthSize = vec2(textureSize(terrainDepth, 0));
                                 vec2 rayPixel = max(vec2(1.0), depthSize / raySize);
@@ -624,19 +629,25 @@ final class TerrainComposite implements AutoCloseable {
                                 matchingRay = depthMatches(traced, rasterDepth, slope)
                                         || coveredPlaneMatchesRay(traced, rasterDepth, depthSize, raySize);
                             }
-                            if (!sectionOwnsColor(rasterDepth, uv, matchingRay)) discard;
                         }
                         ivec2 size = textureSize(terrainPreviewDepth, 0);
-                        bool distantEdge = viewDepth(rasterDepth) > 36.0;
-                        if (any(lessThan(raySize, vec2(size))) && (!tracedSurface || distantEdge)
-                                && adjacentHostSky(pixel, size)) {
+                        bool distant = viewDepth(rasterDepth) > 36.0;
+                        if (any(lessThan(raySize, vec2(size))) && (!tracedSurface || distant)) {
+                            bool edge = adjacentHostSky(pixel, size);
+                            // An isolated night miss inside a wall must agree with the plane
+                            // on both sides. Never infer a surface where raster also saw sky.
+                            bool interior = !edge && preserveNightSky && !tracedSurface;
                             vec2 recovered;
-                            if ((distantEdge && recoverSkyline(pixel, size, raySize, rasterDepth, recovered))
-                                    || (!tracedSurface && recoverEdge(tracedUv, raySize, rasterDepth, 0.0, true, recovered))) {
+                            if ((distant && (edge || interior)
+                                    && recoverDistantPlane(pixel, size, raySize, rasterDepth, interior, recovered))
+                                    || (edge && !tracedSurface && recoverEdge(tracedUv, raySize, rasterDepth, 0.0, true, recovered))) {
                                 tracedUv = recovered;
                                 tracedSurface = true;
-                            } else if (!tracedSurface) discard;
+                                matchingRay = true;
+                            } else if (edge && !tracedSurface) discard;
                         }
+                        // A verified plane can resolve quantization, never an explicitly pending section.
+                        if (checkSection && !sectionOwnsColor(rasterDepth, uv, matchingRay)) discard;
                     }
                     if (preserveNightSky && !tracedSurface) discard;
                     vec3 rgb = readRemixColor(tracedUv);
@@ -1256,7 +1267,7 @@ final class TerrainComposite implements AutoCloseable {
         boolean water = mask != 0;
         boolean hand = preserveRaster && handBackground;
         boolean ownedTerrain = !early && !special && !water && terrainPreviewDepth(target) != 0;
-        boolean useSections = ownedTerrain && partialTerrainReady && terrainPreview == TerrainPreview.UNVERIFIED;
+        boolean useSections = ownedTerrain && partialTerrainReady && terrainPreview != TerrainPreview.DEPTH_ONLY;
         int usedUnits = (1 << 0) | (1 << 1);
         if (!early) usedUnits |= (1 << 2);
         // Standalone water returns before blending. Chest pixels must match their shape or discard.

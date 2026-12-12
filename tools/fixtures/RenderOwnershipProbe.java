@@ -1808,6 +1808,41 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null, false), "ready skyline neighbor");
             require(readColor(4) == RTX_SHADOW, "a confirmed neighbor restores plane recovery");
 
+            // Reconstructed wall interiors can have isolated primary-depth misses, too.
+            Arrays.fill(raster, 0.99970f);
+            Arrays.fill(rays, raster[0]);
+            Arrays.fill(background, 0xcacbcc);
+            Arrays.fill(rtx, RTX_SHADOW);
+            rays[5] = 1f;
+            rtx[10] = 0xffffff;
+            colors(hostColor, background);
+            colors(rtxColor, rtx);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            composite.markNightSky(target);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "night wall with a missing ray");
+            require(readColor(10) == RTX_SHADOW, "a plane-confirmed wall miss cannot reveal white raster color");
+            composite.discardTerrainPreview();
+
+            // Verified host geometry and extra RTX rays into open sky have distinct ownership.
+            raster[15] = raster[16] = raster[17] = 1f;
+            Arrays.fill(rays, raster[0]);
+            Arrays.fill(rtx, RTX);
+            colors(hostColor, background);
+            colors(rtxColor, rtx);
+            depths(hostDepth, raster);
+            depths(rtxDepth, rays);
+            sections.reset(0d, 0d);
+            sections.mark(-64, 0, 96, true);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "verified terrain and restricted sky");
+            require(readColor(10) == RTX && readColor(16) == background[16],
+                    "the visibility grid only restricts extra rays when the entire raster layer was verified");
+
             // Distant section boundary with 24-bit depth quantization landing slightly short of Z=160 still resolves its section.
             float near = 0.05f, far = 256f;
             float quantizedZ = 159.95f; // 5cm short of the Z=160 section boundary due to 24-bit depth quantization at 160m.
@@ -1849,6 +1884,24 @@ final class RenderOwnershipProbe {
             require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
                     0, 0, null, false, true, null, false), "unconfirmed section boundary");
             require(readColor(10) == HOST_BACKGROUND, "an ambiguous boundary without a matching RTX hit stays empty");
+
+            // An interior wall miss right on the quantized boundary needs a verified adjacent hit.
+            camera.right.x = 0.1f;
+            rays[4] = rays[6] = distantDepth;
+            depths(rtxDepth, rays);
+            composite.markNightSky(target);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            colors(hostColor, background);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null, false), "night wall on a section boundary");
+            require(readColor(10) == RTX, "matching wall samples confirm the ready section despite a central miss");
+            sections.mark(0, 0, 144, false);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            colors(hostColor, background);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, near, far, false,
+                    0, 0, null, false, true, null, false), "pending night wall boundary");
+            require(readColor(10) == HOST_BACKGROUND, "plane recovery cannot override a pending foreground");
+            camera.right.x = 1f;
 
             // Quantization at a horizontal section boundary can put a grazing ray just over the ground.
             camera.position.y = 64.03f;
