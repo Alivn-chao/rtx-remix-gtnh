@@ -1197,9 +1197,8 @@ final class TerrainComposite implements AutoCloseable {
         return true;
     }
 
-    // Deferred Angelica batches cannot inherit the terrain conditional render. Resolve once per
-    // experimental frame, at the first model callback, never on the normal terrain-only path.
-    boolean pass0Written(CompositeDepthFrame.Target target) {
+    // Blocking read for the offscreen regression probe only. Runtime batches use drawPass0Fallback.
+    boolean pass0WrittenForTest(CompositeDepthFrame.Target target) {
         return pass0ColorAttachment != 0 && rasterColorAttachment(target) == pass0ColorAttachment
                 && glGetQueryObjecti(pass0Query, GL_QUERY_RESULT) == GL_TRUE;
     }

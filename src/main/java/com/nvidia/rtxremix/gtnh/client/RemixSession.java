@@ -145,8 +145,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean submittingPass0;
     private boolean stagedEntities;
     private boolean earlyEntityFailed;
-    private Boolean entityProof;
-    private long entityProofs, rejectedProofs, skippedPigParts, skippedChestModels, proofNanos;
+    private long machineCandidates, conditionalLayers;
     private CompositeDepthFrame.Target pass0Target;
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
@@ -420,7 +419,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         directTerrainCoverage = null;
         pass0Attempted = false;
         stagedEntities = false;
-        entityProof = null;
         if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
         retainedTerrainColorForDirectOutput = false;
@@ -868,6 +866,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     || !imagesMatchTarget(images, target) || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)
                     || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
                             params.nearPlane, params.farPlane)) return false;
+            if (stagedEntities && earlyProbe.machineScene()) machineCandidates++;
             pass0Target = target;
             pass0OutputCandidates++;
             compositedFrames++;
@@ -1153,24 +1152,28 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RemixClient.LOG.warn("Pass 0 entity experiment unavailable. Keeping host model draws.", error);
     }
 
-    boolean skipPass0Model(Object owner) {
-        if (!stagedEntities || pass0Target == null || !earlyProbe.owns(owner)
+    boolean separatePig(Object owner) {
+        return checkEntityLayers() && earlyProbe.separatePig(owner);
+    }
+
+    boolean checkEntityLayers() {
+        return DIRECT_ENTITIES && !earlyEntityFailed;
+    }
+
+    boolean drawEntityFallback(ResourceLocation texture, Object layer, Runnable draw) {
+        var proof = earlyProbe.layerFor(texture, layer, stagedEntities);
+        if (!stagedEntities || proof == null || !proof.accepts(layer) || pass0Target == null
                 || !pass0Target.equals(currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer()))) return false;
-        if (entityProof == null) {
-            long start = System.nanoTime();
-            try {
-                entityProof = composite.pass0Written(pass0Target);
-            } catch (RuntimeException | LinkageError error) {
-                entityProof = false;
-                disableEarlyEntities(error);
-            }
-            proofNanos += System.nanoTime() - start;
-            if (entityProof) entityProofs++;
-            else rejectedProofs++;
-        }
-        if (!entityProof) return false;
-        if (owner instanceof TileEntity) skippedChestModels++;
-        else skippedPigParts++;
+        if (!composite.drawPass0Fallback(pass0Target, draw)) return false;
+        proof.handled();
+        conditionalLayers++;
+        return true;
+    }
+
+    // Angelica queues a batch here. Keep its fallback commands but do not capture the model twice.
+    boolean queuePass0Fallback(Object owner) {
+        if (!stagedEntities || !earlyProbe.owns(owner)) return false;
+        if (pass0Target != null) earlyProbe.arm(owner);
         return true;
     }
 
@@ -2029,9 +2032,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainFrames = 0;
         directOutputCandidates = 0;
         directOutputHostFallbacks = 0;
-        pass0OutputCandidates = 0;
-        entityProofs = rejectedProofs = skippedPigParts = skippedChestModels = proofNanos = 0;
-        if (earlyProbe != null) earlyProbe.invalidate();
+        pass0OutputCandidates = machineCandidates = conditionalLayers = 0;
+        if (earlyProbe != null) {
+            earlyProbe.invalidate();
+            earlyProbe.clearLayers();
+        }
         sameFrameComposites = 0;
         deferredWaterFrames = 0;
         translucentDepthOnlyFrames = 0;
@@ -2057,7 +2062,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void atlasRestitched() {
-        if (earlyProbe != null) earlyProbe.invalidate();
+        if (earlyProbe != null) {
+            earlyProbe.invalidate();
+            earlyProbe.clearLayers();
+        }
         scene.reloadResources(this);
     }
 
@@ -2238,9 +2246,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!directOutputExperiment) return "";
         return directOutputCandidates + " direct output candidates, "
                 + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, " : "")
-                + (DIRECT_ENTITIES ? "entity proofs=" + entityProofs + " rejected=" + rejectedProofs
-                        + " meanProofUs=" + proofNanos / Math.max(1, entityProofs + rejectedProofs) / 1000
-                        + " skippedPigParts=" + skippedPigParts + " skippedChestModels=" + skippedChestModels + ", " : "")
+                + (DIRECT_ENTITIES ? "machineCandidates=" + machineCandidates + " gpuLayers=" + conditionalLayers + ", " : "")
                 + directOutputHostFallbacks + " host-only direct output fallbacks, "
                 + (directOutputFailed ? "direct output disabled after error, " : "");
     }

@@ -2,6 +2,13 @@
 
 ## Pass 0 实体提前采集对照
 
+### 基础机器和批次回退
+
+- **Upstream Reference**　沿用下方 NVIDIA main / v0.1.1 发行配对及 Angelica 2.2.43，GTNewHorizons/GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。另核对本机 GregTech 5.09.54.265 与 Angelica 发行字节码。
+- **Reference Files**　GregTech 的 `common/render/BaseMetaTileEntityRenderer.renderTileEntityAt` 仅为 IMTERenderer 分派特殊绘制。`api/metatileentity/implementations/MTEBasicMachineWithRecipe.newMetaEntity` 返回同类实例。`common/blocks/BlockMachines.canRenderInPass` 允许两个 pass，因此保留实际透明区段检查。Angelica 的 `ModelPartBatcher.partDraw` 和 `VanillaModelMeshes.renderChest` 排队后由 `net/coderbot/batchedentityrendering/impl/AngelicaBufferSource.drawLayer` 发出宿主绘制。
+- **Porting Strategy / Required Differences**　E 类可选 GT 适配通过反射限制精确基础配方机、有效世界对象、非活动、无自定义 TESR 和已知分派器，复用已经发布的区段。B 类 Angelica 适配在实际批次上复用 Pass 0 同帧 GPU 条件绘制。宿主延迟批处理不能继承排队时的条件渲染。首次实验按对象同步读取当前帧查询，等待过长。只在宿主批次已验证且帧缓冲仍匹配时允许 GPU 回退。宿主提供原生对象级所有权接口后应移除该桥接。
+- **Tests**　见 [实机对照](BENCHMARKS.md#实体直出首轮)。
+
 ### 实验直出
 
 沿用下方 NVIDIA main、发行配对与 Angelica 版本。B 类适配复用 RemixEntitySubmitter.capture/publish 和 ChestScene.capture/submit，保持官方 RemixEntityPass 和 RemixBlockEntityPass 按对象发布的语义。1.7.10 的 Angelica ModelPartBatcher.partDraw 与 VanillaModelMeshes.renderChest 晚于地形。提前计算仅用于先经正常回调验证的同一对象和纹理，姿态每帧重新计算。通过组件计数和 TerrainComposite.drawPass0 的同帧 GPU 查询限制宿主跳过。原生证明失效保留宿主绘制，禁止沿用上一帧结果。EarlyEntityProbeTest 验证部件完整性，RenderOwnershipProbe.verifyEarlyPass0Fallback 验证实际 GPU 证明。见 [首轮实机](BENCHMARKS.md#实体直出首轮)。

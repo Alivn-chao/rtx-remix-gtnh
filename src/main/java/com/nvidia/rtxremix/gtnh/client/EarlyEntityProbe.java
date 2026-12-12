@@ -37,6 +37,12 @@ final class EarlyEntityProbe {
     private float lid;
     private int matches, draws, chestDraws;
     private boolean chestMatch;
+    private final BasicMachinePass machines = Boolean.getBoolean("rtxremix.gtnh.pass0BasicMachines")
+            ? new BasicMachinePass() : null;
+    private boolean machineScene;
+    private final VerifiedEntityLayer pigLayer = new VerifiedEntityLayer();
+    private final VerifiedEntityLayer chestLayer = new VerifiedEntityLayer();
+
     private WeakReference<EntityPig> verifiedPig = new WeakReference<>(null);
     private WeakReference<TileEntityChest> verifiedChest = new WeakReference<>(null);
     private int verifiedPigTexture, verifiedChestTexture;
@@ -45,6 +51,27 @@ final class EarlyEntityProbe {
     private final Samples pigs = new Samples(), chests = new Samples();
     private int frames, pigTexture, chestTexture, unlisted, unlistedDraws, dispatched, unresolved;
     private boolean pigVisible, chestVisible, listed, pigMaterial, chestMaterial;
+
+    boolean separatePig(Object owner) {
+        return pig != null && pig == owner;
+    }
+
+    void arm(Object owner) {
+        if (owner == pig) pigLayer.arm();
+        if (owner == chest) chestLayer.arm();
+    }
+
+    VerifiedEntityLayer layerFor(ResourceLocation name, Object layer, boolean staged) {
+        if (pig != null && PIG.equals(name)) {
+            if (!staged && draws == parts.length && pigMaterial) pigLayer.observe(layer);
+            return pigLayer;
+        }
+        if (chest != null && CHEST.equals(name)) {
+            if (!staged && chestDraws == 1 && chestMaterial) chestLayer.observe(layer);
+            return chestLayer;
+        }
+        return null;
+    }
 
     static final class Samples {
         int visible, culled, unexpected, missing, mismatch, cold, material, matched;
@@ -101,6 +128,9 @@ final class EarlyEntityProbe {
         chestMatch = false;
         pigMaterial = chestMaterial = true;
         listed = false;
+        machineScene = false;
+        pigLayer.beginFrame();
+        chestLayer.beginFrame();
     }
 
     void capture(World world, SceneCamera camera, float tick, WorldEntityCapture cache) {
@@ -163,15 +193,19 @@ final class EarlyEntityProbe {
 
     // Reuse only the identity and texture approval. Geometry and poses come from this frame.
     boolean stage(World world, Object viewer, WorldEntityCapture entities, ChestScene chests, SceneCamera camera) {
-        if (pig == null && chest == null) return false;
-        if (world.loadedTileEntityList.size() != (chest == null ? 0 : 1)) return false;
+        for (Object tile : world.loadedTileEntityList) {
+            if (tile == chest) continue;
+            if (machines == null || !machines.terrainOnly(world, tile)) return false;
+            machineScene = true;
+        }
+        if (pig == null && chest == null && !machineScene) return false;
         for (Object other : world.loadedEntityList) {
             if (other != viewer && other != pig) return false;
         }
-        if (pig != null && (!pigVisible || pig != verifiedPig.get() || pigTexture != verifiedPigTexture
+        if (pig != null && (!pigLayer.ready() || !pigVisible || pig != verifiedPig.get() || pigTexture != verifiedPigTexture
                 || pig.hurtTime != 0 || pig.isBurning() || !pig.getActivePotionEffects().isEmpty()
                 || pig.riddenByEntity != null || pig.ticksExisted == 0)) return false;
-        if (chest != null && (!chestVisible || chest != verifiedChest.get() || chestTexture != verifiedChestTexture
+        if (chest != null && (!chestLayer.ready() || !chestVisible || chest != verifiedChest.get() || chestTexture != verifiedChestTexture
                 || world.getTileEntity(chest.xCoord, chest.yCoord, chest.zCoord) != chest)) return false;
         boolean complete = false;
         try {
@@ -196,6 +230,8 @@ final class EarlyEntityProbe {
         }
     }
 
+    boolean machineScene() { return machineScene; }
+
     boolean published(int entityParts, int chestParts) {
         return completePublication(pig != null, chest != null, entityParts, chestParts);
     }
@@ -206,6 +242,11 @@ final class EarlyEntityProbe {
 
     boolean owns(Object owner) {
         return owner != null && (owner == pig || owner == chest);
+    }
+
+    void clearLayers() {
+        pigLayer.approve(false);
+        chestLayer.approve(false);
     }
 
     void invalidate() {
@@ -247,11 +288,13 @@ final class EarlyEntityProbe {
 
     void finish() {
         invalidate();
+        clearLayers();
         if (pig == null && chest == null) return;
         if (pig != null) {
             boolean exact = draws == poses.length && matches == (1 << poses.length) - 1;
             pigs.record(pigVisible, draws, exact, pigTexture > 0, pigMaterial);
             if (pigVisible && exact && pigTexture > 0 && pigMaterial) {
+                pigLayer.approve(true);
                 verifiedPig = new WeakReference<>(pig);
                 verifiedPigTexture = pigTexture;
             }
@@ -264,6 +307,7 @@ final class EarlyEntityProbe {
             boolean exact = chestDraws == 1 && chestMatch;
             chests.record(chestVisible, chestDraws, exact, chestTexture > 0, chestMaterial);
             if (chestVisible && exact && chestTexture > 0 && chestMaterial) {
+                chestLayer.approve(true);
                 verifiedChest = new WeakReference<>(chest);
                 verifiedChestTexture = chestTexture;
             }

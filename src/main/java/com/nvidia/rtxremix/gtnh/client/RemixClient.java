@@ -451,12 +451,28 @@ public final class RemixClient {
                 && !type.equals("cpw.mods.ironchest.TileEntityCrystalChest");
     }
 
+    public static boolean separatePigTexture() {
+        var owner = currentWorldEntity();
+        return owner != null && session.separatePig(owner);
+    }
+
+    public static boolean checkEntityLayers() {
+        return worldRenderDepth == 1 && wantsTerrain() && session.checkEntityLayers();
+    }
+
+    public static boolean drawEntityFallback(ResourceLocation texture, Object layer, Runnable draw) {
+        return session.drawEntityFallback(texture, layer, draw);
+    }
+
     public static void renderCachedChest(ModelChest model, ResourceLocation texture, Runnable draw) {
         boolean previous = renderingChestDepthOnly;
         boolean depthOnly = false;
         var chest = renderingChest;
         if (chest != null && wantsTerrain() && session.wantsChestCapture()) {
-            if (session.skipPass0Model(chest)) return;
+            if (session.queuePass0Fallback(chest)) {
+                draw.run();
+                return;
+            }
             try {
                 depthOnly = session.captureChest(chest, model, texture);
             } catch (RuntimeException | LinkageError error) {
@@ -475,7 +491,10 @@ public final class RemixClient {
         boolean depthOnly = false;
         var chest = renderingChest;
         if (chest != null && wantsTerrain() && session.wantsChestCapture()) {
-            if (session.skipPass0Model(chest)) return;
+            if (session.queuePass0Fallback(chest)) {
+                draw.run();
+                return;
+            }
             try {
                 depthOnly = session.captureChest(chest, model, null);
             } catch (RuntimeException | LinkageError error) {
@@ -514,7 +533,7 @@ public final class RemixClient {
 
     public static boolean renderWorldModelPart(ModelRenderer model, float scale, BooleanSupplier draw) {
         var owner = currentWorldEntity();
-        if (owner != null && session.skipPass0Model(owner)) return true;
+        if (owner != null && session.queuePass0Fallback(owner)) return draw.getAsBoolean();
         if (owner != null && session.captureWorldModel(owner, model, scale, true)) {
             return session.drawAngelicaDepthOnly(draw);
         }

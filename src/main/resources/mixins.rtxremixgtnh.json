@@ -7,6 +7,6 @@
   "client": ["EntityRendererMixin", "ItemRendererOverlayMixin", "MinecraftMixin", "RenderGlobalMixin", "TextureMapAccessor", "TextureMapMixin",
     "TextureUtilMixin", "TessellatorAccessor", "WorldRendererMixin", "AbstractTextureAccessor", "ModelBoxAccessor", "ModelChestMixin",
     "TileEntityRendererDispatcherMixin", "RenderManagerMixin", "ModelRendererMixin", "TessellatorDrawMixin",
-    "IrisShaderLoadMixin", "AngelicaModelPartMixin", "AngelicaTesrBatchMixin",
+    "IrisShaderLoadMixin", "AngelicaModelPartMixin", "AngelicaEntityLayerMixin", "AngelicaTesrBatchMixin",
     "ExplosionMixin", "FurnaceMinecartMixin", "LightningBoltAccessor"]
 }

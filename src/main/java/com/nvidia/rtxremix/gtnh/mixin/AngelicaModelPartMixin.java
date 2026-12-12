@@ -11,11 +11,21 @@ import net.minecraft.util.ResourceLocation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Pseudo
 @Mixin(targets = "com.gtnewhorizons.angelica.rendering.tesr.ModelPartBatcher", remap = false)
 public abstract class AngelicaModelPartMixin {
     @Shadow private static ResourceLocation lastBoundLocation;
+
+    // Keep the probe's pig out of shared atlas pages. A whole atlas layer can include unrelated models.
+    @Inject(method = "atlasSlotFor(Lcom/gtnewhorizons/angelica/api/tesr/TesrMaterial;)Lcom/gtnewhorizons/angelica/rendering/tesr/EntityTextureAtlas$Slot;",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void remixGtnh$separatePig(TesrMaterial material, CallbackInfoReturnable<Object> callback) {
+        if (RemixClient.separatePigTexture()) callback.setReturnValue(null);
+    }
 
     @WrapMethod(method = "partDraw", require = 0)
     private static boolean remixGtnh$capturePart(ModelRenderer model, float scale, ModelPartMeshBuilder builder,
