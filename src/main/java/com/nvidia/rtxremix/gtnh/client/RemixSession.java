@@ -597,8 +597,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             var target = currentCompositeTarget(game.getFramebuffer());
             if (target != null && (target.equals(angelicaDepthOnlyTarget) || worldFrame.hasOpaqueCapture(target))) {
-                composite.captureTerrainPreview(target, primaryTerrainCovered && target.equals(angelicaDepthOnlyTarget)
-                        && !retainedTerrainColorForDirectOutput);
+                // Keeping raster color for direct-output fallback does not revoke RTX terrain coverage.
+                var preview = TerrainComposite.TerrainPreview.UNVERIFIED;
+                if (primaryTerrainCovered && target.equals(angelicaDepthOnlyTarget)) {
+                    preview = retainedTerrainColorForDirectOutput ? TerrainComposite.TerrainPreview.COVERED_WITH_COLOR
+                            : TerrainComposite.TerrainPreview.DEPTH_ONLY;
+                }
+                composite.captureTerrainPreview(target, preview);
             }
         } catch (RuntimeException | LinkageError error) {
             clearGlassPreviewFailed = true;

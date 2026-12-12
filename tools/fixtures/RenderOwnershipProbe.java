@@ -1093,6 +1093,25 @@ final class RenderOwnershipProbe {
                     true, true, null, false, direct), "unmatched-size fallback draw");
             require(readColor(0) == HOST_BACKGROUND && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "lower-resolution primary depth is never broadcast to the whole frame");
+            // Native resolution. Toggle a color-only animation that rejects the whole-frame proof.
+            for (int frame = 0; frame < 32; frame++) {
+                host[1] = HOST_BACKGROUND;
+                colors(hostColor, host);
+                depths(hostDepth, raster);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+                boolean overlay = (frame & 1) != 0;
+                if (overlay) {
+                    host[1] = HOST_OVERLAY;
+                    colors(hostColor, host);
+                }
+                require(composite.checkpointLateRaster(target), "animation checkpoint");
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false, 0, 0, null,
+                        true, true, null, false, direct), "native animation draw");
+                require(readColor(0) == RTX && readColor(1) == (overlay ? HOST_OVERLAY : RTX),
+                        "only the animated pixel changes when direct output falls back");
+                require(Math.abs(readDepth(0) - (overlay ? OPAQUE : 0.4f)) < 1e-6f,
+                        "the whole-frame proof still controls depth writes");
+            }
             require(glGetError() == GL_NO_ERROR, "whole-frame compositor OpenGL state");
         } finally {
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
@@ -1656,6 +1675,22 @@ final class RenderOwnershipProbe {
             require(readColor(9) == RTX, "a ready section keeps RTX color next to an unresolved section");
             require(readColor(15) == HOST_BACKGROUND, "a missing foreground section leaves the host background");
             require(readColor(16) == HOST_BACKGROUND, "an RTX-only ray cannot opt in an unverified section");
+
+            // A remote rebuild must not toggle an unchanged cutout between raster and RTX color.
+            background[4] = HOST_BACKGROUND;
+            colors(hostColor, background);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            require(!composite.hasDepthOnlyTerrainPreview(target), "fallback color remains available to entities");
+            background[4] = HOST_OVERLAY;
+            colors(hostColor, background);
+            require(composite.checkpointLateRaster(target), "animated color-only overlay checkpoint");
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, true, true, null, false, TerrainComposite.WorldOutput.CHECK_ALPHA),
+                    "verified terrain with host color retained");
+            require(readColor(4) == HOST_OVERLAY && readColor(0) == HOST_BACKGROUND,
+                    "animated overlay and unwritten background remain host-owned");
+            require(readColor(6) == RTX && readColor(9) == RTX,
+                    "ready background must not flash when a remote section becomes ready");
 
             // A fresh checkpoint must not reuse the previous frame's grid.
             colors(hostColor, background);

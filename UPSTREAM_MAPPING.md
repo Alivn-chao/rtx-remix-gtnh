@@ -125,6 +125,14 @@
 - **Required Differences** 原版 1.7.10 的后续宿主阶段需要地形深度。首版只针对受支持、无遮挡模式的 Angelica 主世界，要求第一人称、无额外加载实体或方块实体、无降水、无可见透明层，以及对应 GPU 网格版本完整。Native Present、颜色和主深度原生分辨率是启用条件。在 `-Drtxremix.gtnh.directRtxOutput=true` 下默认尝试提前接管，可用 `-Drtxremix.gtnh.angelicaPass0Handoff=false` 单独关闭。`early pass-0 candidates` 表示已送入 GPU 决策的帧。下一步验证游戏内混合内容、回退与条件绘制的实际成本。
 - **Tests** 发布构建、251 项 JVM 用例和 CPU Shaderc OpenGL 目标编译通过。离屏夹具覆盖连续两层宿主绘制的跳过，以及前一帧成功后当前帧未写入时颜色和深度的同帧回退。RTX 3060 Laptop 游戏内确认纯不透明场景的原生直出，3 个截图帧的 GPU 判定通过。测试模组仅在这三帧读取查询，发布包内没有这段读取。远处细紫纹、混合场景回退、帧时间与 RTX 5070 实机验收待完成。 [实机记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
+#### 动画叠层与背景闪烁
+
+- **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files** NVIDIA versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin#rtxremix$skipVanillaTerrainLayer，Angelica src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer#drawChunkLayer，GTNH RemixSession#checkpointPrimaryTerrain、TerrainComposite#draw 和 DirectFrameProof#pixelUncovered。
+- **Porting Strategy** B。上游取消已覆盖的地形层。GTNH 仍保留颜色用于同帧回退。整帧校验被动画叠层拒绝时，继续对已覆盖且未被覆盖绘制修改的像素使用 RTX 地形着色。
+- **Required Differences** E。旧实现把保留颜色误判为未确认覆盖，深度不同的背景随整帧校验和局部覆盖状态换色。快照分别记录是否确认地形和是否保留颜色。保留颜色时禁用实体仅深度优化。局部覆盖仍查询区段表，未写入像素和叠层保留原有检查。宿主不再参与混合绘制后可移除。
+- **Tests** 2ce77de 在 RTX 5070 RenderOwnershipProbe 的远处区段就绪及原生分辨率动画回退两项均出现背景换色。新版通过两项及 263 项 JVM 测试。原生测试交替 32 帧，分别断言背景、叠层及深度。离屏测试未运行 DLAA 和帧生成，未确认实机该机器是否还有独立动画问题。
+
 #### 夜间叶缝与天空
 
 - **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。

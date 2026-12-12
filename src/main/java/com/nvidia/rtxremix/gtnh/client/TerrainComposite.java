@@ -39,7 +39,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool preserveHand;
             uniform bool hasHandDepth;
             uniform bool hasTerrainPreview;
-            uniform bool hostTerrainDepthOnly;
+            uniform bool fullyCoveredTerrain;
             uniform bool requireTerrainCoverage;
             uniform bool deferredWater;
             uniform bool deferredWaterWritesDepth;
@@ -352,7 +352,7 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 // An entity may have replaced the preview depth before the first raster checkpoint.
                 if (surface(background) && depthMatches(traced, background, 0.0)) return true;
-                if ((hostTerrainDepthOnly || partialTerrain) && background == previewDepth
+                if ((fullyCoveredTerrain || partialTerrain) && background == previewDepth
                         && hitsAtOrBeyond(traced, depth)) return true;
                 return background == previewDepth && (depthMatches(traced, depth, 0.0)
                         || (background >= 1.0 && traced >= 1.0));
@@ -389,7 +389,7 @@ final class TerrainComposite implements AutoCloseable {
                 return down && up;
             }
             bool recoverGlassEdge(ivec2 pixel, vec3 physical, float traced, inout vec2 tracedUv) {
-                if ((!hostTerrainDepthOnly && !(partialTerrain && physical.g > 0.5))
+                if ((!fullyCoveredTerrain && !(partialTerrain && physical.g > 0.5))
                         || !repairEdges || !surface(traced) || traced >= physical.r) return false;
                 ivec2 size = textureSize(terrainDepth, 0);
                 ivec2 raySize = textureSize(remixDepth, 0);
@@ -544,7 +544,7 @@ final class TerrainComposite implements AutoCloseable {
                             gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
                             return;
                         }
-                        if ((hostTerrainDepthOnly || partialTerrain) && surface(physical.r)
+                        if ((fullyCoveredTerrain || partialTerrain) && surface(physical.r)
                                 && physical.r < texelFetch(opaqueDepth, pixel, 0).r) discard;
                     }
                 }
@@ -570,7 +570,7 @@ final class TerrainComposite implements AutoCloseable {
                             && abs(viewDepth(shape) - shapeDistance) <= max(0.008, 0.001 * shapeDistance);
                     if (!matchesOwnedShape) discard;
                 }
-                if (coveredTerrain && !legacyDepthCut && (hostTerrainDepthOnly || partialTerrain)) {
+                if (coveredTerrain && !legacyDepthCut && (fullyCoveredTerrain || partialTerrain)) {
                     if (traced <= 0.0) discard;
                     bool hostSurface = surface(rasterDepth);
                     bool tracedSurface = surface(traced);
@@ -719,7 +719,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int preserveHand;
     private final int hasHandDepth;
     private final int hasTerrainPreview;
-    private final int hostTerrainDepthOnly;
+    private final int fullyCoveredTerrain;
     private final int partialTerrain;
     private final int sectionEye;
     private final int sectionGrid;
@@ -741,7 +741,8 @@ final class TerrainComposite implements AutoCloseable {
     private int terrainPreviewColor;
     private CompositeDepthFrame.Target terrainPreviewTarget;
     private int terrainPreviewColorAttachment;
-    private boolean terrainPreviewDepthOnly;
+    enum TerrainPreview { UNVERIFIED, DEPTH_ONLY, COVERED_WITH_COLOR }
+    private TerrainPreview terrainPreview = TerrainPreview.UNVERIFIED;
     private boolean partialTerrainReady;
     private CompositeDepthFrame.Target cachedDepthTarget;
     private int cachedDepthFormat;
@@ -820,7 +821,7 @@ final class TerrainComposite implements AutoCloseable {
         preserveHand = glGetUniformLocation(program, "preserveHand");
         hasHandDepth = glGetUniformLocation(program, "hasHandDepth");
         hasTerrainPreview = glGetUniformLocation(program, "hasTerrainPreview");
-        hostTerrainDepthOnly = glGetUniformLocation(program, "hostTerrainDepthOnly");
+        fullyCoveredTerrain = glGetUniformLocation(program, "fullyCoveredTerrain");
         partialTerrain = glGetUniformLocation(program, "partialTerrain");
         sectionEye = glGetUniformLocation(program, "sectionEye");
         sectionGrid = glGetUniformLocation(program, "sectionGrid");
@@ -1055,6 +1056,10 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     void captureTerrainPreview(CompositeDepthFrame.Target target, boolean depthOnly) {
+        captureTerrainPreview(target, depthOnly ? TerrainPreview.DEPTH_ONLY : TerrainPreview.UNVERIFIED);
+    }
+
+    void captureTerrainPreview(CompositeDepthFrame.Target target, TerrainPreview preview) {
         int width = target.width(), height = target.height(), format = lateDepthCopyFormat(target);
         int attachment = rasterColorAttachment(target);
         if (format == 0 || attachment == 0) return;
@@ -1069,7 +1074,7 @@ final class TerrainComposite implements AutoCloseable {
             glCopyTextureSubImage2D(terrainPreviewColor, 0, 0, 0, 0, 0, width, height);
             terrainPreviewTarget = target;
             terrainPreviewColorAttachment = attachment;
-            terrainPreviewDepthOnly = depthOnly;
+            terrainPreview = preview;
             partialTerrainReady = false;
         } finally {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
@@ -1084,7 +1089,7 @@ final class TerrainComposite implements AutoCloseable {
     void discardTerrainPreview() {
         nightSky = null;
         terrainPreviewTarget = null;
-        terrainPreviewDepthOnly = false;
+        terrainPreview = TerrainPreview.UNVERIFIED;
         partialTerrainReady = false;
         cachedDepthTarget = null;
         cachedDepthFormat = 0;
@@ -1114,7 +1119,7 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     boolean hasDepthOnlyTerrainPreview(CompositeDepthFrame.Target target) {
-        return terrainPreviewDepthOnly && terrainPreviewDepth(target) != 0;
+        return terrainPreview == TerrainPreview.DEPTH_ONLY && terrainPreviewDepth(target) != 0;
     }
 
     enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, EARLY_PASS0 }
@@ -1213,7 +1218,7 @@ final class TerrainComposite implements AutoCloseable {
         boolean water = mask != 0;
         boolean hand = preserveRaster && handBackground;
         boolean ownedTerrain = !early && !special && !water && terrainPreviewDepth(target) != 0;
-        boolean useSections = ownedTerrain && partialTerrainReady && !terrainPreviewDepthOnly;
+        boolean useSections = ownedTerrain && partialTerrainReady && terrainPreview == TerrainPreview.UNVERIFIED;
         int usedUnits = (1 << 0) | (1 << 1);
         if (!early) usedUnits |= (1 << 2);
         // Standalone water returns before blending. Chest pixels must match their shape or discard.
@@ -1328,7 +1333,7 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, preserveHand, hand ? 1 : 0);
             glProgramUniform1i(program, hasHandDepth, hand && handDrawn ? 1 : 0);
             glProgramUniform1i(program, hasTerrainPreview, ownedTerrain ? 1 : 0);
-            glProgramUniform1i(program, hostTerrainDepthOnly, ownedTerrain && terrainPreviewDepthOnly ? 1 : 0);
+            glProgramUniform1i(program, fullyCoveredTerrain, ownedTerrain && terrainPreview != TerrainPreview.UNVERIFIED ? 1 : 0);
             glProgramUniform1i(program, partialTerrain, useSections ? 1 : 0);
             glProgramUniform1i(program, this.requireTerrainCoverage, requireTerrainCoverage ? 1 : 0);
             glProgramUniform1i(program, deferredWater,
