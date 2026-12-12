@@ -411,12 +411,12 @@ public final class RemixClient {
 
     public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
-            BooleanSupplier emptyTranslucency, Runnable draw) {
+            BooleanSupplier blockEntityDraws, BooleanSupplier emptyTranslucency, Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1) {
             try {
                 var game = Minecraft.getMinecraft();
                 boolean reloadPending = terrainReload.pending();
-                session.assessAngelicaTerrain(game, covered, collectCoverage, withinRange, reloadPending);
+                session.assessAngelicaTerrain(game, covered, collectCoverage, withinRange, blockEntityDraws, reloadPending);
                 if (!reloadPending) session.tryAngelicaPass0(game, emptyTranslucency);
             } catch (RuntimeException | LinkageError error) {
                 fail(error);

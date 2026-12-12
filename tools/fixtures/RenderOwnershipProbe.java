@@ -1750,6 +1750,64 @@ final class RenderOwnershipProbe {
                     0, 0, null, false, true, null, false), "inner silhouette without a foreground ray");
             require(readColor(4) == HOST_BACKGROUND, "inner silhouette must not use dome color without a matching ray");
 
+            // A DLSS pixel can alternate between a sky miss and a hit on a steep ceiling.
+            // Screen-space depth is affine, even when adjacent view depths differ by metres.
+            Arrays.fill(raster, 1f);
+            for (int x = 0; x <= 4; x++) raster[x] = 0.99970f - (4 - x) * 0.00003f;
+            Arrays.fill(rays, 1f);
+            rays[1] = raster[2];
+            Arrays.fill(rtx, RTX_SHADOW);
+            rtx[4] = 0x7d7e7f;
+            background[4] = 0x7d7e7f;
+            colors(rtxColor, rtx);
+            depths(hostDepth, raster);
+            colors(hostColor, background);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            for (float edge : new float[]{1f, raster[4]}) {
+                rays[2] = edge;
+                depths(rtxDepth, rays);
+                colors(hostColor, background);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, true, null, false), "distant ceiling edge");
+                require(readColor(4) == RTX_SHADOW && readColor(5) == HOST_BACKGROUND,
+                        "a jittered ceiling edge stays shaded without extending into sky");
+            }
+            rays[1] = OPAQUE;
+            rays[2] = 1f;
+            depths(rtxDepth, rays);
+            colors(hostColor, background);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "unrelated foreground at ceiling edge");
+            require(readColor(4) == background[4], "a nearer machine cannot supply the ceiling color");
+
+            rays[1] = raster[2];
+            rays[2] = raster[4];
+            depths(rtxDepth, rays);
+            background[2] = HOST_OVERLAY;
+            colors(hostColor, background);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "animated skyline neighbor");
+            require(readColor(2) == HOST_OVERLAY && readColor(4) == rtx[4],
+                    "a machine overlay cannot be used to shade the skyline");
+            background[2] = HOST_BACKGROUND;
+            colors(hostColor, background);
+            composite.captureTerrainPreview(target, false);
+            sections.reset(0d, 0d);
+            sections.mark(-64, 0, 96, true);
+            sections.mark(-80, 0, 80, false);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "pending skyline neighbor");
+            require(readColor(4) == rtx[4], "a pending section cannot supply skyline color");
+            sections.reset(0d, 0d);
+            sections.mark(-64, 0, 96, true);
+            sections.mark(-80, 0, 80, true);
+            colors(hostColor, background);
+            composite.setSectionColorCoverage(sections, camera, 0, 0);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "ready skyline neighbor");
+            require(readColor(4) == RTX_SHADOW, "a confirmed neighbor restores plane recovery");
+
             // Distant section boundary with 24-bit depth quantization landing slightly short of Z=160 still resolves its section.
             float near = 0.05f, far = 256f;
             float quantizedZ = 159.95f; // 5cm short of the Z=160 section boundary due to 24-bit depth quantization at 160m.

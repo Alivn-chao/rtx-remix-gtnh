@@ -220,6 +220,7 @@ final class TerrainComposite implements AutoCloseable {
                         if (!depthMatches(nearby, raster, slope)
                                 || !depthMatches(candidate, nearby, slope)
                                 || !depthMatches(candidate, raster, 1.5 * slope)) continue;
+                        if (terrainOnly && partialTerrain && !sectionOwnsColor(nearby, rasterUv, true)) continue;
                         // Prefer the closer depth match, using the pixel offset as a small tie-breaker.
                         float score = abs(viewDepth(candidate) - distance) / tolerance + 0.25 * float(x*x + y*y);
                         if (score < best) {
@@ -326,6 +327,39 @@ final class TerrainComposite implements AutoCloseable {
                 const ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
                 for (int i = 0; i < 4; i++) {
                     if (texelFetch(terrainPreviewDepth, clamp(pixel + offsets[i], ivec2(0), size - 1), 0).r >= 1.0) return true;
+                }
+                return false;
+            }
+            // The two-sided gradient vanishes at open sky. Verify a one-sided plane before
+            // borrowing an interior sample, including when the coarse depth hit is jittered.
+            bool recoverSkyline(ivec2 pixel, ivec2 size, vec2 raySize, float depth, out vec2 recovered) {
+                const ivec2 axes[4] = ivec2[4](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1));
+                for (int i = 0; i < 4; i++) {
+                    ivec2 step = axes[i];
+                    ivec2 outside = pixel - step, inside = pixel + 2 * step;
+                    if (any(lessThan(min(outside, inside), ivec2(0))) || any(greaterThanEqual(max(outside, inside), size))) continue;
+                    if (texelFetch(terrainPreviewDepth, outside, 0).r < 1.0) continue;
+                    float d1 = texelFetch(terrainPreviewDepth, pixel + step, 0).r;
+                    float d2 = texelFetch(terrainPreviewDepth, inside, 0).r;
+                    if (!surface(d1) || !surface(d2)) continue;
+                    float gradient = 0.5 * (d2 - depth);
+                    if (abs(d1 - depth - gradient) > max(2.0 / 16777216.0, abs(gradient) * 0.125)) continue;
+                    if (d2 != texelFetch(terrainDepth, inside, 0).r
+                            || changedSinceTerrain(inside, d2, texelFetch(rasterColor, inside, 0))) continue;
+                    if (deferredWater || hasGlass) {
+                        float optical = texelFetch(waterMask, inside, 0).r;
+                        if (surface(optical) && optical <= d2) continue;
+                    }
+                    vec2 point = (vec2(inside) + 0.5) / vec2(size);
+                    if (partialTerrain && !sectionOwnsColor(d2, point, true)) continue;
+                    point.y = 1.0 - point.y;
+                    float candidate = texture(remixDepth, point).r;
+                    if (!surface(candidate) || !writtenColor(point)) continue;
+                    float footprint = dot(abs(vec2(step)), vec2(size) / raySize);
+                    if (!depthMatches(candidate, d2, 0.0)
+                            && abs(candidate - d2) > abs(gradient) * footprint + 2.0 / 16777216.0) continue;
+                    recovered = point;
+                    return true;
                 }
                 return false;
             }
@@ -593,11 +627,15 @@ final class TerrainComposite implements AutoCloseable {
                             if (!sectionOwnsColor(rasterDepth, uv, matchingRay)) discard;
                         }
                         ivec2 size = textureSize(terrainPreviewDepth, 0);
-                        if (!tracedSurface && any(lessThan(raySize, vec2(size))) && adjacentHostSky(pixel, size)) {
+                        bool distantEdge = viewDepth(rasterDepth) > 36.0;
+                        if (any(lessThan(raySize, vec2(size))) && (!tracedSurface || distantEdge)
+                                && adjacentHostSky(pixel, size)) {
                             vec2 recovered;
-                            if (!recoverEdge(tracedUv, raySize, rasterDepth, 0.0, true, recovered)) discard;
-                            tracedUv = recovered;
-                            tracedSurface = true;
+                            if ((distantEdge && recoverSkyline(pixel, size, raySize, rasterDepth, recovered))
+                                    || (!tracedSurface && recoverEdge(tracedUv, raySize, rasterDepth, 0.0, true, recovered))) {
+                                tracedUv = recovered;
+                                tracedSurface = true;
+                            } else if (!tracedSurface) discard;
                         }
                     }
                     if (preserveNightSky && !tracedSurface) discard;

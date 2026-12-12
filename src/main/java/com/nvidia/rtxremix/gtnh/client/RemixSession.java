@@ -461,12 +461,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainCovered = worldFrame.beginPrimaryTerrainCapture(this, input, () -> covered.test(terrain::coversOpaque));
     }
 
+    static boolean useSectionBackground(boolean direct, boolean underwater, boolean nativeDepth,
+            BooleanSupplier blockEntityDraws) {
+        return direct && !underwater && !nativeDepth && blockEntityDraws.getAsBoolean();
+    }
+
     void assessAngelicaTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
-            boolean reloadPending) {
+            BooleanSupplier blockEntityDraws, boolean reloadPending) {
         angelicaTerrainRange = withinRange;
         if (!reloadPending) {
-            assessPrimaryTerrain(game, covered);
+            // With reduced depth, a color-only machine effect would alternate between blending
+            // on sky and on raster terrain as unrelated sections rebuild. Keep the same section
+            // list and color background for both frames. The camera is captured before this test.
+            assessPrimaryTerrain(game, coverage -> {
+                if (useSectionBackground(directOutputExperiment && !directOutputFailed, cameraUnderwater,
+                        previousImagesMatchTarget(angelicaDepthOnlyTarget), blockEntityDraws)) return false;
+                return covered.test(coverage);
+            });
             if (directOutputExperiment && !directOutputFailed && primaryTerrainCovered) directTerrainCoverage = covered;
             if (!primaryTerrainCovered && angelicaDepthOnlyTarget != null) angelicaTerrainCoverage = collectCoverage;
             return;

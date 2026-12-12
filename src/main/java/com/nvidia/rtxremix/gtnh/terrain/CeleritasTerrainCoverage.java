@@ -31,6 +31,16 @@ public final class CeleritasTerrainCoverage {
         return !withinFrustum || withinInteriorDistance;
     }
 
+    /** These renderers can blend against the terrain without writing depth. */
+    public static boolean hasBlockEntityDraws(AngelicaRenderSectionManager manager) {
+        if (!manager.getSectionsWithGlobalEntities().isEmpty()) return true;
+        var lists = manager.getRenderLists().iterator(false);
+        while (lists.hasNext()) {
+            if (lists.next().getSectionsWithEntitiesCount() != 0) return true;
+        }
+        return false;
+    }
+
     public static boolean covers(AngelicaRenderSectionManager manager, TerrainSection.OpaqueCoverage coverage,
             boolean requireAll) {
         var stages = manager.getRenderPassConfiguration().vanillaRenderStages();

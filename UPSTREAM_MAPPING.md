@@ -125,6 +125,14 @@
 - **Required Differences** 原版 1.7.10 的后续宿主阶段需要地形深度。首版只针对受支持、无遮挡模式的 Angelica 主世界，要求第一人称、无额外加载实体或方块实体、无降水、无可见透明层，以及对应 GPU 网格版本完整。Native Present、颜色和主深度原生分辨率是启用条件。在 `-Drtxremix.gtnh.directRtxOutput=true` 下默认尝试提前接管，可用 `-Drtxremix.gtnh.angelicaPass0Handoff=false` 单独关闭。`early pass-0 candidates` 表示已送入 GPU 决策的帧。下一步验证游戏内混合内容、回退与条件绘制的实际成本。
 - **Tests** 发布构建、251 项 JVM 用例和 CPU Shaderc OpenGL 目标编译通过。离屏夹具覆盖连续两层宿主绘制的跳过，以及前一帧成功后当前帧未写入时颜色和深度的同帧回退。RTX 3060 Laptop 游戏内确认纯不透明场景的原生直出，3 个截图帧的 GPU 判定通过。测试模组仅在这三帧读取查询，发布包内没有这段读取。远处细紫纹、混合场景回退、帧时间与 RTX 5070 实机验收待完成。 [实机记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
 
+#### 低分辨率深度与机器背景
+
+- **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files** NVIDIA versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin#rtxremix$skipVanillaTerrainLayer，renderer-core 的 RendererFrameCoordinator#beginPrimaryTerrainCapture。Angelica src/main/java/com/gtnewhorizons/angelica/rendering/celeritas 下 CeleritasWorldRenderer#drawChunkLayer、AngelicaChunkBuilderMeshingTask 的 globalBlockEntities 和 culledBlockEntities 分流。核对发行 JAR 的 RenderSectionManager#getSectionsWithGlobalEntities 和 ChunkRenderList#getSectionsWithEntitiesCount。
+- **Porting Strategy** B。复用已有逐区段路径。直出实验在非水下、深度尺寸与目标不匹配且存在全局或可见方块实体时保留 Angelica 底色。即使所有区段更新完成也继续用同一覆盖表，避免宿主动画底色从地形换成天空，以及开放天空处的额外 RTX 几何突然出现。原生深度仍走原来的校验。
+- **Required Differences** E。1.7.10 中宿主特效可以混合颜色而不写深度。全局实体列表是保守判断，可能增加颜色写入。待特效由上游场景完整接管后移除。降分辨率时，远处平台紧邻天空的末行缺少双侧深度梯度。沿反方向检查三个像素的窗口深度是否共面，再验证候选射线、区段、透明遮挡和叠层。没有可靠来源时保留原回退。等运行时提供匹配的全分辨率深度后可移除。
+- **Tests** AngelicaBackgroundTest 覆盖入口及跳过列表检查的路径。RenderOwnershipProbe 在 RTX 5070 模拟远处斜面末端命中和未命中交替，旧版断言失败，新版通过。另测近景、特效、待更新和已完成区段。离屏测试模拟降分辨率深度，不运行 DLSS 或帧生成。现场仅观察旧版，未对新版本作实机结论。
+
 #### 动画叠层与背景闪烁
 
 - **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。

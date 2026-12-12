@@ -53,6 +53,7 @@ public abstract class CeleritasTerrainDrawMixin {
                         return CeleritasTerrainCoverage.shouldKeepSection(false,
                                 OcclusionCuller.isWithinFrustum(viewport, x, y, z), true, withinInterior);
                     },
+                    () -> CeleritasTerrainCoverage.hasBlockEntityDraws(manager),
                     () -> CeleritasTerrainCoverage.hasEmptyTranslucentDraw(manager),
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;
