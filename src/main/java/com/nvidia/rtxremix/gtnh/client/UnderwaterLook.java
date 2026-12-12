@@ -29,6 +29,12 @@ final class UnderwaterLook implements AutoCloseable {
 
     boolean active() { return !failed && mediumSet && layerEnabled; }
 
+    /** Called only after a successful world composite, using this frame's coverage. */
+    static boolean ownsOverlay(boolean active, int previewDepth, int terrainSections, boolean matchedTerrain,
+            boolean complete, boolean partialVisible) {
+        return active && previewDepth != 0 && terrainSections > 0 && matchedTerrain && (complete || partialVisible);
+    }
+
     void update(boolean submerged, LongSupplier material) {
         if (!submerged) {
             clear();

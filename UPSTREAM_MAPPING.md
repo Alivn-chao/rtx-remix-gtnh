@@ -122,8 +122,16 @@
 - **Upstream Reference** NVIDIA Minecraft `40584e2c5b849806b9c63341bac8b919dbe71b93`，公开 Runtime `ad3e9e99fd2295235fd97bb0bf40fc8499a656c1`，当前配对 `v0.1.1` / `a00da12a`，Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
 - **Reference Files** NVIDIA [`WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/40584e2c5b849806b9c63341bac8b919dbe71b93/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#L499) 与 `RemixWeatherRenderer.DepthSeeder#seed`。Angelica `CeleritasWorldRenderer#drawChunkLayer`、`AngelicaRenderSectionManager#renderLayer` 和 `GLSMDraws#glMultiDrawElementsBaseVertex`。
 - **Porting Strategy** 最小适配。`RemixSession#tryAngelicaPass0` 在第一层不透明宿主地形进入前提交一次当前原生帧。`TerrainComposite#drawPass0` 核对原生输出尺寸、Alpha、深度后直接输出颜色和深度。既有固体和镂空层绘制进入 GL 反向条件绘制，当 RTX 画面未写入或深度无效时在同帧按原顺序绘制。结果只由 GPU 消费。此路径省去地形预览和终帧全屏快照，宿主提交和兼容资源仍用于当帧回退。
-- **Required Differences** 原版 1.7.10 的后续宿主阶段需要地形深度。首版只针对受支持、无遮挡模式的 Angelica 主世界，要求第一人称、无额外加载实体或方块实体、无降水、无可见透明层，以及对应 GPU 网格版本完整。Native Present、颜色和主深度原生分辨率是启用条件。除 `-Drtxremix.gtnh.directRtxOutput=true` 外，还需要显式开启 `-Drtxremix.gtnh.angelicaPass0Handoff=true`。`early pass-0 candidates` 表示已送入 GPU 决策的帧。下一步验证游戏内混合内容、回退与条件绘制的实际成本。
+- **Required Differences** 原版 1.7.10 的后续宿主阶段需要地形深度。首版只针对受支持、无遮挡模式的 Angelica 主世界，要求第一人称、无额外加载实体或方块实体、无降水、无可见透明层，以及对应 GPU 网格版本完整。Native Present、颜色和主深度原生分辨率是启用条件。在 `-Drtxremix.gtnh.directRtxOutput=true` 下默认尝试提前接管，可用 `-Drtxremix.gtnh.angelicaPass0Handoff=false` 单独关闭。`early pass-0 candidates` 表示已送入 GPU 决策的帧。下一步验证游戏内混合内容、回退与条件绘制的实际成本。
 - **Tests** 发布构建、251 项 JVM 用例和 CPU Shaderc OpenGL 目标编译通过。离屏夹具覆盖连续两层宿主绘制的跳过，以及前一帧成功后当前帧未写入时颜色和深度的同帧回退。RTX 3060 Laptop 游戏内确认纯不透明场景的原生直出，3 个截图帧的 GPU 判定通过。测试模组仅在这三帧读取查询，发布包内没有这段读取。远处细紫纹、混合场景回退、帧时间与 RTX 5070 实机验收待完成。 [实机记录](COMPATIBILITY.md#angelica-地形直接输出-rtx-颜色)
+
+#### 水下叠层与 Angelica 绘制
+
+- **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files** NVIDIA versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft 下 RemixRenderer#updateCameraMedium 和 mixin/WorldRendererMixin#rtxremix$skipVanillaTerrainLayer、发行 rtxremix-java/native/remixbridge.cpp 的 SetCameraMediumMaterial。Angelica src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer#drawChunkLayer。配对 JNI 和 Runtime 不变。
+- **Porting Strategy** B。水下介质由视点决定。ItemRendererOverlayMixin 仅在本帧成功合成、相机介质生效、存在地形快照和已提交的地形、合成器曾确认地形像素，且全覆盖或识别出有效局部覆盖时抑制原版水下叠层。每帧重置局部状态，不跨帧延迟出水。未识别的列表、无可用地形或失败帧仍保留宿主叠层。
+- **Required Differences** C。GTNH 仍需 Angelica 构建网格并提供实体和水面的遮挡深度。水下无法整帧直出，已完整覆盖且共享图像就绪时省去宿主地形颜色。兼容合成中仅跳过已识别且确实为空的透明列表。原生分辨率直出实验沿用已有 Pass 0 资格、当帧 GPU 校验和条件回退。实体、透明层及未覆盖内容仍限制提前接管。完整场景接管后可移除宿主深度桥接。
+- **Tests** 263 项 JVM 测试通过，包含 UnderwaterLookTest 的部分覆盖、失败回退和出水用例。RTX 5070 离屏验证条件回退、透明归属和深度。实机见 [水下转向对照](BENCHMARKS.md#水下转向与区块更新)。待 Gemini 交叉复核。
 
 #### Pass 0 资格条件与全屏复制审计
 

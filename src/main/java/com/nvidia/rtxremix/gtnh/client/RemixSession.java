@@ -144,6 +144,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private float primaryTerrainTicks = Float.NaN;
     private boolean primaryTerrainAttempted;
     private boolean primaryTerrainCovered;
+    private boolean partialTerrainVisible;
+    private long skippedEmptyTranslucentDraws;
+    private long underwaterDepthOnlyDraws;
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
     private boolean retainedTerrainColorForDirectOutput;
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
@@ -234,7 +237,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean DIRECT_RTX_OUTPUT =
             PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.directRtxOutput");
     private static final boolean ANGELICA_PASS0_HANDOFF = DIRECT_RTX_OUTPUT
-            && Boolean.getBoolean("rtxremix.gtnh.angelicaPass0Handoff");
+            && RemixClient.booleanProperty("rtxremix.gtnh.angelicaPass0Handoff", true);
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -405,6 +408,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         weather.reset();
         composite.discardTerrainPreview();
         angelicaTerrainCoverage = null;
+        partialTerrainVisible = false;
         directTerrainCoverage = null;
         pass0Attempted = false;
         pass0Target = null;
@@ -515,21 +519,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return;
         }
         // Fully covered terrain can use the existing depth-only path at reduced RTX resolution.
-        // Pending sections, uninitialized output and native-resolution candidates need raster fallback color.
+        // Submerged views never use whole-frame direct output. Keep depth for water and entity occlusion.
         if (directOutputExperiment && !directOutputFailed && (!primaryTerrainCovered || !interop.colorOutputMarked()
-                || previousImagesMatchTarget(angelicaDepthOnlyTarget))) {
+                || (!cameraUnderwater && previousImagesMatchTarget(angelicaDepthOnlyTarget)))) {
             retainedTerrainColorForDirectOutput = true;
             draw.run();
             return;
         }
-        if (EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW && primaryTerrainCovered) {
+        if (EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW && primaryTerrainCovered && !cameraUnderwater) {
             skippedOpaqueTerrainDraws++;
             return;
         }
-        drawAngelicaDepthOnly(() -> {
-            draw.run();
-            return 0;
-        });
+        if (cameraUnderwater) underwaterDepthOnlyDraws++;
+        drawAngelicaDepthOnly(draw);
     }
 
     boolean shouldSkipTranslucentSort(Minecraft game, int x, int y, int z, Object owner, int buildTime) {
@@ -702,6 +704,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
             return ready;
         });
+        partialTerrainVisible = recognized && counts[0] > 0;
         if (!recognized) sectionColorCoverage.reset(camera.eyeX(), camera.eyeZ());
         if (logSample) {
             lastPartialCoverageLogNanos = now;
@@ -859,8 +862,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;
         }
-        underwaterComposited = underwaterLook.active() && primaryTerrainCovered && previewDepth != 0
-                && composite.matchedTerrain();
+        // A pending distant section must not switch the full-screen water overlay back on.
+        underwaterComposited = UnderwaterLook.ownsOverlay(underwaterLook.active(), previewDepth, terrainSections,
+                composite.matchedTerrain(), primaryTerrainCovered, partialTerrainVisible);
         weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
                 composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha);
         if (godforge != null) godforge.drawDeferredOverlays();
@@ -1251,8 +1255,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         var planned = builds.get();
         if (planned == null || planned.isEmpty()) {
-            translucentPassStatus = planned == null ? "draw list mismatch" : "no transparent sections";
-            draw.run();
+            // Only a recognized, empty Celeritas pass can be omitted. Unknown lists still draw.
+            if (planned == null) {
+                translucentPassStatus = "draw list mismatch";
+                draw.run();
+            } else {
+                translucentPassStatus = "no transparent sections";
+                skippedEmptyTranslucentDraws++;
+            }
             return;
         }
         captureDeferredTranslucency(game, () -> {
@@ -2136,6 +2146,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (underwaterLook.active() ? ", RTX underwater medium" : "")
+                + (underwaterDepthOnlyDraws == 0 ? "" : ", " + underwaterDepthOnlyDraws + " underwater depth-only terrain draws")
+                + (skippedEmptyTranslucentDraws == 0 ? "" : ", " + skippedEmptyTranslucentDraws + " empty translucent draws skipped")
                 + (cloudShadows.submittedTiles() > 0 ? ", " + cloudShadows.submittedTiles() + " cloud shadow tiles" : "")
                 + (chestParts == 0 ? "" : composite.matchedChest() ? ", ray-traced chest visible"
                         : ", " + chestParts + " chest model parts submitted")
