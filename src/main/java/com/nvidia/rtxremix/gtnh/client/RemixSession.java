@@ -108,6 +108,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final SceneCamera skyCamera = new SceneCamera();
     private SceneCamera horizonCamera = camera;
     private final PresentInfo present = new PresentInfo();
+    private final Runnable presentCall;
+    private final NativePresentTiming presentTiming;
     private final QuadIndexBuffer quadIndices = new QuadIndexBuffer(MemoryUtil::memAlloc, MemoryUtil::memFree);
     private final RendererFrameCoordinator<CompositeDepthFrame.Target> worldFrame;
     private int sunStep = Integer.MIN_VALUE;
@@ -374,6 +376,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         this.composite = composite;
         underwaterLook = new UnderwaterLook(api, gameDirectory);
         this.nativePresent = nativePresent;
+        presentCall = () -> api.present(present);
+        presentTiming = nativePresent && Boolean.getBoolean("rtxremix.gtnh.presentTiming")
+                ? new NativePresentTiming(presentCall, System::nanoTime) : null;
         directOutputExperiment = DIRECT_RTX_OUTPUT && nativePresent && RemixClient.angelicaLoaded()
                 && !EXPERIMENTAL_SKIP_ANGELICA_OPAQUE_DRAW;
         this.resizeWindow = resizeWindow;
@@ -1559,8 +1564,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         present.interopFlipY = showWindow ? 1 : 0;
         present.clientDoneSemaphore_ValueToWait = interopAcquired ? interop.getClientDoneSemaphoreValue() : 0;
         // Remix's Vulkan child and SDL's parent must process window changes on the same thread.
-        if (nativePresent) MainThreadExec.runOnMainThread(() -> api.present(present));
-        else api.present(present);
+        if (!nativePresent) presentCall.run();
+        else if (presentTiming != null && showWindow && interopAcquired) presentTiming.measure(MainThreadExec::runOnMainThread);
+        else MainThreadExec.runOnMainThread(presentCall);
         if (swapchain) offscreenResizePending = false;
     }
 
@@ -2126,6 +2132,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
                 + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
                 + directOutputStatus()
+                + (presentTiming == null ? "" : presentTiming.status())
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")
                 + (underwaterLook.active() ? ", RTX underwater medium" : "")

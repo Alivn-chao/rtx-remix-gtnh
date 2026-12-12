@@ -1,5 +1,7 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+2026-12-12 请复核 [Native Present 分段计时](UPSTREAM_MAPPING.md#native-present-分段计时) 的同步派发、失败帧处理和 GL 状态恢复。实机等待选项试验仅在本地夹具执行。待交叉复核，尚未合入。
+
 2026-12-12 待 Gemini 复核 codex/stone-mip-handoff 的 [独立合成](UPSTREAM_MAPPING.md#独立水面与箱子合成)。请核对水面提前返回、箱子形状未匹配时丢弃、边缘修复及天气快照的依赖。离屏输出已验证，Forge-only 游戏内对照待补，尚未合入。
 
 ## GregTech 输入总线黑色开口与 BuildCraft 原油专项：`gemini/gt-input-bus-oil`（基于 `cffa1fe`）

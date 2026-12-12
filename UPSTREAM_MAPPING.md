@@ -158,6 +158,14 @@
 
 **验证** `RendererFrameCoordinatorTest` 与 `RendererSceneTest` 共 30 个 JVM 用例通过，覆盖晚期提交、目标切换、区块版本与清玻璃排除早期覆盖。GTNH 2.9.0 的混合场景画面与计数变化待实机补录。
 
+#### Native Present 分段计时
+
+- **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、发行 v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a、公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02。LWJGL3ify 3.0.42 9de770ffe669b1b3912ae7e972e9da3bc0ac8653，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。
+- **Reference Files** 上游 versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft 下 gl/MinecraftOpenGlGraphicsIntegration#present、gl/GlInterop#copyFromFramebuffer 和 profiling/ProfileScope#begin。发行 rtxremix-java/native/remixbridge.cpp 的 RemixBridge_present 将 Java 等待选项写入 native/include/remix_c.h 定义的 PresentInfo。公开 Runtime 头文件未给出配对实现。LWJGL3ify src/main/java/me/eigenraven/lwjgl3ify/client/MainThreadExec#runOnMainThread,futureGet 在 Future 完成后返回。
+- **Porting Strategy** B。保留上游 GL 成品帧交接和 Present 顺序，复用每个会话的呈现回调。裁剪和 sRGB 已关闭时跳过相应的禁用调用，恢复逻辑不变。测试夹具核对等待选项后，正式包沿用上游 0。
+- **Required Differences** E。旧版 SDL 父窗口和 Vulkan 子窗口需要主线程同步派发。上游 ProfileScope 的 Remix.Present 使用 JFR/Tracy 作用域，未区分跨线程派发和返回。NativePresentTiming 在同步调用两端及内部取四次时间，仅记录成功的可见窗口提交。分位数在请求状态时计算。若宿主与上游统一为同线程呈现，可移除派发和返回计时。
+- **Tests** 260 项 JVM 测试通过，含时间分段、滚动覆盖及异常传播。RTX 5070 离屏回归通过。实机换序对照见 [基准](BENCHMARKS.md#2026-12-12-native-present-分段计时)。待 Gemini 交叉复核。
+
 #### 独立水面与箱子合成
 
 - **Upstream Reference** NVIDIA RTX Remix Minecraft main 347c394e0753360540daa7724cc373cb57aff98e、v0.1.1 7d2ba9f18415a6b518b9824a3b8faa79da0d96ac / Runtime a00da12a，公开 dxvk-remix d454fd0814f84cfd92390469da998732fea20c02，Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6。

@@ -1,5 +1,7 @@
 # 渲染架构与上游版本
 
+Native Present 在 SDL 主线程同步调用，客户端在返回后复用呈现参数。会话复用呈现回调，可选记录最近 256 次窗口提交的三段 CPU 时间。[实现边界](UPSTREAM_MAPPING.md#native-present-分段计时)
+
 主地形合成保存宿主颜色供混合与天气使用。独立箱子与水面以深度及形状判断覆盖，未命中时保留帧缓冲原色。[调用边界](UPSTREAM_MAPPING.md#独立水面与箱子合成)
 
 开发遵循 [Upstream First 规范](AGENTS.md)。完整提交、源码方法、兼容边界和当前差异等级见 [上游源码映射](UPSTREAM_MAPPING.md)。

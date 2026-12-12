@@ -160,7 +160,7 @@ public final class GlInterop {
             nglGetBooleani_v(GL_COLOR_WRITEMASK, 0, memAddress(mask));
             drainStaleGlErrors();
             try {
-                glDisable(GL_SCISSOR_TEST);
+                if (scissor) glDisable(GL_SCISSOR_TEST);
                 glColorMaski(0, false, false, false, true);
                 glClearNamedFramebufferfv(target, GL_COLOR, 0, stack.floats(0f, 0f, 0f, 0f));
                 checkGlError("mark shared color as unwritten");
@@ -181,8 +181,8 @@ public final class GlInterop {
         int destinationFbo = colorImage.framebuffer();
         boolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         boolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_FRAMEBUFFER_SRGB);
+        if (scissor) glDisable(GL_SCISSOR_TEST);
+        if (srgb) glDisable(GL_FRAMEBUFFER_SRGB);
         try {
             glBlitNamedFramebuffer(sourceFbo, destinationFbo,
                     0, 0, sourceWidth, sourceHeight,

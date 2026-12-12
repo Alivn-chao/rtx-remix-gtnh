@@ -1,5 +1,7 @@
 # 兼容性记录
 
+2026-12-12 GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42、RTX 5070 Native Present 720p。开启 presentTiming 后，不透明直出、染色玻璃混合、恢复直出三阶段均读到 256 帧统计，API P50 分别为 3333、3985、3673 µs。与本地 duplicate-render-qa 同机位历史截图逐 8 像素采样，每张 14,400 点，RGB 通道平均绝对误差分别为 0.98、0.22、0.99（0–255）。截图取自游戏帧缓冲，未测显示器实际出帧间隔。测试实例原 JAR 与四个配置已按哈希核对恢复。[计时说明](BENCHMARKS.md#2026-12-12-native-present-分段计时)
+
 2026-12-12 RTX 5070 离屏验证独立水面和箱子在 D24、D32F 下的遮挡与颜色快照。Angelica 实机通过不透明、染色玻璃混合及恢复测试。Forge-only 独立水面与箱子同场景整帧收益待测。[数据](BENCHMARKS.md#2026-12-12-独立箱子和水面合成)
 
 旧版项目 README 记录了 GTNH 2.9.0、LWJGL3ify 3.0.42、Angelica 2.2.43 及 Windows x64 的验证范围。新分支的初测记录见下文。
