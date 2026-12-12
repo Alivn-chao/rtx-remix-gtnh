@@ -63,6 +63,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool checkRemixAlpha;
             uniform uint directProofGroups;
             uniform bool earlyPass0;
+            uniform bool preserveNightSky;
             uniform bool solidLeaves;
             uniform bool tessellatorColor;
             in vec2 uv;
@@ -495,6 +496,8 @@ final class TerrainComposite implements AutoCloseable {
                     ivec2 ray = ivec2(pixel.x, textureSize(remixColor, 0).y - pixel.y - 1);
                     vec3 rgb = texelFetch(remixColor, ray, 0).rgb;
                     float rayDepth = texelFetch(remixDepth, ray, 0).r;
+                    // A sky miss carries the lighting dome, not the visible sky drawn before terrain.
+                    if (preserveNightSky && rayDepth >= 1.0) discard;
                     if (surface(rayDepth) && aerialDensity > 0.0) {
                         float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
                         rgb = applyAerialPerspective(rgb, viewDepth(surface(hostDepth) ? hostDepth : rayDepth));
@@ -597,6 +600,7 @@ final class TerrainComposite implements AutoCloseable {
                             tracedSurface = true;
                         }
                     }
+                    if (preserveNightSky && !tracedSurface) discard;
                     vec3 rgb = readRemixColor(tracedUv);
                     color = vec4(tracedSurface ? applyAerialPerspective(rgb, viewDepth(hostSurface ? rasterDepth : traced)) : rgb, 1.0);
                     if (seedDepth && tracedSurface && (!hostSurface || depthMatches(traced, rasterDepth, 0.0))) {
@@ -699,6 +703,8 @@ final class TerrainComposite implements AutoCloseable {
     private final int checkRemixAlpha;
     private final int directProofGroups;
     private final int earlyPass0;
+    private final int preserveNightSky;
+    private RasterCheckpoint nightSky;
     private int pass0Query;
     private int pass0ColorAttachment;
     private DirectFrameProof directProof;
@@ -803,6 +809,7 @@ final class TerrainComposite implements AutoCloseable {
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
         earlyPass0 = glGetUniformLocation(program, "earlyPass0");
+        preserveNightSky = glGetUniformLocation(program, "preserveNightSky");
         translucent = glGetUniformLocation(program, "translucent");
         repairEdges = glGetUniformLocation(program, "repairEdges");
         specialOnly = glGetUniformLocation(program, "specialOnly");
@@ -1069,7 +1076,13 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
+    void markNightSky(CompositeDepthFrame.Target target) {
+        int color = target == null ? 0 : rasterColorAttachment(target);
+        nightSky = color == 0 ? null : new RasterCheckpoint(target, color);
+    }
+
     void discardTerrainPreview() {
+        nightSky = null;
         terrainPreviewTarget = null;
         terrainPreviewDepthOnly = false;
         partialTerrainReady = false;
@@ -1301,6 +1314,10 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, legacyDepthCut, strictDepth ? 1 : 0);
             glProgramUniform1i(program, seedRemixDepth, seedDepth ? 1 : 0);
             glProgramUniform1i(program, earlyPass0, early ? 1 : 0);
+            boolean keepSky = nightSky != null && nightSky.target().equals(target)
+                    && (early ? rasterColorAttachment(target) == nightSky.colorAttachment()
+                              : ownedTerrain && terrainPreviewColorAttachment == nightSky.colorAttachment());
+            glProgramUniform1i(program, preserveNightSky, keepSky ? 1 : 0);
             glProgramUniform1i(program, checkRemixAlpha, output != WorldOutput.HYBRID ? 1 : 0);
             glProgramUniform1i(program, translucent, water ? 1 : 0);
             glProgramUniform1i(program, specialOnly, special ? 1 : 0);

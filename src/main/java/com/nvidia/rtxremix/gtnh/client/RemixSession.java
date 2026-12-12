@@ -488,8 +488,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency) {
         if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || pass0Attempted || !Float.isFinite(primaryTerrainTicks)) return;
         // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
+        // Early draws bypass the coverage query that enables the visible sky.
         pass0Attempted = true;
-        if (directOutputFailed || CAPTURE_FIRST_PERSON
+        if (!composite.matchedTerrain() || directOutputFailed || CAPTURE_FIRST_PERSON
                 || cameraUnderwater || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
                 || !composite.canTryPass0() || !previousImagesMatchTarget(angelicaDepthOnlyTarget)
                 || game.gameSettings.thirdPersonView != 0 || game.renderViewEntity != game.thePlayer
@@ -1611,6 +1612,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         cameraCapture.capture(skyCamera, game.renderViewEntity, partialTicks);
         horizonCamera = skyCamera;
         atmosphere.draw(skyCamera.parameters(), sunX, sunY, sunZ, opacity, game.theWorld.getMoonPhase() / 8f);
+        if (sunY < -0.04f) composite.markNightSky(currentCompositeTarget(game.getFramebuffer()));
     }
 
     int renderHorizonFog(Minecraft game, float partialTicks, IntSupplier draw) {

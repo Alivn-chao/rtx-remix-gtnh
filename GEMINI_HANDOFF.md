@@ -1,5 +1,7 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+2026-12-12 请交叉检查 [夜间叶缝与天空](UPSTREAM_MAPPING.md#夜间叶缝与天空)。重点核对提前直出前的首次地形确认、同帧换附件和低分辨率边缘恢复。待复核，尚未合入。
+
 2026-12-12 请复核 [水下与 Angelica 绘制](UPSTREAM_MAPPING.md#水下叠层与-angelica-绘制)。关注局部覆盖判定、非标准透明层回退、水下实体遮挡和开启 directRtxOutput 后的 Pass 0 条件绘制。待交叉复核，尚未合入。
 
 2026-12-12 请复核 [Native Present 分段计时](UPSTREAM_MAPPING.md#native-present-分段计时) 的同步派发、失败帧处理和 GL 状态恢复。实机等待选项试验仅在本地夹具执行。待交叉复核，尚未合入。

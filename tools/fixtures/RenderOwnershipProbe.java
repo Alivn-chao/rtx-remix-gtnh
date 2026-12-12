@@ -1182,9 +1182,40 @@ final class RenderOwnershipProbe {
             require(composite.drawPass0Fallback(target, raster), "conditional cutout draw");
             require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
                     "both opaque draws skip when RTX writes color and depth");
+            host[1] = 0x101820;
+            ray[1] = 0xffffff;
+            traced[1] = 1f;
+            colors(hostColor, host);
+            colors(rayColor, ray);
+            depths(rayDepth, traced);
+            glClearTexImage(hostDepth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(1f));
+            composite.markNightSky(target);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "night Pass 0");
+            require(composite.drawPass0Fallback(target, raster), "conditional night cutout draw");
+            require(readColor(0) == RTX && readColor(1) == host[1] && readDepth(1) == 1f,
+                    "a white dome behind a leaf must leave the visible night sky and far depth intact");
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, replacementColor, 0);
+            colors(replacementColor, host);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "replacement color target");
+            require(readColor(1) == ray[1], "a different color attachment has no visible night sky to preserve");
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+            composite.discardTerrainPreview();
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "next frame without night sky");
+            require(readColor(1) == ray[1], "night sky ownership expires with the frame");
             glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, replacementColor, 0);
             require(!composite.drawPass0Fallback(target, raster), "replaced host color must draw normally");
             glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+
+            Arrays.fill(traced, 1f);
+            depths(rayDepth, traced);
+            composite.markNightSky(target);
+            colors(hostColor, host);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "all sky night frame");
+            require(composite.drawPass0Fallback(target, raster) && readColor(0) == 0xff0000,
+                    "a sky-only frame cannot authorize skipping host terrain");
+            composite.discardTerrainPreview();
+            Arrays.fill(traced, OPAQUE);
+            depths(rayDepth, traced);
 
             glClearTexSubImage(rayColor, 0, 1, 0, 0, 1, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 0f, 0f));
             colors(hostColor, host);
@@ -1551,6 +1582,12 @@ final class RenderOwnershipProbe {
             require(readColor(16) == RTX && readColor(17) == HOST_OVERLAY && readColor(18) == HOST_BACKGROUND,
                     "native-resolution cutout gap uses RTX color while preserving the overlay and sky");
 
+            composite.markNightSky(target);
+            colors(hostColor, host);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, true, null, false), "night cutout draw");
+            require(readColor(0) == HOST_BACKGROUND && readColor(16) == RTX && readColor(17) == HOST_OVERLAY,
+                    "night sky replaces dome misses only, preserving traced hits and overlays");
             colors(hostColor, host);
             Arrays.fill(tracedDepth, 0f);
             depths(rtxDepth, tracedDepth);
