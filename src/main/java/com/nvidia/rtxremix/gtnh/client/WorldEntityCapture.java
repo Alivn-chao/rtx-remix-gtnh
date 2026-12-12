@@ -68,6 +68,7 @@ final class WorldEntityCapture {
     private static final int MAX_ITEM_ATLAS_BYTES = 64 * 1024 * 1024;
     private static final AtomicLong NEXT_HASH = new AtomicLong(1L << 54);
     private final RendererScene scene;
+    private final EarlyEntityProbe earlyProbe;
     private final boolean captureBlended;
     private final IntToLongFunction blockAtlasAlbedo;
     private final RemixEntitySubmitter<Surface> submitter;
@@ -88,7 +89,9 @@ final class WorldEntityCapture {
     private final Runnable countCachedTesrPart = () -> cachedTesrParts++;
     private final Runnable countInstancedTemplatePart = () -> instancedTemplateParts++;
 
-    WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended, IntToLongFunction blockAtlasAlbedo) {
+    WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended, IntToLongFunction blockAtlasAlbedo,
+            EarlyEntityProbe earlyProbe) {
+        this.earlyProbe = earlyProbe;
         this.scene = scene;
         this.captureBlended = captureBlended;
         this.blockAtlasAlbedo = blockAtlasAlbedo;
@@ -117,12 +120,7 @@ final class WorldEntityCapture {
         if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return false;
         var surface = currentSurface();
         if (surface == null) return false;
-        var geometry = models.get(model);
-        if (geometry == null || geometry.scale() != scale) {
-            geometry = new ModelGeometry(scale, readModel(model, scale));
-            models.put(model, geometry);
-        }
-        var vertices = geometry.geometry();
+        var vertices = modelGeometry(model, scale);
         if (vertices == null) return false;
         int color = currentColor(angelica);
         if (color != -1) vertices = vertices.withUniformColor(color);
@@ -168,6 +166,7 @@ final class WorldEntityCapture {
         boolean viewModel = owner == viewModelOwner;
         boolean blended = surface.state().blended();
         var pose = viewModel ? source.currentViewModelToScene(camera) : source.currentModelToScene(camera);
+        if (earlyProbe != null) earlyProbe.observe(owner, pose, geometry);
         Runnable receipt = viewModel || blended ? () -> {
             if (viewModel) viewModelParts++;
             if (blended) blendedParts++;
@@ -272,6 +271,15 @@ final class WorldEntityCapture {
 
     static int colorByte(float value) {
         return Math.round(255f * Math.max(0f, Math.min(1f, value)));
+    }
+
+    CapturedEntityGeometry modelGeometry(ModelRenderer model, float scale) {
+        var geometry = models.get(model);
+        if (geometry == null || geometry.scale() != scale) {
+            geometry = new ModelGeometry(scale, readModel(model, scale));
+            models.put(model, geometry);
+        }
+        return geometry.geometry();
     }
 
     private static CapturedEntityGeometry readModel(ModelRenderer model, float scale) {

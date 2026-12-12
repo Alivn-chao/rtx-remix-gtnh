@@ -98,6 +98,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final ChestScene chests;
     private final GodforgeScene godforge;
     private final WorldEntityCapture worldEntities;
+    private final EarlyEntityProbe earlyProbe = Boolean.getBoolean("rtxremix.gtnh.probeEarlyEntities")
+            ? new EarlyEntityProbe() : null;
     private final TessellatorColorHandoff tessellatorColor;
     private final boolean nativePresent;
     private final boolean directOutputExperiment;
@@ -397,7 +399,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.wantsModFluids());
         godforge = GODFORGE_RTX ? new GodforgeScene(meshes, scene, terrain::createBlockAtlasEntityMaterial) : null;
         worldEntities = CAPTURE_WORLD_ENTITIES
-                ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo) : null;
+                ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo, earlyProbe) : null;
         tessellatorColor = TESSELLATOR_RTX_COLOR && !PRIMARY_SCENE && !RemixClient.angelicaLoaded()
                 ? new TessellatorColorHandoff() : null;
         cloudShadows = new CloudShadows(scene);
@@ -412,6 +414,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         partialTerrainVisible = false;
         directTerrainCoverage = null;
         pass0Attempted = false;
+        if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
         retainedTerrainColorForDirectOutput = false;
         angelicaTerrainRange = null;
@@ -504,6 +507,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
         // Early draws bypass the coverage query that enables the visible sky.
         pass0Attempted = true;
+        if (earlyProbe != null && entityCaptureReady && worldFrame.hasOpaqueCapture()) {
+            earlyProbe.capture(game.theWorld, camera, primaryTerrainTicks, worldEntities);
+        }
         if (!composite.matchedTerrain() || directOutputFailed || CAPTURE_FIRST_PERSON
                 || cameraUnderwater || directTerrainCoverage == null || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked()
                 || !composite.canTryPass0() || !previousImagesMatchTarget(angelicaDepthOnlyTarget)
@@ -775,6 +781,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public int publishEntities(OpaqueInput frame) {
+        if (earlyProbe != null) earlyProbe.finish();
         chestParts = submitChestParts(frame.minecraft());
         godforgeRingParts = submitGodforgeParts(frame.minecraft());
         if (worldEntities != null) {
@@ -1126,7 +1133,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     : glGetInteger(GL_TEXTURE_BINDING_2D);
         }
         if (textureId <= 0) return false;
-        boolean captured = chests.capture(chest, model, textureId, cameraCapture.currentModelToScene(camera),
+        var pose = cameraCapture.currentModelToScene(camera);
+        if (earlyProbe != null) earlyProbe.observeChest(chest, pose, model, worldEntities);
+        boolean captured = chests.capture(chest, model, textureId, pose,
                 camera.originX(), camera.originZ());
         if (!captured || !wantsAngelicaEntityDepthOnly()) return false;
         var world = Minecraft.getMinecraft().theWorld;

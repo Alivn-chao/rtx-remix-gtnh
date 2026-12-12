@@ -1,5 +1,13 @@
 # 上游源码映射与差异审计
 
+## Pass 0 实体提前采集对照
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft main `aa66389ca5bcabfb5cfaed12b9ce3f6c05cfaa19`，发行配对 `7d2ba9f18415a6b518b9824a3b8faa79da0d96ac` 与 Runtime `a00da12a`。GTNewHorizons/Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。公开 NVIDIAGameWorks/dxvk-remix `d454fd0814f84cfd92390469da998732fea20c02` 仅核对 `public/include/remix/remix_c.h` 的 DrawInstance 边界，本次不增加任何原生实例或改变发行配对。
+- **Reference Files**　main 的 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `RemixRenderer`、`entity/RemixEntityPass.captureAndSubmit` 和 `entity/RemixBlockEntityPass.capture`，发行版的 `src/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer`。Angelica 的 `rendering/tesr/ModelPartBatcher.templateFor` 和 `VanillaModelMeshes` 分离模型缓存和每帧姿态。1.7.10 核对 `RendererLivingEntity.doRender`、`ModelQuadruped.setRotationAngles` 和 `TileEntityChestRenderer.renderTileEntityAt`。
+- **Porting Strategy**　B 类宿主时序适配。保留官方按对象采集和统一发布的边界。对照模式在 Angelica 首次不透明回调复用 WorldEntityCapture 的模型缓存和原版 ModelPig 角度计算，记录当前姿态。原有 Angelica 回调仍提供实际模型，按对象身份匹配，晚期 publishEntities 时统计，跨帧清除候选。未新增第二次渲染器调用。
+- **Required Differences**　官方借助宿主分派时的 PoseStack 和 MultiBufferSource。1.7.10 Pass 0 早于 Forge 实体事件和 TESR 的 GL 变换，无法原样复用其分派。只在可选诊断中重建原版变换。模型替换、裁剪和事件取消均可能导致偏差。能够直接取得本帧宿主姿态后移除对应重建。不得用本统计授权跳过绘制。
+- **Tests**　EarlyEntityProbeTest 检查偏航跨界及箱盖缓动。RTX 5070 实机用移动成年猪和单箱子对照，见 [实机记录](BENCHMARKS.md#提前采集对照)。
+
 审计日期为 2026-11-30。GTNH 基线是 `codex/renderer-next` 的 [bf5a55b7ac69527ccde56f58bae517c91bd33b4f](https://github.com/Alivn-chao/rtx-remix-gtnh/commit/bf5a55b7ac69527ccde56f58bae517c91bd33b4f)。本次审计比较源码、调用顺序、已知修复及测试。分类描述当前实现；其中提出的替换仍需单独验证和交叉审查。
 
 ## 源码和发行配对
