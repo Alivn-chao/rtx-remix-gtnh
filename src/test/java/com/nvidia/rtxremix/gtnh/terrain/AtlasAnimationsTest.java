@@ -1,15 +1,48 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.HardcodedVertex;
 import com.nvidia.rtxremix.TextureFormat;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AtlasAnimationsTest {
+    @Test
+    void repeatedStaticFacesCannotActivateAnUnrelatedAnimatedCell() {
+        var animations = new AtlasAnimations(info -> {}, ByteBuffer::allocate, buffer -> {});
+        animations.bind(1, 42L, 128, 128, TextureFormat.RGBA8_UNORM, null);
+        var vertices = ByteBuffer.allocate(8 * HardcodedVertex.STRIDE);
+        for (int i = 0; i < 8; i++) {
+            int p = i * HardcodedVertex.STRIDE;
+            if (i >= 4) {
+                vertices.putFloat(p + 24, .75f).putFloat(p + 28, .75f);
+                vertices.putInt(p + 40, HardcodedVertex.packHalf2x16(.25f, .25f));
+            }
+        }
+        var cells = new BitSet();
+        animations.collectCells(vertices, 8, cells, true);
+        assertEquals(BitSet.valueOf(new long[]{1}), cells);
+    }
+
+    @Test
+    void halfSizeFrameUsesTheInitialAtlasFilterIncludingTransparentTexels() {
+        var patches = new ArrayList<Integer>();
+        var anim = new AtlasAnimations(info -> patches.add(info.entries[0].patches[0]
+                .pixelData.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN).getInt()), ByteBuffer::allocate, b -> {});
+        anim.bind(1, 42L, 64, 64, 32, 32, TextureFormat.RGBA8_UNORM, null);
+        anim.usage.use(cells -> cells.set(0));
+        anim.recordChecked(new int[] {0xffff0000, 0x8000ff00, 0x000000ff, 0xff000000}, 2, 2, 0, 0);
+        anim.flush();
+        // RGBA, rounding exactly like TerrainAtlas.downsample2x.
+        assertEquals(java.util.List.of(0x404040a0), patches);
+        anim.invalidate();
+    }
+
     @Test
     void skipsDuplicateFramesAndReusesScratchBuffersAcrossFlushes() {
         var batches = new ArrayList<byte[]>();
@@ -25,7 +58,7 @@ class AtlasAnimationsTest {
             return ByteBuffer.allocate(size);
         }, buffer -> frees[0]++);
         animations.bind(1, 42L, 64, 64, TextureFormat.RGBA8_SRGB, null);
-        animations.use(new int[] {0});
+        animations.usage.use(cells -> cells.set(0));
 
         var frameA = new int[16 * 16];
         Arrays.fill(frameA, 0xFF112233);
@@ -74,7 +107,7 @@ class AtlasAnimationsTest {
         // Re-binding clears cached frame hashes and frees scratch buffers so the first frame uploads again.
         animations.bind(1, 43L, 64, 64, TextureFormat.RGBA8_SRGB, null);
         assertEquals(1, frees[0], "re-bind must free previous scratch buffer");
-        animations.use(new int[] {0});
+        animations.usage.use(cells -> cells.set(0));
         animations.recordChecked(frameB, 16, 16, 0, 0);
         animations.flush();
         assertEquals(3, batches.size());

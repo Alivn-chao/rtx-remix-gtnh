@@ -24,6 +24,60 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void denseAreaPassesKeepTheirOrderAcrossTableGrowthAndHashSelectedLightsOnce() {
+        var candidates = new ArrayList<BlockLights.Candidate>();
+        var expected = new HashSet<BlockLights.Source>();
+        for (int cell = 0; cell < 80; cell++) {
+            for (int i = 0; i < 16; i++) {
+                var c = light((cell - 40) * 32 + i, 64, -1, 10000 + cell * 16 + i);
+                candidates.add(c);
+                // Quotas 1 and 2 fill every cell, then 45 pairs and a single fit in the budget.
+                if (i < 2 || cell < 45 && i < 4 || cell == 45 && i == 2) expected.add(c.source());
+            }
+        }
+        var selected = new HashSet<BlockLights.Source>() {
+            int attempts;
+
+            @Override public boolean add(BlockLights.Source light) {
+                attempts++;
+                return super.add(light);
+            }
+        };
+        BlockLights.chooseLights(candidates, selected, 251);
+        assertEquals(expected, selected);
+        assertEquals(selected.size(), selected.attempts);
+    }
+
+    @Test
+    void largeLightBatchRefinesRoundedDistanceTiesBeforeApplyingCellQuotas() {
+        var nearest = light(63, 70, 0, 10000.00001);
+        var farther = light(-1, 70, 0, 10000.00002);
+        var candidates = new ArrayList<BlockLights.Candidate>();
+        candidates.add(farther);
+        for (int i = 0; i < 1100; i++) candidates.add(light(i, 70, 1, 11000 + i));
+        candidates.add(nearest);
+        var selected = new HashSet<BlockLights.Source>();
+        BlockLights.chooseLights(candidates, selected, 1);
+        assertEquals(java.util.Set.of(nearest.source()), selected);
+        candidates.set(0, light(-1, 70, 0, nearest.distance()));
+        BlockLights.chooseLights(candidates, selected, 1);
+        assertEquals(java.util.Set.of(farther.source()), selected);
+    }
+
+    @Test
+    void conflictingStatesResolveBeforeBudgetingAndDoNotSurviveAReplacement() {
+        var wall = new BlockLights.Source(15, 64, -16, 12, BlockLights.Emitter.TORCH, 1, false);
+        var floor = new BlockLights.Source(15, 64, -16, 14, BlockLights.Emitter.TORCH, 5, false);
+        var other = new BlockLights.Source(15, 64, -16, 14, BlockLights.Emitter.TORCH, 2, false);
+        var adjacent = new BlockLights.Source(16, 64, -16, 12, BlockLights.Emitter.TORCH, 1, false);
+        for (var batch : List.of(List.of(wall, floor, adjacent, floor, other), List.of(other, adjacent, floor, wall))) {
+            assertEquals(List.of(floor, adjacent), BlockLights.uniqueSources(batch));
+        }
+        assertEquals(List.of(wall), BlockLights.uniqueSources(List.of(wall, wall)));
+        assertTrue(BlockLights.uniqueSources(List.of()).isEmpty());
+    }
+
+    @Test
     void usesTheLampColorInNativeRadianceAndKeepsItsIdentityAcrossColorChanges() {
         var red = new BlockLights.Source(12, 65, 13, 15, BlockLights.Emitter.MULTIPART, 2, false,
                 null, BlockLightColor.fromRgb555(31 << 10), 1);
@@ -258,6 +312,39 @@ class BlockLightsTest {
             assertEquals(64.0 + 4.5 / 16.0, source.lamp().y(), 1e-4);
             assertTrue(source.lamp().blue() > source.lamp().red());
         }
+    }
+
+    @Test
+    void filteredAccentsStillFollowCameraAtBothRangeBoundaries() {
+        var lights = new BlockLights(null);
+        var u = new org.joml.Vector3f(1, 0, 0);
+        var v = new org.joml.Vector3f(0, 1, 0);
+        var n = new org.joml.Vector3f(0, 0, -1);
+        var indicator = new BlockLights.Lamp(20, 64, 0, 0.25f, 0.25f, u, v, n, 2, 3, 4).source();
+        var panel = new BlockLights.Source(64, 64, 0, 15, BlockLights.Emitter.LAMP_FACE, 2, true,
+                new BlockLights.Lamp(64, 64, 0, 1, 1, u, v, n, 10, 11, 12), null, 2);
+        var farBlock = new BlockLights.Source(100, 64, 0, 15, BlockLights.Emitter.GLOWSTONE_FACE, 2, true,
+                new BlockLights.Lamp(100, 64, 0, 1, 1, u, v, n, 10, 11, 12), null, 2);
+        var accents = List.of(indicator, panel, panel);
+        for (int x : new int[] {0, 2, 4, 0, 2, 0}) {
+            assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+            lights.gather(accents);
+            lights.gather(List.of(farBlock));
+            lights.draw();
+            assertEquals(x == 0 ? 1 : 3, lights.activeCount());
+            assertEquals(x == 0 ? 0 : 1, lights.indicatorCount());
+            assertFalse(lights.beginFrame(x + 1, 64, 0, 0, 0));
+        }
+        assertEquals(5, lights.reconcileCount());
+        lights.invalidate();
+        assertTrue(lights.beginFrame(0, 64, 0, 0, 0));
+        lights.gather(accents);
+        lights.draw();
+        assertEquals(0, lights.activeCount());
+        assertTrue(lights.beginFrame(2, 64, 0, 0, 0));
+        lights.gather(accents);
+        lights.draw();
+        assertEquals(2, lights.activeCount());
     }
 
     @Test

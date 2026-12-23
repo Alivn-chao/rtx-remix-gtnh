@@ -37,7 +37,7 @@ final class AtlasAnimations {
     private final Consumer<ByteBuffer> freer;
     private final Map<Long, Region> pending = new LinkedHashMap<>();
     private final HashMap<Long, TileFingerprint> lastUploaded = new HashMap<>();
-    private final BitSet inUse = new BitSet();
+    final AtlasCellUsage usage = new AtlasCellUsage();
     private ByteBuffer pixelScratch;
     private ByteBuffer indicatorScratch;
     private long texture;
@@ -139,46 +139,34 @@ final class AtlasAnimations {
         return new TileFingerprint(width, height, h1, h2);
     }
 
-    void collectCells(ByteBuffer vertices, int count, BitSet cells) {
+    void collectCells(ByteBuffer vertices, int count, BitSet cells, boolean tiled) {
+        int last = -1;
         for (int vertex = 0; vertex < count; vertex++) {
             int offset = vertex * HardcodedVertex.STRIDE;
+            // Extended UVs can point into a different sprite. Only static quads were
+            // extended, so they never need a patch from the animation uploader.
+            if (tiled && (vertex & 3) == 0 && vertices.getInt(offset + 40) != 0) {
+                vertex += 3;
+                continue;
+            }
             float u = vertices.getFloat(offset + 24);
             float v = vertices.getFloat(offset + 28);
             if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
                 int x = Math.min(width - 1, (int) (u * width)) / CELL;
                 int y = Math.min(height - 1, (int) (v * height)) / CELL;
-                cells.set(y * columns + x);
+                int cell = y * columns + x;
+                if (cell != last) cells.set(cell);
+                last = cell;
             }
         }
-    }
-
-    private static final int[] EMPTY_CELLS = new int[0];
-
-    static int[] compact(BitSet cells) {
-        int count = cells.cardinality();
-        if (count == 0) return EMPTY_CELLS;
-        int[] compacted = new int[count];
-        int i = 0;
-        for (int bit = cells.nextSetBit(0); bit >= 0; bit = cells.nextSetBit(bit + 1)) {
-            compacted[i++] = bit;
-        }
-        return compacted;
-    }
-
-    void beginFrame() { inUse.clear(); }
-
-    void use(BitSet cells) { inUse.or(cells); }
-
-    void use(int[] cells) {
-        for (int cell : cells) inUse.set(cell);
     }
 
     private boolean containsUsedCell(int x, int y, int width, int height) {
         int lastColumn = (x + width - 1) / CELL;
         int lastRow = (y + height - 1) / CELL;
         for (int row = y / CELL; row <= lastRow; row++) {
-            int used = inUse.nextSetBit(row * columns + x / CELL);
-            if (used >= 0 && used <= row * columns + lastColumn) return true;
+            int first = row * columns;
+            if (usage.intersects(first + x / CELL, first + lastColumn)) return true;
         }
         return false;
     }
@@ -240,6 +228,19 @@ final class AtlasAnimations {
                         // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
                         patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                     }
+                } else if (region.width() == dstWidth * 2 && region.height() == dstHeight * 2) {
+                    // Match the base atlas on the 2:1 fallback. Picking just the top-left sample
+                    // makes thin animated machinery and transparent edges blink after the first tick.
+                    int stride = region.width();
+                    int[] src = region.argb();
+                    for (int y = 0; y < dstHeight; y++) {
+                        int row = y * 2 * stride;
+                        for (int x = 0; x < dstWidth; x++) {
+                            int i = row + 2 * x;
+                            int argb = averageQuad(src[i], src[i + 1], src[i + stride], src[i + stride + 1]);
+                            patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                        }
+                    }
                 } else {
                     for (int y = 0; y < dstHeight; y++) {
                         int srcRow = y * region.height() / dstHeight * region.width();
@@ -287,6 +288,14 @@ final class AtlasAnimations {
         }
     }
 
+    private static int averageQuad(int a, int b, int c, int d) {
+        // Each pair has one byte of headroom per channel for the four-way sum.
+        int mask = 0x00ff00ff;
+        int rb = (a & mask) + (b & mask) + (c & mask) + (d & mask) + 0x00020002;
+        int ag = ((a >>> 8) & mask) + ((b >>> 8) & mask) + ((c >>> 8) & mask) + ((d >>> 8) & mask) + 0x00020002;
+        return ((rb >>> 2) & mask) | (((ag >>> 2) & mask) << 8);
+    }
+
     private static TexturePatch indicatorPatch(Region region, AtlasMaterials.IndicatorTile tile, ByteBuffer pixels) {
         var patch = new TexturePatch();
         patch.dstX = tile.x();
@@ -314,7 +323,7 @@ final class AtlasAnimations {
         indicators = Map.of();
         pending.clear();
         lastUploaded.clear();
-        inUse.clear();
+        usage.beginFrame();
         if (pixelScratch != null) {
             freer.accept(pixelScratch);
             pixelScratch = null;

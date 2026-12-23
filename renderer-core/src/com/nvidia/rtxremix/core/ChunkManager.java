@@ -12,8 +12,12 @@ import java.util.function.UnaryOperator;
 /** Schedules captured sections and owns their native layers and placements. */
 public final class ChunkManager<F, S, D, M> {
     public interface Host<F, S, D, M> {
+        /** Return a render-thread predicate to opt in to parallel conversion and time-sliced uploads. */
+        default Predicate<TerrainSection> streamingPriority() { return null; }
         boolean prepareMaterials(F frame);
         List<S> splitSurfaces(List<S> surfaces);
+        /** Immutable CPU-only partitioner for this atlas generation, or null to split on the host thread. */
+        default UnaryOperator<List<S>> workerSplit() { return null; }
         TerrainSectionMeshes<D, M> buildSection(F frame, TerrainSection section, List<S> surfaces);
         void requestRebuild(F frame, TerrainSection section);
         void releaseDepth(D depth);
@@ -56,7 +60,7 @@ public final class ChunkManager<F, S, D, M> {
     ChunkManager(RemixMeshStore meshes, Host<F, S, D, M> host, boolean asynchronous, UnaryOperator<S> prepare) {
         this.meshes = meshes;
         this.host = host;
-        capture = new SectionCapture<>(asynchronous, prepare);
+        capture = new SectionCapture<>(asynchronous, prepare, host.streamingPriority());
         sections = new TerrainSectionStore<>(assets -> assets.retire(host::releaseDepth),
                 assets -> assets.discard(host::releaseDepth), assets -> assets.releaseHostDepth(host::releaseDepth),
                 (previous, replacement) -> host.sectionChanged(previous == null ? null : previous.metadata,
@@ -131,15 +135,23 @@ public final class ChunkManager<F, S, D, M> {
         return translucentAssets(build) != null;
     }
 
-    /** The host can omit the entire layer's color only if each drawn build has live native optics. */
+    public enum TranslucentCoverage { OWNED, NO_DRAWS, UNAVAILABLE, HOST_MATERIAL, DISABLED }
+
+    /** The host can omit color only when every drawn build has live native optics. */
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
-        if (builds.isEmpty()) return false;
+        return translucentCoverage(builds, water, glass) == TranslucentCoverage.OWNED;
+    }
+
+    /** Report the first blocker in draw order without a second resident scan. */
+    public TranslucentCoverage translucentCoverage(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        if (builds == null || builds.isEmpty()) return TranslucentCoverage.NO_DRAWS;
         for (var build : builds) {
             var assets = translucentAssets(build);
-            if (assets == null || assets.translucentFallback() != null
-                    || (assets.water != null && !water) || (assets.glass != null && !glass)) return false;
+            if (assets == null) return TranslucentCoverage.UNAVAILABLE;
+            if (assets.translucentFallback() != null) return TranslucentCoverage.HOST_MATERIAL;
+            if ((assets.water != null && !water) || (assets.glass != null && !glass)) return TranslucentCoverage.DISABLED;
         }
-        return true;
+        return TranslucentCoverage.OWNED;
     }
 
     /** True when a single section's translucent geometry is completely covered by live RTX optics with no host fallback. */
@@ -215,7 +227,8 @@ public final class ChunkManager<F, S, D, M> {
         capture.pruneDisposed();
         sections.pruneDisposed();
         if (capture.pendingCount() != 0 && host.prepareMaterials(frame) && generation == frameGeneration) {
-            capture.upload(x, y, z, meshes::hasUploadBudget, host::splitSurfaces, (snapshot, surfaces) ->
+            capture.upload(x, y, z, meshes::hasUploadBudget, host::splitSurfaces,
+                    capture.async() ? host.workerSplit() : null, (snapshot, surfaces) ->
                     sections.publish(snapshot.section(), snapshot.buildTime(), () -> capture.isCurrent(snapshot),
                             () -> host.buildSection(frame, snapshot.section(), surfaces)));
         }
