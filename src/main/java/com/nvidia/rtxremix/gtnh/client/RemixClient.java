@@ -105,7 +105,8 @@ public final class RemixClient {
         var mc = Minecraft.getMinecraft();
         if (mc.theWorld == null) return "RTX Remix: join a world first.";
         if (!compatiblePack()) {
-            return "RTX Remix requires LWJGL3ify 3.0.42/3.1.0 with Forge terrain or Angelica 2.2.43/2.2.46.";
+            return "RTX Remix requires LWJGL3ify 3.0.42/3.1.0 with Forge terrain or Angelica 2.2.43/2.2.46. "
+                    + "Angelica 2.2.53 requires LWJGL3ify 3.1.0.";
         }
         if (!opaqueHookSeen || !terrainHookSeen) return "RTX Remix: waiting for terrain hooks.";
         if (requested) return status();
@@ -913,7 +914,8 @@ public final class RemixClient {
         boolean lwjglOk = "3.0.42".equals(lwjgl3ifyVersion) || "3.1.0".equals(lwjgl3ifyVersion);
         boolean angelicaOk = angelicaVersion == null
                 || "2.2.43".equals(angelicaVersion)
-                || "2.2.46".equals(angelicaVersion);
+                || "2.2.46".equals(angelicaVersion)
+                || ("2.2.53".equals(angelicaVersion) && "3.1.0".equals(lwjgl3ifyVersion));
         return lwjglOk && angelicaOk;
     }
 

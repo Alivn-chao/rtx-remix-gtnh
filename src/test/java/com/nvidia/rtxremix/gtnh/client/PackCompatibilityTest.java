@@ -11,6 +11,8 @@ class PackCompatibilityTest {
     void acceptsGtnh290Through293KnownPairsAndRejectsUnknownVersionsUnlessOverridden() {
         assertTrue(RemixClient.isCompatiblePack("3.0.42", "2.2.43", false));
         assertTrue(RemixClient.isCompatiblePack("3.1.0", "2.2.46", false));
+        assertTrue(RemixClient.isCompatiblePack("3.1.0", "2.2.53", false));
+        assertFalse(RemixClient.isCompatiblePack("3.0.42", "2.2.53", false));
         assertTrue(RemixClient.isCompatiblePack("3.0.42", null, false));
         assertTrue(RemixClient.isCompatiblePack("3.1.0", null, false));
         assertFalse(RemixClient.isCompatiblePack(null, "2.2.46", false));
