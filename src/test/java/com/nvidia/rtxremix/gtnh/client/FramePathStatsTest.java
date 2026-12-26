@@ -24,6 +24,24 @@ class FramePathStatsTest {
         assertFalse(report.contains("SKIPPED="));
     }
 
+    @Test void proofAndDrawSamplesAdvanceIndependently() {
+        var stats = new FramePathStats(3);
+        assertTrue(stats.sampleDue());
+        assertFalse(stats.sampleDue());
+        assertTrue(stats.drawSampleDue());
+        assertFalse(stats.sampleDue());
+        assertTrue(stats.sampleDue());
+        assertFalse(stats.drawSampleDue());
+        assertFalse(stats.drawSampleDue());
+        assertTrue(stats.drawSampleDue());
+        stats.proof(true, true);
+        stats.pass0Result(false);
+        stats.proof(false, false);
+        var status = stats.status();
+        assertTrue(status.contains("pass0WrittenSamples=0 pass0FallbackSamples=1"));
+        assertTrue(status.contains("gpuProofEarlyPass=1 earlyReject=0 gpuProofLatePass=0 lateReject=1"));
+    }
+
     @Test void handCheckpointIsNeitherBorrowedNorCopiedAgain() {
         var stats = new FramePathStats();
         stats.finalDepth(false, false);

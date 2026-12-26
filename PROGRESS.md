@@ -362,3 +362,7 @@ DH 远树轮廓在 70° 主世界副本完成 144 帧同进程对照。297 项 J
 ## 2026-12-27 · 独立复核 35c7556
 
 新分支 codex/p0-optics-review 修正候选与 GPU 通过的统计口径。401 项 JVM 测试、RTX 5070 RenderOwnershipProbe（含延迟取样一过一拒）及 224 项 NightCutoutProbe 通过。额度临近暂停，未启动实机。待做同进程 ABBA、GPU 计时、真实基地与故障恢复，详见 GEMINI_HANDOFF。
+
+## 2026-12-27 · 光学直出复测
+
+同进程 A/B/C/C/B/A 实机对照见 BENCHMARKS。隔离启动另测拒绝和恢复，提前路径能恢复，后期清玻璃叠水存在局部拒绝。正式包在 frameStats 模式以独立查询抽样 Pass 0 的实际写入。402 项 JVM 测试、离屏条件绘制及 224 项夜间对照通过。

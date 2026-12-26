@@ -987,3 +987,10 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Reference Files** RemixRenderer.submitFrame、TextureOverlay，GTNH DirectFrameProof.check、TerrainComposite.drawPass0Fallback、FramePathStats。
 - **Porting Strategy / Required Differences** E 类，仅诊断 GTNH 条件回退。上游整帧提交没有这里的两字校验结果。复用着色器结果与已有内存屏障，复制八字节后用零超时栅栏检查，不改呈现决策。移除宿主条件回退时一起移除。
 - **Tests** RenderOwnershipProbe 对照已提交箱子与禁止的颜色变化，验证异步读数。
+
+## 2026-12-27 · Pass 0 实际绘制抽样
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、`bf4d8711020e01953bed13fa0eb13122ae79190e`，Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** 1.21.1 的 WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，GTNH TerrainComposite.drawPass0、drawPass0Fallback。
+- **Porting Strategy / Required Differences** E 类。上游直接跳过被接管的地形层，GTNH 需要对宿主绘制附加 GPU 条件。即使计算着色器认可全帧，全是天空时仍可能没有片段写入。仅在统计模式下交替使用普通与抽样查询，结果就绪后统计，复用已有绘制，查询状态不参与下一帧决策。无需条件回退后移除。
+- **Tests** FramePathStatsTest、RenderOwnershipProbe 的连续通过、拒绝、状态重置与恢复，NightCutoutProbe。

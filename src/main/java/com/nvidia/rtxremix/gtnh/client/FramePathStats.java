@@ -16,7 +16,8 @@ final class FramePathStats {
     private long late, optics, models, host, weather, finalDepthCopies, borrowedDepth;
 
     private final int sampleInterval;
-    private int untilSample;
+    private int untilSample, untilDraw;
+    private long pass0Written, pass0Fallback;
     private long earlyPass, earlyReject, latePass, lateReject;
 
     FramePathStats() { this(32); }
@@ -29,6 +30,19 @@ final class FramePathStats {
         }
         untilSample = sampleInterval - 1;
         return true;
+    }
+
+    boolean drawSampleDue() {
+        if (untilDraw > 0) {
+            untilDraw--;
+            return false;
+        }
+        untilDraw = sampleInterval - 1;
+        return true;
+    }
+
+    void pass0Result(boolean written) {
+        if (written) pass0Written++; else pass0Fallback++;
     }
 
     void proof(boolean early, boolean accepted) {
@@ -109,6 +123,7 @@ final class FramePathStats {
                 .append(" borrowedDepth=").append(borrowedDepth)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
+                .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)
                 .append(" gpuProofEarlyPass=").append(earlyPass).append(" earlyReject=").append(earlyReject)
                 .append(" gpuProofLatePass=").append(latePass).append(" lateReject=").append(lateReject)
                 .append(" lateOwnedOptics=").append(ownedOpticsLate)

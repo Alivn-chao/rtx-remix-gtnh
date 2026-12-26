@@ -1928,6 +1928,8 @@ final class RenderOwnershipProbe {
             colors(rayColor, ray);
             depths(rayDepth, traced);
             var raster = (Runnable) () -> glDrawArrays(GL_TRIANGLES, 0, 3);
+            var sampled = new FramePathStats(2);
+            composite.frameStats(sampled);
 
             require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "schedule RTX before Pass 0");
             require(composite.drawPass0Fallback(target, raster), "conditional solid draw");
@@ -2012,6 +2014,18 @@ final class RenderOwnershipProbe {
             require(!composite.pass0WrittenForTest(target), "failed Pass 0 must draw the host models too");
             require(readColor(0) == 0xff0000 && Math.abs(readDepth(0) - 0.2f) < 1e-6f,
                     "current-frame fallback writes host color and depth even after a previous accepted frame");
+            require(!sampled.status().contains("pass0WrittenSamples=0 "), "earlier accepted draw was sampled");
+            var reset = new FramePathStats(1);
+            composite.frameStats(reset);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "repeat rejected frame");
+            require(!composite.pass0WrittenForTest(target), "unwritten frame stays rejected");
+            require(reset.status().contains("pass0WrittenSamples=0 pass0FallbackSamples=0"),
+                    "old query does not cross a statistics reset");
+            colors(rayColor, ray);
+            require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "recover after rejected image");
+            require(composite.pass0WrittenForTest(target), "complete frame reclaims Pass 0");
+            require(reset.status().contains("pass0WrittenSamples=0 pass0FallbackSamples=1"),
+                    "the previous failed draw is counted separately");
             require(glGetError() == GL_NO_ERROR, "conditional Pass 0 OpenGL state");
         } finally {
             glUseProgram(0);

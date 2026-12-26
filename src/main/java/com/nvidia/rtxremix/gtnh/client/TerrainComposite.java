@@ -1472,6 +1472,8 @@ final class TerrainComposite implements AutoCloseable {
     private RasterCheckpoint distantTerrain;
     private RasterCheckpoint nightSky;
     private int pass0Query;
+    private int regularQuery, sampledQuery;
+    private FramePathStats sampledDraw;
     private int pass0ColorAttachment;
     private final ReadOnlyHostDepth hostDepth = new ReadOnlyHostDepth();
     private static final boolean BORROW_DEPTH = Boolean.parseBoolean(
@@ -2055,6 +2057,25 @@ final class TerrainComposite implements AutoCloseable {
         return true;
     }
 
+    // An accepted proof can still produce no fragments, e.g. an all-sky frame.
+    // Keep a diagnostic query alive across frames. Never wait for it, and always
+    // arm this frame's conditional draws with the query used by this frame.
+    private int nextPass0Query() {
+        if (frameStats != null && frameStats.drawSampleDue()) {
+            if (sampledQuery == 0) sampledQuery = glCreateQueries(GL_ANY_SAMPLES_PASSED);
+            if (sampledQuery != 0 && (sampledDraw == null
+                    || glGetQueryObjecti(sampledQuery, GL_QUERY_RESULT_AVAILABLE) != GL_FALSE)) {
+                if (sampledDraw == frameStats) {
+                    frameStats.pass0Result(glGetQueryObjecti(sampledQuery, GL_QUERY_RESULT) == GL_TRUE);
+                }
+                sampledDraw = null;
+                return sampledQuery;
+            }
+        }
+        if (regularQuery == 0) regularQuery = glCreateQueries(GL_ANY_SAMPLES_PASSED);
+        return regularQuery;
+    }
+
     // Blocking read for the offscreen regression probe only. Runtime batches use drawPass0Fallback.
     boolean pass0WrittenForTest(CompositeDepthFrame.Target target) {
         return pass0ColorAttachment != 0 && rasterColorAttachment(target) == pass0ColorAttachment
@@ -2408,7 +2429,7 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, upstreamColor, proofGroups != 0 && !early
                     && Boolean.getBoolean("rtxremix.gtnh.experimentalUpstreamColor") ? 1 : 0);
             if (early) {
-                if (pass0Query == 0) pass0Query = glCreateQueries(GL_ANY_SAMPLES_PASSED);
+                pass0Query = nextPass0Query();
                 if (pass0Query == 0) return false;
                 glBeginQuery(GL_ANY_SAMPLES_PASSED, pass0Query);
                 if (glGetQueryi(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY) != pass0Query) return false;
@@ -2417,7 +2438,10 @@ final class TerrainComposite implements AutoCloseable {
             try {
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             } finally {
-                if (early) glEndQuery(GL_ANY_SAMPLES_PASSED);
+                if (early) {
+                    glEndQuery(GL_ANY_SAMPLES_PASSED);
+                    if (pass0Query == sampledQuery) sampledDraw = frameStats;
+                }
                 if (checkCoverage) {
                     glEndQuery(GL_ANY_SAMPLES_PASSED);
                     if (special) chestPending = true;
@@ -2871,7 +2895,8 @@ final class TerrainComposite implements AutoCloseable {
         if (skyMissFramebuffer != 0) glDeleteFramebuffers(skyMissFramebuffer);
         if (skyMissTexture != 0) glDeleteTextures(skyMissTexture);
         if (skyMissProgram != 0) glDeleteProgram(skyMissProgram);
-        if (pass0Query != 0) glDeleteQueries(pass0Query);
+        if (regularQuery != 0) glDeleteQueries(regularQuery);
+        if (sampledQuery != 0) glDeleteQueries(sampledQuery);
         glDeleteVertexArrays(vao);
         glDeleteProgram(program);
         if (depthCopy != 0) glDeleteTextures(depthCopy);
