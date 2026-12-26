@@ -980,3 +980,10 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Required Differences** 保留所有 GPU 覆盖证明与同帧宿主回退；`TileEntitySign` 仅释放背景而不暂存至 Pass 0；未知 TESR（如 `TileExtendedNode`）、自定义 `IMTERenderer`、降水、水下与 `translucentFallback` 仍走混合或宿主路径。待 1.7.10 宿主彻底交出透明与方块实体绘制后移除。
 - **Rollback Switches** `-Drtxremix.gtnh.pass0OwnedOptics=false`、`-Drtxremix.gtnh.pass0KnownGtDispatcher=false`、`-Drtxremix.gtnh.directOwnedOptics=false`、`-Drtxremix.gtnh.hostOpaqueTileBackground=false`。
 - **Tests** 401/401 JVM 单测（0 失败）、RTX 5070 `RenderOwnershipProbe`（新增 Pass 1 条件回退、模型/光学整帧直出及水体散射、告示牌局部回退且玻璃后箱子保持 RTX）、`NightCutoutProbe`（224/224），以及隔离 RTX 5070 实机 `p0-on3` / `p0-off` / `p0-dh-on`（见 BENCHMARKS）。
+
+## 2026-12-27 · P0-3 校验统计复核
+
+- **Upstream Reference** 沿用上一节 NVIDIA Minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e` 和 Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** RemixRenderer.submitFrame、TextureOverlay，GTNH DirectFrameProof.check、TerrainComposite.drawPass0Fallback、FramePathStats。
+- **Porting Strategy / Required Differences** E 类，仅诊断 GTNH 条件回退。上游整帧提交没有这里的两字校验结果。复用着色器结果与已有内存屏障，复制八字节后用零超时栅栏检查，不改呈现决策。移除宿主条件回退时一起移除。
+- **Tests** RenderOwnershipProbe 对照已提交箱子与禁止的颜色变化，验证异步读数。

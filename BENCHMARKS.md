@@ -774,3 +774,7 @@ B 在无告示牌的 663 次提交中少写 1,326 批地形颜色，保留地形
   - 渲染所有权指标取得实质突破（干净场景整帧直出率从 **0% → 100%**，DH 开启下 `baseglasswater` 后期直出 **100%**，告示牌场景地形全彩批次 **482 → 0**，Pass 0 彻底消除地形/箱子/Pass 1 光栅与全屏快照）。
   - 但本轮独立进程 A/B 中 `p0-on3`（47.0–50.0 FPS，2270 MHz）慢于 `p0-off`（52.8–56.3 FPS，2375 MHz）。即使在未走 Pass 0 的 `baselargeglasswatersign` 混合帧中，`p0-on3` 的 Present API P50 也高出 0.67 ms、整帧高出 1.56 ms，说明跨进程 GPU 升频频率漂移（2270 vs 2375 MHz，+4.6%）是主干扰之一；同时 Pass 0 的 `DirectFrameProof` 2560×1440 计算着色器 + `GL_QUERY_WAIT_INVERTED` 前端同步等待开销尚待独立计时。
   - **建议下一步**：先做同进程 `ABBA` 交替对照消除频率漂移，并用 GPU 时间戳分别量化 `DirectFrameProof`、`GL_QUERY_WAIT_INVERTED` 及 `EarlyEntityProbe` 606 机 CPU 扫描；再决定是否对无明显 CPU/GPU 回报的子场景保留或进一步精简 Pass 0 校验。
+
+### 2026-12-27 · 35c7556 数据口径更正
+
+上表 Early/Late 的 241/241 等均为 CPU 候选计数。482 个条件批次及 Pass 1 条件批次并不证明 GPU 全部跳过。原始数据未记录每帧 proof 结果，不能回推成功率。仅在新版本开启 frameStats 时，每 32 次有效校验尝试异步抽样一次，分早期和晚期记录通过、拒绝。未就绪或跨重置的样本不计，最后一个样本可能尚在 GPU 上。抽样不能代表实际呈现成功率。

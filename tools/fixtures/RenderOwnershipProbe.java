@@ -1647,7 +1647,7 @@ final class RenderOwnershipProbe {
             depths(rayDepth, traced);
 
             // 1. Direct output with owned chest depth-only (allowShapeColor=false) keeps borrowedDepth active.
-            var stats = new FramePathStats();
+            var stats = new FramePathStats(1);
             composite.frameStats(stats);
             colors(hostColor, host);
             depths(hostDepth, terrain);
@@ -1683,6 +1683,9 @@ final class RenderOwnershipProbe {
                     shapes, 0, null, true, true, null, false, direct, true, true), "direct chest color accepted");
             require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "allowShapeColor accepts submitted chest color over depth-only terrain");
+
+            require(stats.status().contains("gpuProofLatePass=1 lateReject=1"),
+                    "delayed GPU proof distinguishes the first two candidates: " + stats.status());
 
             // 3. Mismatched chest depth rejects direct output and preserves uncaptured entity color.
             colors(hostColor, host);

@@ -462,3 +462,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 
 - **已知边界**：含 `translucentFallback`、未完成透明构建、夜间（`sunY < -0.04`）、水下、降水或 `distantTerrain` 时 Pass 0 自动回退至 Late Direct（DH 开启下 `baseglasswater` 实测 100% 后期直出）或混合合成；`TileExtendedNode` 等未知/半透明 TESR 仍保留整层背景与混合路径；含文本告示牌排除出 `WorldEntityCapture` 以保护 Angelica 2.2.53 上的文字，不参与直出证明。
 - **未验证项**：真实大型玩家存档、自定义资源包、多方块/动态开合箱子长时间回归、降水与夜间直出、跨进程 ABBA 性能复测及 `DirectFrameProof` 耗时拆解。
+
+### P0-3 诊断字段
+
+`-Drtxremix.gtnh.frameStats=true` 时，pass0TransSkipped 更名为 pass0TransConditional。gpuProofEarlyPass / earlyReject 与 gpuProofLatePass / lateReject 分别记录 GPU 校验样本。默认关闭，未改变画质配置。

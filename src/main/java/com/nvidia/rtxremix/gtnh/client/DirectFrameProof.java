@@ -188,6 +188,39 @@ final class DirectFrameProof implements AutoCloseable {
     private final int result = glCreateBuffers();
     private final int texture = glCreateTextures(GL_TEXTURE_BUFFER);
 
+    // Snapshot the two proof words before the next dispatch overwrites them. Never
+    // wait for the result or reuse an in-flight copy, even across a stats reset.
+    private int snapshot, expectedGroups;
+    private long fence;
+    private boolean sampledEarly;
+    private FramePathStats recipient;
+
+    void sample(FramePathStats stats, boolean early, int groups) {
+        if (!stats.sampleDue()) return;
+        if (fence != 0) {
+            int state = glClientWaitSync(fence, 0, 0L);
+            if (state != GL_ALREADY_SIGNALED && state != GL_CONDITION_SATISFIED) return;
+            glDeleteSync(fence);
+            fence = 0;
+            if (recipient == stats) {
+                try (var stack = MemoryStack.stackPush()) {
+                    var words = stack.mallocInt(2);
+                    glGetNamedBufferSubData(snapshot, 0, words);
+                    stats.proof(sampledEarly, words.get(0) == 0 && words.get(1) == expectedGroups);
+                }
+            }
+        }
+        if (snapshot == 0) {
+            snapshot = glCreateBuffers();
+            glNamedBufferStorage(snapshot, RESULT_BYTES, GL_CLIENT_STORAGE_BIT);
+        }
+        glCopyNamedBufferSubData(result, snapshot, 0, 0, RESULT_BYTES);
+        fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        recipient = stats;
+        sampledEarly = early;
+        expectedGroups = groups;
+    }
+
     DirectFrameProof() {
         glNamedBufferStorage(result, RESULT_BYTES, GL_DYNAMIC_STORAGE_BIT);
         glTextureBuffer(texture, GL_RG32UI, result);
@@ -246,6 +279,8 @@ final class DirectFrameProof implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (fence != 0) glDeleteSync(fence);
+        if (snapshot != 0) glDeleteBuffers(snapshot);
         glDeleteTextures(texture);
         glDeleteBuffers(result);
         glDeleteProgram(program);

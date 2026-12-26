@@ -2,7 +2,7 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.core.ChunkManager;
 
-/** Optional CPU counters. Nothing crosses the GPU boundary and no visibility decision is cached. */
+/** Optional diagnostics. Delayed proof samples never decide visibility. */
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
     enum Early { OPTICS, COVERAGE, VIEW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
@@ -12,13 +12,37 @@ final class FramePathStats {
     private final long[] tileStops = new long[BlockEntityCandidates.Stop.values().length];
     private Class<?> lastBlocker;
     private long opaqueModelLists, hostOpaqueLists, backgroundReleased;
-    private long pass0OpticsCandidates, pass0TranslucentSkipped, ownedOpticsLate, hostOpticsLate;
+    private long pass0OpticsCandidates, pass0TranslucentConditional, ownedOpticsLate, hostOpticsLate;
     private long late, optics, models, host, weather, finalDepthCopies, borrowedDepth;
+
+    private final int sampleInterval;
+    private int untilSample;
+    private long earlyPass, earlyReject, latePass, lateReject;
+
+    FramePathStats() { this(32); }
+    FramePathStats(int interval) { sampleInterval = interval; }
+
+    boolean sampleDue() {
+        if (untilSample > 0) {
+            untilSample--;
+            return false;
+        }
+        untilSample = sampleInterval - 1;
+        return true;
+    }
+
+    void proof(boolean early, boolean accepted) {
+        if (early) {
+            if (accepted) earlyPass++; else earlyReject++;
+        } else {
+            if (accepted) latePass++; else lateReject++;
+        }
+    }
 
     void early(Early reason) { early[reason.ordinal()]++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
     void pass0Optics() { pass0OpticsCandidates++; }
-    void pass0Translucent() { pass0TranslucentSkipped++; }
+    void pass0Translucent() { pass0TranslucentConditional++; }
     void lateOwnedOptics(boolean owned, boolean host) {
         if (owned) ownedOpticsLate++;
         if (host) hostOpticsLate++;
@@ -84,7 +108,9 @@ final class FramePathStats {
         return result.append(", finalDepthCopies=").append(finalDepthCopies)
                 .append(" borrowedDepth=").append(borrowedDepth)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
-                .append(" pass0TransSkipped=").append(pass0TranslucentSkipped)
+                .append(" pass0TransConditional=").append(pass0TranslucentConditional)
+                .append(" gpuProofEarlyPass=").append(earlyPass).append(" earlyReject=").append(earlyReject)
+                .append(" gpuProofLatePass=").append(latePass).append(" lateReject=").append(lateReject)
                 .append(" lateOwnedOptics=").append(ownedOpticsLate)
                 .append(" lateHostOptics=").append(hostOpticsLate)
                 .append(", ").toString();

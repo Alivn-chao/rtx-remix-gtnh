@@ -358,3 +358,7 @@ DH 远树轮廓在 70° 主世界副本完成 144 帧同进程对照。297 项 J
 - 401/401 JVM 单测、RTX 5070 `RenderOwnershipProbe`（含 Pass 1 条件回退、模型/光学直出、告示牌局部回退）及 `NightCutoutProbe`（224/224）全项通过。
 - 隔离 RTX 5070 实机（2560×1440、DLSS Quality `1707×960`、RR 开、FG 关、128 灯、3 次反弹）：`base`、`baseglass`、`baseglasswater` 全部达到 **241/241（100%）提前 Pass 0 直出**（`baseglasswater` 同时 **241/241 GPU 条件跳过 Pass 1**）；`basepanglasswater` 达到 **220/241 提前直出 + 21/241 后期直出 = 100% 整帧直出**；`p0-dh-on`（DH 开启 `baseglasswater`）达到 **241/241（100%）后期直出**；`baselargeglasswatersign` 地形全彩批次从 `482/482` 降至 **`0/482`（100% `DEPTH_ONLY`）**，告示牌文字与玻璃后箱子目视核验无缺陷。
 - 待办/诚实瓶颈记录：独立进程 A/B 中 `p0-on3` 平均 47.0–50.0 FPS（GPU 均值 2270 MHz），`p0-off` 为 52.8–56.3 FPS（GPU 均值 2375 MHz），`p0-dh-on` 为 51.7 FPS；后续需在同一进程做 ABBA 交替复测消除升频漂移，并单独量化 `DirectFrameProof` 2560×1440 计算着色器、`GL_QUERY_WAIT_INVERTED` 前端等待与 `EarlyEntityProbe` 606 机 CPU 扫描耗时，以及真实存档、资源重载与 `TileExtendedNode` 等未知 TESR 局部回退。
+
+## 2026-12-27 · 独立复核 35c7556
+
+新分支 codex/p0-optics-review 修正候选与 GPU 通过的统计口径。401 项 JVM 测试、RTX 5070 RenderOwnershipProbe（含延迟取样一过一拒）及 224 项 NightCutoutProbe 通过。额度临近暂停，未启动实机。待做同进程 ABBA、GPU 计时、真实基地与故障恢复，详见 GEMINI_HANDOFF。

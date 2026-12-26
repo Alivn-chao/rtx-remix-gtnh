@@ -2403,6 +2403,7 @@ final class TerrainComposite implements AutoCloseable {
             if (early && proof == 0) return false;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
+            if (proofGroups != 0 && frameStats != null) directProof.sample(frameStats, early, proofGroups);
             glProgramUniform1ui(program, directProofGroups, proofGroups);
             glProgramUniform1i(program, upstreamColor, proofGroups != 0 && !early
                     && Boolean.getBoolean("rtxremix.gtnh.experimentalUpstreamColor") ? 1 : 0);
