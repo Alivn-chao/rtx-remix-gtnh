@@ -36,7 +36,7 @@ public abstract class CeleritasTerrainDrawMixin {
                                     occlusionCamera, x, y, z, distance), manager::isSectionVisible),
                     () -> CeleritasTerrainCoverage.hasBlockEntityDraws(manager),
                     visitor -> CeleritasTerrainCoverage.visitBlockEntities(manager, visitor),
-                    () -> CeleritasTerrainCoverage.hasEmptyTranslucentDraw(manager),
+                    () -> CeleritasTerrainCoverage.translucentDraw(manager),
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;
         }

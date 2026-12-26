@@ -94,6 +94,43 @@ public final class ChunkManager<F, S, D, M> {
         return opaqueStatus(x, y, z, owner, buildTime) == OpaqueStatus.OPAQUE_ONLY;
     }
 
+    public enum SectionOwnership { INCOMPLETE, OPAQUE_ONLY, OWNED_OPTICS, HOST_OPTICS }
+
+    /**
+     * Separates unowned host optics (translucent fallback, incomplete translucent builds, disabled
+     * optics, or missing clear-glass translucent mesh) from RTX-owned optics so early Pass 0 and
+     * late direct output can own complete transparent geometry without bypassing coverage checks.
+     */
+    public SectionOwnership sectionOwnership(int x, int y, int z, Object owner, int buildTime,
+            boolean waterEnabled, boolean glassEnabled, boolean clearGlassEnabled) {
+        var resident = sections.resident(TerrainSection.key(x, y, z));
+        if (resident == null || resident.buildTime() != buildTime || !hasLiveOpaqueAssets(resident, owner)) {
+            return SectionOwnership.INCOMPLETE;
+        }
+        var section = resident.section();
+        var assets = resident.assets();
+        boolean hasAnyOptics = assets.clearGlass != null || assets.water != null
+                || assets.glass != null || assets.translucentFallback() != null;
+        if (!hasAnyOptics) return SectionOwnership.OPAQUE_ONLY;
+        if (assets.translucentFallback() != null) return SectionOwnership.HOST_OPTICS;
+        if (assets.clearGlass != null) {
+            if (!clearGlassEnabled || !available(assets.clearGlass.translucent())
+                    || assets.clearGlass.translucent().depth == null) {
+                return SectionOwnership.HOST_OPTICS;
+            }
+        }
+        if (assets.water != null || assets.glass != null) {
+            if (!section.translucentComplete()) return SectionOwnership.HOST_OPTICS;
+            if (assets.water != null && (!waterEnabled || !available(assets.water) || assets.water.depth == null)) {
+                return SectionOwnership.HOST_OPTICS;
+            }
+            if (assets.glass != null && (!glassEnabled || !available(assets.glass) || assets.glass.depth == null)) {
+                return SectionOwnership.HOST_OPTICS;
+            }
+        }
+        return SectionOwnership.OWNED_OPTICS;
+    }
+
     /** True when this section already has a live resident opaque mesh for the same owner while a rebuild is queued. */
     public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
         var resident = sections.resident(TerrainSection.key(x, y, z));

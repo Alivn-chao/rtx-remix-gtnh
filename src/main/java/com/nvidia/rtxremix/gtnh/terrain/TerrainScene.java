@@ -210,6 +210,12 @@ public final class TerrainScene {
         return chunks.coversOpaqueWithoutOptics(x, y, z, owner, buildTime);
     }
 
+    public ChunkManager.SectionOwnership sectionOwnership(int x, int y, int z, Object owner, int buildTime,
+            boolean water, boolean glass) {
+        return chunks.sectionOwnership(x, y, z, owner, buildTime,
+                water && !waterUploadFailed, glass && !glassUploadFailed, glass && !clearGlassUploadFailed);
+    }
+
     public boolean hasLiveOpaque(int x, int y, int z, Object owner, int buildTime) {
         return chunks.hasLiveOpaque(x, y, z, owner, buildTime);
     }

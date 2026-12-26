@@ -79,4 +79,14 @@ class EarlyEntityProbeTest {
         assertEquals(open * 0.875f, EarlyEntityProbe.lidRotation(0, 1, 0.5f), 1e-6f);
         assertEquals(open * 0.875f, EarlyEntityProbe.lidRotation(1, 0, 0.5f), 1e-6f);
     }
+
+    @Test
+    void panningSubsetStagesOnlyWithoutUnexpectedCallbacks() {
+        assertTrue(EarlyEntityProbe.canStageSubset(true, false));
+        assertFalse(EarlyEntityProbe.canStageSubset(false, false));
+        assertFalse(EarlyEntityProbe.canStageSubset(true, true));
+        assertTrue(EarlyEntityProbe.finishValid(false, true));
+        assertFalse(EarlyEntityProbe.finishValid(true, true));
+        assertFalse(EarlyEntityProbe.finishValid(false, false));
+    }
 }

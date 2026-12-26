@@ -1695,9 +1695,10 @@ final class RenderOwnershipProbe {
             require(composite.drawPass0(target, rayColor, rayDepth, 0.05f, 256f), "schedule RTX before Pass 0");
             require(composite.drawPass0Fallback(target, raster), "conditional solid draw");
             require(composite.drawPass0Fallback(target, raster), "conditional cutout draw");
+            require(composite.drawPass0Fallback(target, raster), "conditional Pass 1 translucent draw");
             require(composite.pass0WrittenForTest(target), "entity ownership requires the same accepted frame");
             require(readColor(0) == RTX && Math.abs(readDepth(0) - OPAQUE) < 1e-6f,
-                    "both opaque draws skip when RTX writes color and depth");
+                    "opaque and Pass 1 translucent draws skip when RTX writes color and depth");
             int reduced = texture(GL_R32F, 11);
             try {
                 float[] cells = new float[11];

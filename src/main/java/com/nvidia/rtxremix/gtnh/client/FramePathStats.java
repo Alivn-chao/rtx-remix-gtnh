@@ -12,10 +12,17 @@ final class FramePathStats {
     private final long[] tileStops = new long[BlockEntityCandidates.Stop.values().length];
     private Class<?> lastBlocker;
     private long opaqueModelLists, backgroundReleased;
+    private long pass0OpticsCandidates, pass0TranslucentSkipped, ownedOpticsLate, hostOpticsLate;
     private long late, optics, models, host, weather, finalDepthCopies, borrowedDepth;
 
     void early(Early reason) { early[reason.ordinal()]++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+    void pass0Optics() { pass0OpticsCandidates++; }
+    void pass0Translucent() { pass0TranslucentSkipped++; }
+    void lateOwnedOptics(boolean owned, boolean host) {
+        if (owned) ownedOpticsLate++;
+        if (host) hostOpticsLate++;
+    }
 
     void tiles(BlockEntityCandidates<?> tiles) {
         tileStops[tiles.stop().ordinal()]++;
@@ -73,6 +80,11 @@ final class FramePathStats {
                 .append(" backgroundReleased=").append(backgroundReleased);
         if (lastBlocker != null) result.append(" lastTileBlocker=").append(lastBlocker.getName());
         return result.append(", finalDepthCopies=").append(finalDepthCopies)
-                .append(" borrowedDepth=").append(borrowedDepth).append(", ").toString();
+                .append(" borrowedDepth=").append(borrowedDepth)
+                .append(" pass0Optics=").append(pass0OpticsCandidates)
+                .append(" pass0TransSkipped=").append(pass0TranslucentSkipped)
+                .append(" lateOwnedOptics=").append(ownedOpticsLate)
+                .append(" lateHostOptics=").append(hostOpticsLate)
+                .append(", ").toString();
     }
 }

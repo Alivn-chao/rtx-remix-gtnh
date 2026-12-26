@@ -176,12 +176,18 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long directOutputCandidates;
     private long directOutputHostFallbacks;
     private long pass0OutputCandidates, reducedPass0Candidates;
+    private long pass0OpticsCandidates, pass0TranslucentFallbacks;
     private boolean pass0Attempted;
     private boolean submittingPass0;
     private boolean stagedEntities;
     private boolean earlyEntityFailed;
     private long machineCandidates, conditionalLayers;
     private CompositeDepthFrame.Target pass0Target;
+    private boolean pass0OwnedOptics;
+    private List<TerrainSection.Build> pass0TranslucentBuilds = List.of();
+    private boolean pass0TranslucentChecked;
+    private boolean assessWaterAllowed, assessGlassAllowed;
+    private boolean primaryTerrainHasOwnedOptics, primaryTerrainHasHostOptics;
     private final DistantScene distantScene;
     private boolean distantTerrain;
     private float hostFarPlane;
@@ -290,6 +296,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.directRtxOutput", true);
     private static final boolean ANGELICA_PASS0_HANDOFF = DIRECT_RTX_OUTPUT
             && RemixClient.booleanProperty("rtxremix.gtnh.angelicaPass0Handoff", true);
+    private static final boolean PASS0_OWNED_OPTICS = DIRECT_RTX_OUTPUT
+            && RemixClient.booleanProperty("rtxremix.gtnh.pass0OwnedOptics", true);
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.captureFirstPerson");
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
     private static final boolean SAME_FRAME_SCENE = TESSELLATOR_RTX_COLOR || PRIMARY_SCENE;
@@ -502,6 +510,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         stagedEntities = false;
         if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
+        pass0OwnedOptics = false;
+        pass0TranslucentBuilds = List.of();
+        pass0TranslucentChecked = false;
+        primaryTerrainHasOwnedOptics = false;
+        primaryTerrainHasHostOptics = false;
         retainedTerrainColorForDirectOutput = false;
         keepTileModelColor = false;
         angelicaTerrainRange = null;
@@ -613,6 +626,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainAttempted = false;
         keepBlockEntityBackground = false;
         primaryTerrainHasOptics = false;
+        primaryTerrainHasOwnedOptics = false;
+        primaryTerrainHasHostOptics = false;
+        pass0OwnedOptics = false;
+        pass0TranslucentBuilds = List.of();
+        pass0TranslucentChecked = false;
         primaryTerrainCovered = false;
         angelicaDepthOnlyTarget = null;
         try {
@@ -642,9 +660,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean assessAngelicaSection(int x, int y, int z, Object owner, int buildTime) {
-        var status = terrain.opaqueStatus(x, y, z, owner, buildTime);
-        if (status == ChunkManager.OpaqueStatus.WITH_OPTICS) primaryTerrainHasOptics = true;
-        return status != ChunkManager.OpaqueStatus.INCOMPLETE;
+        var ownership = terrain.sectionOwnership(x, y, z, owner, buildTime, assessWaterAllowed, assessGlassAllowed);
+        if (ownership == ChunkManager.SectionOwnership.OWNED_OPTICS) {
+            primaryTerrainHasOptics = true;
+            primaryTerrainHasOwnedOptics = true;
+        } else if (ownership == ChunkManager.SectionOwnership.HOST_OPTICS) {
+            primaryTerrainHasOptics = true;
+            primaryTerrainHasHostOptics = true;
+        }
+        return ownership != ChunkManager.SectionOwnership.INCOMPLETE;
     }
 
     static boolean useSectionBackground(boolean direct, boolean underwater, boolean nativeDepth,
@@ -661,6 +685,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             BooleanSupplier blockEntityDraws, boolean reloadPending) {
         angelicaTerrainRange = withinRange;
         if (!reloadPending) {
+            assessWaterAllowed = waterAllowed(game);
+            assessGlassAllowed = glassAllowed(game);
             // Blending a block entity needs raster color, but does not invalidate verified terrain.
             assessPrimaryTerrain(game, () -> {
                 keepBlockEntityBackground = useSectionBackground(directOutputExperiment && !directOutputFailed,
@@ -690,8 +716,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     // First failing condition only. In particular, do not walk translucent lists for diagnostics.
-    private Early earlyBlocker(Minecraft game, BooleanSupplier emptyTranslucency) {
-        if (primaryTerrainHasOptics) return Early.OPTICS;
+    private Early earlyBlocker(Minecraft game, Supplier<List<TerrainSection.Build>> translucentDraws) {
+        pass0OwnedOptics = false;
+        pass0TranslucentBuilds = List.of();
+        pass0TranslucentChecked = false;
+        if (primaryTerrainHasHostOptics) return Early.OPTICS;
+        if (primaryTerrainHasOwnedOptics && (!PASS0_OWNED_OPTICS || distantTerrain || sunY < -0.04f)) {
+            return Early.OPTICS;
+        }
         if (!composite.matchedTerrain() || directOutputFailed || directTerrainCoverage == null
                 || !worldFrame.hasOpaqueCapture() || !interop.colorOutputMarked() || !composite.canTryPass0()
                 || !pass0Images(angelicaDepthOnlyTarget, outputWidth, outputHeight, traceWidth, traceHeight)) {
@@ -701,21 +733,37 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || game.renderViewEntity != game.thePlayer || !supportsAtmosphere(game)
                 || !(game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f)) return Early.VIEW;
         if (game.theWorld.loadedEntityList.size() - 1 > EarlyEntityProbe.LIMIT) return Early.ENTITIES;
-        return emptyTranslucency.getAsBoolean() ? null : Early.TRANSLUCENT;
+        var builds = translucentDraws.get();
+        if (builds == null) return Early.TRANSLUCENT;
+        if (!builds.isEmpty()) {
+            if (!PASS0_OWNED_OPTICS || distantTerrain || sunY < -0.04f || deferredTranslucencyFailed) {
+                return Early.TRANSLUCENT;
+            }
+            boolean water = waterAllowed(game), glass = glassAllowed(game);
+            if ((!water && !glass)
+                    || terrain.translucentCoverage(builds, water, glass) != ChunkManager.TranslucentCoverage.OWNED) {
+                return Early.TRANSLUCENT;
+            }
+            pass0TranslucentBuilds = builds;
+            pass0OwnedOptics = true;
+        }
+        if (primaryTerrainHasOwnedOptics) pass0OwnedOptics = true;
+        pass0TranslucentChecked = true;
+        return null;
     }
 
     private void countEarly(Early decision) {
         if (pathStats != null) pathStats.early(decision);
     }
 
-    void tryAngelicaPass0(Minecraft game, BooleanSupplier emptyTranslucency, BooleanSupplier blockEntityDraws,
-            Consumer<Predicate<TileEntity>> blockEntities) {
+    void tryAngelicaPass0(Minecraft game, Supplier<List<TerrainSection.Build>> translucentDraws,
+            BooleanSupplier blockEntityDraws, Consumer<Predicate<TileEntity>> blockEntities) {
         if (!ANGELICA_PASS0_HANDOFF || !directOutputExperiment || pass0Attempted
                 || !Float.isFinite(primaryTerrainTicks) || sectionColorCoverage.needsPreview()) return;
         // The solid and cutout callbacks share one opportunity to run before host terrain rasterization.
         // Early draws bypass the coverage query that enables the visible sky.
         pass0Attempted = true;
-        Early blocked = earlyBlocker(game, emptyTranslucency);
+        Early blocked = earlyBlocker(game, translucentDraws);
         boolean pass0Eligible = blocked == null;
         if (!pass0Eligible) countEarly(blocked);
         // Angelica's render lists include both visible-section and global TESRs. The loaded-world list
@@ -762,7 +810,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         if (!pass0Eligible) return;
-        boolean populated = listed || !game.theWorld.loadedTileEntityList.isEmpty();
+        boolean populated = listed || (!inspect && !game.theWorld.loadedTileEntityList.isEmpty());
         for (Object entity : game.theWorld.loadedEntityList) {
             if (entity != game.renderViewEntity) {
                 populated = true;
@@ -773,8 +821,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             countEarly(Early.NOT_READY);
             return;
         }
-        // Empty reduced-depth scenes already have a verified late direct path with exact host depth.
-        if (!populated && !previousImagesMatchTarget(angelicaDepthOnlyTarget)) {
+        // Empty reduced-depth scenes already have a verified late direct path with exact host depth,
+        // except when owned optics unlock Pass 0 to skip host Pass 1 and full-screen copies.
+        if (!populated && !pass0OwnedOptics && !previousImagesMatchTarget(angelicaDepthOnlyTarget)) {
             countEarly(Early.COVERAGE);
             return;
         }
@@ -981,15 +1030,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             deferredGlassGeometry.clear();
         }
         boolean deferredWater = coveredHostTranslucency && !deferredWaterGeometry.isEmpty();
-        boolean deferredGlass = coveredHostTranslucency && !deferredGlassGeometry.isEmpty();
+        boolean deferredGlass = (coveredHostTranslucency && !deferredGlassGeometry.isEmpty())
+                || (submittingPass0 && pass0OwnedOptics && canUseGlass);
         boolean terrainPreview = composite.terrainPreviewDepth(target) != 0;
         boolean partialAngelica = terrainPreview && angelicaTerrainCoverage != null;
         if (partialAngelica) collectSectionColorCoverage();
         else sectionColorCoverage.clear();
-        boolean clearGlass = canUseGlass && submittingLateScene && terrainPreview && !deferredTranslucencyFailed
-                && (partialAngelica || (primaryTerrainCovered
-                        && (RemixClient.angelicaLoaded() || coveredHostTranslucency || unresolvedTranslucency.isEmpty())));
-        boolean enableWater = deferredWater || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
+        boolean clearGlass = canUseGlass && !deferredTranslucencyFailed
+                && ((submittingPass0 && pass0OwnedOptics)
+                        || (submittingLateScene && terrainPreview
+                                && (partialAngelica || (primaryTerrainCovered
+                                        && (RemixClient.angelicaLoaded() || coveredHostTranslucency
+                                                || unresolvedTranslucency.isEmpty())))));
+        boolean enableWater = deferredWater
+                || (submittingPass0 && pass0OwnedOptics && canUseWater)
+                || (canUseWater && !frame.sameFrame() && frame.translucentHookSeen());
         // The outer chunk ring can lack renderable neighbors. Let the LOD fill uncovered rays there.
         int lodChunks = lodChunks(minecraft);
         boolean distantDrawn = false;
@@ -1188,13 +1243,29 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (submittingPass0) {
             var params = camera.parameters();
             if (stagedEntities && !earlyProbe.published(entityParts, chestParts)) return false;
+            boolean waterOk = waterAllowed(Minecraft.getMinecraft());
+            boolean glassOk = glassAllowed(Minecraft.getMinecraft());
+            boolean coverageOk = pass0OwnedOptics
+                    ? directTerrainCoverage.test((x, y, z, owner, buildTime) -> {
+                        var o = terrain.sectionOwnership(x, y, z, owner, buildTime, waterOk, glassOk);
+                        return o == ChunkManager.SectionOwnership.OPAQUE_ONLY
+                                || o == ChunkManager.SectionOwnership.OWNED_OPTICS;
+                    }) && (pass0TranslucentBuilds.isEmpty()
+                            || terrain.translucentCoverage(pass0TranslucentBuilds, waterOk, glassOk)
+                                    == ChunkManager.TranslucentCoverage.OWNED)
+                    : directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics);
             if (terrainSections == 0 || keepHostDepth || preserveLaterRaster
                     || !pass0Images(target, images.width, images.height, images.depthWidth, images.depthHeight)
-                    || (!stagedEntities && (images.depthWidth != target.width() || images.depthHeight != target.height()))
-                    || !directTerrainCoverage.test(terrain::coversOpaqueWithoutOptics)
+                    || (!stagedEntities && !pass0OwnedOptics
+                            && (images.depthWidth != target.width() || images.depthHeight != target.height()))
+                    || !coverageOk
                     || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
                             params.nearPlane, hostFar)) return false;
             if (stagedEntities && earlyProbe.machineScene()) machineCandidates++;
+            if (pass0OwnedOptics) {
+                pass0OpticsCandidates++;
+                if (pathStats != null) pathStats.pass0Optics();
+            }
             pass0Target = target;
             pass0OutputCandidates++;
             if (images.depthWidth != target.width() || images.depthHeight != target.height()) reducedPass0Candidates++;
@@ -1410,8 +1481,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     boolean captureWorldModel(Object owner, ModelRenderer model, float scale, boolean allowDepthOnly) {
         try {
-            return worldEntities.captureModel(owner, model, scale, cameraCapture, camera,
-                    allowDepthOnly && wantsAngelicaEntityDepthOnly());
+            // Keep the full-color fallback layer during EarlyEntityProbe learning frames so
+            // VerifiedEntityLayer approves the exact layer that queuePass0Fallback submits later.
+            boolean depthOnly = allowDepthOnly && wantsAngelicaEntityDepthOnly()
+                    && (stagedEntities || earlyProbe == null || !earlyProbe.owns(owner));
+            return worldEntities.captureModel(owner, model, scale, cameraCapture, camera, depthOnly);
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
             return false;
@@ -1574,6 +1648,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         boolean captured = chests.capture(chest, model, textureId, pose,
                 camera.originX(), camera.originZ());
         if (!captured || !wantsAngelicaEntityDepthOnly()) return false;
+        if (!stagedEntities && earlyProbe != null && earlyProbe.owns(chest)) return false;
         var world = Minecraft.getMinecraft().theWorld;
         if (world == null || chest.getWorldObj() != world
                 || world.getTileEntity(chest.xCoord, chest.yCoord, chest.zCoord) != chest) return false;
@@ -1721,6 +1796,23 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void drawAngelicaTranslucency(Minecraft game, Runnable draw, Supplier<List<TerrainSection.Build>> builds) {
+        if (pass0Target != null && pass0TranslucentChecked
+                && pass0Target.equals(currentCompositeTarget(game.getFramebuffer()))) {
+            var planned = builds.get();
+            if (planned != null && (planned.isEmpty() || planned.equals(pass0TranslucentBuilds))) {
+                if (planned.isEmpty()) {
+                    translucentPassStatus = "pass0 empty translucency";
+                    skippedEmptyTranslucentDraws++;
+                    return;
+                }
+                if (composite.drawPass0Fallback(pass0Target, draw)) {
+                    translucentPassStatus = "pass0 conditional fallback";
+                    pass0TranslucentFallbacks++;
+                    if (pathStats != null) pathStats.pass0Translucent();
+                    return;
+                }
+            }
+        }
         if (!worldFrame.hasLateOpaqueCapture() || deferredTranslucencyFailed) {
             translucentPassStatus = deferredTranslucencyFailed ? "capture disabled after error" : "no late scene capture";
             draw.run();
@@ -2023,6 +2115,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void beforeWindowChange() {
         pass0Target = null;
+        pass0OwnedOptics = false;
+        pass0TranslucentBuilds = List.of();
+        pass0TranslucentChecked = false;
         directTerrainCoverage = null;
         retainedTerrainColorForDirectOutput = false;
         keepTileModelColor = false;
@@ -2575,6 +2670,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         directOutputCandidates = 0;
         directOutputHostFallbacks = 0;
         pass0OutputCandidates = reducedPass0Candidates = machineCandidates = conditionalLayers = 0;
+        pass0OpticsCandidates = pass0TranslucentFallbacks = 0;
         if (earlyProbe != null) {
             earlyProbe.reset();
             earlyProbe.invalidate();
@@ -2814,7 +2910,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private String directOutputStatus() {
         if (!directOutputExperiment) return "";
         return directOutputCandidates + " direct output candidates, "
-                + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, reduced=" + reducedPass0Candidates + ", " : "")
+                + (ANGELICA_PASS0_HANDOFF ? pass0OutputCandidates + " early pass-0 candidates, reduced=" + reducedPass0Candidates
+                        + (pass0OpticsCandidates == 0 ? "" : ", pass0Optics=" + pass0OpticsCandidates)
+                        + (pass0TranslucentFallbacks == 0 ? "" : ", pass0Trans=" + pass0TranslucentFallbacks) + ", " : "")
                 + (DIRECT_ENTITIES ? "machineCandidates=" + machineCandidates + " gpuLayers=" + conditionalLayers + ", " : "")
                 + directOutputHostFallbacks + " host-only direct output fallbacks, "
                 + (directOutputFailed ? "direct output disabled after error, " : "");

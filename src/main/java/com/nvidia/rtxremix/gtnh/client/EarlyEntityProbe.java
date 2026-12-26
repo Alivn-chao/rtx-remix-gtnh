@@ -125,6 +125,7 @@ final class EarlyEntityProbe {
     private final BasicMachinePass machines = RemixClient.booleanProperty("rtxremix.gtnh.pass0BasicMachines", true)
             ? new BasicMachinePass(EXTENDED) : null;
     private boolean complete;
+    private boolean unexpectedCallback;
     private int animals, expectedParts, boxes, frames, dispatched, unresolved;
     private final Samples animalSamples = new Samples(), chestSamples = new Samples();
 
@@ -196,6 +197,7 @@ final class EarlyEntityProbe {
         tiles.reset();
         halves.clear();
         complete = false;
+        unexpectedCallback = false;
         animals = expectedParts = boxes = 0;
         for (Batch b : batches) {
             b.count = b.armed = 0;
@@ -343,6 +345,7 @@ final class EarlyEntityProbe {
         for (TileEntity owner : tiles.models()) {
             Batch batch;
             float lid;
+            TileEntityChest partner = null;
             if (owner.getClass() == TileEntityChest.class) {
                 TileEntityChest c = (TileEntityChest) owner;
                 if (!c.adjacentChestChecked) return;
@@ -356,6 +359,7 @@ final class EarlyEntityProbe {
                     if (previous == null) halves.put(key, secondary);
                     else if (previous == secondary) return;
                     if (secondary) continue;
+                    partner = positiveHalf(c);
                 }
                 if (c.getBlockType() == Blocks.chest) batch = neighbors == 0 ? normal : largeNormal;
                 else if (c.getBlockType() == Blocks.trapped_chest) batch = neighbors == 0 ? trapped : largeTrapped;
@@ -368,13 +372,15 @@ final class EarlyEntityProbe {
                 lid = lidRotation(c.field_145975_i, c.field_145972_a, tick);
             } else return;
             TileEntity c = owner;
-            if (c.isInvalid() || c.getWorldObj() != world || world.getTileEntity(c.xCoord, c.yCoord, c.zCoord) != c
-                    || !inView(renderer, c.getRenderBoundingBox())) return;
+            if (c.isInvalid() || c.getWorldObj() != world || world.getTileEntity(c.xCoord, c.yCoord, c.zCoord) != c) return;
+            int facing = c.getBlockMetadata();
+            if (facing < 2 || facing > 5) return;
+            boolean visible = inView(renderer, c.getRenderBoundingBox())
+                    || (partner != null && inView(renderer, partner.getRenderBoundingBox()));
+            if (!visible) continue;
             Entry e = add(c, batch);
             boxes++;
             e.lid = lid;
-            int facing = c.getBlockMetadata();
-            if (facing < 2 || facing > 5) return;
             int angle = switch (facing) { case 2 -> 180; case 3 -> 0; case 4 -> 90; default -> -90; };
             e.root.translation(c.xCoord - camera.originX() + 0.5f, c.yCoord + 0.5f, c.zCoord - camera.originZ() + 0.5f)
                     .scale(1, -1, -1);
@@ -383,7 +389,7 @@ final class EarlyEntityProbe {
             if (large && facing == 5) e.root.translate(0, 0, -1);
             e.root.rotateY((float) Math.toRadians(angle)).translate(-0.5f, -0.5f, -0.5f);
             e.chest = large ? largeBox : box;
-            if (large) e.partner = positiveHalf((TileEntityChest) owner);
+            if (large) e.partner = partner;
             e.meshes[0] = cache.modelGeometry(e.chest.chestBelow, SCALE);
             e.meshes[1] = cache.modelGeometry(e.chest.chestLid, SCALE);
             e.meshes[2] = cache.modelGeometry(e.chest.chestKnob, SCALE);
@@ -413,8 +419,16 @@ final class EarlyEntityProbe {
         return (facing == 4 || facing == 5) && (dz < 0 ? other.adjacentChestZPos : other.adjacentChestZNeg) == c;
     }
 
+    static boolean canStageSubset(boolean complete, boolean unexpectedCallback) {
+        return complete && !unexpectedCallback;
+    }
+
+    static boolean finishValid(boolean unexpectedCallback, boolean allEntriesVerified) {
+        return !unexpectedCallback && allEntriesVerified;
+    }
+
     boolean stage(WorldEntityCapture entities, ChestScene chests, SceneCamera camera) {
-        if (!complete || verified.size() != owners.size()) return false;
+        if (!canStageSubset(complete, unexpectedCallback)) return false;
         for (var item : owners.entrySet()) {
             var b = item.getValue().batch;
             if (verifiedPartners.get(item.getKey()) != item.getValue().partner) return false;
@@ -476,7 +490,11 @@ final class EarlyEntityProbe {
 
     void observe(Object owner, Matrix4fc pose, CapturedEntityGeometry geometry, int id, EntitySurface state) {
         Entry e = owners.get(owner);
-        if (e == null || e.batch.model == null) return;
+        if (e == null) {
+            if (complete) unexpectedCallback = true;
+            return;
+        }
+        if (e.batch.model == null) return;
         e.draws++;
         e.material &= id == e.batch.id && !state.blended() && state.alphaReference() == 26;
         for (int i = 0; i < e.batch.parts.length; i++) {
@@ -489,7 +507,11 @@ final class EarlyEntityProbe {
 
     void observeChest(Object owner, Matrix4fc pose, ModelChest actual, WorldEntityCapture cache, int id) {
         Entry e = owners.get(owner);
-        if (e == null || e.batch.model != null) return;
+        if (e == null) {
+            if (complete) unexpectedCallback = true;
+            return;
+        }
+        if (e.batch.model != null) return;
         e.draws++;
         e.material &= id == e.batch.id;
         if (e.root.equals(pose, EPSILON) && Math.abs(actual.chestLid.rotateAngleX - e.lid) <= EPSILON
@@ -505,7 +527,8 @@ final class EarlyEntityProbe {
             reset();
             return;
         }
-        boolean valid = true;
+        boolean valid = finishValid(unexpectedCallback, true);
+        if (unexpectedCallback) chestSamples.unexpected++;
         for (var item : owners.entrySet()) {
             Entry e = item.getValue();
             boolean animal = e.batch.model != null;
@@ -518,6 +541,7 @@ final class EarlyEntityProbe {
                 if (e.partner != null) verifiedPartners.put((TileEntityChest) item.getKey(), e.partner);
             } else valid = false;
         }
+        if (!valid) invalidate();
         for (Batch b : batches) b.layer.approve(valid && b.count != 0);
         if (++frames % 120 == 0) {
             RemixClient.LOG.info("Early pose probe animals={} chests={} dispatched={} unresolved={}",

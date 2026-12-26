@@ -112,6 +112,10 @@ public final class CeleritasTerrainCoverage {
         return hasOpaque;
     }
 
+    public static List<TerrainSection.Build> translucentDraw(AngelicaRenderSectionManager manager) {
+        return translucentDraw(manager, configuredTranslucentPass(manager));
+    }
+
     public static List<TerrainSection.Build> translucentDraw(AngelicaRenderSectionManager manager, TerrainRenderPass pass) {
         if (!isSupportedTranslucentPass(pass) || !pass.equals(configuredTranslucentPass(manager))) return null;
         var builds = new ArrayList<TerrainSection.Build>();

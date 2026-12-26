@@ -15,6 +15,8 @@ final class BasicMachinePass {
     private static final String BASE = "gregtech.api.metatileentity.BaseMetaTileEntity";
     private static final String BASIC = "gregtech.api.metatileentity.implementations.MTEBasicMachine";
     private static final String DISPATCHER = "gregtech.common.render.BaseMetaTileEntityRenderer";
+    private static final boolean PASS0_KNOWN_DISPATCHER =
+            RemixClient.booleanProperty("rtxremix.gtnh.pass0KnownGtDispatcher", true);
     private final boolean allowHatches;
     private final boolean knownDispatcher;
     private Class<?> baseClass, dispatcherClass, customRenderer, basicMachine, hatch;
@@ -62,10 +64,9 @@ final class BasicMachinePass {
                         .asType(MethodType.methodType(Object.class, Object.class));
             }
             Object machine = metaTile.invokeExact((Object) te);
-            // Only relax the background check for audited generic dispatchers. Never
-            // infer eligibility to stage a new type of machine for early submission.
+            // Audited generic dispatchers only delegate to IMTERenderer (proven no-op otherwise).
             if (machine == null || customRenderer.isInstance(machine)) return false;
-            if (backgroundOnly && knownDispatcher && renderer != null) return true;
+            if ((backgroundOnly || PASS0_KNOWN_DISPATCHER) && knownDispatcher && renderer != null) return true;
             if (basicMachine.isInstance(machine)) return true;
             if (!allowHatches) return false;
             if (hatch == null) {
