@@ -743,3 +743,7 @@ opt1 证实提前路径在相近频率下有节省，后期光学路径的候选
 ### 区域直出审查
 
 独立分支 `codex/p0-optics-review` 延续 35c7556。请复核 DirectFrameProof 的全局无效位、奇数组填充、重用后的写入顺序，以及 TerrainComposite 对手部、深度、混合回退的限制。RenderOwnershipProbe 可在默认和 `-Drtxremix.gtnh.regionalDirect=false` 下运行，覆盖移动的未知片段、跨行、扩缩容与无效光追输入。opt3dh 固定场景平均值改善但 P99 仍不稳定。未合并。
+
+### 恢复边界
+
+opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、自动恢复和 refreshResources 后重新接管。真实提交抛错仅有 JVM 模拟，该场景会关闭失败会话，不应在同一会话盲目重试。

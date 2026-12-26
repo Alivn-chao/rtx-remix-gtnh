@@ -1002,3 +1002,9 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类沿用已接管场景输出 RTX 颜色、随后处理宿主层的顺序。E 类在 GTNH DirectFrameProof.check 与 TerrainComposite 的现有全屏绘制内完成分区选择。未改原生接口、Present 或提交次数。
 - **Required Differences** 1.7.10 的 Pass 1 及未覆盖模型仍会写入宿主帧缓冲。opt2 中约 162/14,400 组发生局部变化，旧路径为此重算整屏混合。只在后期保留宿主深度、已具备模型或光学层校验时使用局部结果。移除晚期宿主混合需求时一并删除。遇到无效 RTX 输出仍全局拒绝。
 - **Tests** FramePathStatsTest、RenderOwnershipProbe、NightCutoutProbe、[DH 实测 opt3dh](BENCHMARKS.md)。
+
+### 2026-12-27 · 窗口提交失败测试
+
+- **Upstream Reference / Reference Files** 沿用上节配对。对照 RemixRenderer.submitFrame 和公开 rtx_remix_api.cpp 的 Present 边界。
+- **Porting Strategy / Required Differences** E 类测试，GTNH 的后续 HUD 和窗口复制需要明确已获取与未完成提交的区别。未改生产代码。
+- **Tests** RendererFrameCoordinatorTest、RemixFrameStateTest、[opt4 隔离故障模拟](BENCHMARKS.md)。
