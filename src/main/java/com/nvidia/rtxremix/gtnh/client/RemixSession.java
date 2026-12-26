@@ -2776,7 +2776,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return terrain.status() + ", " + compositedFrames + " submitted frames, "
                 + (PRIMARY_SCENE ? primaryTerrainFrames + " RTX primary terrain frames, " : "")
                 + directOutputStatus()
-                + (pathStats == null ? "" : pathStats.status())
+                + (pathStats == null ? "" : pathStats.status() + terrain.lightSelectionStatus() + ", ")
                 + (presentTiming == null ? "" : presentTiming.status())
                 + (composite.matchedTerrain() ? "ray-traced terrain visible" : "waiting for matching terrain pixels")
                 + (waterComposited && !waterFailed ? ", refractive water visible" : "")

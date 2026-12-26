@@ -435,3 +435,8 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 内容相同的 128×128 R32UI 表复用现有缓冲。任一就绪位或待上传位变化都触发更新，包括静止视角。保持 Forge、DH、透明回退、DLSS、光照和 Runtime 配置。
 
 桌面 RTX 5070 自动路径默认请求 Ray Query (RGS)。`-Drtxremix.gtnh.rayQueryRayGen=false` 恢复 Runtime 选择。其他 GPU 默认不变。
+
+
+## 2026-12-26 · 灯光实验
+
+原选择仍为默认。-Drtxremix.gtnh.reachableLights=true 启用实验，lightReachBlocks 默认 128，设 -Drtxremix.gtnh.lightReachBlocks=0 可单独关闭功率筛选。-Drtxremix.gtnh.frameStats=true 时状态含合并、遮挡、功率、淘汰和累计增删。仅将已知原版实心方块计为墙。缺区段保留灯光。

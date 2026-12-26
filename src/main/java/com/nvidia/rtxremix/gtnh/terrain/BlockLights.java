@@ -1,6 +1,10 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
 import com.nvidia.rtxremix.core.TerrainSection;
+import com.nvidia.rtxremix.core.LightReachability;
+import com.nvidia.rtxremix.core.light.LightPowerPolicy;
+import com.nvidia.rtxremix.core.light.LightShape;
+import com.nvidia.rtxremix.core.light.TerrainLightReach;
 import com.nvidia.rtxremix.LightInfo;
 import com.nvidia.rtxremix.LightInfoRectEXT;
 import com.nvidia.rtxremix.LightInfoSphereEXT;
@@ -40,6 +44,9 @@ final class BlockLights {
     private static final int LIGHTS_PER_CELL = 8;
     private static final float GENERIC_LIGHT_RADIUS = 0.18f;
     private static final float GENERIC_RADIANCE_PER_LEVEL = 25f;
+    private static final float TORCH_RADIANCE_PER_LEVEL = 5f * 7.5f * 3f;
+    private static final float TORCH_RADIUS = 0.08f;
+    static final float TORCH_POWER = power(new Source(0, 0, 0, 14, Emitter.TORCH, 0, false));
     private static final float GLOWSTONE_FACE_SIZE = 0.98f;
     private static final float LANTERN_FACE_WIDTH = 4.5f / 16f;
     private static final float LANTERN_FACE_HEIGHT = 5.0f / 16f;
@@ -65,6 +72,8 @@ final class BlockLights {
     private static final int FLAG_FULL_AREA_LAMP = 2;
     private static final ConcurrentHashMap<Block, Byte> BLOCK_FLAGS = new ConcurrentHashMap<>();
     private final RetainedLightRegistry<EmitterKey, Placement> active;
+    private final LightReachability connectivity;
+    private final float threshold;
     private HashSet<Source> selected = new HashSet<>();
     private HashSet<Source> previousSelected = new HashSet<>();
     private final HashMap<EmitterKey, Placement> placements = new HashMap<>();
@@ -81,13 +90,22 @@ final class BlockLights {
     private int indicatorCount;
     private int reconcileCount;
     private int maxLights = MAX_LIGHTS;
+    private int sources, mergedAway, outOfRange, occluded, lowEnergy, eligible, budgetDropped;
+    private long selectedIn, selectedOut;
 
     BlockLights(RemixLightStore lights) {
+        this(lights, Boolean.getBoolean("rtxremix.gtnh.reachableLights"),
+                Integer.getInteger("rtxremix.gtnh.lightReachBlocks", 128));
+    }
+
+    BlockLights(RemixLightStore lights, boolean filter, int reach) {
+        connectivity = filter ? new LightReachability() : null;
+        threshold = filter && reach > 0 ? TerrainLightReach.thresholdFor(reach, TORCH_POWER) : 0f;
         active = lights == null ? null
                 : lights.registry(placement -> describe(placement.source(), placement.originX(), placement.originZ()));
     }
 
-    static SectionLighting read(World world, TerrainSection section, AtlasMaterials atlas) {
+    SectionLighting read(World world, TerrainSection section, AtlasMaterials atlas) {
         int cx = section.x() >> 4;
         int cy = section.y() >> 4;
         int cz = section.z() >> 4;
@@ -100,7 +118,10 @@ final class BlockLights {
         HashMap<Integer, ModLampColors.Fixture> decorative = null;
         HashMap<Integer, List<MicroblockLights.Part>> microblocks = null;
         var sectionStorage = storage[cy];
+        var mask = connectivity == null ? null
+                : new LightReachability.Section(section.x(), section.y(), section.z());
         Block previous = null;
+        boolean solid = false;
         ModLampColors.Kind lampKind = ModLampColors.Kind.OTHER;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
@@ -110,7 +131,15 @@ final class BlockLights {
                     if (previous != block) {
                         previous = block;
                         lampKind = ModLampColors.kind(block);
+                        // Only vanilla full opaque cubes can prove a wall. Modded shapes, doors,
+                        // leaves, water and glass stay traversable even if they obscure skylight.
+                        if (mask != null) {
+                            int id = Block.getIdFromBlock(block);
+                            solid = id > 0 && id < 176 && block.isOpaqueCube()
+                                    && block.renderAsNormalBlock() && block.getRenderType() == 0;
+                        }
                     }
+                    if (solid) mask.markSolid(x, y, z);
                     if (lampKind == ModLampColors.Kind.OTHER && block != Blocks.glowstone
                             && sectionStorage.getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
@@ -179,10 +208,13 @@ final class BlockLights {
                 }
             }
         }
+        int beforeMerge = lights == null ? 0 : lights.size();
         if (MERGE_COPLANAR_FACES && lights != null && lights.size() > 1) {
             lights = mergeCoplanarFaces(lights);
         }
-        return sectionLighting(lights, decorative, microblocks);
+        var result = sectionLighting(lights, decorative, microblocks);
+        return mask == null && beforeMerge == result.lamps().size() ? result : new SectionLighting(
+                result.lamps(), result.decorative(), result.microblocks(), beforeMerge - result.lamps().size(), mask);
     }
 
     static ArrayList<Source> mergeCoplanarFaces(List<Source> lights) {
@@ -337,7 +369,12 @@ final class BlockLights {
     }
 
     record SectionLighting(List<Source> lamps, Map<Integer, ModLampColors.Fixture> decorative,
-                           Map<Integer, List<MicroblockLights.Part>> microblocks) {
+                           Map<Integer, List<MicroblockLights.Part>> microblocks, int mergedAway,
+                           LightReachability.Section mask) {
+        SectionLighting(List<Source> lamps, Map<Integer, ModLampColors.Fixture> decorative,
+                        Map<Integer, List<MicroblockLights.Part>> microblocks) {
+            this(lamps, decorative, microblocks, 0, null);
+        }
         private static final SectionLighting EMPTY = new SectionLighting(List.of(), Map.of(), Map.of());
     }
 
@@ -491,6 +528,12 @@ final class BlockLights {
 
     void invalidate() { dirty = true; }
 
+    void replaceMask(LightReachability.Section old, LightReachability.Section next) {
+        if (connectivity != null) connectivity.replace(old, next);
+    }
+
+    boolean filtersLights() { return connectivity != null; }
+
     int maxLights() { return maxLights; }
 
     void setMaxLights(int limit) {
@@ -502,6 +545,12 @@ final class BlockLights {
     }
 
     boolean beginFrame(double x, double y, double z, int sceneOriginX, int sceneOriginZ) {
+        return beginFrame(x, y, z, sceneOriginX, sceneOriginZ, false);
+    }
+
+    boolean beginFrame(double x, double y, double z, int sceneOriginX, int sceneOriginZ, boolean pending) {
+        if (connectivity != null && connectivity.ensureReachabilityOnce(
+                (int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), pending)) invalidate();
         if (originX != sceneOriginX || originZ != sceneOriginZ) {
             originX = sceneOriginX;
             originZ = sceneOriginZ;
@@ -518,11 +567,18 @@ final class BlockLights {
             cameraZ = z;
             selection.clear();
             hasRangedAccents = false;
+            sources = mergedAway = outOfRange = occluded = lowEnergy = 0;
         }
         return dirty;
     }
 
     void gather(List<Source> sources) {
+        gather(sources, 0);
+    }
+
+    void gather(List<Source> sources, int merged) {
+        this.sources += sources.size();
+        mergedAway += merged;
         for (int i = 0; i < sources.size(); i++) {
             var light = sources.get(i);
             var lamp = light.lamp();
@@ -547,26 +603,96 @@ final class BlockLights {
                 // A camera move can bring even the last culled accent back into range.
                 hasRangedAccents = true;
                 int range = light.type() == Emitter.LAMP_FACE ? LAMP_FACE_RANGE : INDICATOR_RANGE;
-                if (distance >= range * range) continue;
-            } else if (distance > LOCAL_RADIUS * LOCAL_RADIUS && retained.containsKey(light)) {
-                // Keep the local quota and all accent gates exact. At the budget frontier a small
-                // distance hysteresis avoids replacing lights every time the camera moves a block.
-                distance = LOCAL_RADIUS * LOCAL_RADIUS + (distance - LOCAL_RADIUS * LOCAL_RADIUS) * 0.925;
+                if (distance >= range * range) {
+                    outOfRange++;
+                    continue;
+                }
+            } else {
+                if (connectivity != null && connectivity.complete() && !canReach(light)) {
+                    occluded++;
+                    continue;
+                }
+                // Keep GTNH's local quota intact, including saturated blue and small emissive faces.
+                if (distance > LOCAL_RADIUS * LOCAL_RADIUS) {
+                    boolean held = threshold > 0f ? previousSelected.contains(light) : retained.containsKey(light);
+                    // Keep weak local lamps for the same 1.5x squared-distance band on exit.
+                    if (threshold > 0f && (!held || distance > LOCAL_RADIUS * LOCAL_RADIUS * 1.5)
+                            && !TerrainLightReach.shouldDraw(power(light), distance, threshold, held)) {
+                        lowEnergy++;
+                        continue;
+                    }
+                    if (held) distance = LOCAL_RADIUS * LOCAL_RADIUS + (distance - LOCAL_RADIUS * LOCAL_RADIUS) * 0.925;
+                }
             }
             selection.gather(light, distance);
         }
     }
 
+    private boolean canReach(Source source) {
+        var lamp = source.lamp();
+        if (lamp == null) {
+            // Wall torches and multipart offsets stay in their source voxel.
+            return connectivity.reachable(source.x(), source.y() + (source.opaque()
+                    && source.type() != Emitter.MULTIPART ? 1 : 0), source.z());
+        }
+        // A merged panel may span a divider. Any reachable emitting cell keeps the entire panel.
+        var u = lamp.directionU();
+        var v = lamp.directionV();
+        double x = (Math.abs(u.x) * lamp.width() + Math.abs(v.x) * lamp.height()) * 0.5;
+        double y = (Math.abs(u.y) * lamp.width() + Math.abs(v.y) * lamp.height()) * 0.5;
+        double z = (Math.abs(u.z) * lamp.width() + Math.abs(v.z) * lamp.height()) * 0.5;
+        for (int iy = (int) Math.floor(lamp.y() - y); iy <= lamp.y() + y; iy++) {
+            for (int iz = (int) Math.floor(lamp.z() - z); iz <= lamp.z() + z; iz++) {
+                for (int ix = (int) Math.floor(lamp.x() - x); ix <= lamp.x() + x; ix++) {
+                    if (connectivity.reachable(ix, iy, iz)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static float power(Source source) {
+        var lamp = source.lamp();
+        if (lamp != null) {
+            return LightPowerPolicy.of(LightShape.RECT, 0f, 0f, lamp.width(), lamp.height(),
+                    lamp.red(), lamp.green(), lamp.blue());
+        }
+        float intensity = sphereIntensity(source);
+        var color = sphereColor(source);
+        return LightPowerPolicy.of(LightShape.SPHERE, sphereRadius(source), 0f, 0f, 0f,
+                intensity * color.red(), intensity * color.green(), intensity * color.blue());
+    }
+
+    private static float sphereRadius(Source source) {
+        return source.type() == Emitter.TORCH ? TORCH_RADIUS
+                : source.type() == Emitter.MULTIPART ? 0.11f : GENERIC_LIGHT_RADIUS;
+    }
+
+    private static float sphereIntensity(Source source) {
+        return source.level() * (source.type() == Emitter.TORCH ? TORCH_RADIANCE_PER_LEVEL : GENERIC_RADIANCE_PER_LEVEL);
+    }
+
+    private static BlockLightColor sphereColor(Source source) {
+        if (source.color() != null) return source.color();
+        return source.type() == Emitter.TORCH || source.type() == Emitter.LAVA
+                ? BlockLightColor.WARM : BlockLightColor.NEUTRAL;
+    }
+
     void draw() {
         if (dirty) {
             selection.choose(selected, maxLights);
-            selectionDependsOnCamera = selection.ordinary.size() > maxLights || hasRangedAccents;
+            eligible = selection.ordinary.size() + selection.accents.size();
+            budgetDropped = eligible - selected.size();
+            selectionDependsOnCamera = selection.ordinary.size() > maxLights || hasRangedAccents
+                    || threshold > 0f && (lowEnergy > 0 || !selection.ordinary.isEmpty());
             selection.clear();
             boolean sameOrigin = reconciled && originX == reconciledOriginX && originZ == reconciledOriginZ;
             if (!sameOrigin || !selected.equals(previousSelected)) {
                 placements.clear();
+                int added = 0;
                 int indicators = 0;
                 for (var source : selected) {
+                    if (!previousSelected.contains(source)) added++;
                     var next = sameOrigin ? retained.get(source) : null;
                     if (next == null) next = new Placement(source, originX, originZ, source.key());
                     var key = next.key();
@@ -577,6 +703,8 @@ final class BlockLights {
                     } else if (source.lamp() != null && !source.type().isBlockFace()) indicators++;
                 }
                 if (active != null) active.reconcile(placements);
+                selectedIn += added;
+                selectedOut += previousSelected.size() + added - selected.size();
                 var old = retained;
                 retained = nextRetained;
                 nextRetained = old;
@@ -752,12 +880,11 @@ final class BlockLights {
                 case 5 -> x += 0.20f;
             }
         }
-        float intensity = source.level() * (torch ? 5f * 7.5f * 3f : GENERIC_RADIANCE_PER_LEVEL);
-        var color = source.color() != null ? source.color()
-                : torch || source.type() == Emitter.LAVA ? BlockLightColor.WARM : BlockLightColor.NEUTRAL;
+        float intensity = sphereIntensity(source);
+        var color = sphereColor(source);
         var shape = LightInfoSphereEXT.builder()
                 .position(x, y, z)
-                .radius(torch ? 0.08f : source.type() == Emitter.MULTIPART ? 0.11f : GENERIC_LIGHT_RADIUS)
+                .radius(sphereRadius(source))
                 .build();
         return LightInfo.builder()
                 .radiance(intensity * color.red(), intensity * color.green(), intensity * color.blue())
@@ -767,6 +894,14 @@ final class BlockLights {
     int activeCount() { return active == null ? placements.size() : active.size(); }
     int indicatorCount() { return indicatorCount; }
     int reconcileCount() { return reconcileCount; }
+
+    String selectionStatus() {
+        return "lights raw=" + (sources + mergedAway) + " merged=" + sources + " range=" + outOfRange
+                + " sealed=" + occluded + " power=" + lowEnergy + " flood="
+                + (connectivity == null ? "off" : connectivity.status())
+                + " eligible=" + eligible + " budgetDropped=" + budgetDropped + " active=" + activeCount()
+                + " added=" + selectedIn + " removed=" + selectedOut + " reconciles=" + reconcileCount;
+    }
 
     void reset() {
         selected.clear();
@@ -779,6 +914,9 @@ final class BlockLights {
         selectionDependsOnCamera = true;
         hasRangedAccents = false;
         indicatorCount = 0;
+        selectedIn = selectedOut = 0;
+        sources = mergedAway = outOfRange = occluded = lowEnergy = eligible = budgetDropped = reconcileCount = 0;
+        if (connectivity != null) connectivity.clear();
         invalidate();
     }
 

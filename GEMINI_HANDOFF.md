@@ -689,3 +689,8 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 基于 `gemini/base-fps-optimization`，独立重编译与 Test SHA-256 一致。请复核 `setSectionColorCoverage` 在重定位、待上传位变化、DH 与透明物同屏时的行为。保留所有权判定和每帧 fallback，尚未合入主线。
 
 请交叉检查 RTX 5070 自动模式的 G-buffer 请求和不同驱动上的慢帧情况。
+
+
+## 2026-12-26 · 灯光复核
+
+Antigravity 对 edcc597 配置与 P0-1 分别做独立审查。已核实 2555bbc3 初始化请求 RGS 后实际仍为 CS。灯光依同帧发布结果和同值选择保留迟滞，封闭场景实测未达到默认切换条件。暂不扩大实心模组墙和独立指示灯的排除范围。

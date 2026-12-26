@@ -934,3 +934,12 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 
 - **Upstream Reference** 同上。**Reference Files** 公开 Runtime `src/dxvk/rtx_render/rtx_options.cpp#updateRaytraceModePresets`、`rtx_options.h` 与 `rtx_pathtracer_gbuffer.{h,cpp}`。配对 Java `RemixAPI.getConfigVariableResolved/setConfigVariable`。实测 2555bbc3 日志确认 0 是 Ray Query (CS)，1 是 Ray Query (RGS)，2 为 Trace Ray。
 - **Porting Strategy** B 类，使用 Runtime 原有 G-buffer 查询，不替换着色算法。**Required Differences** 仅在实测桌面 RTX 5070 自动配置且当前为 0 时请求 1。其他设备沿用上游，显式环境变量和自定义光追模式优先。**Tests** 331 项 JVM，隔离 GTNH 压力和森林路线见 BENCHMARKS。
+
+
+## 2026-12-26 · P0-1 区段灯光可达性
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `9ead8c2b959d5f12287f2120dc237d29a19b179f` 与 main `aca09afafe4e779d940c80fcac97d4b5daa51996` 的相关地形逻辑一致。配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，2555bbc3 / 0.19.0。公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。隔离 GTNH 2.9.0 使用 Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 和 GT5 `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft 下 terrain/ChunkManager.draw、TerrainState.ensureReachabilityOnce、localFloodFill、isSectionReachableForLights、TerrainLight.shouldDraw / thresholdFor、light/LightPowerPolicy、LightShape 与对应测试。1.21.1 light/LightPower.torchReference。Angelica MixinRenderGlobal.markBlocksForUpdate、DebugWorldChanges.touch。
+- **Porting Strategy** A 类照搬功率策略、形状和测试，仅改包名。B 类将上游功率距离比、1.5 倍迟滞及局部位图洪泛适配到 GTNH 按需选择，实际灯面面积乘以合并后辐亮度。E 类保留配额与宿主发布/撤销时机。
+- **Required Differences** 1.7.10 宿主无完整列连通图，只有随驻留网格发布的方块快照。分片遍历精确体素，只有闭合结果才排除普通灯。队列溢出、触及未知区段、相机在实心体内或重建未完成时保留。网格、机器指示灯和原有区域配额不受连通性限制。已有闭合区域不因无关上传而失效。近 48 格跳过功率门槛。后续有完整场景列信息时收敛至上游。
+- **Tests** 382 项 JVM，RTX 5070 两组离屏探针和独立进程对照见 BENCHMARKS。Antigravity 交叉审查指出全局 pending 导致重选、同值对象重建破坏迟滞，已按发布边界和内容相等修正。模组实心墙、临界区段和开门瞬时跳变仍需验证。

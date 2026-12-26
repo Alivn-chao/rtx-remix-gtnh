@@ -355,6 +355,8 @@ public final class ChunkManager<F, S, D, M> {
     public int submittedDistance() { return submittedDistance; }
     public int residentCount() { return sections.size(); }
 
+    public boolean hasPendingCaptures() { return capture.pendingCount() != 0 || capture.deferredCount() != 0; }
+
     public CaptureStatus captureStatus() {
         return new CaptureStatus(capture.pendingCount(), capture.pendingBytes(), capture.async(),
                 capture.preparingCount(), capture.deferredCount());

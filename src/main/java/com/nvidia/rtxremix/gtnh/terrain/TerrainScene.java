@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.InstanceInfoBlendEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.core.ChunkManager;
+import com.nvidia.rtxremix.core.LightReachability;
 import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.RemixMaterialStore;
 import com.nvidia.rtxremix.core.RemixMeshStore;
@@ -250,7 +251,8 @@ public final class TerrainScene {
         visibleMachines.clear();
         distantLeaves.clear();
         if (atlas != null) atlas.animations.usage.beginFrame();
-        boolean gatherLights = lights.beginFrame(cameraX, cameraY, cameraZ, originX, originZ);
+        boolean gatherLights = lights.beginFrame(cameraX, cameraY, cameraZ, originX, originZ,
+                lights.filtersLights() && chunks.hasPendingCaptures());
         int drawn = chunks.draw(new ChunkManager.DrawState(cameraX, cameraY, cameraZ, originX, originZ,
                 drawWater && !waterUploadFailed, drawGlass && !glassUploadFailed,
                 drawClearGlass && !clearGlassUploadFailed, solidDistantLeaves,
@@ -260,7 +262,7 @@ public final class TerrainScene {
                     if (machines != null) visibleMachines.add(machines);
                     if (solidLeaves != null) distantLeaves.add(solidLeaves);
                     if (water != null) visibleWater.add(water);
-                    if (gatherLights) lights.gather(data.lightSources());
+                    if (gatherLights) lights.gather(data.lightSources(), data.mergedAway());
                 }, visibleClearGlass::add);
         lights.draw();
         if (atlas != null) atlas.animations.flush();
@@ -300,11 +302,11 @@ public final class TerrainScene {
 
         @Override public TerrainSectionMeshes<DepthGeometry, SectionData> buildSection(Minecraft game,
                 TerrainSection section, List<TerrainSurface> surfaces) {
-            var lighting = BlockLights.read(game.theWorld, section, atlas.pbr);
+            var lighting = lights.read(game.theWorld, section, atlas.pbr);
             var ae2 = atlas.pbr.hasAe2Sprites() ? new Ae2FaceLighting(game.theWorld, section) : null;
             return upload(game, section, TerrainFaceLayers.splitDecorativeFaces(surfaces, lighting, section, game.theWorld,
                     ae2 == null ? null : atlas.pbr::ae2FaceAt, ae2 == null ? null : ae2::state),
-                    lighting.lamps());
+                    lighting);
         }
 
         @Override public void requestRebuild(Minecraft game, TerrainSection section) {
@@ -318,13 +320,17 @@ public final class TerrainScene {
         public void sectionChanged(SectionData previous, SectionData replacement) {
             var previousLights = previous == null ? List.of() : previous.lightSources();
             var newLights = replacement == null ? List.of() : replacement.lightSources();
-            if (!newLights.equals(previousLights)) lights.invalidate();
+            lights.replaceMask(previous == null ? null : previous.mask(), replacement == null ? null : replacement.mask());
+            if (!newLights.equals(previousLights)
+                    || (previous == null ? 0 : previous.mergedAway()) != (replacement == null ? 0 : replacement.mergedAway())) {
+                lights.invalidate();
+            }
         }
     }
 
     private TerrainSectionMeshes<DepthGeometry, SectionData> upload(Minecraft game, TerrainSection section,
             List<TerrainSurface> surfaces,
-            List<BlockLights.Source> sources) {
+            BlockLights.SectionLighting lighting) {
         int groupMask = 0;
         boolean hasHostWater = false;
         for (int i = 0, n = surfaces.size(); i < n; i++) {
@@ -336,7 +342,7 @@ public final class TerrainScene {
         }
         var usage = atlas.animations.usage;
         var atlasCells = usage.beginSection();
-        var meshLights = new ArrayList<>(sources);
+        var meshLights = new ArrayList<>(lighting.lamps());
         var opaque = (groupMask & (1 << DrawGroup.OPAQUE.ordinal())) != 0
                 ? uploadLayer(section, surfaces, DrawGroup.OPAQUE, game, atlasCells, meshLights, false) : null;
         TerrainSectionMeshes.Layer<DepthGeometry> leaves = null;
@@ -392,7 +398,8 @@ public final class TerrainScene {
                     ? uploadTranslucentFallback(section, surfaces, water == null, glass == null) : null;
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     fallbackDepth,
-                    new SectionData(BlockLights.uniqueSources(meshLights), usage.finishSection(atlasCells)));
+                    new SectionData(BlockLights.uniqueSources(meshLights), usage.finishSection(atlasCells),
+                            lighting.mergedAway(), lighting.mask()));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
@@ -831,7 +838,10 @@ public final class TerrainScene {
 
     public void releaseWaterMaterials() { waterMaterial.close(); }
 
-    private record SectionData(List<BlockLights.Source> lightSources, AtlasCellUsage.Section atlasCells) {}
+    public String lightSelectionStatus() { return lights.selectionStatus(); }
+
+    private record SectionData(List<BlockLights.Source> lightSources, AtlasCellUsage.Section atlasCells,
+                               int mergedAway, LightReachability.Section mask) {}
 
     public static Layer waterLayer(BiomeGenBase biome) {
         if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return Layer.WATER_SWAMP;

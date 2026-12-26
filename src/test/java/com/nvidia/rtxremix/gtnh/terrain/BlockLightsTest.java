@@ -24,6 +24,56 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void retainedTorchUsesReachHysteresisAndLowPowerCannotHideNearColor() {
+        var lights = new BlockLights(null, true, 128);
+        var torch = new BlockLights.Source(0, 64, 0, 14, BlockLights.Emitter.TORCH, 0, false);
+        var blue = new BlockLights.Source(110, 64, 0, 1, BlockLights.Emitter.GENERIC, 0,
+                false, null, new BlockLightColor(0, 0, 1), 0);
+        int[] expected = {2, 2, 1, 1, 2};
+        int i = 0;
+        for (int x : new int[]{126, 140, 158, 140, 126}) {
+            assertTrue(lights.beginFrame(x + 0.5, 64.5, 0.5, 0, 0));
+            lights.gather(List.of(torch, blue));
+            lights.draw();
+            assertEquals(expected[i++], lights.activeCount());
+        }
+        assertTrue(lights.selectionStatus().contains("added=3 removed=1"));
+        lights.reset();
+        assertTrue(lights.selectionStatus().contains("added=0 removed=0"));
+    }
+
+    @Test
+    void onlyClosedRoomsRemoveSourcesAndCrossingPanelSurvives() {
+        var lights = new BlockLights(null, true, 128);
+        var section = new com.nvidia.rtxremix.core.LightReachability.Section(0, 0, 0);
+        for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) {
+            if (x == 0 || x == 6 || x == 15 || z == 0 || z == 15 || y == 0 || y == 15) section.markSolid(x, y, z);
+        }
+        lights.replaceMask(null, section);
+        var panel = new BlockLights.Lamp(8, 8, 4, 7.98f, 0.98f,
+                new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 1, 0),
+                new org.joml.Vector3f(0, 0, 1), 1, 2, 3);
+        var candidates = List.of(new BlockLights.Source(12, 4, 6, 14, BlockLights.Emitter.TORCH, 0, false),
+                new BlockLights.Source(4, 8, 4, 15, BlockLights.Emitter.GLOWSTONE_FACE, 5, true, panel, null, 5));
+        assertTrue(lights.beginFrame(2, 3, 4, 0, 0));
+        lights.gather(candidates, 7);
+        lights.draw();
+        assertEquals(1, lights.activeCount());
+        assertTrue(lights.selectionStatus().contains("raw=9 merged=2 range=0 sealed=1"));
+        assertFalse(lights.beginFrame(2, 3, 4, 0, 0, true));
+        lights.replaceMask(section, null);
+        assertTrue(lights.beginFrame(2, 3, 4, 0, 0, true));
+        lights.gather(candidates, 7);
+        lights.draw();
+        assertEquals(2, lights.activeCount());
+        lights.replaceMask(null, section);
+        assertTrue(lights.beginFrame(2, 3, 4, 0, 0));
+        lights.gather(candidates, 7);
+        lights.draw();
+        assertEquals(1, lights.activeCount());
+    }
+
+    @Test
     void denseAreaPassesKeepTheirOrderAcrossTableGrowthAndHashSelectedLightsOnce() {
         var candidates = new ArrayList<BlockLights.Candidate>();
         var expected = new HashSet<BlockLights.Source>();
@@ -448,6 +498,8 @@ class BlockLightsTest {
 
         double fluxBefore = totalRedFlux(faces);
         var merged = BlockLights.mergeCoplanarFaces(faces);
+        assertEquals(faces.stream().mapToDouble(BlockLights::power).sum(),
+                merged.stream().mapToDouble(BlockLights::power).sum(), 0.01);
         // 1 merged ceiling + 1 tinted ceiling face + 1 merged antiblock wall + 4 lantern faces = 7.
         assertEquals(7, merged.size());
         assertEquals(fluxBefore, totalRedFlux(merged), 0.01);
