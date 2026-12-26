@@ -739,3 +739,7 @@ Antigravity 已独立核对配对选项与实验分组。实机确认延迟写�
 ### 同进程复核
 
 opt1 证实提前路径在相近频率下有节省，后期光学路径的候选数会高估校验通过数。opt2 定位到清玻璃叠水和模型之后的局部深度变化。请复核独立遮挡查询的生命周期与统计重置，后续局部化仅作用于晚期合成。
+
+### 区域直出审查
+
+独立分支 `codex/p0-optics-review` 延续 35c7556。请复核 DirectFrameProof 的全局无效位、奇数组填充、重用后的写入顺序，以及 TerrainComposite 对手部、深度、混合回退的限制。RenderOwnershipProbe 可在默认和 `-Drtxremix.gtnh.regionalDirect=false` 下运行，覆盖移动的未知片段、跨行、扩缩容与无效光追输入。opt3dh 固定场景平均值改善但 P99 仍不稳定。未合并。

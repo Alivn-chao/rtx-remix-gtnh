@@ -994,3 +994,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Reference Files** 1.21.1 的 WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，GTNH TerrainComposite.drawPass0、drawPass0Fallback。
 - **Porting Strategy / Required Differences** E 类。上游直接跳过被接管的地形层，GTNH 需要对宿主绘制附加 GPU 条件。即使计算着色器认可全帧，全是天空时仍可能没有片段写入。仅在统计模式下交替使用普通与抽样查询，结果就绪后统计，复用已有绘制，查询状态不参与下一帧决策。无需条件回退后移除。
 - **Tests** FramePathStatsTest、RenderOwnershipProbe 的连续通过、拒绝、状态重置与恢复，NightCutoutProbe。
+
+## 2026-12-27 · 后期合成按区域保留已验证的 RTX 颜色
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，C API 0.19.0、Runtime 2555bbc3。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** 1.21.1 的 WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput、RemixRenderer.submitFrame。公开 dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c` 的 src/dxvk/rtx_render/rtx_remix_api.cpp 用于核对 Present 边界。
+- **Porting Strategy** B 类沿用已接管场景输出 RTX 颜色、随后处理宿主层的顺序。E 类在 GTNH DirectFrameProof.check 与 TerrainComposite 的现有全屏绘制内完成分区选择。未改原生接口、Present 或提交次数。
+- **Required Differences** 1.7.10 的 Pass 1 及未覆盖模型仍会写入宿主帧缓冲。opt2 中约 162/14,400 组发生局部变化，旧路径为此重算整屏混合。只在后期保留宿主深度、已具备模型或光学层校验时使用局部结果。移除晚期宿主混合需求时一并删除。遇到无效 RTX 输出仍全局拒绝。
+- **Tests** FramePathStatsTest、RenderOwnershipProbe、NightCutoutProbe、[DH 实测 opt3dh](BENCHMARKS.md)。

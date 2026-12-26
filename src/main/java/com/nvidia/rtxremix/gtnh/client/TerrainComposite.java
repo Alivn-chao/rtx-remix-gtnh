@@ -13,6 +13,8 @@ import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
 final class TerrainComposite implements AutoCloseable {
+    private static final boolean REGIONAL_DIRECT = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
     private static final String FRAGMENT = String.join("", """
             #version 330 core
             #extension GL_ARB_texture_gather : require
@@ -1050,10 +1052,24 @@ final class TerrainComposite implements AutoCloseable {
                 return true;
             }
             """, """
+            // The section table and direct proof never share a draw. Only a
+            // completed late proof may select individual groups on this unit.
+            bool directAtPixel() {
+                if (directProofGroups == 0u) return false;
+                uvec2 header = texelFetch(terrainSections, 0).rg;
+                if (header.y != directProofGroups) return false;
+                if (header.x == 0u) return true;
+                if (earlyPass0 || header.x >= directProofGroups) return false;
+                const int groupSize = %d;
+                int stride = (textureSize(remixColor, 0).x + groupSize - 1) / groupSize;
+                ivec2 group = ivec2(gl_FragCoord.xy) / groupSize;
+                int index = group.y * stride + group.x;
+                return texelFetch(terrainSections, 1 + (index >> 1))[index & 1] == 1u;
+            }
+            """.formatted(DirectFrameProof.WORKGROUP_SIZE), """
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
-                // The coverage table is unused in whole-frame mode, so its texture unit holds the proof.
-                if (directProofGroups != 0u && all(equal(texelFetch(terrainSections, 0).rg, uvec2(0u, directProofGroups)))) {
+                if (directAtPixel()) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     if (preserveHand) {
                         if ((hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
@@ -2420,7 +2436,8 @@ final class TerrainComposite implements AutoCloseable {
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
                     compareShapes, compareShapes && allowShapeColor, compareOptics,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
-                    lateTranslucency != null && lateTranslucency.hostDepthOnly(), near, far) : 0;
+                    lateTranslucency != null && lateTranslucency.hostDepthOnly(),
+                    REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY, near, far) : 0;
             if (early && proof == 0) return false;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
@@ -2527,11 +2544,11 @@ final class TerrainComposite implements AutoCloseable {
 
     private int checkDirectFrame(int width, int height, boolean compareSnapshots, boolean allowReducedDepth,
             boolean beforeHand, boolean compareShapes, boolean allowShapeColor, boolean compareOptics,
-            boolean writesDepth, boolean translucentDepthOnly, float near, float far) {
+            boolean writesDepth, boolean translucentDepthOnly, boolean allowRegions, float near, float far) {
         try {
             if (directProof == null) directProof = new DirectFrameProof();
             return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand,
-                    compareShapes, allowShapeColor, compareOptics, writesDepth, translucentDepthOnly, near, far);
+                    compareShapes, allowShapeColor, compareOptics, writesDepth, translucentDepthOnly, allowRegions, near, far);
         } catch (RuntimeException | LinkageError failure) {
             directProofFailed = true;
             RemixClient.LOG.warn("RTX direct output proof unavailable. Using hybrid output.", failure);

@@ -19,6 +19,7 @@ final class FramePathStats {
     private int untilSample, untilDraw;
     private long pass0Written, pass0Fallback;
     private long earlyPass, earlyReject, latePass, lateReject;
+    private long regionalSamples, directGroups, totalGroups;
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -45,8 +46,13 @@ final class FramePathStats {
         if (written) pass0Written++; else pass0Fallback++;
     }
 
-    void proof(boolean early, boolean accepted) {
-        if (early) {
+    void proof(boolean early, int rejected, int completed, int expected) {
+        boolean accepted = expected > 0 && rejected == 0 && completed == expected;
+        if (!early && rejected > 0 && rejected < expected && completed == expected) {
+            regionalSamples++;
+            directGroups += expected - rejected;
+            totalGroups += expected;
+        } else if (early) {
             if (accepted) earlyPass++; else earlyReject++;
         } else {
             if (accepted) latePass++; else lateReject++;
@@ -126,6 +132,8 @@ final class FramePathStats {
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)
                 .append(" gpuProofEarlyPass=").append(earlyPass).append(" earlyReject=").append(earlyReject)
                 .append(" gpuProofLatePass=").append(latePass).append(" lateReject=").append(lateReject)
+                .append(" regionalSamples=").append(regionalSamples)
+                .append(" directGroups=").append(directGroups).append(" regionalGroups=").append(totalGroups)
                 .append(" lateOwnedOptics=").append(ownedOpticsLate)
                 .append(" lateHostOptics=").append(hostOpticsLate)
                 .append(", ").toString();

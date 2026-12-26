@@ -89,6 +89,7 @@ final class RenderOwnershipProbe {
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
                 verifyDirectFrameModelsAndOptics();
+                verifyDirectRegionsAfterResize();
                 verifyLocalHostSignFallback();
                 verifyEarlyPass0Fallback();
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT24);
@@ -1622,6 +1623,54 @@ final class RenderOwnershipProbe {
         System.out.println("PASS whole-frame RTX color/depth, fog parity, same-frame fallbacks and asynchronous output counts");
     }
 
+    private static void verifyDirectRegionsAfterResize() {
+        int fbo = glCreateFramebuffers();
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        boolean regional = Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            for (int width : new int[]{17, 33, 49, 17}) {
+                int height = width == 33 ? 33 : 17;
+                int host = texture(GL_RGBA8, width, height);
+                int depth = texture(GL_DEPTH_COMPONENT32F, width, height);
+                int rayColor = texture(GL_RGBA8, width, height);
+                int rayDepth = texture(GL_R32F, width, height);
+                int shape = texture(GL_R32F, width, height);
+                try {
+                    glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+                    glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+                    glViewport(0, 0, width, height);
+                    var target = TerrainComposite.currentTarget(fbo, width, height);
+                    glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, new float[]{1f, 0f, 0f, 1f});
+                    glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, new float[]{OPAQUE});
+                    glClearTexImage(rayColor, 0, GL_RGBA, GL_FLOAT, new float[]{0f, 1f, 0f, 1f});
+                    glClearTexImage(rayDepth, 0, GL_RED, GL_FLOAT, new float[]{OPAQUE});
+                    composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                    glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, new float[]{0.55f});
+                    glClearTexImage(shape, 0, GL_RED, GL_FLOAT, new float[]{0.55f});
+                    glTextureSubImage2D(shape, 0, width - 1, height - 1, 1, 1, GL_RED, GL_FLOAT, new float[]{1f});
+                    require(composite.checkpointLateRaster(target), "resized regional checkpoint");
+                    require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                            shape, 0, null, true, true, null, false,
+                            TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false), "resized region draw");
+                    require(readColor(width - 1, height - 1) == 0xff0000, "last partial group is unowned");
+                    int verified = regional ? 0x00ff00 : 0xff0000;
+                    require(readColor(width - 1, 0) == verified && readColor(0, height - 1) == verified
+                            && readColor(width - 2, height - 2) == verified, "group stride after resize " + width);
+                } finally {
+                    composite.discardTerrainPreview();
+                    composite.discardLateRasterCheckpoint();
+                    glDeleteTextures(new int[]{host, depth, rayColor, rayDepth, shape});
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "regional proof resize state");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glViewport(0, 0, WIDTH, 1);
+        }
+        System.out.println("PASS partial 16x16 groups across odd dimensions, growth and shrink");
+    }
+
     private static void verifyDirectFrameModelsAndOptics() {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
@@ -1684,7 +1733,10 @@ final class RenderOwnershipProbe {
             require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "allowShapeColor accepts submitted chest color over depth-only terrain");
 
-            require(stats.status().contains("gpuProofLatePass=1 lateReject=1"),
+            boolean regions = Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
+            String expected = regions ? "gpuProofLatePass=1 lateReject=0 regionalSamples=1 directGroups=1 regionalGroups=2"
+                    : "gpuProofLatePass=1 lateReject=1 regionalSamples=0";
+            require(stats.status().contains(expected),
                     "delayed GPU proof distinguishes the first two candidates: " + stats.status());
 
             // 3. Mismatched chest depth rejects direct output and preserves uncaptured entity color.
@@ -1700,6 +1752,47 @@ final class RenderOwnershipProbe {
                     shapes, 0, null, true, true, null, false, direct, true, true), "direct mismatched chest draw");
             require(readColor(3) == HOST_OVERLAY && readColor(0) == RTX,
                     "mismatched entity depth rejects direct output and preserves host entity");
+
+            // Move a single unknown fragment across the workgroup boundary. The
+            // neighbors have a validated model but a deliberately different RTX
+            // ray depth, so hybrid and direct write visibly different colors.
+            for (int bad : new int[]{0, WIDTH - 1, 0}) {
+                colors(hostColor, host);
+                depths(hostDepth, terrain);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                Arrays.fill(afterChest, 0.55f);
+                Arrays.fill(shape, 0.55f);
+                shape[bad] = 1f;
+                Arrays.fill(chestColor, HOST_OVERLAY);
+                depths(hostDepth, afterChest);
+                depths(shapes, shape);
+                colors(hostColor, chestColor);
+                require(composite.checkpointLateRaster(target), "regional ownership checkpoint");
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        shapes, 0, null, true, true, null, false, direct, true, true), "regional model draw");
+                int adjacent = bad == 0 ? 1 : WIDTH - 2;
+                int other = bad == 0 ? WIDTH - 1 : 0;
+                require(readColor(bad) == HOST_OVERLAY && readColor(adjacent) == HOST_OVERLAY,
+                        "unverified group keeps host model color");
+                require(readColor(other) == (regions ? RTX : HOST_OVERLAY),
+                        "only the independently verified group uses direct color");
+                require(Math.abs(readDepth(other) - 0.55f) < 1e-6f, "regional color preserves host depth");
+
+                glTextureSubImage2D(rayColor, 0, bad, 0, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 0f, 0f));
+                colors(hostColor, chestColor);
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        shapes, 0, null, true, true, null, false, direct, true, true), "invalid alpha draw");
+                require(readColor(other) == HOST_OVERLAY, "one unwritten RTX texel vetoes every region");
+                colors(rayColor, rtx);
+                traced[bad] = Float.NaN;
+                depths(rayDepth, traced);
+                colors(hostColor, chestColor);
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        shapes, 0, null, true, true, null, false, direct, true, true), "invalid depth draw");
+                require(readColor(other) == HOST_OVERLAY, "one invalid RTX depth vetoes every region");
+                traced[bad] = OPAQUE;
+                depths(rayDepth, traced);
+            }
 
             // 4. Direct output with owned Pass 1 water + stained glass + clear glass over sky.
             for (boolean depthOnlyPass1 : new boolean[]{false, true}) {
@@ -3372,8 +3465,12 @@ final class RenderOwnershipProbe {
     }
 
     private static int texture(int format, int width) {
+        return texture(format, width, 1);
+    }
+
+    private static int texture(int format, int width, int height) {
         int texture = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(texture, 1, format, width, 1);
+        glTextureStorage2D(texture, 1, format, width, height);
         glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

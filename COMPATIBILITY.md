@@ -468,3 +468,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 `-Drtxremix.gtnh.frameStats=true` 时，pass0TransSkipped 更名为 pass0TransConditional。gpuProofEarlyPass / earlyReject 与 gpuProofLatePass / lateReject 分别记录 GPU 校验样本。默认关闭，未改变画质配置。
 
 启用 frameStats 后，pass0WrittenSamples 和 pass0FallbackSamples 对应实际 GL_ANY_SAMPLES_PASSED 的两种结果，每 32 次提前绘制尝试抽样一次。它们反映宿主条件命令的执行条件，和 GPU 覆盖校验样本分开统计。
+
+## 2026-12-27 · 晚期颜色回退
+
+`-Drtxremix.gtnh.regionalDirect=false` 可恢复原来的整帧决策，默认开启。适用条件包括深度预览、保留宿主深度、具备直出资格及可校验的模型或透明层。RTX 颜色未写满、深度异常、输入尺寸不满足校验要求或工作组未全部完成时禁止区域直出。不放宽物体白名单、手部或 HUD 保护。

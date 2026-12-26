@@ -34,12 +34,26 @@ class FramePathStatsTest {
         assertFalse(stats.drawSampleDue());
         assertFalse(stats.drawSampleDue());
         assertTrue(stats.drawSampleDue());
-        stats.proof(true, true);
+        stats.proof(true, 0, 2, 2);
         stats.pass0Result(false);
-        stats.proof(false, false);
+        stats.proof(false, 2, 2, 2);
         var status = stats.status();
         assertTrue(status.contains("pass0WrittenSamples=0 pass0FallbackSamples=1"));
         assertTrue(status.contains("gpuProofEarlyPass=1 earlyReject=0 gpuProofLatePass=0 lateReject=1"));
+    }
+
+    @Test void incompleteAndGloballyInvalidFramesNeverCountAsRegional() {
+        var stats = new FramePathStats();
+        stats.proof(false, 2, 6, 6);
+        stats.proof(false, 1, 3, 3);
+        stats.proof(false, 0, 5, 5);
+        stats.proof(false, Integer.MIN_VALUE | 1, 4, 4);
+        stats.proof(false, 2, 3, 4);
+        stats.proof(false, 4, 4, 4);
+        stats.proof(true, 1, 4, 4);
+        var status = stats.status();
+        assertTrue(status.contains("gpuProofEarlyPass=0 earlyReject=1 gpuProofLatePass=1 lateReject=3"));
+        assertTrue(status.contains("regionalSamples=2 directGroups=6 regionalGroups=9"));
     }
 
     @Test void handCheckpointIsNeitherBorrowedNorCopiedAgain() {
