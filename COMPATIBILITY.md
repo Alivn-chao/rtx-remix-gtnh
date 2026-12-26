@@ -444,3 +444,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### P0-3 混合帧深度
 
 `-Drtxremix.gtnh.borrowHostDepth=false` 禁用末次深度借用。非标准目标、渲染缓冲、深度写回、手部和待绘制降水保持旧逻辑。启用 `-Drtxremix.gtnh.frameStats=true` 时，early decisions 是提前路径遇到的首个原因，opaque batches 按宿主调用计数，QUERY 表示交给 GPU 判断。finalDepthCopies / borrowedDepth 只统计最后一次合成的深度来源，不含更早的地形、实体和透明快照。
+
+## 2026-12-27 · 缓存箱子背景优化
+
+`-Drtxremix.gtnh.opaqueTileBackground=false` 可关闭新增列表分类。默认开启，要求第一人称、世界实体列表仅含观察者、当帧地形覆盖及采集可用。仅接受原版箱子、陷阱箱和末影箱对应的原版分派器、方块身份和 Angelica 箱子缓存。GT 通用分派器的扩展仅限 5.09.54.265 和 5.09.54.279，排除 IMTERenderer 和自定义网格提供器。未知可见方块实体、列表超限、失效对象继续保留地形颜色。lastTileBlocker 表示最近一次阻塞类型，需结合本段计数增量判断。双箱、末影箱、动态开合、自定义材质和 DH 联用尚未单独实测。

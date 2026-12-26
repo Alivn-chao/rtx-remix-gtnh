@@ -702,3 +702,7 @@ Antigravity 已独立核对配对选项与实验分组。实机确认延迟写�
 ### P0-3 交接
 
 保留 DirectFrameProof、GeometryDepthMask 和 GPU 条件回退。请在合入前复核 ReadOnlyHostDepth 对附件、深度采样器、天气及生命周期的限制，及混合着色器对实体颜色变化的保护。未新增逐帧 GPU 回读。主机房早期阻塞项为 OPTICS，不透明颜色保留原因为 TILE_BACKGROUND。缩小范围前必须确认同帧透明材质及未知 TESR 的背景需求。
+
+### P0-3 缓存箱子与混合帧
+
+待独立复核。请检查 Angelica 缓存模型和 GT 通用分派器的边界，尤其是第三方替换材质、双箱与末影箱。核对 visibleClearGlass 对提交形状和两处宿主检查点的要求，以及后续未知 TESR 能否否决整份列表。保留未覆盖对象及原有 Pass 0 条件回退。

@@ -670,6 +670,11 @@ final class TerrainComposite implements AutoCloseable {
             bool clearGlassInFront(float depth, float background) {
                 return surface(depth) && (depth <= background || viewDepth(depth) - viewDepth(background) <= 0.006);
             }
+            bool submittedShapeAt(ivec2 pixel, float depth) {
+                float shape = texelFetch(shapeDepth, pixel, 0).r;
+                float distance = viewDepth(depth);
+                return surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
+            }
             bool visibleClearGlass(ivec2 pixel, float depth, float previewDepth, float traced, float background) {
                 float finalDepth = texelFetch(terrainDepth, pixel, 0).r;
                 vec4 finalColor = texelFetch(rasterColor, pixel, 0);
@@ -690,6 +695,11 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 // An entity may have replaced the preview depth before the first raster checkpoint.
                 if (surface(background) && depthMatches(traced, background, 0.0)) return true;
+                // Refracted rays can miss the model at the raster coordinate. Require a
+                // submitted shape at the live pre-glass depth before accepting that ray.
+                if (fullyCoveredTerrain && !hostTerrainColor && preserveColor && background < previewDepth
+                        && surface(background) && hitsAtOrBeyond(traced, depth)
+                        && submittedShapeAt(pixel, background)) return true;
                 if ((fullyCoveredTerrain || partialTerrain) && background == previewDepth
                         && hitsAtOrBeyond(traced, depth)) return true;
                 return background == previewDepth && (depthMatches(traced, depth, 0.0)
@@ -1211,10 +1221,7 @@ final class TerrainComposite implements AutoCloseable {
                 bool matchesOwnedShape = false;
                 if (requireTerrainCoverage && !coveredTerrain) {
                     if (!preserveColor || !surface(rasterDepth)) discard;
-                    float shape = texelFetch(shapeDepth, pixel, 0).r;
-                    float shapeDistance = viewDepth(rasterDepth);
-                    matchesOwnedShape = surface(shape)
-                            && abs(viewDepth(shape) - shapeDistance) <= max(0.008, 0.001 * shapeDistance);
+                    matchesOwnedShape = submittedShapeAt(pixel, rasterDepth);
                     if (!matchesOwnedShape) discard;
                 }
                 // Preserve host ownership before resolving the independent DH layer.
@@ -1344,8 +1351,7 @@ final class TerrainComposite implements AutoCloseable {
                 float distance = viewDepth(raster);
                 bool matchesShape = matchesOwnedShape && raster == rasterDepth;
                 if (!matchesShape && preserveColor) {
-                    float shape = texelFetch(shapeDepth, pixel, 0).r;
-                    matchesShape = surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
+                    matchesShape = submittedShapeAt(pixel, raster);
                 }
                 if (specialOnly && !matchesShape) discard;
                 if (traced <= 0.0) discard;

@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.api.tesr.TesrMeshProvider;
+import com.gtnewhorizons.angelica.config.AngelicaConfig;
 import com.gtnewhorizons.angelica.mixins.interfaces.ITileEntityBoundingBoxCache;
 import com.gtnewhorizons.angelica.rendering.TileEntityRenderBoundsRegistry;
 import com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer;
@@ -231,7 +233,8 @@ final class EarlyEntityProbe {
         return (MathHelper.sin(phase) + 1) * amplitude;
     }
 
-    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit) {
+    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit,
+            boolean classifyBackground, boolean allowCachedChest, FramePathStats stats) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
         if (renderer == null || renderer.getWorld() != world) return false;
         tiles.collect(candidates, modelLimit, MAX_INSPECT, tile -> {
@@ -245,13 +248,31 @@ final class EarlyEntityProbe {
                 var actual = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
                 var expected = tile.getClass() == TileEntityChest.class
                         ? TileEntityChestRenderer.class : TileEntityEnderChestRenderer.class;
-                return actual != null && actual.getClass() == expected
-                        ? BlockEntityCandidates.Kind.MODEL : BlockEntityCandidates.Kind.UNKNOWN;
+                if (actual == null || actual.getClass() != expected || actual instanceof TesrMeshProvider) {
+                    return BlockEntityCandidates.Kind.UNKNOWN;
+                }
+                if (allowCachedChest && AngelicaConfig.enableTESRChestCache && stockChest(world, tile)) {
+                    // VanillaModelMeshes only uses WHITE (OPAQUE, depth writes) for the base,
+                    // lid and knob. The normal dispatcher still captures and draws each part.
+                    return BlockEntityCandidates.Kind.OPAQUE_MODEL;
+                }
+                return BlockEntityCandidates.Kind.MODEL;
             }
-            if (machines != null && machines.terrainOnly(world, tile)) return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+            if (machines != null && machines.terrainOnly(world, tile, classifyBackground && modelLimit == 0)) {
+                return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+            }
             return outsideStaticBounds(renderer, tile) ? BlockEntityCandidates.Kind.CULLED : BlockEntityCandidates.Kind.UNKNOWN;
         });
+        if (stats != null) stats.tiles(tiles);
         return tiles.complete();
+    }
+
+    private static boolean stockChest(World world, TileEntity tile) {
+        if (world.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord) != tile) return false;
+        var block = world.getBlock(tile.xCoord, tile.yCoord, tile.zCoord);
+        if (block != tile.getBlockType()) return false;
+        return tile.getClass() == TileEntityChest.class ? block == Blocks.chest || block == Blocks.trapped_chest
+                : tile.getClass() == TileEntityEnderChest.class && block == Blocks.ender_chest;
     }
 
     // Section-gated Angelica can accept the whole section without testing individual boxes.
@@ -269,6 +290,7 @@ final class EarlyEntityProbe {
                 && !inView(renderer, box);
     }
 
+    boolean hasOpaqueTileModels() { return tiles.opaqueModels() != 0; }
     boolean needsBlockEntityBackground() { return tiles.needsBackground(); }
 
     void capture(World world, Object viewer, SceneCamera camera, float tick, WorldEntityCapture cache) {

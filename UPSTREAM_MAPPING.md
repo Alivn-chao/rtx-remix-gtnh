@@ -959,3 +959,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留提交顺序与 Present。E 类处理宿主后续绘制仍依赖原深度的差异。纯色输出时，借用当帧深度，建立仅挂颜色的临时绘制目标。采样器沿用深度副本的 nearest/clamp。原深度不挂在正在写的目标上，不依赖有邻域采样风险的原地读写。
 - **Required Differences** 宿主先画地形，再分派实体、透明与晚期叠层。保留两个时间点的 RGB 和深度验证，手部、天气与深度写入继续保留快照。精确匹配的地形像素提前结束，物理透明只处理有对应表面的像素。未知 TESR 仍保留宿主背景。只扩大检查上限，不扩大模型信任范围。若宿主能像上游直接提交全部层，可以移除此桥。
 - **Tests** BlockEntityCandidatesTest、FramePathStatsTest、RenderOwnershipProbe 的 RG32F 透明玻璃与未采集实体遮挡、GL 目标和采样器恢复、NightCutoutProbe。实机范围与未测项见 BENCHMARKS。
+
+## 2026-12-27 · P0-3 缓存箱子与地形背景
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft main `aca09afafe4e779d940c80fcac97d4b5daa51996`、基线 `9ead8c2b959d5f12287f2120dc237d29a19b179f`、发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3）。公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica 2.2.43、46、53 分别为 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`、`996fb54cb05e256ea6039f4e2c8457a221a179b7`、`dc59b57c7d7c4754f143da9f02713de65c066972`。GTNewHorizons/GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`、5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`，另核对实机 5.09.54.265 字节码。
+- **Reference Files** 上游 1.21.1 的 minecraft/mixin/WorldRendererMixin.java 区段和全局 blockentities、minecraft/RemixRenderer.java#renderAndSubmitFrame、submitFrame，公开 src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_Present。Angelica 的 tesr/MixinTileEntityChestRenderer、MixinTileEntityEnderChestRenderer、VanillaModelMeshes.renderChest、TesrMaterial 在上述三版的对应文件逐个相同。GT 的 gregtech/common/render/BaseMetaTileEntityRenderer.renderTileEntityAt 仅调用 IMTERenderer。
+- **Porting Strategy** B 类沿用上游实体提交顺序，E 类在 Angelica 地形绘制之前复用一次方块实体列表遍历。已知不透明的晚期模型可以不依赖地形颜色，但仍需经过常规分派、采集和绘制。提前提交仍需保存候选模型且受数量限制。仅判断背景时才扩大 GT 通用分派器范围。
+- **Required Differences** 1.7.10 的透明与方块实体在宿主上分时绘制。地形和箱子同时只写深度会让被清玻璃拒绝的像素露出底色。保留模型自身颜色，沿用 GeometryDepthMask 已提交形状及原深度容差，在两次宿主检查点均通过时允许折射射线偏离箱子。未新增 GPU 回读。宿主不再需要晚期合成时可移除这一适配。
+- **Tests** BlockEntityCandidatesTest、TileBackgroundTest、RenderOwnershipProbe 的 RG32F 玻璃模型匹配、深度错位、叠层和前景射线，NightCutoutProbe。实机范围见 BENCHMARKS。

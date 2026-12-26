@@ -659,6 +659,32 @@ final class RenderOwnershipProbe {
                     "read-only host depth restores draw and sampler state");
             require(readColor(0) == RTX, "reused RG32F clear glass follows updated live terrainPreviewDepth");
             require(readColor(1) == HOST_OVERLAY, "reused RG32F clear glass preserves uncaptured entity behind glass");
+            int shapes = texture(GL_R32F);
+            try {
+                Arrays.fill(depthFrame2, 0.85f);
+                depths(hostDepth, depthFrame2);
+                colors(hostColor, host);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                Arrays.fill(depthFrame2, 0.65f);
+                depths(hostDepth, depthFrame2);
+                depthFrame2[1] = 0.81f;
+                depths(shapes, depthFrame2);
+                Arrays.fill(host, HOST_OVERLAY);
+                colors(hostColor, host);
+                require(composite.checkpointLateRaster(target), "owned chest checkpoint");
+                host[2] = HOST_BACKGROUND;
+                colors(hostColor, host);
+                hits[3] = 0.2f;
+                depths(rtxDepth, hits);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        shapes, 0, null, true, true, state, false), "owned chest behind glass");
+                require(readColor(0) == RTX, "submitted chest permits refracted hit");
+                require(readColor(1) == HOST_OVERLAY, "mismatched shape keeps model color");
+                require(readColor(2) == HOST_BACKGROUND, "late overlay survives submitted shape");
+                require(readColor(3) == HOST_OVERLAY, "foreground hit cannot prove glass coverage");
+            } finally {
+                glDeleteTextures(shapes);
+            }
             require(glGetError() == GL_NO_ERROR, "rg32f clear glass OpenGL error");
             System.out.println("PASS reused RG32F clear glass reads live terrainPreviewDepth");
         } finally {

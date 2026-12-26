@@ -11,7 +11,7 @@ import static com.nvidia.rtxremix.gtnh.client.BlockEntityCandidates.outsideDispa
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlockEntityCandidatesTest {
-    @org.junit.jupiter.api.Test
+    @Test
     void machineRoomDoesNotOutgrowInspectionAndUnknownTailStillRequiresColor() {
         var entries = new BlockEntityCandidates<Integer>();
         entries.collect(visit -> {

@@ -9,10 +9,20 @@ final class FramePathStats {
     enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
     private final long[] early = new long[Early.values().length];
     private final long[] opaque = new long[Opaque.values().length];
+    private final long[] tileStops = new long[BlockEntityCandidates.Stop.values().length];
+    private Class<?> lastBlocker;
+    private long opaqueModelLists, backgroundReleased;
     private long late, optics, models, host, weather, finalDepthCopies, borrowedDepth;
 
     void early(Early reason) { early[reason.ordinal()]++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+
+    void tiles(BlockEntityCandidates<?> tiles) {
+        tileStops[tiles.stop().ordinal()]++;
+        if (tiles.blocker() != null) lastBlocker = tiles.blocker();
+        if (tiles.opaqueModels() > 0) opaqueModelLists++;
+        if (!tiles.needsBackground()) backgroundReleased++;
+    }
 
     void finalDepth(boolean borrowed, boolean copied) {
         if (borrowed) borrowedDepth++;
@@ -58,6 +68,10 @@ final class FramePathStats {
         }
         summary(result, ", early decisions", Early.values(), early);
         summary(result, ", opaque batches", Opaque.values(), opaque);
+        summary(result, ", tile lists", BlockEntityCandidates.Stop.values(), tileStops);
+        result.append(" opaqueModelLists=").append(opaqueModelLists)
+                .append(" backgroundReleased=").append(backgroundReleased);
+        if (lastBlocker != null) result.append(" lastTileBlocker=").append(lastBlocker.getName());
         return result.append(", finalDepthCopies=").append(finalDepthCopies)
                 .append(" borrowedDepth=").append(borrowedDepth).append(", ").toString();
     }

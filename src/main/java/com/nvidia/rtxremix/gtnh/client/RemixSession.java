@@ -111,6 +111,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean DIRECT_ENTITIES = RemixClient.booleanProperty("rtxremix.gtnh.pass0Entities", true);
     private static final boolean REDUCED_PASS0 = RemixClient.booleanProperty("rtxremix.gtnh.pass0ReducedDepth", true);
     private static final boolean PROBE_EARLY_ENTITIES = Boolean.getBoolean("rtxremix.gtnh.probeEarlyEntities");
+    private static final boolean TILE_BACKGROUND_CHECK = RemixClient.booleanProperty(
+            "rtxremix.gtnh.opaqueTileBackground", true);
     private final EarlyEntityProbe earlyProbe = RemixClient.angelicaLoaded() && (DIRECT_ENTITIES || PROBE_EARLY_ENTITIES)
             ? new EarlyEntityProbe() : null;
     private final TessellatorColorHandoff tessellatorColor;
@@ -195,6 +197,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private CompositeDepthFrame.Target angelicaDepthOnlyTarget;
     private boolean retainedTerrainColorForDirectOutput;
     private boolean keepBlockEntityBackground;
+    private boolean keepTileModelColor;
     private boolean primaryTerrainHasOptics;
     private Predicate<TerrainSection.OpaqueCoverage> angelicaTerrainCoverage;
     private Predicate<TerrainSection.OpaqueCoverage> directTerrainCoverage;
@@ -500,6 +503,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
         retainedTerrainColorForDirectOutput = false;
+        keepTileModelColor = false;
         angelicaTerrainRange = null;
         primaryTerrainCovered = false;
         cameraUnderwater = false;
@@ -648,6 +652,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return direct && !underwater && !nativeDepth && blockEntityDraws.getAsBoolean();
     }
 
+    static boolean onlyViewer(List<?> entities, Object viewer) {
+        return viewer != null && entities.size() == 1 && entities.get(0) == viewer;
+    }
+
     void assessAngelicaTerrain(Minecraft game, Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
             BooleanSupplier blockEntityDraws, boolean reloadPending) {
@@ -723,11 +731,18 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             try {
                 Consumer<Predicate<TileEntity>> candidates = listed ? blockEntities : ignored -> {};
                 int modelLimit = (pass0Eligible || PROBE_EARLY_ENTITIES) ? EarlyEntityProbe.LIMIT : 0;
-                if (!earlyProbe.inspectTiles(game.theWorld, camera, candidates, modelLimit)) {
+                // A tile-only proof cannot release the background for an unknown entity layer.
+                boolean classifyBackground = checkBackground && TILE_BACKGROUND_CHECK
+                        && onlyViewer(game.theWorld.loadedEntityList, game.renderViewEntity);
+                if (!earlyProbe.inspectTiles(game.theWorld, camera, candidates, modelLimit,
+                        classifyBackground, classifyBackground && chestCaptureReady,
+                        checkBackground ? pathStats : null)) {
                     if (pass0Eligible) countEarly(Early.TILES);
                     return;
                 }
                 if (checkBackground && !earlyProbe.needsBlockEntityBackground()) {
+                    // Rejected glass pixels need the model's own color over depth-only terrain.
+                    keepTileModelColor = earlyProbe.hasOpaqueTileModels();
                     keepBlockEntityBackground = false;
                     angelicaTerrainCoverage = null;
                 }
@@ -876,7 +891,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean wantsAngelicaEntityDepthOnly() {
-        if (stagedEntities || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()
+        if (stagedEntities || keepTileModelColor || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()
                 || !composite.hasCoveredTerrainPreview()) return false;
         var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
         return target != null && composite.hasCoveredTerrainPreview(target);
@@ -2010,6 +2025,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         pass0Target = null;
         directTerrainCoverage = null;
         retainedTerrainColorForDirectOutput = false;
+        keepTileModelColor = false;
         stagedEntities = false;
         outputWidth = outputHeight = traceWidth = traceHeight = 0;
         composite.discardTerrainPreview();
