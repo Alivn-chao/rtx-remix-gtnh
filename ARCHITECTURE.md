@@ -284,3 +284,7 @@ Angelica 的 solid 和 cutout_mipped 共享一次提前提交机会。CeleritasT
 ## 2026-12-26 · 灯光选择
 
 LightReachability 的遮挡位图和区段网格一起发布和撤销。每次最多遍历 8192 个单元，封闭结果只用于普通灯选择，不裁剪几何。功率使用与 LightInfo 相同的颜色、面积和半径。
+
+### 配对 Runtime 的采样设置（P0-2）
+
+默认由 Runtime 决定三个光追阶段。显式实验通过 PrimaryRayQuery 在图形设置生效后的已提交帧写一次，在另一帧回读即结束。/rtx status 按需报告 G-buffer，日志记录实际尺寸和采样解析值。没有逐帧轮询。

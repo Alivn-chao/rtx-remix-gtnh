@@ -166,6 +166,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final Map<Option, String> localGraphics = new EnumMap<>(Option.class);
     private boolean atmosphereCloudLighting;
     private long compositedFrames;
+    private PrimaryRayQuery primaryRayQuery;
     private long primaryTerrainFrames;
     private long directOutputCandidates;
     private long directOutputHostFallbacks;
@@ -350,7 +351,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if (nativePresent) MainThreadExec.runOnMainThread(() -> api.startup(startup));
             else api.startup(startup);
             started = true;
-            configurePrimaryRayQuery(api);
             api.setConfigVariable("rtx.viewDistance.distanceMode", "0");
             api.setConfigVariable("rtx.playerModel.enableInPrimarySpace", "False");
             api.setConfigVariable("rtx.playerModel.enablePrimaryShadows", "True");
@@ -431,6 +431,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth, boolean nativePresent,
             OffscreenResizeWindow resizeWindow, Path gameDirectory) {
         this.api = api;
+        primaryRayQuery = PrimaryRayQuery.create(gameDirectory,
+                System.getProperty("rtxremix.gtnh.rayQueryRayGen"), System::getenv);
         this.interop = interop;
         this.composite = composite;
         composite.reconstruction(GraphicsSettings.reconstructedColor(api.getConfigVariableResolved("rtx.upscalerType")));
@@ -885,6 +887,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public CameraInfo captureCamera(OpaqueInput frame) {
+        if (primaryRayQuery != null) configurePrimaryRayQuery();
         applyGraphicsSettings();
         var view = cameraCapture.capture(camera, frame.minecraft().renderViewEntity, frame.partialTicks());
         hostFarPlane = camera.parameters().farPlane;
@@ -1227,29 +1230,20 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return true;
     }
 
-    private static void configurePrimaryRayQuery(RemixAPI api) {
-        String option = "rtx.renderPassGBufferRaytraceMode";
+    private void configurePrimaryRayQuery() {
         try {
-            // Keep the Runtime's custom mode and environment overrides. Only change where
-            // the same G-buffer ray query executes, never lighting, sampling or resolution.
-            if (System.getenv("DXVK_RENDER_PASS_GBUFFER_RAYTRACE_MODE") != null
-                    || System.getenv("DXVK_RAYTRACE_MODE_PRESET_TYPE") != null
-                    || !GraphicsSettings.useRayQueryRayGen(glGetString(GL_RENDERER),
-                            System.getProperty("rtxremix.gtnh.rayQueryRayGen"),
-                            api.getConfigVariableResolved("rtx.raytraceModePreset"),
-                            api.getConfigVariableResolved(option))) return;
-            // Auto otherwise restores the vendor default (CS) at the next preset update.
-            api.setConfigVariable("rtx.raytraceModePreset", "0");
-            try {
-                api.setConfigVariable(option, "1");
-            } catch (RuntimeException | LinkageError ex) {
-                api.setConfigVariable("rtx.raytraceModePreset", "1");
-                throw ex;
+            var result = primaryRayQuery.advance(compositedFrames, !pendingGraphics.isEmpty(),
+                    api::getConfigVariableResolved, api::setConfigVariable);
+            if (result == PrimaryRayQuery.Result.WAIT) return;
+            if (result == PrimaryRayQuery.Result.APPLIED) {
+                RemixClient.LOG.info("Verified RTX G-buffer Ray Query (RGS) after preset application.");
+            } else if (result == PrimaryRayQuery.Result.NOT_APPLIED) {
+                RemixClient.LOG.warn("RTX G-buffer mode did not resolve to RGS. Retaining Runtime choice.");
             }
-            RemixClient.LOG.info("Requested RTX G-buffer Ray Query (RGS).");
         } catch (RuntimeException | LinkageError ex) {
             RemixClient.LOG.warn("Keeping the Runtime's G-buffer execution mode.", ex);
         }
+        primaryRayQuery = null;
     }
 
     static boolean shouldRequestNativePresent(String configuredProperty) {
@@ -2740,6 +2734,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     String graphicsStatus() {
+        RemixClient.LOG.info("RTX resolved settings (output {}x{}, primary depth {}x{}): {}",
+                outputWidth, outputHeight, traceWidth, traceHeight, PrimaryRayQuery.sampling(api::getConfigVariableResolved));
         return "Graphics preset " + switch (api.getConfigVariableResolved("rtx.graphicsPreset")) {
             case "0" -> "ultra";
             case "1" -> "high";
@@ -2760,7 +2756,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             case "3" -> "TAA-U";
             case "4" -> "XeSS";
             default -> "native resolution";
-        } + (nativePresent ? ", Vulkan presentation" : "");
+        } + ", G-buffer " + PrimaryRayQuery.describe(api::getConfigVariableResolved)
+                + (nativePresent ? ", Vulkan presentation" : "");
     }
 
     private String directOutputStatus() {

@@ -943,3 +943,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** A 类照搬功率策略、形状和测试，仅改包名。B 类将上游功率距离比、1.5 倍迟滞及局部位图洪泛适配到 GTNH 按需选择，实际灯面面积乘以合并后辐亮度。E 类保留配额与宿主发布/撤销时机。
 - **Required Differences** 1.7.10 宿主无完整列连通图，只有随驻留网格发布的方块快照。分片遍历精确体素，只有闭合结果才排除普通灯。队列溢出、触及未知区段、相机在实心体内或重建未完成时保留。网格、机器指示灯和原有区域配额不受连通性限制。已有闭合区域不因无关上传而失效。近 48 格跳过功率门槛。后续有完整场景列信息时收敛至上游。
 - **Tests** 382 项 JVM，RTX 5070 两组离屏探针和独立进程对照见 BENCHMARKS。Antigravity 交叉审查指出全局 pending 导致重选、同值对象重建破坏迟滞，已按发布边界和内容相等修正。模组实心墙、临界区段和开门瞬时跳变仍需验证。
+
+## 2026-12-26 · P0-2 Runtime 设置读回
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `9ead8c2b959d5f12287f2120dc237d29a19b179f`、main `aca09afafe4e779d940c80fcac97d4b5daa51996`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。公开 NVIDIAGameWorks/dxvk-remix `a437ee8c763e95442150ef28d39077a7bd6b866a`、`98b84ec85ecafc8a75d63e85e855987f5b078c0c`。
+- **Reference Files** packaging/rtx.conf、rtxremix-java/src/com/nvidia/rtxremix/RemixAPI.java#getConfigVariableResolved / setConfigVariable、native/remixbridge.cpp 和 native/include/remix_c.h。公开 src/dxvk/rtx_render/rtx_options.cpp#updateRaytraceModePresets、rtx_options.h 及 rtx_option_layer.cpp#resolveConfigPaths、rtx_option_constants.h。
+- **Porting Strategy** B 类原样调用配对 0.19.0。E 类启动适配仅用于显式实验。公开实现的 Auto 会延后写三个阶段，配对版在实际启动后覆盖了原请求。等队列清空并完成合成，改一次再读回，后续不对抗用户配置。等 Runtime 可在同一事务保证预设与选项顺序时移除。
+- **Required Differences** 未知选项单独标记，报告区分原生接口解析值和配置声明。没有新增 JNI 或降低采样。用户设定、配置重定向和非自动模式优先。
+- **Tests** RayQueryModeTest 覆盖启动顺序、错误恢复、手动配置、未知选项。实机与限制见 BENCHMARKS 中 P0-2。
