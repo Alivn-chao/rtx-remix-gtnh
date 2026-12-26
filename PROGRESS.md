@@ -351,3 +351,10 @@ DH 远树轮廓在 70° 主世界副本完成 144 帧同进程对照。297 项 J
 ## 2026-12-27 · P0-3 混合场景方块实体
 
 完成缓存箱子与 GT 通用分派器背景分类，修正玻璃之后的模型颜色回退。396 项 JVM 测试、RTX 5070 RenderOwnershipProbe 和 224 项夜间剪裁对照通过。一次隔离启动中，三个无告示牌场景共 1,326 批不透明地形从全彩改为只写深度，保留箱子模型颜色。带字告示牌仍触发全彩。详见 BENCHMARKS。整帧直出仍受光学几何限制，待处理局部宿主叠层及透明层归属。尚未完成真实基地、资源重载和故障恢复验收。
+
+## 2026-12-27 · P0-3 光学所有权分离与整帧直出突破（`gemini/p0-optics-ownership`）
+
+- 4 个独立提交已推送至 `origin/gemini/p0-optics-ownership`：`74cf066`（Pass 0 光学与箱子接管 + `EarlyEntityProbe` 修复）、`a35d6ae`（Late `DIRECT_IF_COVERED` 光学与模型整帧直出 + `DirectFrameProof` 分阶段证明）、`134cd69`（原版告示牌 `HOST_OPAQUE` 局部回退 + 文本排除 + `GeometryDepthMask` 缓存顺序调整）、`e080336`（修复 `hasTranslucentGeometry()` 阻断含水 Pass 0 + 保留 `frameHasHostOpaqueTiles`）。
+- 401/401 JVM 单测、RTX 5070 `RenderOwnershipProbe`（含 Pass 1 条件回退、模型/光学直出、告示牌局部回退）及 `NightCutoutProbe`（224/224）全项通过。
+- 隔离 RTX 5070 实机（2560×1440、DLSS Quality `1707×960`、RR 开、FG 关、128 灯、3 次反弹）：`base`、`baseglass`、`baseglasswater` 全部达到 **241/241（100%）提前 Pass 0 直出**（`baseglasswater` 同时 **241/241 GPU 条件跳过 Pass 1**）；`basepanglasswater` 达到 **220/241 提前直出 + 21/241 后期直出 = 100% 整帧直出**；`p0-dh-on`（DH 开启 `baseglasswater`）达到 **241/241（100%）后期直出**；`baselargeglasswatersign` 地形全彩批次从 `482/482` 降至 **`0/482`（100% `DEPTH_ONLY`）**，告示牌文字与玻璃后箱子目视核验无缺陷。
+- 待办/诚实瓶颈记录：独立进程 A/B 中 `p0-on3` 平均 47.0–50.0 FPS（GPU 均值 2270 MHz），`p0-off` 为 52.8–56.3 FPS（GPU 均值 2375 MHz），`p0-dh-on` 为 51.7 FPS；后续需在同一进程做 ABBA 交替复测消除升频漂移，并单独量化 `DirectFrameProof` 2560×1440 计算着色器、`GL_QUERY_WAIT_INVERTED` 前端等待与 `EarlyEntityProbe` 606 机 CPU 扫描耗时，以及真实存档、资源重载与 `TileExtendedNode` 等未知 TESR 局部回退。

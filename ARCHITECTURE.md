@@ -296,3 +296,10 @@ LightReachability 的遮挡位图和区段网格一起发布和撤销。每次�
 ## 2026-12-27 · 方块实体背景与模型颜色
 
 BlockEntityCandidates 区分当前列表能否释放地形颜色，以及是否需要为提前提交暂存模型。仅检查背景时，遇到缓存箱子继续遍历，遇到未知对象立即保留背景。释放背景后 keepTileModelColor 让箱子继续写入宿主颜色和深度，供后续无法验证的像素使用。TerrainComposite.visibleClearGlass 复用已提交模型的形状深度，校验的是玻璃背后的宿主深度。折射射线仍需位于玻璃上或更远处。
+
+## 2026-12-27 · 光学所有权分离与局部告示牌回退（`gemini/p0-optics-ownership`）
+
+- **`ChunkManager.SectionOwnership`**：在不破坏既有 `OpaqueStatus` 兼容语义的前提下，将区块段细分为 `INCOMPLETE`、`OPAQUE_ONLY`、`OWNED_OPTICS`（清玻璃/染色玻璃/水均就绪、启用且零 `translucentFallback`）和 `HOST_OPTICS`（存在回退材质、未完成透明构建、被禁用或缺少清玻璃透明网格）。
+- **Early Pass 0 光学与箱子接管**：`tryAngelicaPass0` 与 `compositeOpaque(submittingPass0)` 对 `OPAQUE_ONLY` / `OWNED_OPTICS` 区块及完整 `OWNED` 的 Pass 1 列表开放提前直出，启用水体时跳过旧版 `keepHostDepth` 标记，并将 Pass 1 半透明绘制挂在 `drawPass0Fallback`（`GL_QUERY_WAIT_INVERTED`）上——GPU 成功时跳过不透明地形与 Pass 1 全部绘制，失败时同帧回退。`EarlyEntityProbe` 仅在非学习帧切只写深度，确保 `VerifiedEntityLayer` 学到与 `queuePass0Fallback` 完全一致的 `RenderLayer`；视锥外箱子不再中止探测，且若发生未预期回调立即在 `finish()` 中作废验证。
+- **Late `DIRECT_IF_COVERED` 扩展**：`DirectFrameProof` 增加阶段 1（`terrain` → `beforeLate`，核验 `shapeDepth`）和阶段 2（`beforeLate` → `final`，核验 `beforeWater`/`afterWater`/`waterMask`）的逐像素校验。含已提交模型或无回退光学层时保持 `writeDepth=false`，保留宿主精确深度并持续启用 `ReadOnlyHostDepth`（`borrowedDepth`，零末次深度复制）；直接输出路径对水体应用 `scatterWater` + `transitionWater` + 大气透视，对开阔天空前的清玻璃/染色玻璃保留 RTX 颜色。
+- **告示牌局部宿主回退**：`BlockEntityCandidates.Kind.HOST_OPAQUE` 允许原版 `TileEntitySign` 释放整层地形颜色背景（保持 `keepTileModelColor=true` 保护文字及玻璃后箱子），同时标记 `stageable()=false` 阻止进入 Pass 0；若后续遇到未知混合 TESR（如 `TileExtendedNode`），仍会强制 `needsBackground()=true`。`RemixClient.beginWorldEntityRender` 排除含非空文本的告示牌，防止 Angelica 2.2.53 将木板写入 `shapeDepth` 覆盖文字；`frameHasHostOpaqueTiles` 跨越 `earlyProbe.finish()` 传递至 `compositeOpaque` 跳过无意义的 `DirectFrameProof` 派发。

@@ -2,6 +2,31 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  独立本地实现，尚未交叉审查或合入远端。
 
+## 2026-12-27 · P0-3 扩大 RTX 整帧直出与渲染所有权（`gemini/p0-optics-ownership`，基线 `2ff4391`）
+
+- **目标与配置**：RTX 5070 Desktop、2560×1440、DLSS Quality（`1707×960`）、Ray Reconstruction ON、Frame Generation OFF、128 灯预算、最多 3 次反弹（`min=1`），保持全部画质与 GPU 覆盖证明不变。
+- **Git 分支与 4 个独立功能提交（未合并主线，未修改 Codex 目录）**：
+  - `74cf0662aca4ed233fa53c4f5f6cc39e33f9b224` — `feat(pass0)`: 分离 `ChunkManager.SectionOwnership`、解锁 Early Pass 0 接管 RTX 拥有的清玻璃/染色玻璃/水、Pass 1 接入 `drawPass0Fallback` 条件跳过、修复 `EarlyEntityProbe` 学习帧材质层失配/视锥外箱子中止/转头子集校验/GT 已审计通用分派器与 `populated` 判定。
+  - `a35d6ae5a5fde2bf6b48a03efdb83c421fb35a3e` — `feat(direct)`: 扩展 `DirectFrameProof` 与 `TerrainComposite` 的 Late `DIRECT_IF_COVERED` 路径，在 DH 开启/夜间/学习帧等场景下验证已提交模型（`shapeDepth`）和无回退光学层（`waterMask`），保持 `ReadOnlyHostDepth`（`borrowedDepth`）与水体散射一致。
+  - `134cd69a16eacd8785f26eeec04352ed4cabb47f` — `feat(ownership)`: 新增 `BlockEntityCandidates.Kind.HOST_OPAQUE` 释放原版站立/墙面告示牌整层地形背景，并在 `RemixClient.beginWorldEntityRender` 排除含文本告示牌保护 Angelica 2.2.53 文字；`GeometryDepthMask.renderShapes` 缓存检查前移省去移动帧冗余 GL 查询。
+  - `e0803360bd72efb6427d0dd166410d0f50172d99` — `fix(pass0)`: 修复 `RemixSession.hasTranslucentGeometry()` 在 `submittingPass0 && pass0OwnedOptics` 启用水体后返回 `true` 导致 `keepHostDepth=true` 拒掉 Pass 0 的实机问题；跨 `earlyProbe.finish()` 保留 `frameHasHostOpaqueTiles`。
+- **回退开关（均默认 `true`）**：`rtxremix.gtnh.pass0OwnedOptics`、`rtxremix.gtnh.pass0KnownGtDispatcher`、`rtxremix.gtnh.directOwnedOptics`、`rtxremix.gtnh.hostOpaqueTileBackground`。
+- **验证证据**：
+  - **JVM 单测**：**`401/401` PASS**（0 errors / 0 failures / 0 skipped）。
+  - **RTX 5070 离屏探针**：`RenderOwnershipProbe`（含 Pass 1 条件跳过、模型/光学直出与水体散射、告示牌局部回退且玻璃后箱子无灰白块）全项 PASS；`NightCutoutProbe` **`224/224` PASS**。
+  - **RTX 5070 隔离实机（`p0-on3` / `p0-off` / `p0-dh-on`，2560×1440 DLSS Quality，240 帧/场景）**：
+    - `base`：`0% → 100%`（241/241 Early Pass 0，482 批不透明地形 GPU 跳过），`50.0 FPS` vs `56.3 FPS`（`p0-off`）。
+    - `baseglass`：`0% → 100%`（241/241 Early Pass 0，482 批跳过），`48.5 FPS` vs `55.7 FPS`。
+    - `baseglasswater`：`0% → 100%`（241/241 Early Pass 0 + 241/241 Pass 1 GPU 跳过），`48.4 FPS` vs `53.6 FPS`。
+    - `basepanglasswater`：`0% → 100%`（220/241 Early Pass 0 + 21/241 Late Direct），`47.0 FPS` vs `52.9 FPS`。
+    - `baselargeglasswatersign`：地形全彩批次 **`482 → 0`（100% `DEPTH_ONLY`）**，`48.8 FPS` vs `52.8 FPS`；告示牌 `"TEST" / "ABCD 0123"` 锐利可读。
+    - `p0-dh-on`（DH 开启 `baseglasswater`）：**`241/241 (100%)` Late Direct**，**`51.7 FPS`**（P50 `19.38 ms`），`borrowedDepth=241`、`finalDepthCopies=0`。
+    - 画面像素差：`ON vs OFF` `meanMaxChDiff` `1.04–1.40/255`，玻璃后箱子无灰白块，水/玻璃反射折射完好。
+- **诚实阻塞与待 Codex 复核**：
+  1. 独立进程 A/B 存在 GPU 升频频率差（`p0-on3` 均值 `2270 MHz` vs `p0-off` `2375 MHz`），且 Pass 0 新增 `DirectFrameProof` 2560×1440 计算着色器 + `GL_QUERY_WAIT_INVERTED` 同步开销尚未拆解；下一步请做**同进程 `ABBA` 交替对照**并加 GPU 时间戳定位 Host 开销。
+  2. `TileExtendedNode` 等未知/半透明 TESR、降水、夜间、`translucentFallback` 仍触发混合或宿主路径。
+  3. 真实大型玩家存档、自定义资源包与长时间动态箱子/重载回归尚未执行。
+
 ## 2026-12-22 · 大型 GTNH 基地帧率综合优化（`gemini/base-fps-optimization`，基线 `e5fb8a5`）
 
 - **用户实机诊断**：在大型 GTNH 基地（2560×1361 / DLSS Auto，约 38–39 fps）的 `/rtx status` 显示四大主瓶颈：

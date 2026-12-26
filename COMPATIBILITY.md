@@ -448,3 +448,17 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ## 2026-12-27 · 缓存箱子背景优化
 
 `-Drtxremix.gtnh.opaqueTileBackground=false` 可关闭新增列表分类。默认开启，要求第一人称、世界实体列表仅含观察者、当帧地形覆盖及采集可用。仅接受原版箱子、陷阱箱和末影箱对应的原版分派器、方块身份和 Angelica 箱子缓存。GT 通用分派器的扩展仅限 5.09.54.265 和 5.09.54.279，排除 IMTERenderer 和自定义网格提供器。未知可见方块实体、列表超限、失效对象继续保留地形颜色。lastTileBlocker 表示最近一次阻塞类型，需结合本段计数增量判断。双箱、末影箱、动态开合、自定义材质和 DH 联用尚未单独实测。
+
+## 2026-12-27 · 光学所有权与局部告示牌回退开关（`gemini/p0-optics-ownership`）
+
+新增 4 个独立回退开关（均默认 `true`，设 `false` 并重启即可逐项退回 `2ff4391` 行为）：
+
+| JVM 参数 | 作用 | 关闭后行为 |
+| --- | --- | --- |
+| `-Drtxremix.gtnh.pass0OwnedOptics=false` | 允许完整归属且零 `translucentFallback` 的清玻璃/染色玻璃/水进入 Early Pass 0，并由 `drawPass0Fallback` 条件跳过 Pass 1 | 退回仅纯不透明区块可进入 Pass 0 |
+| `-Drtxremix.gtnh.pass0KnownGtDispatcher=false` | 允许已审计 GT 5.09.54.265/279 无 `IMTERenderer` 通用分派器在 Pass 0 分类 | 退回仅背景检查阶段放宽该分派器 |
+| `-Drtxremix.gtnh.directOwnedOptics=false` | 允许含已提交模型或无回退光学层的帧走 Late `DIRECT_IF_COVERED`（保留 `ReadOnlyHostDepth`） | 退回仅纯不透明无模型帧可走后期直出 |
+| `-Drtxremix.gtnh.hostOpaqueTileBackground=false` | 允许原版 `TileEntitySign`（站立/墙面，原生渲染器）以 `HOST_OPAQUE` 释放地形背景并保护文本 | 退回告示牌触发整层地形全彩 |
+
+- **已知边界**：含 `translucentFallback`、未完成透明构建、夜间（`sunY < -0.04`）、水下、降水或 `distantTerrain` 时 Pass 0 自动回退至 Late Direct（DH 开启下 `baseglasswater` 实测 100% 后期直出）或混合合成；`TileExtendedNode` 等未知/半透明 TESR 仍保留整层背景与混合路径；含文本告示牌排除出 `WorldEntityCapture` 以保护 Angelica 2.2.53 上的文字，不参与直出证明。
+- **未验证项**：真实大型玩家存档、自定义资源包、多方块/动态开合箱子长时间回归、降水与夜间直出、跨进程 ABBA 性能复测及 `DirectFrameProof` 耗时拆解。
