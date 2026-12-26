@@ -16,19 +16,54 @@ final class DirectFrameProof implements AutoCloseable {
             layout(binding = 0) uniform sampler2D remixColor;
             layout(binding = 1) uniform sampler2D remixDepth;
             layout(binding = 2) uniform sampler2D rasterDepth;
+            layout(binding = 3) uniform sampler2D beforeWaterDepth;
+            layout(binding = 4) uniform sampler2D waterMask;
+            layout(binding = 5) uniform sampler2D afterWaterDepth;
             layout(binding = 6) uniform sampler2D rasterColor;
+            layout(binding = 7) uniform sampler2D shapeDepth;
+            layout(binding = 10) uniform sampler2D beforeLateColor;
+            layout(binding = 11) uniform sampler2D beforeLateDepth;
+            layout(binding = 12) uniform sampler2D beforeWaterColor;
+            layout(binding = 13) uniform sampler2D afterWaterColor;
             layout(binding = 15) uniform sampler2D beforeHandColor;
             layout(binding = 16) uniform sampler2D terrainColor;
             layout(binding = 17) uniform sampler2D terrainDepth;
             uniform bool compareHost;
             uniform bool allowReducedDepth;
             uniform bool compareBeforeHand;
+            uniform bool compareShapes;
+            uniform bool allowShapeColorChange;
+            uniform bool compareOptics;
+            uniform bool deferredWaterWritesDepth;
+            uniform bool hostTranslucentDepthOnly;
+            uniform vec2 clipPlanes;
             uniform ivec2 frameSize;
             layout(std430, binding = 0) buffer FrameOutputProof { uint rejected; uint completedGroups; };
             shared uint groupRejected;
             shared uint groupInvalid;
             shared ivec2 sharedDepthSize;
             shared uint sharedNativeDepth;
+
+            bool surface(float d) {
+                return d > 0.0 && d < 1.0;
+            }
+
+            float viewDepth(float d) {
+                float n = clipPlanes.x, f = clipPlanes.y;
+                return n * f / (f - d * (f - n));
+            }
+
+            bool submittedShapeAt(ivec2 pixel, float d) {
+                float shape = texelFetch(shapeDepth, pixel, 0).r;
+                float distance = viewDepth(d);
+                return surface(shape) && abs(viewDepth(shape) - distance) <= max(0.008, 0.001 * distance);
+            }
+
+            bool sameWaterFront(float raster, float mask) {
+                if (abs(raster - mask) <= 3.0 / 16777215.0) return true;
+                float distance = viewDepth(mask);
+                return abs(viewDepth(raster) - distance) <= max(0.006, distance * 0.0004);
+            }
 
             bool pixelUncovered(ivec2 pixel, ivec2 size, ivec2 depthSize, bool nativeDepth) {
                 ivec2 ray = ivec2(pixel.x, size.y - pixel.y - 1);
@@ -42,12 +77,46 @@ final class DirectFrameProof implements AutoCloseable {
                 float depth = texelFetch(remixDepth, depthRay, 0).r;
                 if (!(depth > 0.0 && depth <= 1.0)) return true;
                 if (!compareHost) return false;
-                vec4 hostColor = compareBeforeHand ? texelFetch(beforeHandColor, pixel, 0)
-                        : texelFetch(rasterColor, pixel, 0);
+                vec3 cF = (compareBeforeHand ? texelFetch(beforeHandColor, pixel, 0)
+                        : texelFetch(rasterColor, pixel, 0)).rgb;
+                float dF = texelFetch(rasterDepth, pixel, 0).r;
+                float d0 = texelFetch(terrainDepth, pixel, 0).r;
+                vec3 c0 = texelFetch(terrainColor, pixel, 0).rgb;
                 // Compare visible RGB channels only: Minecraft's swapchain never displays framebuffer
                 // alpha, while DH Pass 1 transparent copies can clear alpha to 0 on untouched sky pixels.
-                return texelFetch(rasterDepth, pixel, 0).r != texelFetch(terrainDepth, pixel, 0).r
-                        || any(notEqual(hostColor.rgb, texelFetch(terrainColor, pixel, 0).rgb));
+                if (!compareShapes && !compareOptics) {
+                    return dF != d0 || any(notEqual(cF, c0));
+                }
+                float d1 = texelFetch(beforeLateDepth, pixel, 0).r;
+                vec3 c1 = texelFetch(beforeLateColor, pixel, 0).rgb;
+                if (d1 != d0 || any(notEqual(c1, c0))) {
+                    if (!compareShapes || !surface(d1) || d1 >= d0 || !submittedShapeAt(pixel, d1)
+                            || (!allowShapeColorChange && any(notEqual(c1, c0)))) return true;
+                }
+                if (!compareOptics) {
+                    return dF != d1 || any(notEqual(cF, c1));
+                }
+                float dW0 = texelFetch(beforeWaterDepth, pixel, 0).r;
+                vec3 cW0 = texelFetch(beforeWaterColor, pixel, 0).rgb;
+                float dW1 = texelFetch(afterWaterDepth, pixel, 0).r;
+                vec3 cW1 = texelFetch(afterWaterColor, pixel, 0).rgb;
+                if (d1 != dW0 || any(notEqual(c1, cW0)) || dF != dW1 || any(notEqual(cF, cW1))) return true;
+                if (dW1 != dW0 || any(notEqual(cW1, cW0))) {
+                    if (hostTranslucentDepthOnly && any(notEqual(cW1, cW0))) return true;
+                    vec2 phys = texelFetch(waterMask, pixel, 0).rg;
+                    if (!surface(phys.r) || phys.g >= 1.5 || phys.r >= dW0) return true;
+                    if (deferredWaterWritesDepth) {
+                        if (!surface(dW1)) return true;
+                        if (phys.g < 0.5) {
+                            if (!sameWaterFront(dW1, phys.r)) return true;
+                        } else if (!sameWaterFront(dW1, phys.r) && !(dW1 > phys.r && dW1 < dW0)) {
+                            return true;
+                        }
+                    } else if (dW1 != dW0) {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             void main() {
@@ -67,6 +136,20 @@ final class DirectFrameProof implements AutoCloseable {
                                 || any(notEqual(size, textureSize(terrainDepth, 0)))
                                 || any(notEqual(size, textureSize(terrainColor, 0)))
                                 || any(notEqual(size, hostColorSize));
+                        if (!invalid && (compareShapes || compareOptics)) {
+                            invalid = any(notEqual(size, textureSize(beforeLateDepth, 0)))
+                                    || any(notEqual(size, textureSize(beforeLateColor, 0)));
+                        }
+                        if (!invalid && compareShapes) {
+                            invalid = any(notEqual(size, textureSize(shapeDepth, 0)));
+                        }
+                        if (!invalid && compareOptics) {
+                            invalid = any(notEqual(size, textureSize(beforeWaterDepth, 0)))
+                                    || any(notEqual(size, textureSize(afterWaterDepth, 0)))
+                                    || any(notEqual(size, textureSize(beforeWaterColor, 0)))
+                                    || any(notEqual(size, textureSize(afterWaterColor, 0)))
+                                    || any(notEqual(size, textureSize(waterMask, 0)));
+                        }
                     }
                     groupInvalid = invalid ? 1u : 0u;
                 }
@@ -95,6 +178,12 @@ final class DirectFrameProof implements AutoCloseable {
     private final int compareHost = glGetUniformLocation(program, "compareHost");
     private final int allowReducedDepth = glGetUniformLocation(program, "allowReducedDepth");
     private final int compareBeforeHand = glGetUniformLocation(program, "compareBeforeHand");
+    private final int compareShapes = glGetUniformLocation(program, "compareShapes");
+    private final int allowShapeColorChange = glGetUniformLocation(program, "allowShapeColorChange");
+    private final int compareOptics = glGetUniformLocation(program, "compareOptics");
+    private final int deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
+    private final int hostTranslucentDepthOnly = glGetUniformLocation(program, "hostTranslucentDepthOnly");
+    private final int clipPlanes = glGetUniformLocation(program, "clipPlanes");
     private final int frameSize = glGetUniformLocation(program, "frameSize");
     private final int result = glCreateBuffers();
     private final int texture = glCreateTextures(GL_TEXTURE_BUFFER);
@@ -105,6 +194,13 @@ final class DirectFrameProof implements AutoCloseable {
     }
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand) {
+        return check(width, height, compareSnapshots, reducedDepthAllowed, beforeHand,
+                false, false, false, false, false, 0.05f, 256f);
+    }
+
+    int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand,
+            boolean shapes, boolean allowShapeColor, boolean optics, boolean writesDepth, boolean translucentDepthOnly,
+            float near, float far) {
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         try (var binding = new Binding(); var stack = MemoryStack.stackPush()) {
             glNamedBufferSubData(result, 0, stack.ints(0, 0));
@@ -113,6 +209,12 @@ final class DirectFrameProof implements AutoCloseable {
             glProgramUniform1i(program, compareHost, compareSnapshots ? 1 : 0);
             glProgramUniform1i(program, allowReducedDepth, reducedDepthAllowed ? 1 : 0);
             glProgramUniform1i(program, compareBeforeHand, beforeHand ? 1 : 0);
+            glProgramUniform1i(program, compareShapes, shapes ? 1 : 0);
+            glProgramUniform1i(program, allowShapeColorChange, allowShapeColor ? 1 : 0);
+            glProgramUniform1i(program, compareOptics, optics ? 1 : 0);
+            glProgramUniform1i(program, deferredWaterWritesDepth, writesDepth ? 1 : 0);
+            glProgramUniform1i(program, hostTranslucentDepthOnly, translucentDepthOnly ? 1 : 0);
+            glProgramUniform2f(program, clipPlanes, near, far);
             glProgramUniform2i(program, frameSize, width, height);
             glDispatchCompute(groups(width), groups(height), 1);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);

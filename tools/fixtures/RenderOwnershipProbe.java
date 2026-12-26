@@ -88,6 +88,7 @@ final class RenderOwnershipProbe {
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
+                verifyDirectFrameModelsAndOptics();
                 verifyEarlyPass0Fallback();
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT24);
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT32F);
@@ -1618,6 +1619,173 @@ final class RenderOwnershipProbe {
             glDeleteTextures(new int[] {hostColor, hostDepth, rayColor, rayDepth, reducedDepth, sky});
         }
         System.out.println("PASS whole-frame RTX color/depth, fog parity, same-frame fallbacks and asynchronous output counts");
+    }
+
+    private static void verifyDirectFrameModelsAndOptics() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8), rayDepth = texture(GL_R32F);
+        int shapes = texture(GL_R32F), physical = texture(GL_RG32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        var direct = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "direct models/optics target");
+            composite.setProjection(70f, 1f);
+            int[] host = new int[WIDTH], rtx = new int[WIDTH];
+            float[] terrain = new float[WIDTH], traced = new float[WIDTH], shape = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
+            Arrays.fill(terrain, OPAQUE);
+            Arrays.fill(traced, OPAQUE);
+            Arrays.fill(shape, 1f);
+            colors(rayColor, rtx);
+            depths(rayDepth, traced);
+
+            // 1. Direct output with owned chest depth-only (allowShapeColor=false) keeps borrowedDepth active.
+            var stats = new FramePathStats();
+            composite.frameStats(stats);
+            colors(hostColor, host);
+            depths(hostDepth, terrain);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+            float[] afterChest = terrain.clone();
+            afterChest[2] = 0.55f;
+            shape[2] = 0.55f;
+            depths(hostDepth, afterChest);
+            depths(shapes, shape);
+            require(composite.checkpointLateRaster(target), "direct chest depth-only checkpoint");
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                    shapes, 0, null, true, true, null, false, direct, true, false), "direct chest depth-only draw");
+            require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
+                    "direct output accepts submitted depth-only chest without overwriting host depth");
+            require(stats.status().contains("borrowedDepth=1"), "direct output with models borrows live host depth");
+
+            // 2. Color-changing chest fails when allowShapeColor=false, succeeds when allowShapeColor=true.
+            colors(hostColor, host);
+            depths(hostDepth, terrain);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+            int[] chestColor = host.clone();
+            chestColor[2] = HOST_OVERLAY;
+            colors(hostColor, chestColor);
+            depths(hostDepth, afterChest);
+            require(composite.checkpointLateRaster(target), "direct chest color checkpoint");
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                    shapes, 0, null, true, true, null, false, direct, true, false), "direct chest color rejected");
+            require(readColor(2) == HOST_OVERLAY && readColor(0) == RTX,
+                    "disallowed chest color change rejects direct output and preserves host color");
+            colors(hostColor, chestColor);
+            depths(hostDepth, afterChest);
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                    shapes, 0, null, true, true, null, false, direct, true, true), "direct chest color accepted");
+            require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
+                    "allowShapeColor accepts submitted chest color over depth-only terrain");
+
+            // 3. Mismatched chest depth rejects direct output and preserves uncaptured entity color.
+            colors(hostColor, host);
+            depths(hostDepth, terrain);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+            afterChest[3] = 0.55f;
+            chestColor[3] = HOST_OVERLAY;
+            colors(hostColor, chestColor);
+            depths(hostDepth, afterChest);
+            require(composite.checkpointLateRaster(target), "direct mismatched chest checkpoint");
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                    shapes, 0, null, true, true, null, false, direct, true, true), "direct mismatched chest draw");
+            require(readColor(3) == HOST_OVERLAY && readColor(0) == RTX,
+                    "mismatched entity depth rejects direct output and preserves host entity");
+
+            // 4. Direct output with owned Pass 1 water + stained glass + clear glass over sky.
+            for (boolean depthOnlyPass1 : new boolean[]{false, true}) {
+                Arrays.fill(terrain, OPAQUE);
+                terrain[10] = 1f; // Open sky behind clear glass
+                colors(hostColor, host);
+                depths(hostDepth, terrain);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                require(composite.checkpointLateRaster(target), "direct optics checkpoint");
+                composite.captureDeferredTranslucency(target, false, false);
+
+                float[] afterPass1 = terrain.clone();
+                afterPass1[4] = WATER;
+                afterPass1[5] = GLASS;
+                depths(hostDepth, afterPass1);
+                int[] pass1Color = host.clone();
+                if (!depthOnlyPass1) {
+                    pass1Color[4] = HOST_BLEND;
+                    pass1Color[5] = HOST_BLEND;
+                }
+                colors(hostColor, pass1Color);
+                composite.captureDeferredTranslucency(target, true, depthOnlyPass1);
+
+                var mask = stack.mallocFloat(WIDTH * 2);
+                for (int x = 0; x < WIDTH; x++) {
+                    if (x == 4) mask.put(WATER).put(0f);
+                    else if (x == 5) mask.put(GLASS).put(1f);
+                    else if (x == 10) mask.put(CLEAR).put(2f);
+                    else mask.put(1f).put(0f);
+                }
+                glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, mask.flip());
+                var opticsState = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, true,
+                        CameraInfoParameterizedEXT.builder().forward(0, -0.5f, 0.866f).right(1, 0, 0).up(0, 0.866f, 0.5f).build(),
+                        1f, 1f, depthOnlyPass1);
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, opticsState, false, direct, true, false),
+                        "direct optics draw depthOnly=" + depthOnlyPass1);
+                require(readColor(4) != RTX && readColor(4) != HOST_BLEND && Math.abs(readDepth(4) - WATER) < 1e-6f,
+                        "direct water applies scattering and preserves host water depth (got color=%06x depth=%.5f)"
+                                .formatted(readColor(4), readDepth(4)));
+                require(readColor(5) == RTX && Math.abs(readDepth(5) - GLASS) < 1e-6f,
+                        "direct stained glass keeps RTX color and host depth");
+                require(readColor(10) == RTX && readDepth(10) == 1f,
+                        "direct clear glass over open sky keeps RTX instead of discarding to sky");
+
+                // Closer unowned Pass 1 depth rejects direct proof.
+                float[] badPass1 = afterPass1.clone();
+                badPass1[5] = 0.25f;
+                int[] badPass1Color = pass1Color.clone();
+                badPass1Color[5] = HOST_OVERLAY;
+                colors(hostColor, host);
+                depths(hostDepth, terrain);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                require(composite.checkpointLateRaster(target), "direct bad pass1 checkpoint");
+                composite.captureDeferredTranslucency(target, false, false);
+                depths(hostDepth, badPass1);
+                colors(hostColor, badPass1Color);
+                composite.captureDeferredTranslucency(target, true, false);
+                var badState = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, true,
+                        new CameraInfoParameterizedEXT(), 0f, 0f, false);
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, badState, false, direct, true, false), "direct bad pass1 draw");
+                require(readColor(5) == HOST_OVERLAY && Math.abs(readDepth(5) - 0.25f) < 1e-6f,
+                        "closer unowned Pass 1 depth rejects direct output and preserves host");
+
+                // Late particle/overlay after Pass 1 rejects direct proof and preserves overlay.
+                colors(hostColor, host);
+                depths(hostDepth, terrain);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                require(composite.checkpointLateRaster(target), "direct late overlay checkpoint");
+                composite.captureDeferredTranslucency(target, false, false);
+                depths(hostDepth, afterPass1);
+                colors(hostColor, pass1Color);
+                composite.captureDeferredTranslucency(target, true, depthOnlyPass1);
+                int[] lateOverlay = pass1Color.clone();
+                lateOverlay[4] = HOST_OVERLAY;
+                colors(hostColor, lateOverlay);
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, opticsState, false, direct, true, false), "direct late overlay draw");
+                require(readColor(4) == HOST_OVERLAY,
+                        "late particle/overlay after Pass 1 rejects direct output and preserves overlay");
+            }
+            require(stats.status().contains("borrowedDepth="), "borrowedDepth tracked across direct optics draws");
+            require(glGetError() == GL_NO_ERROR, "direct models/optics OpenGL error");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rayColor, rayDepth, shapes, physical});
+        }
+        System.out.println("PASS direct whole-frame output with submitted models, owned optics, water scattering and live borrowed depth");
     }
 
     private static void verifyShapeMaskReuse() {
