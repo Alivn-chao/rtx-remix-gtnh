@@ -1008,3 +1008,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Upstream Reference / Reference Files** 沿用上节配对。对照 RemixRenderer.submitFrame 和公开 rtx_remix_api.cpp 的 Present 边界。
 - **Porting Strategy / Required Differences** E 类测试，GTNH 的后续 HUD 和窗口复制需要明确已获取与未完成提交的区别。未改生产代码。
 - **Tests** RendererFrameCoordinatorTest、RemixFrameStateTest、[opt4 隔离故障模拟](BENCHMARKS.md)。
+
+### 2026-12-27 · 已知宿主告示牌与后期模型遮挡
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`、Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** 1.21.1 WorldRendererMixin、RemixRenderer.submitFrame、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，GTNH EarlyEntityProbe.stockSign、RemixSession.compositeOpaque、TerrainComposite.draw。
+- **Porting Strategy** B 类保留宿主叠层。E 类仅对已分类为原版告示牌的后期场景允许未改动区域直出。
+- **Required Differences** 1.7.10 宿主绘制板面与文字。opt4 一块牌子就使整个画面混合。光学层之前的模型颜色或深度变化在严格模式下均拒绝该组，不能借用其他已提交模型的深度放行。原生深度播种、未知光学层、天气及未完成覆盖保持原限制。告示牌可完整提交时移除此特殊处理。
+- **Tests** RenderOwnershipProbe 与 [opt5 / opt6 同帧对照](BENCHMARKS.md)。

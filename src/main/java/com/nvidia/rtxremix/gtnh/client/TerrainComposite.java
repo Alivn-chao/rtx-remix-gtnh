@@ -13,7 +13,7 @@ import static org.lwjgl.opengl.GL45C.*;
 
 @Lwjgl3Aware
 final class TerrainComposite implements AutoCloseable {
-    private static final boolean REGIONAL_DIRECT = Boolean.parseBoolean(
+    static final boolean REGIONAL_DIRECT = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
     private static final String FRAGMENT = String.join("", """
             #version 330 core
@@ -2047,7 +2047,7 @@ final class TerrainComposite implements AutoCloseable {
         return terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewDepth(target) != 0;
     }
 
-    enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, EARLY_PASS0 }
+    enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, DIRECT_UNCHANGED_HOST, EARLY_PASS0 }
 
     boolean canTryPass0() { return !directProofFailed; }
 
@@ -2231,7 +2231,13 @@ final class TerrainComposite implements AutoCloseable {
         // Whole-frame proof covers verified terrain, submitted models, and owned optics
         // (including DLSS, DH, and held first-person items) while keeping ReadOnlyHostDepth active.
         boolean directOptics = lateTranslucency != null && lateTranslucency.fallbackMask() == 0;
-        boolean candidateDirect = output == WorldOutput.DIRECT_IF_COVERED && preserveRaster && ownedTerrain && !useSections
+        // A visible host sign can share a pixel with a submitted model. Reject all
+        // changes there, even if the depth is within the model matching tolerance.
+        boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST;
+        boolean checkUnchanged = unchangedHost && REGIONAL_DIRECT && !seedNativeDepth
+                && terrainPreview == TerrainPreview.DEPTH_ONLY;
+        boolean candidateDirect = (output == WorldOutput.DIRECT_IF_COVERED || checkUnchanged)
+                && preserveRaster && ownedTerrain && !useSections
                 && !directProofFailed && !strictDepth && !keepTerrainDepth && leaves == 0
                 && handoff == null && (lateTranslucency == null || directOptics);
         boolean candidateSeed = seedNativeDepth && ownedTerrain && !keepTerrainDepth && !hand && !strictDepth;
@@ -2246,7 +2252,7 @@ final class TerrainComposite implements AutoCloseable {
         if (direct) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         boolean seedDepth = candidateSeed && standardClip;
         boolean writeDepth = leaves != 0 || seedDepth
-                || (direct && (early || (nativeDirectDepth && shape == 0 && lateTranslucency == null)));
+                || (direct && (early || (nativeDirectDepth && !unchangedHost && shape == 0 && lateTranslucency == null)));
 
         int previousRead = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
         int previousDraw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
@@ -2431,13 +2437,14 @@ final class TerrainComposite implements AutoCloseable {
             if (shape != 0) {
                 glBindTextureUnit(7, shape);
             }
-            boolean compareShapes = !early && shape != 0;
+            boolean compareShapes = !early && !unchangedHost && shape != 0;
             boolean compareOptics = !early && lateTranslucency != null && lateTranslucency.hostDrawCaptured();
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
                     compareShapes, compareShapes && allowShapeColor, compareOptics,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
                     lateTranslucency != null && lateTranslucency.hostDepthOnly(),
-                    REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY, near, far) : 0;
+                    REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
+                            && (compareShapes || compareOptics || checkUnchanged), near, far) : 0;
             if (early && proof == 0) return false;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;

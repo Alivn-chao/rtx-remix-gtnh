@@ -1335,13 +1335,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 pathStats.lateOwnedOptics(hasOwnedOptics, hasHostOptics);
             }
             boolean hostSign = frameHasHostOpaqueTiles;
-            boolean directEligible = !needsHost && !hostSign && !weather.hasPendingDraws() && !hasHostOptics
+            boolean protectHost = hostSign && TerrainComposite.REGIONAL_DIRECT && DIRECT_OWNED_OPTICS && !seedNativeDepth;
+            boolean directEligible = !needsHost && (!hostSign || protectHost) && !weather.hasPendingDraws() && !hasHostOptics
                     && (DIRECT_OWNED_OPTICS || (!hasOwnedOptics && shapeDepth == 0));
             if (directEligible && imagesColorMatchesTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
                     && directTerrainCoverage.test(terrain::coversOpaque)) {
-                output = TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
+                output = protectHost ? TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST
+                        : TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
                 var game = Minecraft.getMinecraft();
-                allowShapeColor = keepTileModelColor && !keepBlockEntityBackground
+                allowShapeColor = !protectHost && keepTileModelColor && !keepBlockEntityBackground
                         && onlyViewer(game.theWorld.loadedEntityList, game.renderViewEntity);
                 directOutputCandidates++;
             }

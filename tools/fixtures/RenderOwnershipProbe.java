@@ -1739,6 +1739,16 @@ final class RenderOwnershipProbe {
             require(stats.status().contains(expected),
                     "delayed GPU proof distinguishes the first two candidates: " + stats.status());
 
+            // The exact same submitted shape must not vouch for an overlapping
+            // local sign at matching depth, even if shape color is otherwise allowed.
+            colors(hostColor, chestColor);
+            depths(hostDepth, afterChest);
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                    shapes, 0, null, true, true, null, false,
+                    TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST, true, true), "host overlap at shape depth");
+            require(readColor(2) == HOST_OVERLAY && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
+                    "a matching shape cannot overwrite a protected host overlay");
+
             // 3. Mismatched chest depth rejects direct output and preserves uncaptured entity color.
             colors(hostColor, host);
             depths(hostDepth, terrain);
@@ -1941,6 +1951,20 @@ final class RenderOwnershipProbe {
             require(readColor(1) == RTX, "submitted chest behind clear glass stays RTX with no gray-white block");
             require(readColor(2) == 0x3b2a14 && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "unsubmitted host sign board and text stay intact over depth-only terrain");
+            var stats = new FramePathStats(1);
+            composite.frameStats(stats);
+            for (int pass = 0; pass < 2; pass++) {
+                colors(hostColor, afterTiles);
+                depths(hostDepth, tileDepth);
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        shapes, 0, null, true, true, state, false,
+                        TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST, true, true), "protected sign composite");
+                require(readColor(1) == RTX && readColor(2) == 0x3b2a14, "sign stays over the glass and model");
+                require(Math.abs(readDepth(2) - 0.55f) < 1e-6f, "sign preserves authoritative host depth");
+            }
+            String regional = TerrainComposite.REGIONAL_DIRECT
+                    ? "regionalSamples=1 directGroups=1 regionalGroups=2" : "regionalSamples=0";
+            require(stats.status().contains(regional), "protected sign group: " + stats.status());
             require(glGetError() == GL_NO_ERROR, "local sign fallback OpenGL error");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);

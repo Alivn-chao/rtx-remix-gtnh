@@ -265,7 +265,7 @@ final class DirectFrameProof implements AutoCloseable {
             boolean shapes, boolean allowShapeColor, boolean optics, boolean writesDepth, boolean translucentDepthOnly,
             boolean allowRegions, float near, float far) {
         int texels = 1 + (groupCount(width, height) + 1) / 2;
-        boolean useRegions = allowRegions && compareSnapshots && (shapes || optics) && texels <= maxResultTexels;
+        boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
         ensureResult(useRegions ? texels : 1);
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         try (var binding = new Binding(); var stack = MemoryStack.stackPush()) {
