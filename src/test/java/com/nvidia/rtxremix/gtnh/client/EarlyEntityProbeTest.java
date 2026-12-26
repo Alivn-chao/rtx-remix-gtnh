@@ -89,4 +89,12 @@ class EarlyEntityProbeTest {
         assertFalse(EarlyEntityProbe.finishValid(true, true));
         assertFalse(EarlyEntityProbe.finishValid(false, false));
     }
+
+    @Test
+    void pass0OwnedOpticsSkipsLegacyWaterDepthHandoff() {
+        assertFalse(RemixSession.needsLegacyWaterDepth(true, true, true));
+        assertTrue(RemixSession.needsLegacyWaterDepth(true, false, true));
+        assertTrue(RemixSession.needsLegacyWaterDepth(false, true, true));
+        assertFalse(RemixSession.needsLegacyWaterDepth(false, false, false));
+    }
 }

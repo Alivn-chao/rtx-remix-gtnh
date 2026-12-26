@@ -184,6 +184,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private long machineCandidates, conditionalLayers;
     private CompositeDepthFrame.Target pass0Target;
     private boolean pass0OwnedOptics;
+    private boolean frameHasHostOpaqueTiles;
     private List<TerrainSection.Build> pass0TranslucentBuilds = List.of();
     private boolean pass0TranslucentChecked;
     private boolean assessWaterAllowed, assessGlassAllowed;
@@ -514,6 +515,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
         pass0OwnedOptics = false;
+        frameHasHostOpaqueTiles = false;
         pass0TranslucentBuilds = List.of();
         pass0TranslucentChecked = false;
         primaryTerrainHasOwnedOptics = false;
@@ -633,6 +635,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         primaryTerrainHasOwnedOptics = false;
         primaryTerrainHasHostOptics = false;
         pass0OwnedOptics = false;
+        frameHasHostOpaqueTiles = false;
         pass0TranslucentBuilds = List.of();
         pass0TranslucentChecked = false;
         primaryTerrainCovered = false;
@@ -722,6 +725,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     // First failing condition only. In particular, do not walk translucent lists for diagnostics.
     private Early earlyBlocker(Minecraft game, Supplier<List<TerrainSection.Build>> translucentDraws) {
         pass0OwnedOptics = false;
+        frameHasHostOpaqueTiles = false;
         pass0TranslucentBuilds = List.of();
         pass0TranslucentChecked = false;
         if (primaryTerrainHasHostOptics) return Early.OPTICS;
@@ -799,6 +803,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     keepBlockEntityBackground = false;
                     angelicaTerrainCoverage = null;
                 }
+                frameHasHostOpaqueTiles = earlyProbe.hasHostOpaqueTiles();
             } catch (RuntimeException | LinkageError error) {
                 if (pass0Eligible) countEarly(Early.FAILED);
                 disableEarlyEntities(error);
@@ -1230,8 +1235,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return shapeDepth;
     }
 
+    static boolean needsLegacyWaterDepth(boolean submittingPass0, boolean pass0OwnedOptics, boolean hasVisibleWater) {
+        return !(submittingPass0 && pass0OwnedOptics) && hasVisibleWater;
+    }
+
     @Override
-    public boolean hasTranslucentGeometry() { return !terrain.visibleWater().isEmpty(); }
+    public boolean hasTranslucentGeometry() {
+        return needsLegacyWaterDepth(submittingPass0, pass0OwnedOptics, !terrain.visibleWater().isEmpty());
+    }
 
     @Override
     public boolean compositeOpaque(CompositeDepthFrame.Target target, InteropInfo images, int terrainSections,
@@ -1323,7 +1334,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 pathStats.late(hasHostOptics || hasOwnedOptics, shapeDepth != 0, needsHost, weather.hasPendingDraws());
                 pathStats.lateOwnedOptics(hasOwnedOptics, hasHostOptics);
             }
-            boolean hostSign = earlyProbe != null && earlyProbe.hasHostOpaqueTiles();
+            boolean hostSign = frameHasHostOpaqueTiles;
             boolean directEligible = !needsHost && !hostSign && !weather.hasPendingDraws() && !hasHostOptics
                     && (DIRECT_OWNED_OPTICS || (!hasOwnedOptics && shapeDepth == 0));
             if (directEligible && imagesColorMatchesTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
@@ -2147,6 +2158,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void beforeWindowChange() {
         pass0Target = null;
         pass0OwnedOptics = false;
+        frameHasHostOpaqueTiles = false;
         pass0TranslucentBuilds = List.of();
         pass0TranslucentChecked = false;
         directTerrainCoverage = null;
