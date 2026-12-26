@@ -72,6 +72,41 @@ class TileBackgroundTest {
         String status = stats.status();
         assertTrue(status.contains("UNKNOWN=1"));
         assertTrue(status.contains("lastTileBlocker=java.lang.String"));
-        assertTrue(status.contains("opaqueModelLists=1 backgroundReleased=1"));
+        assertTrue(status.contains("opaqueModelLists=1 hostOpaqueLists=0 backgroundReleased=1"));
+    }
+
+    @Test void hostOpaqueSignsReleaseTerrainBackgroundWithoutEnablingPass0Staging() {
+        var entries = new BlockEntityCandidates<Object>();
+        entries.collect(List.<Object>of("sign", "chest1", "chest2").iterator(), 1,
+                tile -> "sign".equals(tile) ? HOST_OPAQUE : OPAQUE_MODEL);
+        assertTrue(entries.complete());
+        assertFalse(entries.stageable());
+        assertFalse(entries.needsBackground());
+        assertEquals(1, entries.hostOpaque());
+        assertEquals(2, entries.opaqueModels());
+
+        entries.collect(List.<Object>of("sign", 99).iterator(), 0,
+                tile -> "sign".equals(tile) ? HOST_OPAQUE : UNKNOWN);
+        assertFalse(entries.complete());
+        assertFalse(entries.stageable());
+        assertTrue(entries.needsBackground());
+        assertEquals(BlockEntityCandidates.Stop.UNKNOWN, entries.stop());
+        assertEquals(Integer.class, entries.blocker());
+
+        var stats = new FramePathStats();
+        entries.collect(List.<Object>of("sign").iterator(), 0, tile -> HOST_OPAQUE);
+        stats.tiles(entries);
+        assertTrue(stats.status().contains("hostOpaqueLists=1 backgroundReleased=1"));
+    }
+
+    @Test void signTextHelperDetectsVisibleLinesOnly() {
+        assertFalse(RemixClient.hasSignText(null));
+        var blank = new net.minecraft.tileentity.TileEntitySign();
+        blank.signText = new String[]{"", "   ", null, ""};
+        assertFalse(RemixClient.hasSignText(blank));
+        blank.signText[1] = "TEST";
+        assertTrue(RemixClient.hasSignText(blank));
+        blank.signText = null;
+        assertFalse(RemixClient.hasSignText(blank));
     }
 }

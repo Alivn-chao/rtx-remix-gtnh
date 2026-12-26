@@ -26,6 +26,7 @@ import net.minecraft.client.renderer.entity.RenderSheep;
 import net.minecraft.client.renderer.tileentity.TileEntityChestRenderer;
 import net.minecraft.client.renderer.tileentity.TileEntityEnderChestRenderer;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
+import net.minecraft.client.renderer.tileentity.TileEntitySignRenderer;
 import net.minecraft.entity.passive.EntityAnimal;
 import net.minecraft.entity.passive.EntityChicken;
 import net.minecraft.entity.passive.EntityCow;
@@ -35,6 +36,7 @@ import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.tileentity.TileEntitySign;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.ResourceLocation;
@@ -56,6 +58,8 @@ final class EarlyEntityProbe {
     // Bound the scan separately from the much smaller verified-model budget.
     static final int MAX_INSPECT = 1024;
     private static final boolean EXTENDED = Boolean.getBoolean("rtxremix.gtnh.pass0ExtendedOwners");
+    private static final boolean HOST_OPAQUE_BACKGROUND =
+            RemixClient.booleanProperty("rtxremix.gtnh.hostOpaqueTileBackground", true);
 
     private static final class Batch {
         final ResourceLocation texture;
@@ -263,10 +267,22 @@ final class EarlyEntityProbe {
             if (machines != null && machines.terrainOnly(world, tile, classifyBackground && modelLimit == 0)) {
                 return BlockEntityCandidates.Kind.TERRAIN_ONLY;
             }
+            if (HOST_OPAQUE_BACKGROUND && classifyBackground && tile.getClass() == TileEntitySign.class
+                    && stockSign(world, tile)) {
+                return BlockEntityCandidates.Kind.HOST_OPAQUE;
+            }
             return outsideStaticBounds(renderer, tile) ? BlockEntityCandidates.Kind.CULLED : BlockEntityCandidates.Kind.UNKNOWN;
         });
         if (stats != null) stats.tiles(tiles);
         return tiles.complete();
+    }
+
+    private static boolean stockSign(World world, TileEntity tile) {
+        if (world.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord) != tile) return false;
+        var block = world.getBlock(tile.xCoord, tile.yCoord, tile.zCoord);
+        if (block != tile.getBlockType() || (block != Blocks.standing_sign && block != Blocks.wall_sign)) return false;
+        var actual = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
+        return actual != null && actual.getClass() == TileEntitySignRenderer.class && !(actual instanceof TesrMeshProvider);
     }
 
     private static boolean stockChest(World world, TileEntity tile) {
@@ -293,11 +309,13 @@ final class EarlyEntityProbe {
     }
 
     boolean hasOpaqueTileModels() { return tiles.opaqueModels() != 0; }
+    boolean hasHostOpaqueTiles() { return tiles.hostOpaque() != 0; }
+    boolean canStageTiles() { return tiles.stageable(); }
     boolean needsBlockEntityBackground() { return tiles.needsBackground(); }
 
     void capture(World world, Object viewer, SceneCamera camera, float tick, WorldEntityCapture cache) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
-        if (renderer == null || !tiles.complete() || world.loadedEntityList.size() - 1 > LIMIT) return;
+        if (renderer == null || !tiles.stageable() || world.loadedEntityList.size() - 1 > LIMIT) return;
         for (Object owner : world.loadedEntityList) {
             if (owner == viewer) continue;
             Batch batch;

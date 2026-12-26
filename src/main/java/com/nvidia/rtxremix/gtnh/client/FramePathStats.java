@@ -11,7 +11,7 @@ final class FramePathStats {
     private final long[] opaque = new long[Opaque.values().length];
     private final long[] tileStops = new long[BlockEntityCandidates.Stop.values().length];
     private Class<?> lastBlocker;
-    private long opaqueModelLists, backgroundReleased;
+    private long opaqueModelLists, hostOpaqueLists, backgroundReleased;
     private long pass0OpticsCandidates, pass0TranslucentSkipped, ownedOpticsLate, hostOpticsLate;
     private long late, optics, models, host, weather, finalDepthCopies, borrowedDepth;
 
@@ -28,6 +28,7 @@ final class FramePathStats {
         tileStops[tiles.stop().ordinal()]++;
         if (tiles.blocker() != null) lastBlocker = tiles.blocker();
         if (tiles.opaqueModels() > 0) opaqueModelLists++;
+        if (tiles.hostOpaque() > 0) hostOpaqueLists++;
         if (!tiles.needsBackground()) backgroundReleased++;
     }
 
@@ -77,6 +78,7 @@ final class FramePathStats {
         summary(result, ", opaque batches", Opaque.values(), opaque);
         summary(result, ", tile lists", BlockEntityCandidates.Stop.values(), tileStops);
         result.append(" opaqueModelLists=").append(opaqueModelLists)
+                .append(" hostOpaqueLists=").append(hostOpaqueLists)
                 .append(" backgroundReleased=").append(backgroundReleased);
         if (lastBlocker != null) result.append(" lastTileBlocker=").append(lastBlocker.getName());
         return result.append(", finalDepthCopies=").append(finalDepthCopies)

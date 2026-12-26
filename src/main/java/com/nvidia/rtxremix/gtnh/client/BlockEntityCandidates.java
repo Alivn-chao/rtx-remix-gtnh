@@ -9,19 +9,19 @@ import java.util.function.Predicate;
 
 /** One render-list walk shared by the terrain color decision and the early model pass. */
 final class BlockEntityCandidates<T> {
-    enum Kind { CULLED, TERRAIN_ONLY, MODEL, OPAQUE_MODEL, UNKNOWN }
+    enum Kind { CULLED, TERRAIN_ONLY, MODEL, OPAQUE_MODEL, HOST_OPAQUE, UNKNOWN }
     enum Stop { NONE, INVALID, INSPECT_LIMIT, MODEL_LIMIT, UNKNOWN }
 
     private final ArrayList<T> models = new ArrayList<>();
     private boolean complete, machines, background;
-    private int inspected, opaqueModels;
+    private int inspected, opaqueModels, hostOpaque;
     private Stop stop = Stop.NONE;
     private Class<?> blocker;
 
     void reset() {
         models.clear();
         complete = machines = background = false;
-        inspected = opaqueModels = 0;
+        inspected = opaqueModels = hostOpaque = 0;
         stop = Stop.NONE;
         blocker = null;
     }
@@ -51,9 +51,17 @@ final class BlockEntityCandidates<T> {
                         // The late draw still owns its geometry. Only the background check may
                         // omit staging it, and must keep walking in case another tile blends.
                         opaqueModels++;
-                        if (modelLimit == 0) return true;
+                        if (modelLimit == 0 || hostOpaque > 0) return true;
                         if (models.size() >= modelLimit) return stopAt(candidate, Stop.MODEL_LIMIT);
                         models.add(candidate);
+                        return true;
+                    }
+                    case HOST_OPAQUE -> {
+                        // Non-blending host TESRs (e.g. stock signs) draw their own opaque board
+                        // and alpha-tested text over depth-only terrain without needing full-color
+                        // terrain behind them, but cannot be staged into Pass 0. Keep walking so
+                        // any subsequent blending tile still forces full-color terrain.
+                        hostOpaque++;
                         return true;
                     }
                     case MODEL -> {
@@ -86,8 +94,10 @@ final class BlockEntityCandidates<T> {
     }
 
     boolean complete() { return complete; }
+    boolean stageable() { return complete && hostOpaque == 0; }
     boolean needsBackground() { return !complete || background; }
     int opaqueModels() { return opaqueModels; }
+    int hostOpaque() { return hostOpaque; }
     Stop stop() { return stop; }
     Class<?> blocker() { return blocker; }
     boolean machines() { return machines; }

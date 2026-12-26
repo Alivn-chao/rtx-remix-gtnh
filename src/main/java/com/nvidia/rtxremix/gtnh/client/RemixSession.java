@@ -793,8 +793,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     return;
                 }
                 if (checkBackground && !earlyProbe.needsBlockEntityBackground()) {
-                    // Rejected glass pixels need the model's own color over depth-only terrain.
-                    keepTileModelColor = earlyProbe.hasOpaqueTileModels();
+                    // Rejected glass pixels and non-blending host TESRs (e.g. signs) need their
+                    // own color over depth-only terrain without forcing full-color terrain redraws.
+                    keepTileModelColor = earlyProbe.hasOpaqueTileModels() || earlyProbe.hasHostOpaqueTiles();
                     keepBlockEntityBackground = false;
                     angelicaTerrainCoverage = null;
                 }
@@ -803,6 +804,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 disableEarlyEntities(error);
                 return;
             }
+        }
+        if (inspect && !earlyProbe.canStageTiles()) {
+            if (pass0Eligible) countEarly(Early.TILES);
+            return;
         }
         if (inspect && (PROBE_EARLY_ENTITIES || pass0Eligible)) {
             try {
@@ -1318,7 +1323,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 pathStats.late(hasHostOptics || hasOwnedOptics, shapeDepth != 0, needsHost, weather.hasPendingDraws());
                 pathStats.lateOwnedOptics(hasOwnedOptics, hasHostOptics);
             }
-            boolean directEligible = !needsHost && !weather.hasPendingDraws() && !hasHostOptics
+            boolean hostSign = earlyProbe != null && earlyProbe.hasHostOpaqueTiles();
+            boolean directEligible = !needsHost && !hostSign && !weather.hasPendingDraws() && !hasHostOptics
                     && (DIRECT_OWNED_OPTICS || (!hasOwnedOptics && shapeDepth == 0));
             if (directEligible && imagesColorMatchesTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
                     && directTerrainCoverage.test(terrain::coversOpaque)) {

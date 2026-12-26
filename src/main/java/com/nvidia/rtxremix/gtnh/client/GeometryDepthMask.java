@@ -148,11 +148,13 @@ final class GeometryDepthMask implements AutoCloseable {
         }
         if (!hasSections && models.isEmpty()) return 0;
         if (batchShapeDraws && models.count >= MIN_SHAPE_INSTANCES) models.groupByGeometry();
-        boolean cacheable = REUSE_SHAPE_MASKS && !forgeExpansion && !hasSections && standardShapeDepthState();
-        if (cacheable && width == frameWidth && height == frameHeight && cachedShapes.matches(models)) {
+        boolean cacheCandidate = REUSE_SHAPE_MASKS && !forgeExpansion && !hasSections;
+        if (cacheCandidate && width == frameWidth && height == frameHeight
+                && cachedShapes.matches(models) && standardShapeDepthState()) {
             reusedShapeMasks++;
             return depth;
         }
+        boolean cacheable = cacheCandidate && standardShapeDepthState();
         boolean drawVisibleSections = hasSections;
         int rendered = render(frameWidth, frameHeight, drawVisibleSections, drawVisibleSections && forgeExpansion,
                 SurfaceMode.DEPTH_ONLY, () -> {
@@ -167,7 +169,10 @@ final class GeometryDepthMask implements AutoCloseable {
             }
             drawShapeModels(models);
         });
-        if (rendered != 0 && cacheable) cachedShapes.copyFrom(models);
+        if (rendered != 0) {
+            if (cacheable) cachedShapes.copyFrom(models);
+            else cachedShapes.clear();
+        }
         return rendered;
     }
 

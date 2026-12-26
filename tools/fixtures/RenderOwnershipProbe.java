@@ -89,6 +89,7 @@ final class RenderOwnershipProbe {
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
                 verifyDirectFrameModelsAndOptics();
+                verifyLocalHostSignFallback();
                 verifyEarlyPass0Fallback();
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT24);
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT32F);
@@ -1786,6 +1787,71 @@ final class RenderOwnershipProbe {
             glDeleteTextures(new int[]{hostColor, hostDepth, rayColor, rayDepth, shapes, physical});
         }
         System.out.println("PASS direct whole-frame output with submitted models, owned optics, water scattering and live borrowed depth");
+    }
+
+    private static void verifyLocalHostSignFallback() {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8), hostDepth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8), rayDepth = texture(GL_R32F);
+        int shapes = texture(GL_R32F), physical = texture(GL_RG32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            int[] host = new int[WIDTH], rtx = new int[WIDTH];
+            float[] terrain = new float[WIDTH], traced = new float[WIDTH], shape = new float[WIDTH];
+            Arrays.fill(host, HOST_BACKGROUND);
+            Arrays.fill(rtx, RTX);
+            Arrays.fill(terrain, OPAQUE);
+            Arrays.fill(traced, 0.85f);
+            Arrays.fill(shape, 1f);
+            // Pixel 0: depth-only terrain -> RTX.
+            // Pixel 1: submitted chest behind clear glass -> RTX (no gray-white block).
+            // Pixel 2: unsubmitted host sign board + text -> host color & depth preserved.
+            shape[1] = 0.75f;
+            traced[0] = OPAQUE;
+            traced[1] = 0.75f;
+            traced[2] = 0.55f;
+            colors(rayColor, rtx);
+            depths(rayDepth, traced);
+            depths(shapes, shape);
+            colors(hostColor, host);
+            depths(hostDepth, terrain);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+
+            int[] afterTiles = host.clone();
+            afterTiles[1] = HOST_OVERLAY; // Host chest color kept for rejected glass fallback
+            afterTiles[2] = 0x3b2a14;     // Sign board + text drawn locally over depth-only terrain
+            float[] tileDepth = terrain.clone();
+            tileDepth[1] = 0.75f;
+            tileDepth[2] = 0.55f;
+            colors(hostColor, afterTiles);
+            depths(hostDepth, tileDepth);
+            require(composite.checkpointLateRaster(target), "local sign fallback checkpoint");
+
+            var mask = stack.mallocFloat(WIDTH * 2);
+            for (int x = 0; x < WIDTH; x++) {
+                if (x == 1) mask.put(CLEAR).put(2f);
+                else mask.put(1f).put(0f);
+            }
+            glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, mask.flip());
+            var state = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, false,
+                    new CameraInfoParameterizedEXT(), 0f, 0f, false);
+            require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                    shapes, 0, null, true, true, state, false), "local sign hybrid composite");
+            require(readColor(0) == RTX, "depth-only terrain stays RTX when a sign is present");
+            require(readColor(1) == RTX, "submitted chest behind clear glass stays RTX with no gray-white block");
+            require(readColor(2) == 0x3b2a14 && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
+                    "unsubmitted host sign board and text stay intact over depth-only terrain");
+            require(glGetError() == GL_NO_ERROR, "local sign fallback OpenGL error");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{hostColor, hostDepth, rayColor, rayDepth, shapes, physical});
+        }
+        System.out.println("PASS local host fallback keeps sign text intact and chest behind glass RTX");
     }
 
     private static void verifyShapeMaskReuse() {

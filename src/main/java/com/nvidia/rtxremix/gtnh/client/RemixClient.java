@@ -29,6 +29,7 @@ import net.minecraft.client.resources.I18n;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.tileentity.TileEntitySign;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -540,12 +541,21 @@ public final class RemixClient {
         }
     }
 
+    static boolean hasSignText(TileEntitySign sign) {
+        if (sign == null || sign.signText == null) return false;
+        for (String line : sign.signText) {
+            if (line != null && !line.trim().isEmpty()) return true;
+        }
+        return false;
+    }
+
     public static Object beginWorldEntityRender(Object owner) {
         var previous = renderingWorldEntity.get();
         if (previous != null && session != null && session.isFirstPersonOwner(previous)) return previous;
         if (worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture()
                 && Minecraft.getMinecraft().func_152345_ab()
-                && !(owner instanceof TileEntity tile && isOpaqueChest(tile))) {
+                && !(owner instanceof TileEntity tile && (isOpaqueChest(tile)
+                        || (tile instanceof TileEntitySign sign && hasSignText(sign))))) {
             renderingWorldEntity.set(owner);
         } else if (previous != null) {
             renderingWorldEntity.remove();
