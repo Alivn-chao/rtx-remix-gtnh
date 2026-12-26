@@ -440,3 +440,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ## 2026-12-26 · 灯光实验
 
 原选择仍为默认。-Drtxremix.gtnh.reachableLights=true 启用实验，lightReachBlocks 默认 128，设 -Drtxremix.gtnh.lightReachBlocks=0 可单独关闭功率筛选。-Drtxremix.gtnh.frameStats=true 时状态含合并、遮挡、功率、淘汰和累计增删。仅将已知原版实心方块计为墙。缺区段保留灯光。
+
+### P0-3 混合帧深度
+
+`-Drtxremix.gtnh.borrowHostDepth=false` 禁用末次深度借用。非标准目标、渲染缓冲、深度写回、手部和待绘制降水保持旧逻辑。启用 `-Drtxremix.gtnh.frameStats=true` 时，early decisions 是提前路径遇到的首个原因，opaque batches 按宿主调用计数，QUERY 表示交给 GPU 判断。finalDepthCopies / borrowedDepth 只统计最后一次合成的深度来源，不含更早的地形、实体和透明快照。

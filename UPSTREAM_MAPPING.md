@@ -951,3 +951,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类原样调用配对 0.19.0。E 类启动适配仅用于显式实验。公开实现的 Auto 会延后写三个阶段，配对版在实际启动后覆盖了原请求。等队列清空并完成合成，改一次再读回，后续不对抗用户配置。等 Runtime 可在同一事务保证预设与选项顺序时移除。
 - **Required Differences** 未知选项单独标记，报告区分原生接口解析值和配置声明。没有新增 JNI 或降低采样。用户设定、配置重定向和非自动模式优先。
 - **Tests** RayQueryModeTest 覆盖启动顺序、错误恢复、手动配置、未知选项。实机与限制见 BENCHMARKS 中 P0-2。
+
+## 2026-12-26 · P0-3 第一批混合帧所有权
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、`9ead8c2b959d5f12287f2120dc237d29a19b179f`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`、GTNewHorizons/GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.java 的地形与 blockentities 分派，minecraft/RemixRenderer.java#renderAndSubmitFrame、submitFrame、presentHostFrame。公开 Runtime rtx_remix_api.cpp#remixapi_Present。Angelica CeleritasWorldRenderer.drawChunkLayer 与区段/全局方块实体列表，GT 基础机器分派沿用 BasicMachinePass 已审查的白名单。
+- **Porting Strategy** B 类保留提交顺序与 Present。E 类处理宿主后续绘制仍依赖原深度的差异。纯色输出时，借用当帧深度，建立仅挂颜色的临时绘制目标。采样器沿用深度副本的 nearest/clamp。原深度不挂在正在写的目标上，不依赖有邻域采样风险的原地读写。
+- **Required Differences** 宿主先画地形，再分派实体、透明与晚期叠层。保留两个时间点的 RGB 和深度验证，手部、天气与深度写入继续保留快照。精确匹配的地形像素提前结束，物理透明只处理有对应表面的像素。未知 TESR 仍保留宿主背景。只扩大检查上限，不扩大模型信任范围。若宿主能像上游直接提交全部层，可以移除此桥。
+- **Tests** BlockEntityCandidatesTest、FramePathStatsTest、RenderOwnershipProbe 的 RG32F 透明玻璃与未采集实体遮挡、GL 目标和采样器恢复、NightCutoutProbe。实机范围与未测项见 BENCHMARKS。

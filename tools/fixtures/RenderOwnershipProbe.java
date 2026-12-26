@@ -649,8 +649,14 @@ final class RenderOwnershipProbe {
             depths(hostDepth, depthFrame2);
             colors(hostColor, host);
             require(composite.checkpointLateRaster(target), "rg32f frame2 checkpoint");
+            var stats = new FramePathStats();
+            composite.frameStats(stats);
+            int oldSampler = glGetIntegeri(GL_SAMPLER_BINDING, 2);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                    0, 0, null, true, true, state, false), "rg32f frame2 draw");
+                    0, 0, null, true, true, state, false, TerrainComposite.WorldOutput.HYBRID, true), "rg32f frame2 draw");
+            require(stats.status().contains("borrowedDepth=1"), "mixed glass uses current depth without a final copy");
+            require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer && glGetIntegeri(GL_SAMPLER_BINDING, 2) == oldSampler,
+                    "read-only host depth restores draw and sampler state");
             require(readColor(0) == RTX, "reused RG32F clear glass follows updated live terrainPreviewDepth");
             require(readColor(1) == HOST_OVERLAY, "reused RG32F clear glass preserves uncaptured entity behind glass");
             require(glGetError() == GL_NO_ERROR, "rg32f clear glass OpenGL error");

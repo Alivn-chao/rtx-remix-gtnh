@@ -11,6 +11,21 @@ import static com.nvidia.rtxremix.gtnh.client.BlockEntityCandidates.outsideDispa
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlockEntityCandidatesTest {
+    @org.junit.jupiter.api.Test
+    void machineRoomDoesNotOutgrowInspectionAndUnknownTailStillRequiresColor() {
+        var entries = new BlockEntityCandidates<Integer>();
+        entries.collect(visit -> {
+            for (int i = 0; i < 606 && visit.test(i); i++) {}
+        }, 0, EarlyEntityProbe.MAX_INSPECT, i -> BlockEntityCandidates.Kind.TERRAIN_ONLY);
+        assertTrue(entries.complete());
+        assertFalse(entries.needsBackground());
+        entries.collect(visit -> {
+            for (int i = 0; i < 607 && visit.test(i); i++) {}
+        }, 0, EarlyEntityProbe.MAX_INSPECT, i -> i == 606
+                ? BlockEntityCandidates.Kind.UNKNOWN : BlockEntityCandidates.Kind.TERRAIN_ONLY);
+        assertFalse(entries.complete());
+        assertTrue(entries.needsBackground());
+    }
     private final BlockEntityCandidates<String> tiles = new BlockEntityCandidates<>();
 
     @Test

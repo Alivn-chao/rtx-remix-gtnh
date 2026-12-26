@@ -698,3 +698,7 @@ Antigravity 对 edcc597 配置与 P0-1 分别做独立审查。已核实 2555bbc
 ### P0-2 交接
 
 Antigravity 已独立核对配对选项与实验分组。实机确认延迟写入后可回读 RGS，夜间与 DH 未稳定受益，改为显式开启。请在合入前复核 PrimaryRayQuery 对用户设置、预设时序和读取失败的处理。不要用首次请求日志替代运行中的解析值。
+
+### P0-3 交接
+
+保留 DirectFrameProof、GeometryDepthMask 和 GPU 条件回退。请在合入前复核 ReadOnlyHostDepth 对附件、深度采样器、天气及生命周期的限制，及混合着色器对实体颜色变化的保护。未新增逐帧 GPU 回读。主机房早期阻塞项为 OPTICS，不透明颜色保留原因为 TILE_BACKGROUND。缩小范围前必须确认同帧透明材质及未知 TESR 的背景需求。

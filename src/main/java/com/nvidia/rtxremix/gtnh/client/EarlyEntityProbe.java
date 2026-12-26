@@ -50,7 +50,9 @@ final class EarlyEntityProbe {
     private static final float SCALE = 1f / 16;
     private static final float EPSILON = 0.001f;
     static final int LIMIT = 128;
-    private static final int MAX_INSPECT = 512;
+    // The 606-machine fixture exceeds the old walk limit even with no model draws.
+    // Bound the scan separately from the much smaller verified-model budget.
+    static final int MAX_INSPECT = 1024;
     private static final boolean EXTENDED = Boolean.getBoolean("rtxremix.gtnh.pass0ExtendedOwners");
 
     private static final class Batch {
