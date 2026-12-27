@@ -7,10 +7,15 @@ import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainBuild;
 import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainDraw;
+import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
+import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.WorldRenderer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.util.MovingObjectPosition;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -62,8 +67,24 @@ public abstract class RenderGlobalMixin implements ForgeTerrainDraw {
 
     @WrapMethod(method = "loadRenderers")
     private void remixGtnh$acknowledgeTerrainReload(Operation<Void> original) {
+        TerrainScene.syncModdedLeafGraphics(Minecraft.getMinecraft());
         long atlasGeneration = RemixClient.beginTerrainRendererReload((RenderGlobal) (Object) this, theWorld);
         original.call();
         RemixClient.endTerrainRendererReload(atlasGeneration);
+    }
+
+    @WrapMethod(method = "drawSelectionBox")
+    private void remixGtnh$captureBlockOutline(EntityPlayer player, MovingObjectPosition hit, int subID,
+            float partialTicks, Operation<Void> original) {
+        if (RemixClient.captureBlockOutline(player, hit, subID)) return;
+        original.call(player, hit, subID, partialTicks);
+    }
+
+    @WrapMethod(method = "drawBlockDamageTexture(Lnet/minecraft/client/renderer/Tessellator;Lnet/minecraft/entity/EntityLivingBase;F)V",
+            remap = false)
+    private void remixGtnh$captureBlockDamage(Tessellator tessellator, EntityLivingBase viewer, float partialTicks,
+            Operation<Void> original) {
+        if (RemixClient.captureBlockDamage((RenderGlobal) (Object) this, tessellator, viewer, partialTicks)) return;
+        original.call(tessellator, viewer, partialTicks);
     }
 }

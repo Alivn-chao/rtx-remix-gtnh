@@ -92,6 +92,45 @@ enum GlassFinish {
         writeOctahedral(output, offset, nx, ny);
     }
 
+    void writeNormalOth(ByteBuffer output, int offset, int x, int y, int alpha, int alphaDx, int alphaDy, byte[] rgScratch) {
+        float nx;
+        float ny;
+        if (this == PATTERNED) {
+            nx = -alphaDx * slope / 255f;
+            ny = -alphaDy * slope / 255f;
+        } else {
+            float coverage = 1f - Math.abs(2 * (alpha / 255f) - 1f);
+            int seed = hash(x, y);
+            nx = noise(seed) * slope * coverage;
+            ny = noise(seed >>> 8) * slope * coverage;
+        }
+        com.nvidia.rtxremix.core.OctahedralNormal.encode(nx, ny, 1.0f, rgScratch, 0);
+        output.put(offset, rgScratch[0]);
+        output.put(offset + 1, rgScratch[1]);
+    }
+
+    void writeTexturedNormalOth(ByteBuffer output, int offset, ByteBuffer albedo, int atlasWidth,
+            int sourceX, int sourceY, int originX, int originY, int endX, int endY, byte[] rgScratch) {
+        int left = Math.max(originX, sourceX - 1);
+        int right = Math.min(endX - 1, sourceX + 1);
+        int up = Math.max(originY, sourceY - 1);
+        int down = Math.min(endY - 1, sourceY + 1);
+        float dx = height(albedo, atlasWidth, right, sourceY) - height(albedo, atlasWidth, left, sourceY);
+        float dy = height(albedo, atlasWidth, sourceX, down) - height(albedo, atlasWidth, sourceX, up);
+        float nx = -dx * slope;
+        float ny = -dy * slope;
+        if (this == BUBBLE) {
+            int alpha = albedo.get((sourceY * atlasWidth + sourceX) * 4 + 3) & 255;
+            float coverage = 1f - Math.abs(2 * (alpha / 255f) - 1f);
+            int seed = hash(sourceX - originX, sourceY - originY);
+            nx += noise(seed) * 0.03f * coverage;
+            ny += noise(seed >>> 8) * 0.03f * coverage;
+        }
+        com.nvidia.rtxremix.core.OctahedralNormal.encode(nx, ny, 1.0f, rgScratch, 0);
+        output.put(offset, rgScratch[0]);
+        output.put(offset + 1, rgScratch[1]);
+    }
+
     private static float height(ByteBuffer albedo, int atlasWidth, int x, int y) {
         int index = (y * atlasWidth + x) * 4;
         int r = albedo.get(index) & 255;

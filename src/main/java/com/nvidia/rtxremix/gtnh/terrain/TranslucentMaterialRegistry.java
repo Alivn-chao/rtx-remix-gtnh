@@ -319,6 +319,13 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(TranslucentMaterialProfile.ICE_IOR, 0.86f, 0.94f, 1.00f, 0.85f, 0f, false),
                     true, true, false, 0.12f, 0, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // Nether Portal: low-IOR refractive violet volume with animated diffuse swirl + glowing emissive atlas channel
+            putProfile(new TranslucentMaterialProfile(
+                    "vanilla:nether_portal",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.12f, 0.78f, 0.32f, 1.00f, 0.85f, 0f, true),
+                    true, false, true, 0f, 0, TranslucentFallbackPolicy.HOST_RASTER));
+
             // Water profiles: unified with existing WaterMaterial.java optics (IOR 1.33)
             putProfile(new TranslucentMaterialProfile(
                     "vanilla:water",
@@ -593,6 +600,8 @@ public final class TranslucentMaterialRegistry {
             }
             addRule(new BlockRule("minecraft:ice", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "vanilla:ice", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
+            addRule(new BlockRule("minecraft:portal", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
+                    "vanilla:nether_portal", GeometryKind.FULL_CUBE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("minecraft:water", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,
                     "vanilla:water", GeometryKind.FLUID_SURFACE, 1, TranslucentFallbackPolicy.HOST_RASTER, true));
             addRule(new BlockRule("minecraft:flowing_water", -1, -1, MaterialClass.PHYSICAL_TRANSLUCENT,

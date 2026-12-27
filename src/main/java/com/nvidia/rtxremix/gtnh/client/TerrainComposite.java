@@ -42,7 +42,9 @@ final class TerrainComposite implements AutoCloseable {
             uniform ivec3 sectionGrid;
             uniform bool preserveLaterRaster;
             uniform bool preserveHand;
+            uniform bool rtxHand;
             uniform bool hasHandDepth;
+            uniform bool hasViewModelEffects;
             uniform bool hasTerrainPreview;
             uniform bool fullyCoveredTerrain;
             uniform bool requireTerrainCoverage;
@@ -1040,19 +1042,32 @@ final class TerrainComposite implements AutoCloseable {
                 return true;
             }
             """, """
+            bool isHandPixel(ivec2 pixel) {
+                return (hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
+                        || any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb, texelFetch(rasterColor, pixel, 0).rgb));
+            }
+            bool isViewModelEffectPixel(ivec2 pixel, float rawRemixDepth) {
+                if (!hasViewModelEffects || rawRemixDepth <= 0.0 || rawRemixDepth >= 1.0) return false;
+                float vmZ = remixViewDepth(rawRemixDepth);
+                if (vmZ >= 0.22) return false;
+                float hostD = texelFetch(terrainDepth, pixel, 0).r;
+                return !surface(hostD) || vmZ < viewDepth(hostD) * 0.6;
+            }
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
                 // The coverage table is unused in whole-frame mode, so its texture unit holds the proof.
                 if (directProofGroups != 0u && all(equal(texelFetch(terrainSections, 0).rg, uvec2(0u, directProofGroups)))) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
-                    if (preserveHand) {
-                        if ((hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
-                                || any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb, texelFetch(rasterColor, pixel, 0).rgb))) {
-                            discard;
-                        }
+                    if (preserveHand && isHandPixel(pixel)) {
+                        discard;
                     }
                     ivec2 ray = ivec2(pixel.x, textureSize(remixColor, 0).y - pixel.y - 1);
                     vec3 rgb = texelFetch(remixColor, ray, 0).rgb;
+                    if (rtxHand && isHandPixel(pixel)) {
+                        color = vec4(rgb, 1.0);
+                        gl_FragDepth = hasHandDepth ? texelFetch(solidLeafDepth, pixel, 0).r : 0.0;
+                        return;
+                    }
                     bool nativeDepth = all(equal(textureSize(remixDepth, 0), textureSize(remixColor, 0)));
                     // Match DirectFrameProof exactly, including odd DLSS dimensions and flipped Y.
                     if (earlyPass0 && !nativeDepth) {
@@ -1064,6 +1079,11 @@ final class TerrainComposite implements AutoCloseable {
                     float rayDepthRaw = nativeDepth || earlyPass0 ? texelFetch(remixDepth, ray, 0).r : texture(remixDepth, tracedUv).r;
                     float rayDepth = hostDepthFromRemix(rayDepthRaw);
                     float hostDepth = earlyPass0 ? rayDepth : texelFetch(terrainDepth, pixel, 0).r;
+                    if (!earlyPass0 && rtxHand && isViewModelEffectPixel(pixel, rayDepthRaw)) {
+                        color = vec4(rgb, 1.0);
+                        gl_FragDepth = hostDepth;
+                        return;
+                    }
                     // Upstream's full color overlay, gated by GTNH's frame proof and hand mask.
                     if (nativeRtxSky && !earlyPass0) rgb = boundSkyRim(pixel,hostDepth,rgb);
                     if (upstreamColor && !earlyPass0) {
@@ -1140,9 +1160,21 @@ final class TerrainComposite implements AutoCloseable {
                 if (preserveHand) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     // The leaf-depth sampler is free while the hand framebuffer is active.
-                    if ((hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
-                            || any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb, texelFetch(rasterColor, pixel, 0).rgb))) {
+                    if (isHandPixel(pixel)) {
                         discard;
+                    }
+                }
+                if (rtxHand) {
+                    ivec2 pixel = ivec2(gl_FragCoord.xy);
+                    if (isHandPixel(pixel)) {
+                        color = vec4(readRemixColor(tracedUv), 1.0);
+                        gl_FragDepth = hasHandDepth ? texelFetch(solidLeafDepth, pixel, 0).r : 0.0;
+                        return;
+                    }
+                    if (isViewModelEffectPixel(pixel, tracedRaw)) {
+                        color = vec4(readRemixColor(tracedUv), 1.0);
+                        gl_FragDepth = texelFetch(terrainDepth, pixel, 0).r;
+                        return;
                     }
                 }
                 if (deferredWater || hasGlass) {
@@ -1454,7 +1486,10 @@ final class TerrainComposite implements AutoCloseable {
     private final int tessellatorColor;
     private final int preserveLaterRaster;
     private final int preserveHand;
+    private final int rtxHand;
     private final int hasHandDepth;
+    private final int hasViewModelEffects;
+    private boolean viewModelEffectsActive;
     private final int hasTerrainPreview;
     private final int fullyCoveredTerrain;
     private final int partialTerrain, streamingTerrain;
@@ -1504,6 +1539,7 @@ final class TerrainComposite implements AutoCloseable {
     private int handDepth;
     private boolean handBackground;
     private boolean handDrawn;
+    private boolean nativeHandOwned;
     private RasterCheckpoint lateRaster;
     private int coverageQuery;
     private boolean coveragePending;
@@ -1582,7 +1618,9 @@ final class TerrainComposite implements AutoCloseable {
         tessellatorColor = glGetUniformLocation(program, "tessellatorColor");
         preserveLaterRaster = glGetUniformLocation(program, "preserveLaterRaster");
         preserveHand = glGetUniformLocation(program, "preserveHand");
+        rtxHand = glGetUniformLocation(program, "rtxHand");
         hasHandDepth = glGetUniformLocation(program, "hasHandDepth");
+        hasViewModelEffects = glGetUniformLocation(program, "hasViewModelEffects");
         hasTerrainPreview = glGetUniformLocation(program, "hasTerrainPreview");
         fullyCoveredTerrain = glGetUniformLocation(program, "fullyCoveredTerrain");
         partialTerrain = glGetUniformLocation(program, "partialTerrain");
@@ -1696,6 +1734,7 @@ final class TerrainComposite implements AutoCloseable {
         lateRaster = null;
         handBackground = false;
         handDrawn = false;
+        nativeHandOwned = false;
     }
 
     boolean checkpointBeforeHand(CompositeDepthFrame.Target target) {
@@ -1721,9 +1760,25 @@ final class TerrainComposite implements AutoCloseable {
         return rasterColor;
     }
     void markHandDrawn() { handDrawn = true; }
+    void setNativeHandOwned(boolean owned) { nativeHandOwned = owned; }
+    boolean isNativeHandOwned() { return nativeHandOwned; }
+    void setViewModelEffects(boolean active) { viewModelEffectsActive = active; }
 
     boolean canCaptureLateRaster(CompositeDepthFrame.Target target) {
-        return matchesLateRasterTarget(target) && !glIsEnabled(GL_STENCIL_TEST);
+        return matchesLateRasterTarget(target) && unrestrictiveStencil();
+    }
+
+    String diagnoseLateRaster(CompositeDepthFrame.Target target) {
+        if (target == null) return "target-null";
+        if (lateRaster == null) return "lateRaster-null";
+        if (!lateRaster.target().equals(target)) return "target-mismatch";
+        if (lateRaster.colorAttachment() != rasterColorAttachment(target)) return "color-mismatch";
+        if (depthCopyFormat != lateDepthCopyFormat(target)) return "depthFmt-mismatch";
+        if (glIsEnabled(GL_SCISSOR_TEST)) return "scissor";
+        if (!unrestrictiveStencil()) {
+            return "stencil(f=" + glGetInteger(GL_STENCIL_FUNC) + ",b=" + glGetInteger(GL_STENCIL_BACK_FUNC) + ")";
+        }
+        return "ok";
     }
 
     boolean canCaptureDeferredRaster(CompositeDepthFrame.Target target) {
@@ -2264,9 +2319,12 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, preserveColor, shape == 0 ? 0 : 1);
             glProgramUniform1i(program, solidLeaves, leaves == 0 ? 0 : 1);
             glProgramUniform1i(program, tessellatorColor, handoff == null ? 0 : 1);
+            boolean ownedHand = hand && nativeHandOwned;
             glProgramUniform1i(program, preserveLaterRaster, preserveRaster ? 1 : 0);
-            glProgramUniform1i(program, preserveHand, hand ? 1 : 0);
+            glProgramUniform1i(program, preserveHand, hand && !ownedHand ? 1 : 0);
+            glProgramUniform1i(program, rtxHand, ownedHand ? 1 : 0);
             glProgramUniform1i(program, hasHandDepth, hand && handDrawn ? 1 : 0);
+            glProgramUniform1i(program, hasViewModelEffects, ownedHand && viewModelEffectsActive ? 1 : 0);
             glProgramUniform1i(program, hasTerrainPreview, ownedTerrain ? 1 : 0);
             glProgramUniform1i(program, fullyCoveredTerrain, ownedTerrain && terrainPreview != TerrainPreview.UNVERIFIED ? 1 : 0);
             glProgramUniform1i(program, partialTerrain, useSections ? 1 : 0);

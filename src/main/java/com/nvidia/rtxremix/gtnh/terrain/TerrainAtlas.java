@@ -18,6 +18,7 @@ import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.init.Blocks;
+import net.minecraft.util.ResourceLocation;
 import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -102,7 +103,7 @@ final class TerrainAtlas implements AutoCloseable {
             if (mipLevel == 0) {
                 var stoneSprite = RemixClient.booleanProperty("rtxremix.gtnh.isolateStoneMipmaps", false)
                         && Blocks.stone.getIcon(1, 0) instanceof TextureAtlasSprite sprite ? sprite : null;
-                resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, !angelica, stoneSprite);
+                resource.pbr.load(game, readWidth, readHeight, nextHash, pixels, RemixClient.wantsAutoPbr(), stoneSprite);
                 if (resource.pbr.hasPlainStaticStone()) {
                     resource.createStoneTexture(stoneSprite, pixels, width, height, albedoFormat);
                 }
@@ -342,6 +343,34 @@ final class TerrainAtlas implements AutoCloseable {
         return store.create(description.opaqueExt(opaque.build()).build());
     }
 
+    MaterialInfo describeEntityMaterial(long hash, com.nvidia.rtxremix.core.EntitySurface surface) {
+        int alphaRef = surface.alphaReference();
+        int compareOp = alphaRef < 0
+                ? com.nvidia.rtxremix.InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS
+                : com.nvidia.rtxremix.InstanceInfoBlendEXT.VK_COMPARE_OP_GREATER;
+        var opaque = MaterialInfoOpaqueEXT.builder()
+                .albedoConstant(1f, 1f, 1f)
+                .roughnessConstant(pbr.roughness() != 0 ? 1f : 0.85f)
+                .metallicConstant(pbr.metallic() != 0 ? 1f : 0f)
+                .roughnessTexture(pbr.roughness())
+                .metallicTexture(pbr.metallic())
+                .alphaTestType(compareOp)
+                .alphaReferenceValue(Math.max(0, alphaRef));
+        if (surface.blended()) opaque.blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_ALPHA);
+        boolean doused = surface.mode() == com.nvidia.rtxremix.core.EntitySurface.Mode.DOUSED;
+        long emissiveTex = doused ? 0L : pbr.emission();
+        float emissiveScale = (doused || emissiveTex == 0L) ? 0f : 100f;
+        return MaterialInfo.builder()
+                .hash(hash)
+                .albedoTexture(texture)
+                .normalTexture(pbr.normal())
+                .filterMode(0)
+                .emissiveTexture(emissiveTex)
+                .emissiveIntensity(emissiveScale)
+                .opaqueExt(opaque.build())
+                .build();
+    }
+
     private Material createMaterial(boolean alphaTest, boolean useDrawAlpha) {
         return createMaterial(alphaTest, useDrawAlpha, alphaTest ? CUTOUT_ALPHA_THRESHOLD : 0, null, false, false);
     }
@@ -417,9 +446,30 @@ final class TerrainAtlas implements AutoCloseable {
             int h = sprite.getIconHeight();
             if (ox < 0 || oy < 0 || w <= 0 || h <= 0 || ox + w > atlasWidth || oy + h > atlasHeight) continue;
             if ((long) w * h > 262_144L) continue;
+            var id = new ResourceLocation(sprite.getIconName());
+            if (AtlasMaterials.foliageLayer(id.getResourceDomain(), id.getResourcePath()) == TerrainScene.Layer.LEAVES
+                    && !hasUncoloredTransparentTexel(pixels, atlasWidth, ox, oy, w, h)) {
+                // Keep darkened leaf-gap fill from AtlasMaterials.padTransparentLeafColors or authored dark-green RGB.
+                continue;
+            }
             if (dilateTransparentRgb(pixels, atlasWidth, ox, oy, w, h)) dilated++;
         }
         return dilated;
+    }
+
+    private static boolean hasUncoloredTransparentTexel(ByteBuffer rgba, int atlasWidth, int ox, int oy, int w, int h) {
+        for (int y = 0; y < h; y++) {
+            int rowBase = ((oy + y) * atlasWidth + ox) * 4;
+            for (int x = 0; x < w; x++) {
+                int idx = rowBase + x * 4;
+                if (rgba.get(idx + 3) != 0) continue;
+                int r = Byte.toUnsignedInt(rgba.get(idx));
+                int g = Byte.toUnsignedInt(rgba.get(idx + 1));
+                int b = Byte.toUnsignedInt(rgba.get(idx + 2));
+                if ((r | g | b) == 0 || (r >= 245 && g >= 245 && b >= 245)) return true;
+            }
+        }
+        return false;
     }
 
     /**

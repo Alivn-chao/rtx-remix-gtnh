@@ -2,9 +2,13 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.gtnewhorizons.angelica.glsm.backend.BackendManager;
 import com.gtnewhorizons.angelica.render.CloudRenderer;
+import com.nvidia.rtxremix.core.HeldLightPolicy;
 import com.nvidia.rtxremix.core.TerrainReloadBarrier;
 import com.nvidia.rtxremix.core.TerrainSection;
+import com.nvidia.rtxremix.core.UnfocusedFrameratePolicy;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
+import com.nvidia.rtxremix.gtnh.terrain.BlockLightIntensityControls;
+import com.nvidia.rtxremix.gtnh.terrain.BlockLightRuleManager;
 import com.nvidia.rtxremix.gtnh.terrain.CeleritasTranslucentCapture;
 import com.nvidia.rtxremix.gtnh.terrain.ForgeTerrainDraw;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainOptics;
@@ -17,6 +21,7 @@ import me.eigenraven.lwjgl3ify.api.DisplayEvents;
 import net.coderbot.iris.Iris;
 import net.irisshaders.iris.api.v0.IrisApi;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiOptions;
 import net.minecraft.client.gui.GuiScreen;
@@ -24,11 +29,22 @@ import net.minecraft.client.model.ModelChest;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.RenderGlobal;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.I18n;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.item.EntityItemFrame;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityEndPortal;
 import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.tileentity.TileEntitySign;
+import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -38,6 +54,7 @@ import net.minecraftforge.common.MinecraftForge;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.joml.Matrix4fc;
+import org.lwjgl.opengl.Display;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,12 +81,19 @@ public final class RemixClient {
     private static TileEntity renderingChest;
     private static boolean renderingChestDepthOnly;
     private static final ThreadLocal<Object> renderingWorldEntity = new ThreadLocal<>();
+    private static final ThreadLocal<HeldItemContext> renderingHeldItem = new ThreadLocal<>();
+    private record HeldItemContext(EntityLivingBase holder, ItemStack stack) {}
     private static String failure;
     private static boolean startOnJoin;
     private static boolean runtimeProbe;
     private static boolean blockAtlasAnimation;
     private static GraphicsSettings graphicsSettings;
+    private static volatile boolean autoPbrEnabled = true;
+    private static volatile boolean nativeNetherPortalEnabled = true;
+    private static boolean blockLightsLoaded;
     private static boolean graphicsMenuRequested;
+    private static boolean blockLightsMenuRequested;
+    private static final boolean UNFOCUSED_FPS_CAP_ENABLED = booleanProperty("rtxremix.gtnh.unfocusedFpsCap", true);
     private static final int GRAPHICS_MENU_BUTTON = 0x52545801;
     private static final boolean WATER_ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableWater");
     private static final boolean CELERITAS_WATER = Boolean.getBoolean("rtxremix.gtnh.celeritasWater");
@@ -182,8 +206,37 @@ public final class RemixClient {
     }
 
     static GraphicsSettings graphicsSettings() {
-        if (graphicsSettings == null) graphicsSettings = new GraphicsSettings(Minecraft.getMinecraft().mcDataDir.toPath());
+        var dir = Minecraft.getMinecraft().mcDataDir.toPath();
+        if (graphicsSettings == null) {
+            graphicsSettings = new GraphicsSettings(dir);
+            autoPbrEnabled = Boolean.parseBoolean(graphicsSettings.values().getOrDefault(
+                    GraphicsSettings.Option.AUTO_PBR, GraphicsSettings.Option.AUTO_PBR.defaultValue));
+            nativeNetherPortalEnabled = Boolean.parseBoolean(graphicsSettings.values().getOrDefault(
+                    GraphicsSettings.Option.NATIVE_NETHER_PORTAL,
+                    GraphicsSettings.Option.NATIVE_NETHER_PORTAL.defaultValue));
+        }
+        if (!blockLightsLoaded) {
+            BlockLightIntensityControls.load(dir);
+            BlockLightRuleManager.load(dir);
+            blockLightsLoaded = true;
+        }
         return graphicsSettings;
+    }
+
+    public static boolean wantsAutoPbr() {
+        return autoPbrEnabled && !Boolean.getBoolean("rtxremix.gtnh.disableAutoPbr");
+    }
+
+    static void setAutoPbrEnabled(boolean enabled) {
+        autoPbrEnabled = enabled;
+    }
+
+    public static boolean wantsNativeNetherPortal() {
+        return nativeNetherPortalEnabled && !Boolean.getBoolean("rtxremix.gtnh.disableNativeNetherPortal");
+    }
+
+    static void setNativeNetherPortalEnabled(boolean enabled) {
+        nativeNetherPortalEnabled = enabled;
     }
 
     static void saveGraphics(Map<GraphicsSettings.Option, String> values) throws IOException {
@@ -221,11 +274,177 @@ public final class RemixClient {
     }
 
     static void openGraphics(GuiScreen parent) {
+        graphicsSettings();
         Minecraft.getMinecraft().displayGuiScreen(new GuiRemixGraphics(parent));
     }
 
     static void requestGraphicsMenu() {
         graphicsMenuRequested = true;
+    }
+
+    static void openBlockLights(GuiScreen parent) {
+        graphicsSettings();
+        Minecraft.getMinecraft().displayGuiScreen(new GuiRemixBlockLights(parent));
+    }
+
+    static void requestBlockLightsMenu() {
+        blockLightsMenuRequested = true;
+    }
+
+    static String toggleHeldLights() {
+        boolean off = HeldLightPolicy.toggleLocalHeldLights();
+        return off ? "RTX Remix: held lights extinguished." : "RTX Remix: held lights relit.";
+    }
+
+    static String reloadConfigLayers() {
+        graphicsSettings();
+        int boundRules = BlockLightRuleManager.reload();
+        if (!wantsTerrain()) return "RTX Remix: turn on ray tracing first.";
+        session.invalidateBlockLights();
+        return session.reloadConfigLayers() + " (block light rules: " + BlockLightRuleManager.ruleCount()
+                + ", matched: " + boundRules + ")";
+    }
+
+    static String reloadBlockLightRules() {
+        graphicsSettings();
+        int bound = BlockLightRuleManager.reload();
+        if (wantsTerrain()) {
+            session.invalidateBlockLights();
+            var mc = Minecraft.getMinecraft();
+            if (mc.renderGlobal != null) {
+                mc.renderGlobal.loadRenderers();
+            }
+        }
+        return "RTX Remix: reloaded " + BlockLightRuleManager.ruleCount() + " block light rules ("
+                + bound + " matched loaded blocks).";
+    }
+
+    static String blockLightRulesStatus() {
+        graphicsSettings();
+        return "RTX Remix: " + BlockLightRuleManager.ruleCount() + " block light rules loaded ("
+                + BlockLightRuleManager.boundRuleCount() + " matched loaded blocks) from config/rtxremixgtnh/block_lights/.";
+    }
+
+    static String configLayerStatus() {
+        return wantsTerrain() ? session.configLayerStatus() : "RTX Remix: turn on ray tracing first.";
+    }
+
+    static String defineZone(String[] args, int offset) {
+        return wantsTerrain() ? session.defineZone(args, offset) : "RTX Remix: turn on ray tracing first.";
+    }
+
+    static String removeZone(String name) {
+        return wantsTerrain() ? session.removeZone(name) : "RTX Remix: turn on ray tracing first.";
+    }
+
+    static String listZones() {
+        return wantsTerrain() ? session.listZones() : "RTX Remix: turn on ray tracing first.";
+    }
+
+    public static Object beginHeldItemRender(EntityLivingBase holder, ItemStack stack) {
+        var previous = renderingHeldItem.get();
+        if (worldRenderDepth == 1 && wantsTerrain() && stack != null) {
+            renderingHeldItem.set(new HeldItemContext(holder, stack));
+        } else if (previous != null) {
+            renderingHeldItem.remove();
+        }
+        return previous;
+    }
+
+    public static void endHeldItemRender(Object previous) {
+        if (previous instanceof HeldItemContext ctx) renderingHeldItem.set(ctx);
+        else renderingHeldItem.remove();
+    }
+
+    static boolean isCurrentHeldItemDoused() {
+        var ctx = renderingHeldItem.get();
+        if (ctx == null || ctx.stack() == null) return false;
+        var mc = Minecraft.getMinecraft();
+        boolean local = mc != null && ctx.holder() == mc.thePlayer;
+        return TerrainScene.isDousedHeldItem(ctx.holder(), local, ctx.stack());
+    }
+
+    static boolean isCurrentHeldItemLitOpenFlame() {
+        var ctx = renderingHeldItem.get();
+        if (ctx == null || ctx.stack() == null || !TerrainScene.isOpenFlame(ctx.stack())) return false;
+        var mc = Minecraft.getMinecraft();
+        boolean local = mc != null && ctx.holder() == mc.thePlayer;
+        return TerrainScene.isHeldItemLit(ctx.holder(), local, ctx.stack());
+    }
+
+    static boolean isCurrentHeldItemBlock() {
+        var ctx = renderingHeldItem.get();
+        return ctx != null && ctx.stack() != null
+                && ctx.stack().getItem() instanceof net.minecraft.item.ItemBlock;
+    }
+
+    public static boolean captureEndPortal(TileEntityEndPortal tile) {
+        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+        var active = session;
+        return active != null && active.captureEndPortal(tile);
+    }
+
+    static boolean isWindowFocused() {
+        try {
+            return Display.isActive();
+        } catch (RuntimeException | LinkageError ignored) {
+            return true;
+        }
+    }
+
+    public static int applyUnfocusedFramerateLimit(int vanillaLimit) {
+        if (!wantsTerrain() || Boolean.getBoolean("rtxfeatureqa.enabled")) {
+            return vanillaLimit;
+        }
+        if (!isWindowFocused()) {
+            return UNFOCUSED_FPS_CAP_ENABLED ? UnfocusedFrameratePolicy.apply(vanillaLimit) : vanillaLimit;
+        }
+        var current = session;
+        if (current != null && !current.shouldRunVanillaFrameLimiter(vanillaLimit)) {
+            // >= GameSettings.Options.FRAMERATE_LIMIT.getValueMax() (260) skips coarse Display.sync
+            // while FrameGenPacing enforces the user's real FPS limit with PreciseFrameWait.
+            return UnfocusedFrameratePolicy.UNLIMITED;
+        }
+        return vanillaLimit;
+    }
+
+    public static boolean captureBlockOutline(EntityPlayer player, MovingObjectPosition hit, int subID) {
+        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+        var active = session;
+        if (active == null) return false;
+        return active.captureBlockOutline(Minecraft.getMinecraft(), player, hit, subID);
+    }
+
+    public static boolean captureBlockDamage(RenderGlobal renderGlobal, Tessellator tessellator,
+            EntityLivingBase viewer, float partialTicks) {
+        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+        var active = session;
+        if (active == null) return false;
+        return active.captureBlockDamage(renderGlobal, tessellator, viewer, partialTicks);
+    }
+
+    public static boolean captureEntityNameplate(RenderManager renderManager, FontRenderer fontRenderer,
+            Entity entity, String label, double x, double y, double z, int maxDistance) {
+        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+        var active = session;
+        if (active == null) return false;
+        return active.captureEntityNameplate(renderManager, fontRenderer, entity, label, x, y, z, maxDistance);
+    }
+
+    public static void captureSignText(TileEntitySign sign, double x, double y, double z) {
+        if (!wantsTerrain() || worldRenderDepth != 1 || sign == null) return;
+        var active = session;
+        if (active == null) return;
+        var mc = Minecraft.getMinecraft();
+        if (mc == null || mc.fontRenderer == null) return;
+        active.captureSignText(mc.fontRenderer, sign, x, y, z);
+    }
+
+    public static void glTextureModified(int textureId) {
+        var active = session;
+        if (active != null && textureId > 0) {
+            active.invalidateEntityTexture(textureId);
+        }
     }
 
     @SubscribeEvent
@@ -546,11 +765,40 @@ public final class RemixClient {
         if (worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture()
                 && Minecraft.getMinecraft().func_152345_ab()
                 && !(owner instanceof TileEntity tile && isOpaqueChest(tile))) {
+            // Keep the enclosing TileEntity / EntityItemFrame owner when rendering an unspawned
+            // dummy entity (MobSpawner rotating mob, ItemFrame displayed item, mod pedestals).
+            if (previous != null && owner instanceof Entity entity && !isSpawnedInWorld(entity, world)) {
+                return previous;
+            }
             renderingWorldEntity.set(owner);
+            session.markEntitySeenInFrustum(owner);
         } else if (previous != null) {
             renderingWorldEntity.remove();
         }
         return previous;
+    }
+
+    static boolean isSpawnedInWorld(Entity entity, World currentWorld) {
+        if (entity == null || currentWorld == null || entity.worldObj != currentWorld) return false;
+        var mc = Minecraft.getMinecraft();
+        if (mc != null && entity == mc.thePlayer) return true;
+        return currentWorld.getEntityByID(entity.getEntityId()) == entity;
+    }
+
+    static Object beginCaptureOnlyEntity(Object owner) {
+        var previous = renderingWorldEntity.get();
+        renderingWorldEntity.set(owner);
+        return previous;
+    }
+
+    public static boolean isCaptureOnlyActive() {
+        return worldRenderDepth == 1 && wantsTerrain() && session.isCaptureOnlyActive();
+    }
+
+    public static boolean shouldBypassBlockItemDisplayList() {
+        var owner = currentWorldEntity();
+        return owner != null && (session.isFirstPersonOwner(owner) || session.isCaptureOnlyActive()
+                || owner instanceof EntityItemFrame || owner instanceof EntityItem || owner instanceof TileEntity);
     }
 
     public static void endWorldEntityRender(Object previous) {
@@ -565,11 +813,19 @@ public final class RemixClient {
 
     public static boolean renderWorldModelPart(ModelRenderer model, float scale, BooleanSupplier draw) {
         var owner = currentWorldEntity();
+        if (owner != null && session.isCaptureOnlyActive()) {
+            session.captureWorldModel(owner, model, scale, false);
+            return true;
+        }
         if (owner != null && session.queuePass0Fallback(owner)) return draw.getAsBoolean();
         if (owner != null && session.captureWorldModel(owner, model, scale, true)) {
             return session.drawAngelicaDepthOnly(draw);
         }
         return draw.getAsBoolean();
+    }
+
+    public static boolean isSkipHostTemplateDraw(Object material) {
+        return material == AngelicaTemplateCapture.SKIP_HOST_DRAW;
     }
 
     public static Object captureCachedTesr(Object template, ResourceLocation texture, Object material,
@@ -624,11 +880,55 @@ public final class RemixClient {
         return false;
     }
 
+    public static final int ITEM2D_NOT_CAPTURED = 0;
+    public static final int ITEM2D_CAPTURED_RUN_HOST = 1;
+    public static final int ITEM2D_CAPTURED_SKIP_HOST = 2;
+
+    private static final ThreadLocal<Integer> item2DCaptureDepth = ThreadLocal.withInitial(() -> 0);
+
+    public static int beginItemIn2DCapture(float u1, float v1, float u2, float v2,
+            int iconWidth, int iconHeight, float thickness) {
+        if (item2DCaptureDepth.get() > 0) return ITEM2D_NOT_CAPTURED;
+        var owner = currentWorldEntity();
+        if (owner == null) return ITEM2D_NOT_CAPTURED;
+        if (isCurrentHeldItemLitOpenFlame()) {
+            session.recordHeldTorch(owner, thickness);
+        }
+        boolean captureOnly = session.isCaptureOnlyActive();
+        if (!session.captureWorldItemIn2D(owner, u1, v1, u2, v2, iconWidth, iconHeight, thickness)) {
+            return ITEM2D_NOT_CAPTURED;
+        }
+        if (captureOnly) return ITEM2D_CAPTURED_SKIP_HOST;
+        item2DCaptureDepth.set(item2DCaptureDepth.get() + 1);
+        return ITEM2D_CAPTURED_RUN_HOST;
+    }
+
+    /** Returns true when capture-only mode handled the draw and the cached VBO should be skipped. */
+    public static boolean captureCachedItemIn2D(float u1, float v1, float u2, float v2,
+            int iconWidth, int iconHeight, float thickness) {
+        if (item2DCaptureDepth.get() > 0) return false;
+        var owner = currentWorldEntity();
+        if (owner == null) return false;
+        if (isCurrentHeldItemLitOpenFlame()) {
+            session.recordHeldTorch(owner, thickness);
+        }
+        boolean captureOnly = session.isCaptureOnlyActive();
+        boolean captured = session.captureWorldItemIn2D(owner, u1, v1, u2, v2, iconWidth, iconHeight, thickness);
+        return captured && captureOnly;
+    }
+
+    public static void endItemIn2DCapture() {
+        int depth = item2DCaptureDepth.get();
+        if (depth > 1) item2DCaptureDepth.set(depth - 1);
+        else item2DCaptureDepth.remove();
+    }
+
     public static int drawWorldTessellator(TessellatorAccessor batch, IntSupplier draw) {
         if (worldRenderDepth == 1 && wantsTerrain()) {
             int captured = session.captureWeatherTessellator(batch);
             if (captured >= 0) return captured;
         }
+        if (item2DCaptureDepth.get() > 0) return draw.getAsInt();
         var owner = currentWorldEntity();
         return owner == null ? draw.getAsInt() : session.drawWorldTessellator(owner, batch, draw);
     }
@@ -636,6 +936,15 @@ public final class RemixClient {
     public static void captureWeather(float partialTicks, Runnable draw) {
         if (worldRenderDepth == 1 && wantsTerrain() && canCheckpointWorldRaster()) {
             session.captureWeather(Minecraft.getMinecraft(), partialTicks, draw);
+        } else {
+            draw.run();
+        }
+    }
+
+    public static void renderWorldParticles(net.minecraft.client.particle.EffectRenderer renderer,
+            net.minecraft.entity.Entity viewer, float partialTicks, Runnable draw) {
+        if (worldRenderDepth == 1 && wantsTerrain() && session.wantsNativeParticles()) {
+            session.captureWorldParticles(renderer, viewer, partialTicks, draw);
         } else {
             draw.run();
         }
@@ -655,12 +964,19 @@ public final class RemixClient {
         return owner != null && worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture() ? owner : null;
     }
 
-    public static void renderOpaqueEntities(Runnable draw) {
+    public static void renderOpaqueEntities(float partialTicks, Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1 && session.hasTessellatorColorHandoff()) {
             session.renderOpaqueEntities(Minecraft.getMinecraft(), draw, RemixClient::fail);
             return;
         }
         draw.run();
+        if (wantsTerrain() && worldRenderDepth == 1) {
+            try {
+                session.captureOffFrustumEntities(Minecraft.getMinecraft(), partialTicks);
+            } catch (RuntimeException | LinkageError error) {
+                fail(error);
+            }
+        }
         afterEntities();
     }
 
@@ -713,9 +1029,24 @@ public final class RemixClient {
         }
     }
 
+    public static boolean isCameraControllingView() {
+        return CameraDirector.isControllingView();
+    }
+
+    static String handleCamCommand(String[] args) {
+        return CameraDirector.handleCamCommand(args);
+    }
+
+    static String handleShotCommand(String[] args) {
+        return CameraDirector.handleShotCommand(args);
+    }
+
     public static void beginWorldFrame() {
-        if (++worldRenderDepth != 1 || !wantsTerrain()) return;
         var game = Minecraft.getMinecraft();
+        if (worldRenderDepth == 0) {
+            CameraDirector.onFrameStart(game);
+        }
+        if (++worldRenderDepth != 1 || !wantsTerrain()) return;
         synchronizeWorld(game.theWorld);
         if (wantsTerrain() && terrainReload.pending() && game.theWorld != null && game.renderGlobal != null) {
             try {
@@ -803,6 +1134,7 @@ public final class RemixClient {
 
     private static void synchronizeWorld(WorldClient current) {
         if (world == current) return;
+        CameraDirector.onWorldChanged();
         try {
             session.clearWorld();
             world = current;
@@ -840,6 +1172,10 @@ public final class RemixClient {
             graphicsMenuRequested = false;
             openGraphics(mc.currentScreen);
         }
+        if (blockLightsMenuRequested) {
+            blockLightsMenuRequested = false;
+            openBlockLights(mc.currentScreen);
+        }
         if (runtimeProbe) {
             runtimeProbe = false;
             if (compatiblePack()) {
@@ -866,6 +1202,24 @@ public final class RemixClient {
             }
         } catch (RuntimeException | LinkageError error) {
             fail(error);
+        }
+    }
+
+    @SubscribeEvent
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.START) return;
+        CameraDirector.drainServerTasks();
+    }
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !wantsTerrain()) return;
+        var active = session;
+        if (active == null) return;
+        try {
+            active.tickWaterRapids(Minecraft.getMinecraft());
+        } catch (RuntimeException | LinkageError error) {
+            LOG.debug("Water rapid particle tick skipped.", error);
         }
     }
 

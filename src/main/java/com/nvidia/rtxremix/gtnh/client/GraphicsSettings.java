@@ -53,6 +53,7 @@ final class GraphicsSettings {
         VIVID("rtx.localtonemap.boostLocalContrast", "False", "False", "True"),
         LOW_LIGHT_EV("rtx.autoExposure.evMinValue", "-2.5", "-2.5", "-6"),
         BLOCK_LIGHT_LIMIT("maxBlockLights", "384", "128", "256", "384", "512", "768"),
+        UNFOCUSED_FPS("unfocusedFpsLimit", "10"),
         FRAME_GENERATION("frameGenerationMultiplier", "0", "0", "2", "3", "4", "5", "6"),
         SKY_FILL("skyFillPercent", "300", "0", "100", "200", "300", "450", "600"),
         SATURATION("rtx.tonemap.saturation", "1.2", "0.9", "1", "1.12", "1.2", "1.3"),
@@ -67,10 +68,19 @@ final class GraphicsSettings {
         WATER_ANIMATION("rtx.translucentMaterial.animatedWaterEnable", "True", "True", "False"),
         WATER_WAVES("rtx.translucentMaterial.normalIntensity", "1"),
         WATER_SCATTERING("waterScatteringPercent", "100"),
+        WATER_RAPIDS("waterRapids", "True", "True", "False"),
         NORMAL_STRENGTH("rtx.opaqueMaterial.normalIntensity", "1"),
         ROUGHNESS("rtx.opaqueMaterial.roughnessScale", "1"),
         SOLID_LEAVES("solidDistantLeaves", "True", "True", "False"),
-        BLOOM("rtx.bloom.enable", "True", "True", "False");
+        BLOOM("rtx.bloom.enable", "True", "True", "False"),
+        UNDERWATER_TORCHES("underwaterTorches", "False", "False", "True"),
+        FIRST_PERSON_SMOKE("firstPersonSmoke", "True", "True", "False"),
+        FG_FRAME_PACING("fgFramePacing", "True", "True", "False"),
+        RAIN_WET_SURFACES("rainWetSurfaces", "True", "True", "False"),
+        LIGHTNING_FLASH("lightningFlash", "True", "True", "False"),
+        SHORE_FOAM("shoreFoam", "True", "True", "False"),
+        AUTO_PBR("autoPbr", "True", "True", "False"),
+        NATIVE_NETHER_PORTAL("nativeNetherPortal", "True", "True", "False");
 
         final String key;
         final String defaultValue;
@@ -102,6 +112,7 @@ final class GraphicsSettings {
         Range range() {
             return switch (this) {
                 case BRIGHTNESS -> new Range(0, 100, 0, 0, "");
+                case UNFOCUSED_FPS -> new Range(10, 260, 0, 0, " FPS");
                 case CLOUD_COVERAGE -> new Range(0, 100, 0, 0, "%");
                 case SKY_FILL -> new Range(0, 600, 0, 0, "%");
                 case SUN_STRENGTH, FOG, WATER_SCATTERING -> new Range(0, 200, 0, 0, "%");
@@ -115,12 +126,16 @@ final class GraphicsSettings {
 
         Category category() {
             return switch (this) {
-                case PRESET, UPSCALER, DLSS_MODE, RECONSTRUCTION, RR_MODEL, FRAME_GENERATION, INDIRECT_BOUNCES -> Category.QUALITY;
-                case SUN_STRENGTH, SUN_SOFTNESS, SKY_FILL, SHADOW_TONE, LOW_LIGHT_EV, BLOCK_LIGHT_LIMIT -> Category.LIGHT;
+                case PRESET, UPSCALER, DLSS_MODE, RECONSTRUCTION, RR_MODEL, FRAME_GENERATION, FG_FRAME_PACING,
+                        INDIRECT_BOUNCES, UNFOCUSED_FPS -> Category.QUALITY;
+                case SUN_STRENGTH, SUN_SOFTNESS, SKY_FILL, SHADOW_TONE, LOW_LIGHT_EV, BLOCK_LIGHT_LIMIT,
+                        UNDERWATER_TORCHES, FIRST_PERSON_SMOKE -> Category.LIGHT;
                 case BRIGHTNESS, VIVID, SATURATION, BLOOM -> Category.COLOR;
-                case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS -> Category.ATMOSPHERE;
-                case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING -> Category.WATER;
-                case NORMAL_STRENGTH, ROUGHNESS, SOLID_LEAVES -> Category.MATERIAL;
+                case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS, RAIN_WET_SURFACES,
+                        LIGHTNING_FLASH -> Category.ATMOSPHERE;
+                case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING, WATER_RAPIDS,
+                        SHORE_FOAM -> Category.WATER;
+                case NORMAL_STRENGTH, ROUGHNESS, SOLID_LEAVES, AUTO_PBR, NATIVE_NETHER_PORTAL -> Category.MATERIAL;
             };
         }
 

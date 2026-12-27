@@ -34,6 +34,7 @@ import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.entity.Entity;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityBeacon;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import org.joml.Matrix4f;
@@ -53,7 +54,11 @@ import java.util.function.IntToLongFunction;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_FUNC;
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST_REF;
+import static org.lwjgl.opengl.GL11.GL_CULL_FACE_MODE;
 import static org.lwjgl.opengl.GL11.GL_CURRENT_COLOR;
+import static org.lwjgl.opengl.GL11.GL_CW;
+import static org.lwjgl.opengl.GL11.GL_FRONT;
+import static org.lwjgl.opengl.GL11.GL_FRONT_FACE;
 import static org.lwjgl.opengl.GL11.GL_LIST_INDEX;
 import static org.lwjgl.opengl.GL11.GL_POLYGON_OFFSET_FILL;
 import static org.lwjgl.opengl.GL11.GL_STENCIL_TEST;
@@ -64,40 +69,65 @@ import static org.lwjgl.opengl.GL45C.*;
 final class WorldEntityCapture {
     enum BatchCapture { NONE, DEPTH_WRITING, BLENDED }
 
+    @FunctionalInterface
+    interface BlockAtlasMaterialFactory {
+        com.nvidia.rtxremix.MaterialInfo describe(int hostTexture, long hash, EntitySurface state);
+    }
+
     private static final int MAX_TEXTURES = 256;
     private static final int MAX_MATERIALS = 512;
     private static final int MAX_TEXTURE_BYTES = 64 * 1024 * 1024;
     private static final int MAX_ITEM_ATLAS_BYTES = 64 * 1024 * 1024;
+    private static final int WHITE_TEXTURE_ID = -1;
+    private static final float ZERO_THICKNESS_EPSILON = 1.0e-5f;
+    private static final float ZERO_THICKNESS_SEPARATION = 0.0004f;
+    private static final float COPLANAR_ITEM_QUAD_SEPARATION = 0.0004f;
+    private static final int MAX_COPLANAR_ITEM_QUAD_LAYER = 8;
     private static final AtomicLong NEXT_HASH = new AtomicLong(1L << 54);
     private final RendererScene scene;
     private final EarlyEntityProbe earlyProbe;
     private final boolean captureBlended;
     private final IntToLongFunction blockAtlasAlbedo;
+    private final BlockAtlasMaterialFactory blockAtlasMaterialFactory;
     private final RemixEntitySubmitter<Surface> submitter;
     private final LegacyEntityVertices.BatchCache batches = new LegacyEntityVertices.BatchCache();
+    private final Item2DMeshBuilder item2DMeshes = new Item2DMeshBuilder();
     private final Map<ModelRenderer, ModelGeometry> models = new WeakHashMap<>();
     private final Map<Integer, Texture> textures = new HashMap<>();
     private final Map<Surface, SurfaceBinding> materials = new HashMap<>();
     private final Map<EntitySurface, InstanceInfoBlendEXT> blends = new HashMap<>();
+    private final Map<Item2DLayerKey, Integer> item2DLayers = new HashMap<>();
+    private final Map<CoplanarQuadKey, Integer> coplanarItemQuads = new HashMap<>();
     private final Matrix4f partToClip = new Matrix4f();
+    private final Matrix4f adjustedPose = new Matrix4f();
+    private final float[] quadNormalScratch = new float[3];
     private int textureBytes;
     private int itemAtlasSource;
     private long itemAtlas;
+    private long whiteTexture;
     private int blendedParts;
     private int cachedTesrParts;
     private int instancedTemplateParts;
     private final Object viewModelOwner = new Object();
+    private final java.util.Set<Object> seenInFrustum = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private int viewModelParts;
+    private int pendingViewModelParts;
+    private boolean firstPersonFallbackRequired;
+    private String lastFirstPersonReject = "none";
+    private int offFrustumParts;
+    private boolean offFrustumActive;
+    private int offFrustumCategory;
     private boolean loggedSubmission;
     private final Runnable countCachedTesrPart = () -> cachedTesrParts++;
     private final Runnable countInstancedTemplatePart = () -> instancedTemplateParts++;
 
     WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended, IntToLongFunction blockAtlasAlbedo,
-            EarlyEntityProbe earlyProbe) {
+            BlockAtlasMaterialFactory blockAtlasMaterialFactory, EarlyEntityProbe earlyProbe) {
         this.earlyProbe = earlyProbe;
         this.scene = scene;
         this.captureBlended = captureBlended;
         this.blockAtlasAlbedo = blockAtlasAlbedo;
+        this.blockAtlasMaterialFactory = blockAtlasMaterialFactory;
         submitter = scene.attachEntities(uploader, new RemixEntitySubmitter.DepthHost<>() {
             @Override
             public boolean includeInDepth(Surface surface) {
@@ -118,29 +148,91 @@ final class WorldEntityCapture {
 
     boolean captureModel(Object owner, ModelRenderer model, float scale, WorldCamera source, SceneCamera camera,
             boolean allowDepthOnly) {
-        if (model.cubeList.isEmpty() || !submitter.hasCaptureRoom()) return false;
+        if (model.cubeList.isEmpty() || !submitter.hasCaptureRoom()) {
+            if (owner == viewModelOwner) lastFirstPersonReject = model.cubeList.isEmpty() ? "model-empty" : "model-no-room";
+            return false;
+        }
         boolean angelica = RemixClient.angelicaLoaded();
-        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return false;
-        var surface = currentSurface();
-        if (surface == null) return false;
+        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "model-recording";
+            return false;
+        }
+        var surface = currentSurface(owner);
+        if (surface == null) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "model-surface(" + diagnoseSurface() + ")";
+            return false;
+        }
         var modelGeom = cachedModelGeometry(model, scale);
-        if (modelGeom.geometry == null) return false;
+        if (modelGeom.geometry == null) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "model-geom-null";
+            return false;
+        }
         int color = currentColor(angelica);
         var vertices = modelGeom.tinted(color);
         if (angelica) {
             var matrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
             if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) {
                 vertices = vertices.withTextureTransform(matrix);
-                if (vertices == null) return false;
+                if (vertices == null) {
+                    if (owner == viewModelOwner) lastFirstPersonReject = "model-texmat-null";
+                    return false;
+                }
             }
         }
-        if (!capturePart(owner, surface, vertices, source, camera, null)) return false;
+        if (!capturePart(owner, surface, vertices, source, camera, null)) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "model-capture-false";
+            return false;
+        }
         return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
+    }
+
+    boolean captureItemIn2D(Object owner, float u1, float v1, float u2, float v2,
+            int iconWidth, int iconHeight, float thickness, WorldCamera source, SceneCamera camera) {
+        if (!submitter.hasCaptureRoom()) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "item2d-no-room";
+            return false;
+        }
+        boolean angelica = RemixClient.angelicaLoaded();
+        if (angelica ? (GLStateManager.isRecordingDisplayList() || TessellatorManager.isCurrentlyCapturing())
+                : glGetInteger(GL_LIST_INDEX) != 0) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "item2d-recording";
+            return false;
+        }
+        var surface = currentSurface(owner);
+        if (surface == null) {
+            if (owner == viewModelOwner && isUncapturedFirstPersonDraw(angelica)) {
+                lastFirstPersonReject = "item2d-surface(" + diagnoseSurface() + ")";
+                firstPersonFallbackRequired = true;
+            }
+            return false;
+        }
+        var pose = owner == viewModelOwner ? source.currentViewModelToScene(camera) : source.currentModelToScene(camera);
+        int layerIndex = nextItem2DLayer(owner, pose);
+        var base = item2DMeshes.getOrBuild(u1, v1, u2, v2, iconWidth, iconHeight, thickness, layerIndex);
+        if (base == null) {
+            if (owner == viewModelOwner) lastFirstPersonReject = "item2d-geom-null";
+            return false;
+        }
+        int color = currentColor(angelica);
+        var vertices = color == -1 ? base : base.withUniformColor(color);
+        if (angelica) {
+            var matrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
+            if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) {
+                vertices = vertices.withTextureTransform(matrix);
+                if (vertices == null) {
+                    if (owner == viewModelOwner) lastFirstPersonReject = "item2d-texmat-null";
+                    return false;
+                }
+            }
+        }
+        boolean ok = capturePart(owner, surface, vertices, source, camera, null);
+        if (!ok && owner == viewModelOwner) lastFirstPersonReject = "item2d-capture-false";
+        return ok;
     }
 
     private boolean canDepthOnlyModelPart(Object owner, Surface surface, CapturedEntityGeometry vertices) {
         if (!isOwnedDepthOnly(owner, surface, vertices)) return false;
-        if (GLSMEnable.glIsEnabled(GL_STENCIL_TEST) || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return false;
+        if (!unrestrictiveStencil(true) || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return false;
         Matrix4fc texMatrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
         if (texMatrix != null && (texMatrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) return false;
         int alphaRef = surface.state().alphaReference();
@@ -150,7 +242,10 @@ final class WorldEntityCapture {
 
     BatchCapture captureTessellator(Object owner, TessellatorAccessor batch, WorldCamera source, SceneCamera camera,
             Runnable onPublished) {
-        if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing() || !batch.remixGtnh$hasTexture()
+        boolean hasTexture = batch.remixGtnh$hasTexture();
+        boolean untexturedAllowed = !hasTexture && isUntexturedEmissiveOwner(owner);
+        if (!submitter.hasCaptureRoom() || !batch.remixGtnh$isDrawing()
+                || (!hasTexture && !untexturedAllowed)
                 || batch.remixGtnh$usedInts() == 0) return BatchCapture.NONE;
         var primitive = Primitive.of(batch.remixGtnh$primitive());
         if (primitive == null) return BatchCapture.NONE;
@@ -159,33 +254,155 @@ final class WorldEntityCapture {
         boolean recording = angelica ? GLStateManager.isRecordingDisplayList()
                 || TessellatorManager.shouldInterceptDraw((Tessellator) batch) : glGetInteger(GL_LIST_INDEX) != 0;
         if (recording) return BatchCapture.NONE;
-        var surface = currentSurface();
-        if (surface == null) return BatchCapture.NONE;
+        var surface = currentSurface(owner, true, untexturedAllowed);
+        if (surface == null) {
+            if (owner == viewModelOwner) {
+                lastFirstPersonReject = "tess-surface(" + diagnoseSurface() + ")";
+                if (isUncapturedFirstPersonDraw(angelica)) firstPersonFallbackRequired = true;
+            }
+            return BatchCapture.NONE;
+        }
         boolean blended = surface.state().blended();
         boolean hasColor = batch.remixGtnh$hasColor();
         int currentColor = hasColor ? -1 : currentColor(angelica);
-        Matrix4fc matrix = angelica ? GLSMTextures.getTextures().getTextureUnitMatrix(0) : null;
+        Matrix4fc matrix = hasTexture && angelica ? GLSMTextures.getTextures().getTextureUnitMatrix(0) : null;
         if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) != 0) matrix = null;
         var vertices = batches.read(batch.remixGtnh$vertices(), batch.remixGtnh$usedInts(),
-                hasColor, batch.remixGtnh$hasNormals(), primitive, currentColor, matrix);
+                hasTexture, hasColor, batch.remixGtnh$hasNormals(), primitive, currentColor, matrix);
         if (vertices == null || !capturePart(owner, surface, vertices, source, camera,
-                blended ? null : onPublished)) return BatchCapture.NONE;
+                blended ? null : onPublished)) {
+            if (owner == viewModelOwner) {
+                lastFirstPersonReject = vertices == null ? "tess-vertices-null" : "tess-capture-false";
+                firstPersonFallbackRequired = true;
+            }
+            return BatchCapture.NONE;
+        }
         return blended ? BatchCapture.BLENDED : BatchCapture.DEPTH_WRITING;
+    }
+
+    private boolean isUncapturedFirstPersonDraw(boolean angelica) {
+        // Enchantment glint uses GL_DEPTH_FUNC == GL_EQUAL with additive blending; ignore glint overlays
+        // so enchanted tools still render natively in RTX rather than dropping the entire hand back to host.
+        int depthFunc = integerState(angelica, GL_DEPTH_FUNC);
+        if (depthFunc == GL_EQUAL) return false;
+        boolean writesDepth = angelica ? GLSMQueries.glGetBoolean(GL_DEPTH_WRITEMASK) : glGetBoolean(GL_DEPTH_WRITEMASK);
+        boolean blended = angelica ? GLSMEnable.glIsEnabled(GL_BLEND) : glIsEnabled(GL_BLEND);
+        return writesDepth || blended;
     }
 
     private boolean capturePart(Object owner, Surface surface, CapturedEntityGeometry geometry, WorldCamera source,
             SceneCamera camera, Runnable onPublished) {
         boolean viewModel = owner == viewModelOwner;
+        boolean offFrustum = offFrustumActive && !viewModel;
         boolean blended = surface.state().blended();
-        var pose = viewModel ? source.currentViewModelToScene(camera) : source.currentModelToScene(camera);
-        if (earlyProbe != null) earlyProbe.observe(owner, pose, geometry, surface.texture(), surface.state());
-        Runnable receipt = viewModel || blended ? () -> {
+        Matrix4fc pose = viewModel ? source.currentViewModelToScene(camera) : source.currentModelToScene(camera);
+        var effectiveGeometry = geometry;
+        Matrix4fc effectivePose = pose;
+        boolean negativePose = pose.determinant3x3() < 0f;
+        if (negativePose) {
+            boolean angelica = RemixClient.angelicaLoaded();
+            if (isFrontFaceInverted(angelica)) {
+                // Mirrored 3D poses (e.g. Backhand offhand with glScalef(-1,1,1) + GL_FRONT / GL_CW):
+                // L^-T * n already points outward, while world triangle winding is inverted.
+                effectiveGeometry = effectiveGeometry.withFlippedWinding();
+            } else {
+                // Left-handed flat GUI-in-world poses (e.g. Storage Drawers glScalef(0.0625, 0.0625, -0.0001)
+                // keeping standard GL_CCW / GL_BACK): world winding is already outward, while L^-T * n
+                // points inward and det(L) can be near-singular (~-1e-7). Recondition the shortest column
+                // into a right-handed positive-determinant pose and align normals with outward winding.
+                int axis = shortestPoseAxis(pose);
+                float columnScale = reconditionColumnScale(pose, axis);
+                if (columnScale < 0f) {
+                    adjustedPose.set(pose);
+                    scalePoseColumn(adjustedPose, axis, columnScale);
+                    effectivePose = adjustedPose;
+                    effectiveGeometry = effectiveGeometry.withAxisReconditioned(axis, columnScale);
+                }
+            }
+        }
+        // Vanilla 1.7.10 TileEntityBeaconRenderer disables GL_CULL_FACE and emits Pass 2 (outer glow)
+        // with inward-facing CW winding; flip Pass 2 winding so both core and glow face outward in RTX.
+        if (owner instanceof TileEntityBeacon && blended) {
+            effectiveGeometry = effectiveGeometry.withFlippedWinding();
+        }
+        // Multi-pass 2D item-atlas quads (e.g. GregTech items with overlays on Storage Drawers) emit
+        // separate Tessellator batches at the exact same plane; nudge subsequent layers outward along
+        // the world face normal to avoid BVH coplanar Z-fighting while preserving shared BLAS meshes.
+        if (effectiveGeometry.vertexCount() == 4 && isItemAtlasTexture(surface.texture())) {
+            int layer = nextCoplanarItemQuadLayer(owner, effectivePose, effectiveGeometry.singleQuadPlaneKey());
+            if (layer > 0 && effectiveGeometry.firstFaceWorldNormal(effectivePose, quadNormalScratch)) {
+                if (effectivePose != adjustedPose) {
+                    adjustedPose.set(effectivePose);
+                    effectivePose = adjustedPose;
+                }
+                float shift = Math.min(layer, MAX_COPLANAR_ITEM_QUAD_LAYER) * COPLANAR_ITEM_QUAD_SEPARATION;
+                adjustedPose.m30(adjustedPose.m30() + quadNormalScratch[0] * shift);
+                adjustedPose.m31(adjustedPose.m31() + quadNormalScratch[1] * shift);
+                adjustedPose.m32(adjustedPose.m32() + quadNormalScratch[2] * shift);
+            }
+        }
+        if (!offFrustum) {
+            seenInFrustum.add(owner);
+            if (earlyProbe != null) earlyProbe.observe(owner, effectivePose, effectiveGeometry, surface.texture(), surface.state());
+        }
+        int category = viewModel ? InstanceCategoryBit.VIEW_MODEL : (offFrustum ? offFrustumCategory : 0);
+        boolean includeInDepth = !viewModel && !offFrustum;
+        Runnable receipt = viewModel || blended || offFrustum ? () -> {
             if (viewModel) viewModelParts++;
+            if (offFrustum) offFrustumParts++;
             if (blended) blendedParts++;
             if (onPublished != null) onPublished.run();
         } : onPublished;
-        return submitter.capture(owner, surface, geometry, pose, camera.originX(), camera.originZ(),
-                viewModel ? InstanceCategoryBit.VIEW_MODEL : 0, receipt);
+        boolean captured = submitter.capture(owner, surface, effectiveGeometry, effectivePose, camera.originX(), camera.originZ(),
+                category, includeInDepth, receipt);
+        if (captured && viewModel) pendingViewModelParts++;
+        return captured;
+    }
+
+    private static boolean isFrontFaceInverted(boolean angelica) {
+        return isFrontFaceInverted(integerState(angelica, GL_FRONT_FACE), integerState(angelica, GL_CULL_FACE_MODE));
+    }
+
+    static boolean isFrontFaceInverted(int frontFace, int cullFaceMode) {
+        return (frontFace == GL_CW) ^ (cullFaceMode == GL_FRONT);
+    }
+
+    static int shortestPoseAxis(Matrix4fc pose) {
+        float l0 = pose.m00() * pose.m00() + pose.m01() * pose.m01() + pose.m02() * pose.m02();
+        float l1 = pose.m10() * pose.m10() + pose.m11() * pose.m11() + pose.m12() * pose.m12();
+        float l2 = pose.m20() * pose.m20() + pose.m21() * pose.m21() + pose.m22() * pose.m22();
+        if (l2 <= l0 && l2 <= l1) return 2;
+        return l0 <= l1 ? 0 : 1;
+    }
+
+    static float reconditionColumnScale(Matrix4fc pose, int axis) {
+        float s0 = (float) Math.sqrt(pose.m00() * pose.m00() + pose.m01() * pose.m01() + pose.m02() * pose.m02());
+        float s1 = (float) Math.sqrt(pose.m10() * pose.m10() + pose.m11() * pose.m11() + pose.m12() * pose.m12());
+        float s2 = (float) Math.sqrt(pose.m20() * pose.m20() + pose.m21() * pose.m21() + pose.m22() * pose.m22());
+        float sAxis = axis == 0 ? s0 : (axis == 1 ? s1 : s2);
+        float sTarget = axis == 0 ? (float) Math.sqrt((double) s1 * s2)
+                : (axis == 1 ? (float) Math.sqrt((double) s0 * s2) : (float) Math.sqrt((double) s0 * s1));
+        if (!(sAxis > 1.0e-12f) || !Float.isFinite(sTarget) || !(sTarget > 0f)) return 0f;
+        float ratio = sTarget / sAxis;
+        if (!Float.isFinite(ratio) || !(ratio > 0f)) return 0f;
+        int exp = Math.max(0, Math.min(20, Math.getExponent(ratio)));
+        return -Math.scalb(1.0f, exp);
+    }
+
+    static void scalePoseColumn(Matrix4f pose, int axis, float scale) {
+        switch (axis) {
+            case 0 -> { pose.m00(pose.m00() * scale); pose.m01(pose.m01() * scale); pose.m02(pose.m02() * scale); }
+            case 1 -> { pose.m10(pose.m10() * scale); pose.m11(pose.m11() * scale); pose.m12(pose.m12() * scale); }
+            case 2 -> { pose.m20(pose.m20() * scale); pose.m21(pose.m21() * scale); pose.m22(pose.m22() * scale); }
+            default -> throw new IllegalArgumentException("Invalid pose axis: " + axis);
+        }
+    }
+
+    private int nextCoplanarItemQuadLayer(Object owner, Matrix4fc pose, long planeKey) {
+        var key = new CoplanarQuadKey(System.identityHashCode(owner), poseHash(pose), planeKey);
+        int next = coplanarItemQuads.getOrDefault(key, 0);
+        coplanarItemQuads.put(key, next + 1);
+        return next;
     }
 
     boolean captureEarlyPart(Object owner, int texture, CapturedEntityGeometry geometry, Matrix4fc pose,
@@ -198,14 +415,19 @@ final class WorldEntityCapture {
         return (!blended || captureBlended) && submitter.hasCaptureRoom();
     }
 
+    private boolean lastTemplateCaptured;
+
     boolean captureTemplate(Object owner, ResourceLocation texture, EntitySurface state,
             CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera, boolean tesr,
             boolean allowDepthOnly) {
         var surface = new Surface(0, texture, state);
-        if (!capturePart(owner, surface, geometry, source, camera,
-                tesr ? countCachedTesrPart : countInstancedTemplatePart)) return false;
+        lastTemplateCaptured = capturePart(owner, surface, geometry, source, camera,
+                tesr ? countCachedTesrPart : countInstancedTemplatePart);
+        if (!lastTemplateCaptured) return false;
         return allowDepthOnly && isOwnedDepthOnly(owner, surface, geometry);
     }
+
+    boolean lastTemplateCaptured() { return lastTemplateCaptured; }
 
     boolean canDepthOnlyTemplate(Object owner, ResourceLocation texture, EntitySurface state,
             CapturedEntityGeometry geometry) {
@@ -219,20 +441,34 @@ final class WorldEntityCapture {
                 && submitter.hasResidentDepthMesh(surface, geometry);
     }
 
-    private Surface currentSurface() {
+    private Surface currentSurface(Object owner) {
+        return currentSurface(owner, false, false);
+    }
+
+    private Surface currentSurface(Object owner, boolean isTessellator, boolean allowUntextured) {
         boolean angelica = RemixClient.angelicaLoaded();
         int activeTexture = integerState(angelica, GL_ACTIVE_TEXTURE);
         if (activeTexture != GL_TEXTURE0) return null;
-        int texture = angelica ? GLSMTextures.getBoundTextureForServerState(0) : glGetInteger(GL_TEXTURE_BINDING_2D);
-        if (texture <= 0) return null;
         boolean textured = angelica ? GLSMEnable.glIsEnabled(GL_TEXTURE_2D) : glIsEnabled(GL_TEXTURE_2D);
+        int texture;
+        if (!textured) {
+            if (!allowUntextured) return null;
+            texture = WHITE_TEXTURE_ID;
+        } else {
+            texture = angelica ? GLSMTextures.getBoundTextureForServerState(0) : glGetInteger(GL_TEXTURE_BINDING_2D);
+            if (texture <= 0) {
+                if (!allowUntextured) return null;
+                texture = WHITE_TEXTURE_ID;
+            }
+        }
         boolean blended = angelica ? GLSMEnable.glIsEnabled(GL_BLEND) : glIsEnabled(GL_BLEND);
         boolean depthTest = angelica ? GLSMEnable.glIsEnabled(GL_DEPTH_TEST) : glIsEnabled(GL_DEPTH_TEST);
         boolean writesDepth = angelica ? GLSMQueries.glGetBoolean(GL_DEPTH_WRITEMASK) : glGetBoolean(GL_DEPTH_WRITEMASK);
         int depthFunc = integerState(angelica, GL_DEPTH_FUNC);
-        if (!textured || !depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL)) return null;
+        boolean equalDepthOverlay = depthFunc == GL_EQUAL && blended;
+        if (!depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL && !equalDepthOverlay)) return null;
         if (blended) {
-            if (!captureBlended || (angelica ? GLSMEnable.glIsEnabled(GL_STENCIL_TEST) : glIsEnabled(GL_STENCIL_TEST))
+            if (!captureBlended || !unrestrictiveStencil(angelica)
                     || !supportsAlphaBlend(integerState(angelica, GL_BLEND_SRC_RGB), integerState(angelica, GL_BLEND_DST_RGB),
                             integerState(angelica, GL_BLEND_EQUATION_RGB), integerState(angelica, GL_BLEND_SRC_ALPHA),
                             integerState(angelica, GL_BLEND_DST_ALPHA), integerState(angelica, GL_BLEND_EQUATION_ALPHA))) return null;
@@ -241,10 +477,129 @@ final class WorldEntityCapture {
         }
         boolean alphaTest = angelica ? GLSMEnable.glIsEnabled(GL_ALPHA_TEST) : glIsEnabled(GL_ALPHA_TEST);
         int function = alphaTest ? integerState(angelica, GL_ALPHA_TEST_FUNC) : GL_ALWAYS;
-        if (function == GL_ALWAYS) return new Surface(texture, null, new EntitySurface(-1, blended));
-        if (function != GL_GREATER) return null;
-        float reference = angelica ? GLSMQueries.glGetFloat(GL_ALPHA_TEST_REF) : glGetFloat(GL_ALPHA_TEST_REF);
-        return new Surface(texture, null, new EntitySurface(Math.round(reference * 255), blended));
+        if (function != GL_ALWAYS && function != GL_GREATER) return null;
+        int alphaRef = function == GL_ALWAYS ? -1
+                : Math.round((angelica ? GLSMQueries.glGetFloat(GL_ALPHA_TEST_REF) : glGetFloat(GL_ALPHA_TEST_REF)) * 255);
+        // Modded 2D tools (Tinkers' FlexibleToolRenderer, GT MetaGeneratedToolRenderer / GeneratedItemRenderer)
+        // enable GL_BLEND on pixel-art item-atlas sprites while still writing depth and alpha-testing.
+        // Promote them to hardware opaque alpha-cutout so 64-128 extruded slices never exhaust translucent
+        // bounce limits or skip coplanar layers via ray self-intersection offsets.
+        boolean effectiveBlended = shouldPromoteItemAtlasToCutout(
+                blended, writesDepth, alphaRef, isItemAtlasTexture(texture), RemixClient.isCurrentHeldItemBlock())
+                ? false : blended;
+        EntitySurface.Mode mode = classifySurfaceMode(owner, effectiveBlended,
+                RemixClient.isCurrentHeldItemDoused(), isTessellator);
+        return new Surface(texture, null, new EntitySurface(alphaRef, effectiveBlended, mode));
+    }
+
+    static boolean shouldPromoteItemAtlasToCutout(boolean blended, boolean writesDepth, int alphaRef,
+            boolean itemAtlasTexture, boolean heldItemBlock) {
+        return blended && writesDepth && alphaRef >= 16 && itemAtlasTexture && !heldItemBlock;
+    }
+
+    private boolean isItemAtlasTexture(int glTexture) {
+        if (glTexture <= 0) return false;
+        if (itemAtlasSource != 0) return glTexture == itemAtlasSource;
+        var game = Minecraft.getMinecraft();
+        if (game == null || game.getTextureManager() == null) return false;
+        var hostItemAtlas = game.getTextureManager().getTexture(TextureMap.locationItemsTexture);
+        return hostItemAtlas != null && hostItemAtlas.getGlTextureId() == glTexture;
+    }
+
+    private int nextItem2DLayer(Object owner, Matrix4fc pose) {
+        var key = new Item2DLayerKey(System.identityHashCode(owner), poseHash(pose));
+        int next = item2DLayers.getOrDefault(key, 0);
+        item2DLayers.put(key, next + 1);
+        return next;
+    }
+
+    private static long poseHash(Matrix4fc m) {
+        long h = 1469598103934665603L;
+        h = mixPose(h, m.m00()); h = mixPose(h, m.m01()); h = mixPose(h, m.m02());
+        h = mixPose(h, m.m10()); h = mixPose(h, m.m11()); h = mixPose(h, m.m12());
+        h = mixPose(h, m.m20()); h = mixPose(h, m.m21()); h = mixPose(h, m.m22());
+        h = mixPose(h, m.m30()); h = mixPose(h, m.m31()); h = mixPose(h, m.m32());
+        return h;
+    }
+
+    private static long mixPose(long h, float v) {
+        return (h ^ Math.round(v * 2048.0f)) * 1099511628211L;
+    }
+
+    static EntitySurface.Mode classifySurfaceMode(Object owner, boolean blended, boolean heldItemDoused) {
+        return classifySurfaceMode(owner, blended, heldItemDoused, false);
+    }
+
+    static EntitySurface.Mode classifySurfaceMode(Object owner, boolean blended, boolean heldItemDoused,
+            boolean isTessellator) {
+        if (owner instanceof TileEntityBeacon) {
+            return blended ? EntitySurface.Mode.EMISSIVE : EntitySurface.Mode.EMISSIVE_CUTOUT;
+        }
+        if (owner != null && isGlowingModOwnerClass(owner.getClass().getName(), blended, isTessellator)) {
+            return EntitySurface.Mode.MOD_GLOW;
+        }
+        if (heldItemDoused) {
+            return EntitySurface.Mode.DOUSED;
+        }
+        return EntitySurface.Mode.STANDARD;
+    }
+
+    static boolean isUntexturedEmissiveOwner(Object owner) {
+        if (owner == null) return false;
+        return "gregtech.common.tileentities.render.RenderingTileEntityLaser".equals(owner.getClass().getName());
+    }
+
+    static boolean isGlowingModOwnerClass(String className, boolean blended, boolean isTessellator) {
+        if (className == null) return false;
+        return switch (className) {
+            case "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.TileEnergyStorageCore",
+                    "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.reactor.TileReactorCore",
+                    "com.brandon3055.draconicevolution.common.tileentities.TileChaosShard",
+                    "com.brandon3055.draconicevolution.common.tileentities.TileChaosCrystal",
+                    "vazkii.botania.common.block.tile.TilePylon",
+                    "vazkii.botania.common.block.tile.TileAlfPortal",
+                    "thaumcraft.common.tiles.TileInfusionMatrix",
+                    "gregtech.common.tileentities.render.RenderingTileEntityLaser" -> true;
+            // Botania's TilePool stone basin renders via ModelRenderer; only its Tessellator mana surface glows.
+            case "vazkii.botania.common.block.tile.mana.TilePool" -> isTessellator;
+            default -> false;
+        };
+    }
+
+    private String diagnoseSurface() {
+        boolean angelica = RemixClient.angelicaLoaded();
+        int activeTexture = integerState(angelica, GL_ACTIVE_TEXTURE);
+        if (activeTexture != GL_TEXTURE0) return "activeTex=0x" + Integer.toHexString(activeTexture);
+        int texture = angelica ? GLSMTextures.getBoundTextureForServerState(0) : glGetInteger(GL_TEXTURE_BINDING_2D);
+        if (texture <= 0) return "tex=" + texture;
+        boolean textured = angelica ? GLSMEnable.glIsEnabled(GL_TEXTURE_2D) : glIsEnabled(GL_TEXTURE_2D);
+        boolean blended = angelica ? GLSMEnable.glIsEnabled(GL_BLEND) : glIsEnabled(GL_BLEND);
+        boolean depthTest = angelica ? GLSMEnable.glIsEnabled(GL_DEPTH_TEST) : glIsEnabled(GL_DEPTH_TEST);
+        boolean writesDepth = angelica ? GLSMQueries.glGetBoolean(GL_DEPTH_WRITEMASK) : glGetBoolean(GL_DEPTH_WRITEMASK);
+        int depthFunc = integerState(angelica, GL_DEPTH_FUNC);
+        if (!textured) return "tex2d=false";
+        if (!depthTest) return "depthTest=false";
+        if (depthFunc != GL_LESS && depthFunc != GL_LEQUAL) return "depthFunc=0x" + Integer.toHexString(depthFunc);
+        if (blended) {
+            if (!captureBlended) return "blend-disabled";
+            if (!unrestrictiveStencil(angelica)) return "blend-stencil";
+            return "blend(" + integerState(angelica, GL_BLEND_SRC_RGB) + "," + integerState(angelica, GL_BLEND_DST_RGB)
+                    + "," + integerState(angelica, GL_BLEND_SRC_ALPHA) + "," + integerState(angelica, GL_BLEND_DST_ALPHA) + ")";
+        }
+        if (!writesDepth) return "depthWrite=false";
+        boolean alphaTest = angelica ? GLSMEnable.glIsEnabled(GL_ALPHA_TEST) : glIsEnabled(GL_ALPHA_TEST);
+        int function = alphaTest ? integerState(angelica, GL_ALPHA_TEST_FUNC) : GL_ALWAYS;
+        return "alphaFunc=0x" + Integer.toHexString(function);
+    }
+
+    static boolean unrestrictiveStencil(boolean angelica) {
+        boolean enabled = angelica ? GLSMEnable.glIsEnabled(GL_STENCIL_TEST) : glIsEnabled(GL_STENCIL_TEST);
+        return !enabled || unrestrictiveStencil(true, integerState(angelica, GL_STENCIL_FUNC),
+                integerState(angelica, GL_STENCIL_BACK_FUNC));
+    }
+
+    static boolean unrestrictiveStencil(boolean enabled, int frontFunc, int backFunc) {
+        return !enabled || (frontFunc == GL_ALWAYS && backFunc == GL_ALWAYS);
     }
 
     static boolean supportsAlphaBlend(int srcRgb, int dstRgb, int rgbEquation,
@@ -296,21 +651,70 @@ final class WorldEntityCapture {
         return geometry;
     }
 
-    private static CapturedEntityGeometry readModel(ModelRenderer model, float scale) {
+    static CapturedEntityGeometry readModel(ModelRenderer model, float scale) {
         int boxes = model.cubeList.size();
         if (boxes > CapturedEntityGeometry.MAX_VERTICES / 24) return null;
-        var input = ByteBuffer.allocate(boxes * 24 * 32).order(ByteOrder.LITTLE_ENDIAN);
+        var boxQuads = new java.util.ArrayList<net.minecraft.client.model.TexturedQuad[]>(boxes);
         for (Object item : model.cubeList) {
             // Custom ModelBox subclasses can emit different geometry than their inherited quads.
             if (item == null || item.getClass() != ModelBox.class) return null;
-            for (var quad : ((ModelBoxAccessor) item).remixGtnh$quads()) {
+            var quads = ((ModelBoxAccessor) item).remixGtnh$quads();
+            if (quads == null) return null;
+            boxQuads.add(quads);
+        }
+        return readModelBoxes(boxQuads, scale);
+    }
+
+    static CapturedEntityGeometry readModelBoxes(java.util.List<net.minecraft.client.model.TexturedQuad[]> boxQuads,
+            float scale) {
+        int boxes = boxQuads.size();
+        if (boxes > CapturedEntityGeometry.MAX_VERTICES / 24) return null;
+        var input = ByteBuffer.allocate(boxes * 24 * 32).order(ByteOrder.LITTLE_ENDIAN);
+        for (var quads : boxQuads) {
+            if (quads == null) return null;
+            boolean flatBox = isZeroThicknessBox(quads, scale);
+            for (var quad : quads) {
                 if (quad.vertexPositions.length != 4 || input.remaining() < 4 * 32) return null;
-                for (var vertex : quad.vertexPositions) {
-                    var pos = vertex.vector3D;
-                    input.putFloat((float) pos.xCoord * scale).putFloat((float) pos.yCoord * scale)
-                            .putFloat((float) pos.zCoord * scale);
-                    input.putFloat(vertex.texturePositionX).putFloat(vertex.texturePositionY).putInt(-1).putLong(0);
+                float x0 = (float) quad.vertexPositions[0].vector3D.xCoord * scale;
+                float y0 = (float) quad.vertexPositions[0].vector3D.yCoord * scale;
+                float z0 = (float) quad.vertexPositions[0].vector3D.zCoord * scale;
+                float x1 = (float) quad.vertexPositions[1].vector3D.xCoord * scale;
+                float y1 = (float) quad.vertexPositions[1].vector3D.yCoord * scale;
+                float z1 = (float) quad.vertexPositions[1].vector3D.zCoord * scale;
+                float x2 = (float) quad.vertexPositions[2].vector3D.xCoord * scale;
+                float y2 = (float) quad.vertexPositions[2].vector3D.yCoord * scale;
+                float z2 = (float) quad.vertexPositions[2].vector3D.zCoord * scale;
+                float x3 = (float) quad.vertexPositions[3].vector3D.xCoord * scale;
+                float y3 = (float) quad.vertexPositions[3].vector3D.yCoord * scale;
+                float z3 = (float) quad.vertexPositions[3].vector3D.zCoord * scale;
+                // Compute face normal from diagonals; skip zero-area degenerate edge quads on flat boxes (e.g. ModelBook).
+                float ax = x2 - x0, ay = y2 - y0, az = z2 - z0;
+                float bx = x3 - x1, by = y3 - y1, bz = z3 - z1;
+                float nx = ay * bz - az * by;
+                float ny = az * bx - ax * bz;
+                float nz = ax * by - ay * bx;
+                float lenSq = nx * nx + ny * ny + nz * nz;
+                if (flatBox && lenSq < 1.0e-12f) continue;
+                float ox = 0f, oy = 0f, oz = 0f;
+                if (flatBox && lenSq >= 1.0e-12f) {
+                    // Separate coplanar opposite-facing sheets on zero-thickness boxes to eliminate BVH Z-fighting.
+                    float inv = ZERO_THICKNESS_SEPARATION / (float) Math.sqrt(lenSq);
+                    ox = nx * inv;
+                    oy = ny * inv;
+                    oz = nz * inv;
                 }
+                input.putFloat(x0 + ox).putFloat(y0 + oy).putFloat(z0 + oz)
+                        .putFloat(quad.vertexPositions[0].texturePositionX).putFloat(quad.vertexPositions[0].texturePositionY)
+                        .putInt(-1).putLong(0);
+                input.putFloat(x1 + ox).putFloat(y1 + oy).putFloat(z1 + oz)
+                        .putFloat(quad.vertexPositions[1].texturePositionX).putFloat(quad.vertexPositions[1].texturePositionY)
+                        .putInt(-1).putLong(0);
+                input.putFloat(x2 + ox).putFloat(y2 + oy).putFloat(z2 + oz)
+                        .putFloat(quad.vertexPositions[2].texturePositionX).putFloat(quad.vertexPositions[2].texturePositionY)
+                        .putInt(-1).putLong(0);
+                input.putFloat(x3 + ox).putFloat(y3 + oy).putFloat(z3 + oz)
+                        .putFloat(quad.vertexPositions[3].texturePositionX).putFloat(quad.vertexPositions[3].texturePositionY)
+                        .putInt(-1).putLong(0);
             }
         }
         if (input.position() == 0) return null;
@@ -318,6 +722,26 @@ final class WorldEntityCapture {
         var output = ByteBuffer.wrap(outputBytes).order(ByteOrder.nativeOrder());
         TerrainVertexFormat.FORGE.transcode(input.flip(), output);
         return CapturedEntityGeometry.adopt(outputBytes, Topology.QUADS);
+    }
+
+    private static boolean isZeroThicknessBox(net.minecraft.client.model.TexturedQuad[] quads, float scale) {
+        float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+        for (var quad : quads) {
+            if (quad == null || quad.vertexPositions == null) continue;
+            for (var v : quad.vertexPositions) {
+                float x = (float) v.vector3D.xCoord * scale;
+                float y = (float) v.vector3D.yCoord * scale;
+                float z = (float) v.vector3D.zCoord * scale;
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+            }
+        }
+        return (maxX - minX) < ZERO_THICKNESS_EPSILON
+                || (maxY - minY) < ZERO_THICKNESS_EPSILON
+                || (maxZ - minZ) < ZERO_THICKNESS_EPSILON;
     }
 
     int publish(World world, SceneCamera camera) {
@@ -365,15 +789,71 @@ final class WorldEntityCapture {
         if (depth instanceof DepthMesh mesh && mesh.buffer() != 0) glDeleteBuffers(mesh.buffer());
     }
 
+    void beginFrame() {
+        seenInFrustum.clear();
+        item2DLayers.clear();
+        coplanarItemQuads.clear();
+        offFrustumActive = false;
+        offFrustumCategory = 0;
+    }
+
+    void markSeenInFrustum(Object owner) {
+        if (owner != null && owner != viewModelOwner) seenInFrustum.add(owner);
+    }
+
+    boolean wasSeenInFrustum(Object owner) {
+        return seenInFrustum.contains(owner);
+    }
+
+    int seenInFrustumCount() {
+        return seenInFrustum.size();
+    }
+
+    void beginOffFrustumCapture(int category) {
+        offFrustumActive = true;
+        offFrustumCategory = category;
+    }
+
+    void endOffFrustumCapture() {
+        offFrustumActive = false;
+        offFrustumCategory = 0;
+    }
+
+    boolean isOffFrustumActive() { return offFrustumActive; }
+    int offFrustumCategory() { return offFrustumCategory; }
+
+    void beginFirstPersonCapture(boolean forceHostFallback) {
+        item2DLayers.clear();
+        coplanarItemQuads.clear();
+        pendingViewModelParts = 0;
+        firstPersonFallbackRequired = forceHostFallback;
+        lastFirstPersonReject = "none";
+    }
+
+    void markFirstPersonFallback() {
+        firstPersonFallbackRequired = true;
+    }
+
+    boolean canOwnFirstPersonHand() {
+        return pendingViewModelParts > 0 && !firstPersonFallbackRequired;
+    }
+
+    int pendingViewModelParts() { return pendingViewModelParts; }
+    boolean isFirstPersonFallbackRequired() { return firstPersonFallbackRequired; }
+    String lastFirstPersonReject() { return lastFirstPersonReject; }
+
     int blendedParts() { return blendedParts; }
     int cachedTesrParts() { return cachedTesrParts; }
     int instancedTemplateParts() { return instancedTemplateParts; }
     int viewModelParts() { return viewModelParts; }
+    int offFrustumParts() { return offFrustumParts; }
     Object viewModelOwner() { return viewModelOwner; }
 
     private static boolean isPresent(Object owner, World world) {
         if (owner instanceof Entity entity) {
-            return entity.worldObj == world && !entity.isDead && world.getEntityByID(entity.getEntityId()) == entity;
+            return entity.worldObj == world && !entity.isDead
+                    && (entity == Minecraft.getMinecraft().thePlayer
+                            || world.getEntityByID(entity.getEntityId()) == entity);
         }
         if (owner instanceof TileEntity tile) {
             return tile.getWorldObj() == world && !tile.isInvalid() && world.blockExists(tile.xCoord, tile.yCoord, tile.zCoord)
@@ -389,6 +869,19 @@ final class WorldEntityCapture {
             var hostTexture = Minecraft.getMinecraft().getTextureManager().getTexture(surface.name());
             if (hostTexture == null) return null;
             textureId = hostTexture.getGlTextureId();
+        }
+        if (textureId == WHITE_TEXTURE_ID) {
+            var resolved = new Surface(WHITE_TEXTURE_ID, null, surface.state());
+            var existing = materials.get(resolved);
+            if (existing != null) return existing;
+            if (materials.size() >= MAX_MATERIALS) return null;
+            long albedo = ensureWhiteTexture();
+            if (albedo == 0) return null;
+            var blend = blends.computeIfAbsent(surface.state(), WorldEntityCapture::allocateBlend);
+            var material = scene.entityMaterials().create(surface.state().material(NEXT_HASH.getAndIncrement(), albedo));
+            var binding = new SurfaceBinding(material, blend.nativePtr);
+            materials.put(resolved, binding);
+            return binding;
         }
         if (!glIsTexture(textureId)) return null;
         var resolved = new Surface(textureId, null, surface.state());
@@ -410,7 +903,11 @@ final class WorldEntityCapture {
             if (albedo == 0) return null;
         }
         var blend = blends.computeIfAbsent(surface.state(), WorldEntityCapture::allocateBlend);
-        var material = scene.entityMaterials().create(surface.state().material(NEXT_HASH.getAndIncrement(), albedo));
+        long matHash = NEXT_HASH.getAndIncrement();
+        var blockMatInfo = blockAtlasMaterialFactory != null && blockAtlasAlbedo.applyAsLong(textureId) != 0
+                ? blockAtlasMaterialFactory.describe(textureId, matHash, surface.state()) : null;
+        var material = scene.entityMaterials().create(
+                blockMatInfo != null ? blockMatInfo : surface.state().material(matHash, albedo));
         var binding = new SurfaceBinding(material, blend.nativePtr);
         materials.put(resolved, binding);
         return binding;
@@ -420,6 +917,40 @@ final class WorldEntityCapture {
         var blend = state.instanceBlend();
         if (blend.allocNative(0) == 0) throw new IllegalStateException("Unable to allocate entity surface state");
         return blend;
+    }
+
+    private long ensureWhiteTexture() {
+        if (whiteTexture != 0) return whiteTexture;
+        ByteBuffer px = MemoryUtil.memAlloc(4);
+        try {
+            px.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255).flip();
+            whiteTexture = scene.textures().createFromMemory(TextureFromMemoryInfo.builder()
+                    .hash(NEXT_HASH.getAndIncrement())
+                    .size(1, 1)
+                    .format(TextureFormat.RGBA8_SRGB)
+                    .purpose(TexturePurpose.COLOR)
+                    .pixelData(px)
+                    .build());
+        } finally {
+            MemoryUtil.memFree(px);
+        }
+        return whiteTexture;
+    }
+
+    /** Evicts cached RTX texture and materials when a dynamic GL texture ID (e.g. Et Futurum banners) is replaced or deleted. */
+    void invalidateTexture(int glTextureId) {
+        if (glTextureId <= 0 || glTextureId == itemAtlasSource) return;
+        if (blockAtlasAlbedo.applyAsLong(glTextureId) != 0) return;
+        Texture removed = textures.remove(glTextureId);
+        if (removed != null) {
+            textureBytes = Math.max(0, textureBytes - removed.bytes());
+            try {
+                scene.textures().destroy(removed.handle());
+            } catch (RuntimeException ignored) {}
+        }
+        if (!materials.isEmpty()) {
+            materials.keySet().removeIf(s -> s.texture() == glTextureId);
+        }
     }
 
     private Texture uploadTexture(int glTexture) {
@@ -455,6 +986,14 @@ final class WorldEntityCapture {
 
     boolean usesItemAtlas() { return itemAtlasSource != 0; }
 
+    long ensureItemAtlasAlbedo() {
+        var hostItemAtlas = Minecraft.getMinecraft().getTextureManager().getTexture(TextureMap.locationItemsTexture);
+        if (hostItemAtlas == null) return 0;
+        int glTex = hostItemAtlas.getGlTextureId();
+        if (!glIsTexture(glTex)) return 0;
+        return itemAtlasAlbedo(glTex);
+    }
+
     private long uploadTexture(int glTexture, int width, int height, int bytes) {
         int packBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         int alignment = glGetInteger(GL_PACK_ALIGNMENT);
@@ -482,8 +1021,24 @@ final class WorldEntityCapture {
         }
     }
 
-    void discardCapture() { submitter.discardCapture(); }
+    void discardCapture() {
+        seenInFrustum.clear();
+        item2DLayers.clear();
+        coplanarItemQuads.clear();
+        offFrustumActive = false;
+        offFrustumCategory = 0;
+        pendingViewModelParts = 0;
+        firstPersonFallbackRequired = false;
+        submitter.discardCapture();
+    }
     void clearWorld() {
+        seenInFrustum.clear();
+        item2DLayers.clear();
+        coplanarItemQuads.clear();
+        offFrustumActive = false;
+        offFrustumCategory = 0;
+        pendingViewModelParts = 0;
+        firstPersonFallbackRequired = false;
         resetPartCounts();
         submitter.clearWorld();
     }
@@ -493,12 +1048,14 @@ final class WorldEntityCapture {
         cachedTesrParts = 0;
         instancedTemplateParts = 0;
         viewModelParts = 0;
+        offFrustumParts = 0;
     }
 
     void releaseTextures() {
         materials.clear();
         models.clear();
         batches.clear();
+        item2DMeshes.clear();
         var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {
             scene.textures().destroy(entry.getValue().handle());
             textureBytes -= entry.getValue().bytes();
@@ -508,6 +1065,8 @@ final class WorldEntityCapture {
             if (itemAtlas != 0) scene.textures().destroy(itemAtlas);
             itemAtlas = 0;
             itemAtlasSource = 0;
+            if (whiteTexture != 0) scene.textures().destroy(whiteTexture);
+            whiteTexture = 0;
         }, () -> {
             blends.values().forEach(InstanceInfoBlendEXT::freeNative);
             blends.clear();
@@ -515,6 +1074,8 @@ final class WorldEntityCapture {
     }
 
     private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
+    private record Item2DLayerKey(int ownerIdentity, long poseHash) {}
+    private record CoplanarQuadKey(int ownerIdentity, long poseHash, long planeKey) {}
     private record Texture(long handle, int bytes) {}
     private static final class ModelGeometry {
         final float scale;

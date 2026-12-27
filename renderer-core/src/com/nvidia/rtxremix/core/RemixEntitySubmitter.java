@@ -30,10 +30,10 @@ public final class RemixEntitySubmitter<T> {
 
     public record DepthPart(Object geometry, Matrix4fc pose, int originX, int originZ) {}
 
-    private static final int MAX_PARTS = 2048;
-    private static final int MAX_CAPTURE_VERTICES = 256 * 1024;
-    private static final int MAX_MESHES = 2048;
-    private static final long MAX_MESH_VERTICES = 384 * 1024;
+    private static final int MAX_PARTS = 4096;
+    private static final int MAX_CAPTURE_VERTICES = 384 * 1024;
+    private static final int MAX_MESHES = 3072;
+    private static final long MAX_MESH_VERTICES = 512 * 1024;
     private final MeshUploader uploader;
     private final RemixMeshStore store;
     private final DepthHost<T> depthHost;
@@ -89,6 +89,11 @@ public final class RemixEntitySubmitter<T> {
 
     public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
             int originX, int originZ, int category, Runnable onPublished) {
+        return capture(owner, material, geometry, modelToScene, originX, originZ, category, true, onPublished);
+    }
+
+    public boolean capture(Object owner, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
+            int originX, int originZ, int category, boolean includeInDepth, Runnable onPublished) {
         if (!hasCaptureRoom() || capturedVertices + geometry.vertexCount() > MAX_CAPTURE_VERTICES) return false;
         var counter = slots.get(owner);
         if (counter == null) {
@@ -105,7 +110,7 @@ public final class RemixEntitySubmitter<T> {
             captured.add(part);
             capturedCount++;
         }
-        part.set(owner, slot, material, geometry, modelToScene, originX, originZ, category, onPublished);
+        part.set(owner, slot, material, geometry, modelToScene, originX, originZ, category, includeInDepth, onPublished);
         capturedVertices += geometry.vertexCount();
         return true;
     }
@@ -132,7 +137,7 @@ public final class RemixEntitySubmitter<T> {
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner, part.slot, store::newInstance)
                         .show(resident.mesh, nativePose, part.category, resident.blend);
-                if (part.category == 0 && resident.depth != null) {
+                if (part.includeInDepth && part.category == 0 && resident.depth != null) {
                     DepthPart depth = depthPoseUsed < depthPool.size() ? depthPool.get(depthPoseUsed) : null;
                     if (depth == null || depth.geometry() != resident.depth
                             || depth.originX() != part.originX || depth.originZ() != part.originZ) {
@@ -302,10 +307,11 @@ public final class RemixEntitySubmitter<T> {
         int originX;
         int originZ;
         int category;
+        boolean includeInDepth;
         Runnable onPublished;
 
         void set(Object owner, int slot, T material, CapturedEntityGeometry geometry, Matrix4fc modelToScene,
-                int originX, int originZ, int category, Runnable onPublished) {
+                int originX, int originZ, int category, boolean includeInDepth, Runnable onPublished) {
             this.owner = owner;
             this.slot = slot;
             this.material = material;
@@ -314,6 +320,7 @@ public final class RemixEntitySubmitter<T> {
             this.originX = originX;
             this.originZ = originZ;
             this.category = category;
+            this.includeInDepth = includeInDepth;
             this.onPublished = onPublished;
         }
 

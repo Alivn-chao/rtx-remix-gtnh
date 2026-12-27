@@ -104,6 +104,7 @@ public final class TerrainOptics {
     private final boolean pane;
     private final boolean ic2ReinforcedGlass;
     private final boolean ice;
+    private final boolean netherPortal;
     private final boolean ggAntimatterGlass;
     private final boolean bloodStainedGlass;
     private final boolean botaniaManaGlass;
@@ -192,6 +193,7 @@ public final class TerrainOptics {
         pane = supports("minecraft:glass_pane", 0, Layer.CLEAR_GLASS_PANE, GeometryKind.CONNECTED_PANE, 0);
         ic2ReinforcedGlass = supports(IC2_REINFORCED_GLASS, 0, Layer.IC2_REINFORCED_GLASS, GeometryKind.FULL_CUBE, 0);
         ice = supports("minecraft:ice", 0, Layer.ICE, GeometryKind.FULL_CUBE, 1);
+        netherPortal = supports("minecraft:portal", 0, Layer.NETHER_PORTAL, GeometryKind.FULL_CUBE, 1);
         ggAntimatterGlass = supports(GG_ANTIMATTER_GLASS, 0, Layer.GG_ANTIMATTER_GLASS, GeometryKind.FULL_CUBE, 1);
         bloodStainedGlass = supports(BLOOD_STAINED_GLASS, 0, Layer.BLOOD_STAINED_GLASS, GeometryKind.FULL_CUBE, 1);
         botaniaManaGlass = supports(BOTANIA_MANA_GLASS, 0, Layer.BOTANIA_MANA_GLASS, GeometryKind.FULL_CUBE, 1);
@@ -466,6 +468,10 @@ public final class TerrainOptics {
         if (block == Blocks.glass_pane) return pane ? Layer.CLEAR_GLASS_PANE : Layer.HOST_CUTOUT;
         if (block == ic2GlassBlock) return ic2ReinforcedGlass ? Layer.IC2_REINFORCED_GLASS : Layer.HOST_CUTOUT;
         if (block == Blocks.ice) return ice ? Layer.ICE : null;
+        if (block == Blocks.portal) {
+            return netherPortal && com.nvidia.rtxremix.gtnh.client.RemixClient.wantsNativeNetherPortal()
+                    ? Layer.NETHER_PORTAL : null;
+        }
         if (block == Blocks.stained_glass) return stainedGlass[m] ? Layer.STAINED_GLASS : null;
         if (block == Blocks.stained_glass_pane) return stainedPanes[m] ? Layer.STAINED_GLASS_PANE : null;
         if (block == bwTieredBlock) return bwTieredGlass[m];

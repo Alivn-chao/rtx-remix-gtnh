@@ -45,6 +45,22 @@ public enum SurfaceRelief {
         output.put(offset + 3, (byte) 255);
     }
 
+    /** Writes tangent-space relief detail encoded as {@code RG8_UNORM} {@code NORMAL_OTH}. */
+    void writeOctahedralNormal(ByteBuffer output, int offset, ByteBuffer albedo, int stride,
+            int x, int y, int left, int top, int right, int bottom, byte[] rgScratch) {
+        int center = (y * stride + x) * 4;
+        float base = luma(albedo, center, 0f);
+        float nx = depth * (luma(albedo, x > left ? center - 4 : center, base)
+                - luma(albedo, x + 1 < right ? center + 4 : center, base));
+        float ny = depth * (luma(albedo, y > top ? center - stride * 4 : center, base)
+                - luma(albedo, y + 1 < bottom ? center + stride * 4 : center, base));
+        nx = Math.min(0.27f, Math.max(-0.27f, nx));
+        ny = Math.min(0.27f, Math.max(-0.27f, ny));
+        com.nvidia.rtxremix.core.OctahedralNormal.encode(nx, ny, 1.0f, rgScratch, 0);
+        output.put(offset, rgScratch[0]);
+        output.put(offset + 1, rgScratch[1]);
+    }
+
     static void writeAuthoredNormal(ByteBuffer output, int offset, int argb) {
         int red = argb >>> 16 & 255;
         int green = argb >>> 8 & 255;
@@ -56,6 +72,14 @@ public enum SurfaceRelief {
         output.put(offset + 1, (byte) green);
         output.put(offset + 2, (byte) Math.round(nz * 255f));
         output.put(offset + 3, (byte) 255);
+    }
+
+    /** Writes a LabPBR DirectX normal texel encoded as {@code RG8_UNORM} {@code NORMAL_OTH}. */
+    static void writeAuthoredOctahedralNormal(ByteBuffer output, int offset, int argb, byte[] rgScratch) {
+        com.nvidia.rtxremix.core.OctahedralNormal.fromDxNormal(
+                argb >>> 16 & 255, argb >>> 8 & 255, -1, rgScratch, 0);
+        output.put(offset, rgScratch[0]);
+        output.put(offset + 1, rgScratch[1]);
     }
 
     static byte authoredRoughness(int argb) {

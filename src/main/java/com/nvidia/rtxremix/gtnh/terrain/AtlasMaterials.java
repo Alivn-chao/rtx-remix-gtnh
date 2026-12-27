@@ -3,6 +3,9 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.AutoPbrClassifier;
+import com.nvidia.rtxremix.core.GtnhModLightCatalog;
+import com.nvidia.rtxremix.core.OctahedralNormal;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
@@ -35,6 +38,14 @@ import java.util.regex.Pattern;
 final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
+    private static final int BLAST_FURNACE_GLOW_STRENGTH = 64;
+    private static final int FURNACE_EMBER_STRENGTH = 36;
+    private static final int FURNACE_CORE_STRENGTH = 120;
+    private static final int FURNACE_MIN_RED = 120;
+    private static final int FURNACE_MIN_WARMTH = 32;
+    private static final int LAVA_CRUST_STRENGTH = 24;
+    private static final int LAVA_CORE_STRENGTH = 120;
+    private static final int LAVA_CRUST_HEAT = 96;
     private static final int AE2_SURFACE_STRENGTH = 48;
     private static final int AE2_CHANNEL_STRENGTH = 44;
     private static final int AE2_CABLE_STRENGTH = 24;
@@ -85,6 +96,7 @@ final class AtlasMaterials implements AutoCloseable {
             Integer.getInteger("rtxremix.gtnh.pomMinSpriteSize", DEFAULT_MIN_POM_SPRITE_SIZE)));
     private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
+    private final Map<Long, AnimatedPbrTile> animatedPbrTiles = new HashMap<>();
     private final AtlasSpriteIndex<LampSprite> lamps = new AtlasSpriteIndex<>();
     private final AtlasSpriteIndex<FoliageSprite> foliage = new AtlasSpriteIndex<>();
     private final AtlasSpriteIndex<DecalSprite> decalSprites = new AtlasSpriteIndex<>();
@@ -141,7 +153,18 @@ final class AtlasMaterials implements AutoCloseable {
                     if (light != null) lightColors.put(sprite, light);
                 }
                 var layer = foliageLayer(id.getResourceDomain(), id.getResourcePath());
-                if (layer != null) indexFoliage(sprite, layer);
+                if (layer != null) {
+                    indexFoliage(sprite, layer);
+                    if (layer == TerrainScene.Layer.LEAVES && sprite.getFrameCount() <= 1) {
+                        int ox = Math.round(sprite.getMinU() * atlasWidth);
+                        int oy = Math.round(sprite.getMinV() * atlasHeight);
+                        int ex = Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth));
+                        int ey = Math.min(atlasHeight, Math.round(sprite.getMaxV() * atlasHeight));
+                        if (ox >= 0 && oy >= 0 && ex > ox && ey > oy) {
+                            paddedLeafPixels += padTransparentLeafColors(albedo, atlasWidth, ox, oy, ex, ey);
+                        }
+                    }
+                }
                 var finish = GlassFinish.sprite(id);
                 var normalMap = shouldReadNormal(loadAuthoredPbr, finish) ? read(game, id, "_n") : null;
                 var glassNormal = finish != null && finish.hasDefaultNormal() ? finish : null;
@@ -153,11 +176,12 @@ final class AtlasMaterials implements AutoCloseable {
                 var ae2 = ae2Face(id.getResourceDomain(), id.getResourcePath(), authoredEmission);
                 if (ae2 != null) indexAe2Sprite(sprite, ae2);
                 var relief = loadProceduralRelief || isProjectRedLamp(id) ? fallback(id) : null;
+                var autoPbr = loadProceduralRelief && glassNormal == null && relief != SurfaceRelief.LAMP_COVER
+                        ? AutoPbrClassifier.classify(id.getResourceDomain(), id.getResourcePath()) : null;
                 var mask = vertexTintedAe2 ? EmissionMask.NONE : emissionMask(id, specular);
                 boolean hasMask = mask != EmissionMask.NONE;
-                if (normalMap == null && specular == null && sssMap == null
-                        && relief == null && glassNormal == null && !hasMask) {
-                    // TextureMap discards static CPU frame data after uploading the atlas.
+                // Keep static quad merging enabled for plain static blocks even when AutoPBR generates relief.
+                if (normalMap == null && specular == null && sssMap == null && glassNormal == null && !hasMask) {
                     if (sprite == stone) plainStaticStone = !sprite.hasAnimationMetadata();
                     var domain = id.getResourceDomain();
                     if (layer == null && ae2 == null && finish == null && !sprite.hasAnimationMetadata()
@@ -166,6 +190,9 @@ final class AtlasMaterials implements AutoCloseable {
                         staticTiles.add(sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(),
                                 sprite.getIconHeight(), albedo);
                     }
+                }
+                if (normalMap == null && specular == null && sssMap == null
+                        && relief == null && autoPbr == null && glassNormal == null && !hasMask) {
                     continue;
                 }
                 boolean authoredHeight = loadAuthoredPbr && normalMap != null
@@ -181,7 +208,16 @@ final class AtlasMaterials implements AutoCloseable {
                         && mask != EmissionMask.HEATING_COIL ? read(game, id, "") : null;
                 paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, sssMap,
                         loadAuthoredPbr, !vertexTintedAe2, authoredHeight, authoredAo, authoredSss, albedo, relief,
-                        glassNormal, mask, indicatorImage);
+                        autoPbr, glassNormal, mask, indicatorImage);
+                if (sprite.getFrameCount() > 1 && loadAuthoredPbr
+                        && (hasMultiFrameStrip(normalMap) || hasMultiFrameStrip(specular))) {
+                    var pbrTile = buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, width, height,
+                            emissionWidth, emissionHeight, normalMap, specular,
+                            authoredHeight, authoredSss, !vertexTintedAe2 && authoredEmission);
+                    if (pbrTile != null) {
+                        animatedPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), pbrTile);
+                    }
+                }
                 if (hasMask) {
                     indicators++;
                     if (animated) {
@@ -210,15 +246,17 @@ final class AtlasMaterials implements AutoCloseable {
                 }
                 if (authoredAo) authoredAoCount++;
                 if (authoredSss) authoredSssCount++;
-                if ((relief != null && (normalMap == null || specular == null))
+                if (((relief != null || autoPbr != null) && (normalMap == null || specular == null))
                         || (glassNormal != null && normalMap == null)) generated++;
             }
             if (authored == 0 && generated == 0 && indicators == 0) return;
             if (pixels.normal != null) {
-                normal = upload(pixels.normal, width, height, nextHash.getAsLong(), TextureFormat.RGBA8_UNORM, TexturePurpose.NORMAL_DX);
+                // RG8_UNORM + NORMAL_OTH halves normal-atlas VRAM and enables live updateTextureFromMemory patching.
+                normal = upload(pixels.normal, width, height, nextHash.getAsLong(), TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
             }
             if (pixels.heightMap != null) {
                 pixels.normalizeHeightDepths(maxHeightUvScale);
+                normalizeAnimatedHeightTiles(maxHeightUvScale);
                 this.height = upload(pixels.heightMap, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.HEIGHTMAP);
                 heightUvScale = maxHeightUvScale;
             }
@@ -239,9 +277,9 @@ final class AtlasMaterials implements AutoCloseable {
                         TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
             }
             LogManager.getLogger("RTXRemixGTNH").info(
-                    "RTX Remix atlas materials: {} authored LabPBR sprites ({} height, displaceIn={}, {} AO, {} SSS, {}x{} PBR atlas), {} with generated surface detail.",
+                    "RTX Remix atlas materials: {} authored LabPBR sprites ({} height, displaceIn={}, {} AO, {} SSS, {} animated PBR, {}x{} NORMAL_OTH PBR atlas), {} with AutoPBR/generated detail.",
                     authored, authoredHeightCount, String.format(Locale.ROOT, "%.5f", atlasPomDisplaceIn()),
-                    authoredAoCount, authoredSssCount, width, height, generated);
+                    authoredAoCount, authoredSssCount, animatedPbrTiles.size(), width, height, generated);
             if (paddedLeafPixels != 0) {
                 LogManager.getLogger("RTXRemixGTNH").info("RTX Remix filled RGB behind {} transparent leaf pixels.", paddedLeafPixels);
             }
@@ -393,7 +431,12 @@ final class AtlasMaterials implements AutoCloseable {
                 || domain.equals("myctmlib")
                 || (domain.equals("minecraft") && path.equals("glowstone"))
                 || isLanternSprite(domain, path)
-                || isSeaLanternSprite(domain, path);
+                || isSeaLanternSprite(domain, path)
+                || isLavaSprite(domain, path)
+                || (domain.equals("minecraft") && path.equals("portal"))
+                || isFurnaceFrontSprite(domain, path)
+                || isBlastFurnaceGlow(domain, path)
+                || GtnhModLightCatalog.isVerifiedModEmissiveTexture(domain, path);
         return emissionMask(id, emissionOnly ? hasAuthoredEmission(specular) : specular != null);
     }
 
@@ -408,6 +451,30 @@ final class AtlasMaterials implements AutoCloseable {
         return path.equalsIgnoreCase("sea_lantern");
     }
 
+    static boolean isLavaSprite(String domain, String path) {
+        if (!domain.equals("minecraft")) return false;
+        String name = path.toLowerCase(Locale.ROOT);
+        return name.equals("lava_still") || name.equals("lava_flow");
+    }
+
+    static boolean isFurnaceFrontSprite(String domain, String path) {
+        String name = path.toLowerCase(Locale.ROOT);
+        if (domain.equals("minecraft")) {
+            return name.equals("furnace_front_on")
+                    || name.equals("blast_furnace_front_on")
+                    || name.equals("smoker_front_on");
+        }
+        return domain.equals("etfuturum")
+                && (name.equals("blast_furnace_front_on") || name.equals("smoker_front_on"));
+    }
+
+    static boolean isBlastFurnaceGlow(String domain, String path) {
+        if (!domain.equals("gregtech")) return false;
+        String name = path.toLowerCase(Locale.ROOT);
+        return name.equals("iconsets/machine_casing_brickedblastfurnace_active_glow")
+                || name.equals("iconsets/machine_bronzeblastfurnace_active_glow");
+    }
+
     static EmissionMask emissionMask(ResourceLocation id, boolean authoredEmission) {
         String domain = id.getResourceDomain(), path = id.getResourcePath();
         if (domain.equals("minecraft") && path.equals("glowstone")) {
@@ -418,6 +485,21 @@ final class AtlasMaterials implements AutoCloseable {
         }
         if (isSeaLanternSprite(domain, path)) {
             return authoredEmission ? EmissionMask.NONE : EmissionMask.SEA_LANTERN;
+        }
+        if (isLavaSprite(domain, path)) {
+            return authoredEmission ? EmissionMask.NONE : EmissionMask.LAVA;
+        }
+        if (domain.equals("minecraft") && path.equals("portal")) {
+            return authoredEmission ? EmissionMask.NONE : EmissionMask.NETHER_PORTAL;
+        }
+        if (isFurnaceFrontSprite(domain, path)) {
+            return authoredEmission ? EmissionMask.NONE : EmissionMask.FURNACE;
+        }
+        if (isBlastFurnaceGlow(domain, path)) {
+            return authoredEmission ? EmissionMask.NONE : EmissionMask.BLAST_FURNACE_GLOW;
+        }
+        if (GtnhModLightCatalog.isVerifiedModEmissiveTexture(domain, path)) {
+            return authoredEmission ? EmissionMask.NONE : EmissionMask.MOD_EMISSIVE;
         }
         if (isLitHeatingCoil(domain, path)) return EmissionMask.HEATING_COIL;
         if (isLitProjectRedLamp(id)) return EmissionMask.PROJECT_RED_LAMP;
@@ -499,9 +581,29 @@ final class AtlasMaterials implements AutoCloseable {
             return TerrainScene.Layer.TALL_GRASS;
         }
         boolean leaves = switch (domain) {
-            case "minecraft", "biomesoplenty" -> name.startsWith("leaves_");
-            case "natura" -> name.contains("_leaves");
+            case "minecraft" -> name.startsWith("leaves_")
+                    || name.startsWith("azalea_leaves")
+                    || name.startsWith("flowering_azalea_leaves")
+                    || name.startsWith("cherry_leaves")
+                    || name.startsWith("mangrove_leaves");
+            case "biomesoplenty", "witchery" -> name.startsWith("leaves_");
+            case "natura", "galaxyspace" -> name.contains("_leaves");
             case "forestry" -> name.startsWith("leaves/") && !name.startsWith("leaves/fruits.");
+            case "miscutils" -> name.startsWith("trees/leaves/leaves_");
+            case "ic2" -> name.equals("blockrubleaves");
+            case "thaumcraft" -> name.startsWith("greatwoodleaves") || name.startsWith("silverwoodleaves");
+            case "twilightforest" -> name.startsWith("darkwood_leaves")
+                    || name.startsWith("sort_leaves")
+                    || name.startsWith("time_leaves")
+                    || name.startsWith("trans_leaves");
+            case "chisel" -> name.startsWith("leaves/");
+            case "tinker" -> name.startsWith("slimeleaves_");
+            case "forbidden" -> name.startsWith("taint_leaves");
+            case "thaumicbases" -> name.endsWith("/leaves");
+            case "taintedmagic" -> name.startsWith("blockwarpwoodleaves_");
+            case "fether" -> name.startsWith("nether_leaves");
+            case "amunra" -> name.startsWith("leaves_") || name.startsWith("podleaves");
+            case "hardcoreenderexpansion" -> name.equals("spooky_leaves");
             default -> false;
         };
         return leaves ? TerrainScene.Layer.LEAVES : null;
@@ -977,23 +1079,31 @@ final class AtlasMaterials implements AutoCloseable {
         // The shared legacy atlas has hardware sRGB decoding. Preserve the input
         // expected by the native emissive shader for these masks.
         return (mask == EmissionMask.GLOWSTONE || mask == EmissionMask.AE2_CABLE
-                || mask == EmissionMask.LANTERN || mask == EmissionMask.SEA_LANTERN)
+                || mask == EmissionMask.LANTERN || mask == EmissionMask.SEA_LANTERN
+                || mask == EmissionMask.LAVA || mask == EmissionMask.NETHER_PORTAL
+                || mask == EmissionMask.FURNACE || mask == EmissionMask.MOD_EMISSIVE)
                 ? SRGB_ATLAS_INPUT[Byte.toUnsignedInt(encoded)] : encoded;
     }
 
     enum EmissionMask {
         NONE, INDICATOR, ASSEMBLER, HEATING_COIL, ANTIBLOCK, PROJECT_RED_LAMP, AE2_SURFACE, AE2_CHANNEL, AE2_CABLE,
-        GLOWSTONE, LANTERN, SEA_LANTERN;
+        GLOWSTONE, LANTERN, SEA_LANTERN, LAVA, NETHER_PORTAL, FURNACE, BLAST_FURNACE_GLOW, MOD_EMISSIVE;
 
         boolean isLampSurface() {
             return this == ANTIBLOCK || this == PROJECT_RED_LAMP || this == AE2_SURFACE
                     || this == AE2_CHANNEL || this == AE2_CABLE || this == GLOWSTONE
-                    || this == LANTERN || this == SEA_LANTERN;
+                    || this == LANTERN || this == SEA_LANTERN || this == LAVA
+                    || this == NETHER_PORTAL || this == FURNACE || this == BLAST_FURNACE_GLOW
+                    || this == MOD_EMISSIVE;
         }
 
         int brightness(int red, int green, int blue, int alpha) {
             if (this == NONE) return 0;
             if (this == INDICATOR || this == ASSEMBLER) return indicatorBrightness(red, green, blue, alpha);
+            if (this == BLAST_FURNACE_GLOW) {
+                return indicatorBrightness(red, green, blue, alpha) == 0 ? 0
+                        : Math.max(1, BLAST_FURNACE_GLOW_STRENGTH * alpha / 255);
+            }
             if (alpha < 26 || (red | green | blue) == 0) return 0;
             if (this == AE2_CABLE) {
                 return Math.max(Math.max(red, green), blue) >= 128 ? AE2_CABLE_STRENGTH * alpha / 255 : 0;
@@ -1036,6 +1146,28 @@ final class AtlasMaterials implements AutoCloseable {
                             : 28 + (SEA_LANTERN_STRENGTH - 28) * (peak - SEA_LANTERN_MIN_PEAK)
                                     / (255 - SEA_LANTERN_MIN_PEAK);
                 }
+                case FURNACE -> {
+                    if (red < FURNACE_MIN_RED || red - blue < FURNACE_MIN_WARMTH) yield 0;
+                    int heat = Math.max(red, green);
+                    yield FURNACE_EMBER_STRENGTH + (FURNACE_CORE_STRENGTH - FURNACE_EMBER_STRENGTH)
+                            * Math.max(0, heat - FURNACE_MIN_RED) / (255 - FURNACE_MIN_RED);
+                }
+                case LAVA -> {
+                    int heat = (red * 3 + green * 2) / 5;
+                    yield LAVA_CRUST_STRENGTH + (LAVA_CORE_STRENGTH - LAVA_CRUST_STRENGTH)
+                            * Math.max(0, heat - LAVA_CRUST_HEAT) / (255 - LAVA_CRUST_HEAT);
+                }
+                case NETHER_PORTAL -> {
+                    int peak = Math.max(red, Math.max(green, blue));
+                    yield 28 + 68 * peak / 255;
+                }
+                case MOD_EMISSIVE -> {
+                    int peak = Math.max(red, Math.max(green, blue));
+                    int min = Math.min(red, Math.min(green, blue));
+                    // Keep dark metallic frames unlit while glowing bright/colored regions strongly.
+                    if (peak < 110 && (peak < 70 || peak - min < 28)) yield 0;
+                    yield 24 + 62 * Math.max(0, peak - 64) / (255 - 64);
+                }
                 default -> 0;
             };
             return strength * alpha / 255;
@@ -1069,6 +1201,145 @@ final class AtlasMaterials implements AutoCloseable {
     static long tileKey(int x, int y) { return (long) x << 32 | (y & 0xffffffffL); }
 
     Map<Long, IndicatorTile> animatedIndicators() { return animatedIndicators; }
+
+    Map<Long, AnimatedPbrTile> animatedPbrTiles() { return animatedPbrTiles; }
+
+    static boolean hasMultiFrameStrip(BufferedImage image) {
+        if (image == null) return false;
+        int w = image.getWidth();
+        int h = image.getHeight();
+        return w > 0 && h >= w * 2 && h % w == 0;
+    }
+
+    static int stripFrameCount(BufferedImage image) {
+        if (!hasMultiFrameStrip(image)) return 1;
+        return image.getHeight() / image.getWidth();
+    }
+
+    static int sampleSidecarFrame(BufferedImage image, int x, int y, int width, int height, int frameIndex) {
+        int imageWidth = image.getWidth();
+        int imageHeight = image.getHeight();
+        int frames = stripFrameCount(image);
+        int frameH = frames > 1 ? imageWidth : imageHeight;
+        int safeFrame = frames > 1 ? Math.floorMod(frameIndex, frames) : 0;
+        int sx = Math.min(imageWidth - 1, x * imageWidth / width);
+        int sy = Math.min(imageHeight - 1, safeFrame * frameH + (y * frameH / height));
+        return image.getRGB(sx, sy);
+    }
+
+    static AnimatedPbrTile buildAnimatedPbrTile(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight,
+            int pbrWidth, int pbrHeight, int emWidth, int emHeight,
+            BufferedImage normalMap, BufferedImage specular,
+            boolean authoredHeight, boolean authoredSss, boolean authoredEmission) {
+        int originX = Math.round(sprite.getMinU() * atlasWidth);
+        int originY = Math.round(sprite.getMinV() * atlasHeight);
+        int endX = Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth));
+        int endY = Math.min(atlasHeight, Math.round(sprite.getMaxV() * atlasHeight));
+        int pLeft = originX * pbrWidth / atlasWidth;
+        int pTop = originY * pbrHeight / atlasHeight;
+        int pRight = endX * pbrWidth / atlasWidth;
+        int pBottom = endY * pbrHeight / atlasHeight;
+        int pw = pRight - pLeft;
+        int ph = pBottom - pTop;
+        if (pw <= 0 || ph <= 0) return null;
+
+        int eLeft = originX * emWidth / atlasWidth;
+        int eTop = originY * emHeight / atlasHeight;
+        int eRight = endX * emWidth / atlasWidth;
+        int eBottom = endY * emHeight / atlasHeight;
+        int ew = Math.max(0, eRight - eLeft);
+        int eh = Math.max(0, eBottom - eTop);
+
+        int nFrames = hasMultiFrameStrip(normalMap) ? stripFrameCount(normalMap) : 0;
+        int sFrames = hasMultiFrameStrip(specular) ? stripFrameCount(specular) : 0;
+        int totalFrames = Math.max(nFrames, sFrames);
+        if (totalFrames <= 1) return null;
+
+        byte[][] normArr = nFrames > 1 ? new byte[totalFrames][pw * ph * 2] : null;
+        byte[][] heightArr = (nFrames > 1 && authoredHeight) ? new byte[totalFrames][pw * ph] : null;
+        byte[][] roughArr = sFrames > 1 ? new byte[totalFrames][pw * ph] : null;
+        byte[][] metalArr = sFrames > 1 ? new byte[totalFrames][pw * ph] : null;
+        byte[][] sssArr = (sFrames > 1 && authoredSss) ? new byte[totalFrames][pw * ph * 4] : null;
+        byte[][] emAlphaArr = (sFrames > 1 && authoredEmission && ew > 0 && eh > 0) ? new byte[totalFrames][ew * eh] : null;
+        byte[] rg = new byte[2];
+
+        for (int f = 0; f < totalFrames; f++) {
+            if (normArr != null) {
+                byte[] nf = normArr[f];
+                byte[] hf = heightArr != null ? heightArr[f] : null;
+                for (int y = 0; y < ph; y++) {
+                    for (int x = 0; x < pw; x++) {
+                        int argb = sampleSidecarFrame(normalMap, x, y, pw, ph, f);
+                        OctahedralNormal.fromDxNormal(argb >>> 16 & 255, argb >>> 8 & 255, -1, rg, 0);
+                        int p = y * pw + x;
+                        nf[p * 2] = rg[0];
+                        nf[p * 2 + 1] = rg[1];
+                        if (hf != null) hf[p] = (byte) (argb >>> 24);
+                    }
+                }
+            }
+            if (roughArr != null) {
+                byte[] rf = roughArr[f];
+                byte[] mf = metalArr[f];
+                byte[] sf = sssArr != null ? sssArr[f] : null;
+                for (int y = 0; y < ph; y++) {
+                    for (int x = 0; x < pw; x++) {
+                        int argb = sampleSidecarFrame(specular, x, y, pw, ph, f);
+                        int p = y * pw + x;
+                        rf[p] = SurfaceRelief.authoredRoughness(argb);
+                        mf[p] = authoredMetallic(argb);
+                        if (sf != null) {
+                            byte val = SurfaceRelief.authoredSss(argb);
+                            int o = p * 4;
+                            sf[o] = val;
+                            sf[o + 1] = val;
+                            sf[o + 2] = val;
+                            sf[o + 3] = (byte) 255;
+                        }
+                    }
+                }
+            }
+            if (emAlphaArr != null) {
+                byte[] ef = emAlphaArr[f];
+                for (int y = 0; y < eh; y++) {
+                    for (int x = 0; x < ew; x++) {
+                        int alpha = sampleSidecarFrame(specular, x, y, ew, eh, f) >>> 24;
+                        ef[y * ew + x] = (byte) (alpha > 0 && alpha < 255 ? alpha : 0);
+                    }
+                }
+            }
+        }
+        float uvScale = spriteUvScale(sprite.getIconWidth(), sprite.getIconHeight(), atlasWidth, atlasHeight);
+        return new AnimatedPbrTile(sprite, pLeft, pTop, pw, ph, eLeft, eTop, ew, eh,
+                sprite.getIconWidth(), sprite.getIconHeight(), totalFrames, uvScale,
+                normArr, heightArr, roughArr, metalArr, sssArr, emAlphaArr);
+    }
+
+    private void normalizeAnimatedHeightTiles(float referenceUvScale) {
+        if (referenceUvScale <= 0f || animatedPbrTiles.isEmpty()) return;
+        for (var tile : animatedPbrTiles.values()) {
+            if (tile.heightFrames() == null) continue;
+            float ratio = tile.uvScale() / referenceUvScale;
+            if (ratio >= 0.999f) continue;
+            for (byte[] frame : tile.heightFrames()) {
+                for (int i = 0; i < frame.length; i++) {
+                    frame[i] = scaleHeightDepth(Byte.toUnsignedInt(frame[i]), ratio);
+                }
+            }
+        }
+    }
+
+    record AnimatedPbrTile(TextureAtlasSprite sprite,
+            int pbrX, int pbrY, int pbrWidth, int pbrHeight,
+            int emX, int emY, int emWidth, int emHeight,
+            int sourceWidth, int sourceHeight, int frameCount, float uvScale,
+            byte[][] normalOthFrames, byte[][] heightFrames,
+            byte[][] roughnessFrames, byte[][] metallicFrames,
+            byte[][] sssFrames, byte[][] emissiveAlphaFrames) {}
+
+    static byte encodeAuthoredEmissionChannel(int input, int brightness) {
+        return emissionChannel(input, brightness);
+    }
 
     record IndicatorTile(int x, int y, int width, int height, int sourceWidth, int sourceHeight, EmissionMask mask) {
         private static IndicatorTile of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, int width, int height,
@@ -1193,6 +1464,7 @@ final class AtlasMaterials implements AutoCloseable {
     @Override
     public void close() {
         animatedIndicators.clear();
+        animatedPbrTiles.clear();
         lamps.clear();
         foliage.clear();
         decalSprites.clear();
@@ -1273,7 +1545,8 @@ final class AtlasMaterials implements AutoCloseable {
         int blit(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
                 BufferedImage sssMap, boolean writeAuthoredSpecular, boolean writeAuthoredEmission,
                 boolean authoredHeight, boolean authoredAo, boolean authoredSss, ByteBuffer albedo,
-                SurfaceRelief relief, GlassFinish glassNormal, EmissionMask mask, BufferedImage indicatorImage) {
+                SurfaceRelief relief, AutoPbrClassifier.Surface autoPbr, GlassFinish glassNormal,
+                EmissionMask mask, BufferedImage indicatorImage) {
             boolean indicator = mask != EmissionMask.NONE;
             int frameCount = Math.max(1, sprite.getFrameCount());
             // Minecraft can add eight texels around each sprite for anisotropic filtering.
@@ -1304,13 +1577,15 @@ final class AtlasMaterials implements AutoCloseable {
             int paddedLeafPixels = relief == SurfaceRelief.LEAVES && frameCount <= 1
                     ? padTransparentLeafColors(albedo, atlasWidth, originX, originY, endX, endY) : 0;
             boolean inPbrBounds = left >= 0 && top >= 0 && right > left && bottom > top;
-            boolean writeNormal = (n != null || relief != null || glassNormal != null) && inPbrBounds;
+            boolean useAutoPbrNormal = n == null && glassNormal == null && autoPbr != null;
+            boolean useAutoPbrMaterial = (s == null || !writeAuthoredSpecular) && autoPbr != null;
+            boolean writeNormal = (n != null || relief != null || glassNormal != null || autoPbr != null) && inPbrBounds;
             boolean writeHeight = authoredHeight && n != null && inPbrBounds;
-            boolean writeRoughness = ((s != null && writeAuthoredSpecular) || relief != null) && inPbrBounds;
+            boolean writeRoughness = ((s != null && writeAuthoredSpecular) || relief != null || autoPbr != null) && inPbrBounds;
             boolean writeSss = authoredSss && inPbrBounds;
             if (writeNormal && normal == null) {
-                normal = MemoryUtil.memAlloc(width * height * 4);
-                fillIntBuffer(normal, 0xffff8080);
+                normal = MemoryUtil.memAlloc(width * height * 2);
+                MemoryUtil.memSet(normal, 128);
             }
             if (writeHeight && heightMap == null) {
                 heightMap = MemoryUtil.memAlloc(width * height);
@@ -1340,13 +1615,27 @@ final class AtlasMaterials implements AutoCloseable {
                     }
                 }
             }
-            if (writeNormal || writeHeight || writeRoughness || writeSss) {
+            if (inPbrBounds && useAutoPbrNormal) {
+                AutoPbrClassifier.writeNormalOth(autoPbr, normal, width, left, top, right, bottom,
+                        albedo, atlasWidth, atlasHeight, originX, originY, endX, endY);
+            }
+            if (inPbrBounds && useAutoPbrMaterial) {
+                AutoPbrClassifier.writeMaterial(autoPbr, roughness, metallic, width, left, top, right, bottom,
+                        albedo, atlasWidth, atlasHeight, originX, originY, endX, endY);
+            }
+            boolean perTexelLoop = inPbrBounds && (n != null || glassNormal != null
+                    || (!useAutoPbrNormal && relief != null)
+                    || (s != null && writeAuthoredSpecular)
+                    || (!useAutoPbrMaterial && relief != null)
+                    || writeSss);
+            if (perTexelLoop) {
+                byte[] rg = new byte[2];
                 for (int y = top; y < bottom; y++) {
                     for (int x = left; x < right; x++) {
                         int offset = y * width + x;
                         if (n != null) {
                             int argb = sampleSidecar(n, x - left, y - top, right - left, bottom - top, frameCount);
-                            SurfaceRelief.writeAuthoredNormal(normal, offset * 4, argb);
+                            SurfaceRelief.writeAuthoredOctahedralNormal(normal, offset * 2, argb, rg);
                             if (writeHeight) {
                                 heightMap.put(offset, (byte) (argb >>> 24));
                             }
@@ -1354,8 +1643,8 @@ final class AtlasMaterials implements AutoCloseable {
                             int sourceX = Math.max(originX, x * atlasWidth / width);
                             int sourceY = Math.max(originY, y * atlasHeight / height);
                             if (glassNormal.usesTextureHeight()) {
-                                glassNormal.writeTexturedNormal(normal, offset * 4, albedo, atlasWidth,
-                                        sourceX, sourceY, originX, originY, endX, endY);
+                                glassNormal.writeTexturedNormalOth(normal, offset * 2, albedo, atlasWidth,
+                                        sourceX, sourceY, originX, originY, endX, endY, rg);
                             } else {
                                 int alpha = atlasArgb(albedo, atlasWidth, sourceX, sourceY) >>> 24;
                                 int dx = 0, dy = 0;
@@ -1365,13 +1654,13 @@ final class AtlasMaterials implements AutoCloseable {
                                     dy = (atlasArgb(albedo, atlasWidth, sourceX, Math.min(endY - 1, sourceY + 1)) >>> 24)
                                             - (atlasArgb(albedo, atlasWidth, sourceX, Math.max(originY, sourceY - 1)) >>> 24);
                                 }
-                                glassNormal.writeNormal(normal, offset * 4, sourceX - originX, sourceY - originY, alpha, dx, dy);
+                                glassNormal.writeNormalOth(normal, offset * 2, sourceX - originX, sourceY - originY, alpha, dx, dy, rg);
                             }
-                        } else if (relief != null) {
+                        } else if (!useAutoPbrNormal && relief != null) {
                             int sourceX = Math.max(originX, x * atlasWidth / width);
                             int sourceY = Math.max(originY, y * atlasHeight / height);
-                            relief.writeNormal(normal, offset * 4, albedo, atlasWidth,
-                                    sourceX, sourceY, originX, originY, endX, endY);
+                            relief.writeOctahedralNormal(normal, offset * 2, albedo, atlasWidth,
+                                    sourceX, sourceY, originX, originY, endX, endY, rg);
                         }
                         if (s != null && writeAuthoredSpecular) {
                             int argb = sampleSidecar(s, x - left, y - top, right - left, bottom - top, frameCount);
@@ -1383,7 +1672,7 @@ final class AtlasMaterials implements AutoCloseable {
                                 sssThickness.put(sssIdx, val).put(sssIdx + 1, val).put(sssIdx + 2, val)
                                         .put(sssIdx + 3, (byte) 255);
                             }
-                        } else if (relief != null) {
+                        } else if (!useAutoPbrMaterial && relief != null) {
                             roughness.put(offset, (byte) Math.round(relief.roughness() * 255f));
                         }
                         if (writeSss && sssMap != null) {

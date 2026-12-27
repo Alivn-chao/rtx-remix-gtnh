@@ -8,7 +8,10 @@ import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
+import com.nvidia.rtxremix.gtnh.mixin.TextureAtlasSpriteAccessor;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.data.AnimationMetadataSection;
 import org.apache.logging.log4j.LogManager;
 import org.lwjgl.system.MemoryUtil;
 
@@ -40,10 +43,17 @@ final class AtlasAnimations {
     final AtlasCellUsage usage = new AtlasCellUsage();
     private ByteBuffer pixelScratch;
     private ByteBuffer indicatorScratch;
+    private ByteBuffer pbrScratch;
     private long texture;
     private int albedoFormat;
     private long emission;
+    private long normal;
+    private long roughness;
+    private long metallic;
+    private long heightTex;
+    private long sssThickness;
     private Map<Long, AtlasMaterials.IndicatorTile> indicators = Map.of();
+    private Map<Long, AtlasMaterials.AnimatedPbrTile> animatedPbr = Map.of();
     private int atlas;
     private int width;
     private int height;
@@ -52,6 +62,7 @@ final class AtlasAnimations {
     private int columns;
     private int pendingBytes;
     private long updates;
+    private long pbrUpdates;
     private long skippedDuplicateUpdates;
     private boolean failed;
 
@@ -76,7 +87,13 @@ final class AtlasAnimations {
         this.texture = texture;
         this.albedoFormat = albedoFormat;
         emission = materials == null ? 0L : materials.emission();
+        normal = materials == null ? 0L : materials.normal();
+        roughness = materials == null ? 0L : materials.roughness();
+        metallic = materials == null ? 0L : materials.metallic();
+        heightTex = materials == null ? 0L : materials.height();
+        sssThickness = materials == null ? 0L : materials.sssThickness();
         indicators = materials == null ? Map.of() : materials.animatedIndicators();
+        animatedPbr = materials == null ? Map.of() : materials.animatedPbrTiles();
         this.width = width;
         this.height = height;
         this.targetWidth = targetWidth;
@@ -185,6 +202,7 @@ final class AtlasAnimations {
         try {
             int totalPixelBytes = 0;
             int totalIndicatorBytes = 0;
+            int totalPbrBytes = 0;
             for (var item : pending.entrySet()) {
                 var region = item.getValue();
                 int dstX = (int) ((long) region.x() * targetWidth / width);
@@ -195,17 +213,38 @@ final class AtlasAnimations {
                         : Math.max(1, (int) ((long) (region.y() + region.height()) * targetHeight / height) - dstY);
                 totalPixelBytes += dstWidth * dstHeight * Integer.BYTES;
                 var indicator = emission == 0 ? null : indicators.get(item.getKey());
-                if (indicator != null && region.width() == indicator.sourceWidth() && region.height() == indicator.sourceHeight()) {
+                boolean hasIndicator = indicator != null && region.width() == indicator.sourceWidth()
+                        && region.height() == indicator.sourceHeight();
+                if (hasIndicator) {
                     totalIndicatorBytes += indicator.width() * indicator.height() * Integer.BYTES;
+                }
+                var pbr = animatedPbr.get(item.getKey());
+                if (pbr != null && region.width() == pbr.sourceWidth() && region.height() == pbr.sourceHeight()) {
+                    int pbrPixels = pbr.pbrWidth() * pbr.pbrHeight();
+                    if (normal != 0L && pbr.normalOthFrames() != null) totalPbrBytes += pbrPixels * 2;
+                    if (roughness != 0L && pbr.roughnessFrames() != null) totalPbrBytes += pbrPixels;
+                    if (metallic != 0L && pbr.metallicFrames() != null) totalPbrBytes += pbrPixels;
+                    if (heightTex != 0L && pbr.heightFrames() != null) totalPbrBytes += pbrPixels;
+                    if (sssThickness != 0L && pbr.sssFrames() != null) totalPbrBytes += pbrPixels * 4;
+                    if (!hasIndicator && emission != 0L && pbr.emissiveAlphaFrames() != null) {
+                        totalIndicatorBytes += pbr.emWidth() * pbr.emHeight() * Integer.BYTES;
+                    }
                 }
             }
             pixelScratch = ensureScratch(pixelScratch, totalPixelBytes);
             if (totalIndicatorBytes > 0) indicatorScratch = ensureScratch(indicatorScratch, totalIndicatorBytes);
+            if (totalPbrBytes > 0) pbrScratch = ensureScratch(pbrScratch, totalPbrBytes);
 
             var patches = new ArrayList<TexturePatch>(pending.size());
             var emissivePatches = new ArrayList<TexturePatch>();
+            var normalPatches = new ArrayList<TexturePatch>();
+            var roughnessPatches = new ArrayList<TexturePatch>();
+            var metallicPatches = new ArrayList<TexturePatch>();
+            var heightPatches = new ArrayList<TexturePatch>();
+            var sssPatches = new ArrayList<TexturePatch>();
             int offset = 0;
             int emissionOffset = 0;
+            int pbrOffset = 0;
             for (var item : pending.entrySet()) {
                 var region = item.getValue();
                 int dstX = (int) ((long) region.x() * targetWidth / width);
@@ -254,31 +293,79 @@ final class AtlasAnimations {
                 patches.add(patch);
                 offset += bytes;
                 var indicator = emission == 0 ? null : indicators.get(item.getKey());
-                if (indicator != null && region.width() == indicator.sourceWidth() && region.height() == indicator.sourceHeight()) {
+                boolean hasIndicator = indicator != null && region.width() == indicator.sourceWidth()
+                        && region.height() == indicator.sourceHeight();
+                if (hasIndicator) {
                     int emissionBytes = indicator.width() * indicator.height() * Integer.BYTES;
                     var emissivePatch = indicatorPatch(region, indicator,
                             indicatorScratch.slice(emissionOffset, emissionBytes));
                     emissivePatches.add(emissivePatch);
                     emissionOffset += emissionBytes;
                 }
+                var pbr = animatedPbr.get(item.getKey());
+                if (pbr != null && region.width() == pbr.sourceWidth() && region.height() == pbr.sourceHeight()) {
+                    int frameIndex = resolveSpriteFrameIndex(pbr.sprite(), pbr.frameCount());
+                    if (normal != 0L && pbr.normalOthFrames() != null) {
+                        byte[] src = pbr.normalOthFrames()[frameIndex];
+                        normalPatches.add(copyPbrPatch(pbr.pbrX(), pbr.pbrY(), pbr.pbrWidth(), pbr.pbrHeight(),
+                                TextureFormat.RG8_UNORM, pbr.pbrWidth() * 2, src,
+                                pbrScratch.slice(pbrOffset, src.length)));
+                        pbrOffset += src.length;
+                    }
+                    if (roughness != 0L && pbr.roughnessFrames() != null) {
+                        byte[] src = pbr.roughnessFrames()[frameIndex];
+                        roughnessPatches.add(copyPbrPatch(pbr.pbrX(), pbr.pbrY(), pbr.pbrWidth(), pbr.pbrHeight(),
+                                TextureFormat.R8_UNORM, pbr.pbrWidth(), src,
+                                pbrScratch.slice(pbrOffset, src.length)));
+                        pbrOffset += src.length;
+                    }
+                    if (metallic != 0L && pbr.metallicFrames() != null) {
+                        byte[] src = pbr.metallicFrames()[frameIndex];
+                        metallicPatches.add(copyPbrPatch(pbr.pbrX(), pbr.pbrY(), pbr.pbrWidth(), pbr.pbrHeight(),
+                                TextureFormat.R8_UNORM, pbr.pbrWidth(), src,
+                                pbrScratch.slice(pbrOffset, src.length)));
+                        pbrOffset += src.length;
+                    }
+                    if (heightTex != 0L && pbr.heightFrames() != null) {
+                        byte[] src = pbr.heightFrames()[frameIndex];
+                        heightPatches.add(copyPbrPatch(pbr.pbrX(), pbr.pbrY(), pbr.pbrWidth(), pbr.pbrHeight(),
+                                TextureFormat.R8_UNORM, pbr.pbrWidth(), src,
+                                pbrScratch.slice(pbrOffset, src.length)));
+                        pbrOffset += src.length;
+                    }
+                    if (sssThickness != 0L && pbr.sssFrames() != null) {
+                        byte[] src = pbr.sssFrames()[frameIndex];
+                        sssPatches.add(copyPbrPatch(pbr.pbrX(), pbr.pbrY(), pbr.pbrWidth(), pbr.pbrHeight(),
+                                TextureFormat.RGBA8_UNORM, pbr.pbrWidth() * 4, src,
+                                pbrScratch.slice(pbrOffset, src.length)));
+                        pbrOffset += src.length;
+                    }
+                    if (!hasIndicator && emission != 0L && pbr.emissiveAlphaFrames() != null) {
+                        int emissionBytes = pbr.emWidth() * pbr.emHeight() * Integer.BYTES;
+                        emissivePatches.add(authoredEmissionPatch(region, pbr, pbr.emissiveAlphaFrames()[frameIndex],
+                                indicatorScratch.slice(emissionOffset, emissionBytes)));
+                        emissionOffset += emissionBytes;
+                    }
+                }
             }
-            var entry = new TextureBatchEntry();
-            entry.handle = texture;
-            entry.patches = patches.toArray(TexturePatch[]::new);
+            var entries = new ArrayList<TextureBatchEntry>(6);
+            entries.add(batchEntry(texture, patches));
+            if (!emissivePatches.isEmpty()) entries.add(batchEntry(emission, emissivePatches));
+            if (!normalPatches.isEmpty()) entries.add(batchEntry(normal, normalPatches));
+            if (!roughnessPatches.isEmpty()) entries.add(batchEntry(roughness, roughnessPatches));
+            if (!metallicPatches.isEmpty()) entries.add(batchEntry(metallic, metallicPatches));
+            if (!heightPatches.isEmpty()) entries.add(batchEntry(heightTex, heightPatches));
+            if (!sssPatches.isEmpty()) entries.add(batchEntry(sssThickness, sssPatches));
             var update = new TexturePatchInfo();
-            update.entries = new TextureBatchEntry[]{entry};
-            if (!emissivePatches.isEmpty()) {
-                var emissiveEntry = new TextureBatchEntry();
-                emissiveEntry.handle = emission;
-                emissiveEntry.patches = emissivePatches.toArray(TexturePatch[]::new);
-                update.entries = new TextureBatchEntry[]{entry, emissiveEntry};
-            }
+            update.entries = entries.toArray(TextureBatchEntry[]::new);
             uploader.accept(update);
             for (var item : pending.entrySet()) {
                 lastUploaded.put(item.getKey(), item.getValue().fingerprint());
             }
             if (updates == 0) LogManager.getLogger("RTXRemixGTNH").info("RTX Remix updated animated block atlas texels.");
             updates += patches.size();
+            pbrUpdates += normalPatches.size() + roughnessPatches.size() + metallicPatches.size()
+                    + heightPatches.size() + sssPatches.size();
         } catch (RuntimeException | LinkageError error) {
             failed = true;
             LogManager.getLogger("RTXRemixGTNH").warn("RTX Remix block atlas updates are unavailable.", error);
@@ -317,10 +404,82 @@ final class AtlasAnimations {
         return patch;
     }
 
+    private static TextureBatchEntry batchEntry(long handle, ArrayList<TexturePatch> patches) {
+        var entry = new TextureBatchEntry();
+        entry.handle = handle;
+        entry.patches = patches.toArray(TexturePatch[]::new);
+        return entry;
+    }
+
+    private static TexturePatch copyPbrPatch(int dstX, int dstY, int w, int h, int format, int rowPitch,
+            byte[] src, ByteBuffer dst) {
+        var patch = new TexturePatch();
+        patch.dstX = dstX;
+        patch.dstY = dstY;
+        patch.width = w;
+        patch.height = h;
+        patch.format = format;
+        patch.rowPitch = rowPitch;
+        dst.put(src).flip();
+        patch.pixelData = dst;
+        return patch;
+    }
+
+    private static TexturePatch authoredEmissionPatch(Region region, AtlasMaterials.AnimatedPbrTile tile,
+            byte[] alphaFrame, ByteBuffer pixels) {
+        var patch = new TexturePatch();
+        patch.dstX = tile.emX();
+        patch.dstY = tile.emY();
+        patch.width = tile.emWidth();
+        patch.height = tile.emHeight();
+        patch.format = TextureFormat.RGBA8_SRGB;
+        patch.rowPitch = tile.emWidth() * Integer.BYTES;
+        patch.pixelData = pixels;
+        for (int y = 0; y < tile.emHeight(); y++) {
+            int sourceRow = y * region.height() / tile.emHeight() * region.width();
+            int alphaRow = y * tile.emWidth();
+            for (int x = 0; x < tile.emWidth(); x++) {
+                int brightness = Byte.toUnsignedInt(alphaFrame[alphaRow + x]);
+                if (brightness == 0) {
+                    pixels.putInt(0);
+                } else {
+                    int sourceX = x * region.width() / tile.emWidth();
+                    int argb = region.argb()[sourceRow + sourceX];
+                    pixels.put(AtlasMaterials.encodeAuthoredEmissionChannel(argb >>> 16 & 255, brightness))
+                            .put(AtlasMaterials.encodeAuthoredEmissionChannel(argb >>> 8 & 255, brightness))
+                            .put(AtlasMaterials.encodeAuthoredEmissionChannel(argb & 255, brightness))
+                            .put((byte) 255);
+                }
+            }
+        }
+        pixels.flip();
+        return patch;
+    }
+
+    static int resolveSpriteFrameIndex(TextureAtlasSprite sprite, int stripFrameCount) {
+        if (stripFrameCount <= 1 || sprite == null) return 0;
+        if (sprite instanceof TextureAtlasSpriteAccessor accessor) {
+            int counter = accessor.remixGtnh$frameCounter();
+            AnimationMetadataSection meta = accessor.remixGtnh$animationMetadata();
+            if (meta != null && meta.getFrameCount() > 0) {
+                int idx = meta.getFrameIndex(Math.floorMod(counter, meta.getFrameCount()));
+                return Math.floorMod(idx, stripFrameCount);
+            }
+            return Math.floorMod(counter, stripFrameCount);
+        }
+        return 0;
+    }
+
     void invalidate() {
         texture = 0;
         emission = 0;
+        normal = 0;
+        roughness = 0;
+        metallic = 0;
+        heightTex = 0;
+        sssThickness = 0;
         indicators = Map.of();
+        animatedPbr = Map.of();
         pending.clear();
         lastUploaded.clear();
         usage.beginFrame();
@@ -332,12 +491,19 @@ final class AtlasAnimations {
             freer.accept(indicatorScratch);
             indicatorScratch = null;
         }
+        if (pbrScratch != null) {
+            freer.accept(pbrScratch);
+            pbrScratch = null;
+        }
         pendingBytes = 0;
         updates = 0;
+        pbrUpdates = 0;
         skippedDuplicateUpdates = 0;
     }
 
     long updatedRegions() { return updates; }
+
+    long pbrUpdatedRegions() { return pbrUpdates; }
 
     long skippedDuplicateUpdates() { return skippedDuplicateUpdates; }
 

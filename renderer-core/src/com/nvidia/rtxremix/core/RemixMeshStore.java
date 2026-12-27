@@ -21,6 +21,9 @@ public final class RemixMeshStore {
         long create(MeshInfo description);
         void destroy(long mesh);
         void draw(long mesh, Transform transform, int category, long blend);
+        default void draw(long mesh, Transform transform, int category, int doubleSided, long blend) {
+            draw(mesh, transform, category, blend);
+        }
         long add(long mesh, Transform transform, int category, long blend);
         void update(long instance, long mesh, Transform transform, int category, long blend);
         void remove(long instance);
@@ -31,6 +34,9 @@ public final class RemixMeshStore {
         @Override public void destroy(long mesh) { api.destroyMesh(mesh); }
         @Override public void draw(long mesh, Transform transform, int category, long blend) {
             api.drawInstance(mesh, transform.matrix, category, 0, blend);
+        }
+        @Override public void draw(long mesh, Transform transform, int category, int doubleSided, long blend) {
+            api.drawInstance(mesh, transform.matrix, category, doubleSided, blend);
         }
         @Override public long add(long mesh, Transform transform, int category, long blend) {
             return api.sceneInstanceAdd(mesh, transform.matrix, category, 0, blend);
@@ -162,6 +168,12 @@ public final class RemixMeshStore {
         public void draw(Transform transform, int category, long blend) {
             if (!available()) throw new IllegalStateException("Mesh is no longer available for drawing");
             backend.draw(handle, transform, category, blend);
+            submitted = true;
+        }
+
+        public void drawDoubleSided(Transform transform, int category, long blend) {
+            if (!available()) throw new IllegalStateException("Mesh is no longer available for drawing");
+            backend.draw(handle, transform, category, 1, blend);
             submitted = true;
         }
 

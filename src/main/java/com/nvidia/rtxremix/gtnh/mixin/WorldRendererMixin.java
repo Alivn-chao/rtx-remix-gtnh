@@ -13,6 +13,7 @@ import com.nvidia.rtxremix.gtnh.terrain.TerrainVertexFormat;
 import com.nvidia.rtxremix.gtnh.terrain.WaterOilContactFaces;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockGrass;
+import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.Material;
 import net.minecraft.client.renderer.RenderBlocks;
 import net.minecraft.client.renderer.Tessellator;
@@ -130,6 +131,8 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
         TerrainScene.Layer layer;
         boolean captureAlbedo = false;
         boolean validateIndustrialGlass = false;
+        boolean cauldronWater = !waterPass && !renderer.hasOverrideBlockTexture()
+                && block == Blocks.cauldron && meta > 0 && wantsWater;
         if (waterPass) {
             remixGtnh$trackedTranslucentBlocks = true;
             boolean customGlass = glass != null && glass.isCustomPassOneGlass();
@@ -171,7 +174,7 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             }
             captureAlbedo = !renderer.hasOverrideBlockTexture() && (layer.isClearGlass()
                     || remixGtnh$standardAlbedo.computeIfAbsent(block, WorldRendererMixin::remixGtnh$usesStandardAlbedo));
-            if (layer == TerrainScene.Layer.CUTOUT && !captureAlbedo) return draw.call(renderer, block, x, y, z);
+            if (layer == TerrainScene.Layer.CUTOUT && !captureAlbedo && !cauldronWater) return draw.call(renderer, block, x, y, z);
         }
         var tessellator = (TessellatorAccessor) Tessellator.instance;
         int start = tessellator.remixGtnh$usedInts();
@@ -224,6 +227,14 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
                 for (int quad = start; quad < end; quad += 32) {
                     boolean frame = ForgeGlassCapture.isAe2FrameQuad(raw, quad, block);
                     remixGtnh$recordRange(quad, quad + 32, frame ? TerrainScene.Layer.CUTOUT : layer, frame ? -1 : tint);
+                }
+            } else if (cauldronWater) {
+                int[] raw = tessellator.remixGtnh$vertices();
+                var waterIcon = BlockLiquid.getLiquidIcon("water_still");
+                for (int quad = start; quad < end; quad += 32) {
+                    boolean stillWater = ForgeGlassCapture.isSpriteQuad(raw, quad, waterIcon);
+                    if (stillWater) remixGtnh$recordRange(quad, quad + 32, TerrainScene.Layer.WATER_STILL, -1);
+                    else if (layer != TerrainScene.Layer.CUTOUT || captureAlbedo) remixGtnh$recordRange(quad, quad + 32, layer, tint);
                 }
             } else {
                 remixGtnh$recordRange(start, end, layer, tint);

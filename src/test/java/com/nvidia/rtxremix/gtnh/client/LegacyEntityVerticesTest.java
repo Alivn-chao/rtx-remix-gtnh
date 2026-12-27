@@ -109,7 +109,9 @@ class LegacyEntityVerticesTest {
         checkExpansion(Primitive.QUAD_STRIP, Topology.QUADS, 0, 1, 3, 2);
         assertNull(LegacyEntityVertices.decodeTemplateGeometry(quad(), 3, Primitive.QUAD_STRIP, -1, null));
         assertNull(LegacyEntityVertices.decodeTemplateGeometry(quad(), 2, Primitive.STRIP, -1, null));
-        assertNull(LegacyEntityVertices.decodeTemplateGeometry(new int[4096 * 8], 4096, Primitive.STRIP, -1, null));
+        int overflowStripVerts = com.nvidia.rtxremix.core.CapturedEntityGeometry.MAX_VERTICES / 3 + 3;
+        assertNull(LegacyEntityVertices.decodeTemplateGeometry(
+                new int[overflowStripVerts * 8], overflowStripVerts, Primitive.STRIP, -1, null));
     }
 
     private static void checkExpansion(Primitive primitive, Topology expected, int... corners) {

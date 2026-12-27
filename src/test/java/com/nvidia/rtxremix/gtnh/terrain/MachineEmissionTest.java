@@ -148,6 +148,48 @@ class MachineEmissionTest {
     }
 
     @Test
+    void emitsAnimatedLavaFurnaceFrontsAndBrickedBlastFurnaceGlowWithoutDuplicateIndicators() {
+        assertEquals(AtlasMaterials.EmissionMask.LAVA,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "lava_still"), false));
+        assertEquals(AtlasMaterials.EmissionMask.LAVA,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "lava_flow"), false));
+        assertEquals(AtlasMaterials.EmissionMask.NONE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "lava_still"), true));
+        assertTrue(AtlasMaterials.EmissionMask.LAVA.isLampSurface());
+
+        int lavaCrust = AtlasMaterials.EmissionMask.LAVA.brightness(90, 20, 10, 255);
+        int lavaCore = AtlasMaterials.EmissionMask.LAVA.brightness(255, 220, 80, 255);
+        assertTrue(lavaCrust > 0 && lavaCore > lavaCrust * 3);
+
+        var lavaFrame = ByteBuffer.allocate(8);
+        AtlasMaterials.writeAnimatedIndicator(lavaFrame, 0xffffc030, AtlasMaterials.EmissionMask.LAVA);
+        assertTrue(Byte.toUnsignedInt(lavaFrame.get(0)) > Byte.toUnsignedInt(lavaFrame.get(2)));
+        assertEquals(255, Byte.toUnsignedInt(lavaFrame.get(3)));
+
+        assertEquals(AtlasMaterials.EmissionMask.FURNACE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "furnace_front_on"), false));
+        assertEquals(AtlasMaterials.EmissionMask.FURNACE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("minecraft", "blast_furnace_front_on"), false));
+        assertEquals(AtlasMaterials.EmissionMask.FURNACE,
+                AtlasMaterials.emissionMask(new net.minecraft.util.ResourceLocation("etfuturum", "smoker_front_on"), false));
+        assertTrue(AtlasMaterials.EmissionMask.FURNACE.isLampSurface());
+        // Neutral stone casing stays unlit while warm fire pixels glow.
+        assertEquals(0, AtlasMaterials.EmissionMask.FURNACE.brightness(0x7F, 0x7F, 0x7F, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.FURNACE.brightness(0x20, 0x15, 0x10, 255));
+        int ember = AtlasMaterials.EmissionMask.FURNACE.brightness(0xA0, 0x30, 0x10, 255);
+        int flame = AtlasMaterials.EmissionMask.FURNACE.brightness(0xFF, 0xE0, 0x40, 255);
+        assertTrue(ember >= 36 && flame > ember);
+
+        var bbfGlow = new net.minecraft.util.ResourceLocation("gregtech",
+                "iconsets/MACHINE_CASING_BRICKEDBLASTFURNACE_ACTIVE_GLOW");
+        assertEquals(AtlasMaterials.EmissionMask.BLAST_FURNACE_GLOW, AtlasMaterials.emissionMask(bbfGlow, false));
+        assertTrue(AtlasMaterials.EmissionMask.BLAST_FURNACE_GLOW.isLampSurface());
+        assertEquals(0, AtlasMaterials.EmissionMask.BLAST_FURNACE_GLOW.brightness(0xC0, 0xC0, 0xC0, 255));
+        assertEquals(0, AtlasMaterials.EmissionMask.BLAST_FURNACE_GLOW.brightness(0xFF, 0xA0, 0x20, 0));
+        assertEquals(64, AtlasMaterials.EmissionMask.BLAST_FURNACE_GLOW.brightness(0xFF, 0xA0, 0x20, 255));
+    }
+
+    @Test
     void dilatesWhiteTransparentHolesWithDarkFrameRgbWithoutChangingAlpha() {
         // 4x4 frame: dark border (0x20,0x22,0x26,a=255), pure-white transparent interior (0xFF,0xFF,0xFF,a=0).
         var rgba = ByteBuffer.allocate(4 * 4 * 4);

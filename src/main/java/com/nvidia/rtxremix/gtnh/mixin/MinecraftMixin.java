@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.mixin;
 
+import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import com.nvidia.rtxremix.gtnh.client.LegacyMaterialsPack;
 import net.minecraft.client.Minecraft;
@@ -51,5 +52,10 @@ public abstract class MinecraftMixin {
             target = "Lnet/minecraft/client/Minecraft;func_147120_f()V"), require = 0)
     private void remixGtnh$presentFrame(CallbackInfo ci) {
         RemixClient.presentFrame((Minecraft) (Object) this);
+    }
+
+    @ModifyReturnValue(method = "getLimitFramerate", at = @At("RETURN"), require = 0)
+    private int remixGtnh$capUnfocusedFramerate(int limit) {
+        return RemixClient.applyUnfocusedFramerateLimit(limit);
     }
 }

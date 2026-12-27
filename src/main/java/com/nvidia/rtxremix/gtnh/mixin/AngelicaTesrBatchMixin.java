@@ -17,8 +17,13 @@ public abstract class AngelicaTesrBatchMixin {
     private void remixGtnh$captureTemplate(TemplateBuffer template, ResourceLocation texture, TesrMaterial material,
             Operation<Void> original) {
         var renderer = (TesrBatchRenderer) (Object) this;
-        var effective = (TesrMaterial) RemixClient.captureCachedTesr(template, texture, material,
+        if (RemixClient.isCaptureOnlyActive()) {
+            RemixClient.captureCachedTesr(template, texture, material, true);
+            return;
+        }
+        Object effective = RemixClient.captureCachedTesr(template, texture, material,
                 renderer.hasActivePass());
-        original.call(template, texture, effective != null ? effective : material);
+        if (RemixClient.isSkipHostTemplateDraw(effective)) return;
+        original.call(template, texture, effective instanceof TesrMaterial m ? m : material);
     }
 }

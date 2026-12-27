@@ -1,0 +1,431 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import com.gtnewhorizons.angelica.glsm.GLSMQueries;
+import com.nvidia.rtxremix.InstanceCategoryBit;
+import com.nvidia.rtxremix.core.EntitySweepPlanner;
+import com.nvidia.rtxremix.core.FirstPersonShadowModelPlacement;
+import com.nvidia.rtxremix.core.FirstPersonShadowModelPlacement.Box;
+import com.nvidia.rtxremix.core.FirstPersonShadowModelPlacement.LightConstraint;
+import com.nvidia.rtxremix.core.FirstPersonShadowModelPlacement.Vec3d;
+import com.nvidia.rtxremix.core.SceneCamera;
+import com.nvidia.rtxremix.gtnh.mixin.TileEntityBeaconAccessor;
+import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.particle.EntityFX;
+import net.minecraft.client.renderer.entity.Render;
+import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
+import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.effect.EntityWeatherEffect;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityBeacon;
+import net.minecraft.tileentity.TileEntityEnchantmentTable;
+import net.minecraft.tileentity.TileEntityMobSpawner;
+import net.minecraft.tileentity.TileEntitySign;
+import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.world.World;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryStack;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.function.IntPredicate;
+
+import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
+import static org.lwjgl.opengl.GL11.GL_BLEND;
+import static org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT;
+import static org.lwjgl.opengl.GL11.GL_CURRENT_BIT;
+import static org.lwjgl.opengl.GL11.GL_DEPTH_TEST;
+import static org.lwjgl.opengl.GL11.GL_ENABLE_BIT;
+import static org.lwjgl.opengl.GL11.GL_GREATER;
+import static org.lwjgl.opengl.GL11.GL_LIGHTING_BIT;
+import static org.lwjgl.opengl.GL11.GL_MODELVIEW;
+import static org.lwjgl.opengl.GL11.GL_MODELVIEW_STACK_DEPTH;
+import static org.lwjgl.opengl.GL11.GL_TEXTURE_2D;
+import static org.lwjgl.opengl.GL11.GL_TEXTURE_BIT;
+import static org.lwjgl.opengl.GL30C.GL_RASTERIZER_DISCARD;
+import static org.lwjgl.opengl.GL45C.*;
+
+/**
+ * Sweeps nearby off-frustum entities, chests, and the hidden first-person local
+ * player body into RTX Remix so shadows and reflections never vanish when
+ * looking away, aligned with NVIDIA {@code RemixEntityPass#captureOffFrustum}
+ * and {@code FirstPersonShadowModelPlacement} ({@code aca09afafe}).
+ *
+ * <p>1.7.10 entity renderers issue OpenGL commands directly; this pass executes
+ * under hardware {@code GL_RASTERIZER_DISCARD} plus {@code captureOnly}
+ * suppression in {@link RemixClient} so zero host framebuffer writes and zero
+ * Angelica batch emissions occur.</p>
+ */
+@Lwjgl3Aware
+final class OffFrustumEntityPass {
+    static final int FIRST_PERSON_PLAYER_CATEGORIES =
+            InstanceCategoryBit.THIRD_PERSON_PLAYER_MODEL | InstanceCategoryBit.THIRD_PERSON_PLAYER_BODY;
+
+    static final int DEFAULT_ENTITY_BUDGET = Math.max(8, Math.min(EntitySweepPlanner.DEFAULT_MAX_ENTITIES,
+            Integer.getInteger("rtxremix.gtnh.offFrustumEntityBudget", 64)));
+    static final double DEFAULT_ENTITY_RANGE = Math.max(16.0, Math.min(128.0,
+            Integer.getInteger("rtxremix.gtnh.offFrustumEntityRange", 64)));
+    static final double DEFAULT_CHEST_RANGE = 48.0;
+    static final int DEFAULT_CHEST_BUDGET = 64;
+    static final double DEFAULT_BEACON_RANGE = 128.0;
+    static final int DEFAULT_BEACON_BUDGET = 16;
+    static final double DEFAULT_TESR_RANGE = 48.0;
+    static final int DEFAULT_TESR_BUDGET = 24;
+
+    private final EntitySweepPlanner<Entity> planner;
+    private final EntitySweepPlanner<TileEntityBeacon> beaconPlanner = new EntitySweepPlanner<>(DEFAULT_BEACON_BUDGET);
+    private final EntitySweepPlanner<TileEntity> tesrPlanner = new EntitySweepPlanner<>(DEFAULT_TESR_BUDGET);
+    private final FirstPersonShadowModelPlacement shadowPlacement = new FirstPersonShadowModelPlacement();
+    private final Set<Class<?>> quarantinedClasses = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final ArrayList<Box> collisionScratch = new ArrayList<>(16);
+    private final boolean captureEntities;
+    private final boolean captureFirstPersonPlayer;
+    private final double maxEntityRangeSq;
+    private long lastFrameNanos;
+    private int lastOffFrustumEntities;
+    private int lastOffFrustumChests;
+    private int lastOffFrustumBeacons;
+    private int lastOffFrustumTesrs;
+    private boolean lastFirstPersonPlayerCaptured;
+    private boolean loggedSweep;
+
+    OffFrustumEntityPass(boolean captureEntities, boolean captureFirstPersonPlayer) {
+        this(captureEntities, captureFirstPersonPlayer, DEFAULT_ENTITY_BUDGET, DEFAULT_ENTITY_RANGE);
+    }
+
+    OffFrustumEntityPass(boolean captureEntities, boolean captureFirstPersonPlayer, int budget, double rangeBlocks) {
+        this.captureEntities = captureEntities;
+        this.captureFirstPersonPlayer = captureFirstPersonPlayer;
+        this.planner = new EntitySweepPlanner<>(Math.max(1, budget));
+        this.maxEntityRangeSq = rangeBlocks * rangeBlocks;
+    }
+
+    void resetWorld() {
+        shadowPlacement.clear();
+        lastFrameNanos = 0L;
+        lastOffFrustumEntities = 0;
+        lastOffFrustumChests = 0;
+        lastOffFrustumBeacons = 0;
+        lastOffFrustumTesrs = 0;
+        lastFirstPersonPlayerCaptured = false;
+    }
+
+    void sweep(Minecraft game, float partialTicks, SceneCamera camera,
+            WorldEntityCapture worldEntities, ChestScene chests,
+            IntPredicate ownsEntityLight, List<LightConstraint> firstPersonLights) {
+        lastOffFrustumEntities = 0;
+        lastOffFrustumChests = 0;
+        lastOffFrustumBeacons = 0;
+        lastOffFrustumTesrs = 0;
+        lastFirstPersonPlayerCaptured = false;
+
+        World world = game.theWorld;
+        if (world == null || worldEntities == null) return;
+
+        // Pure-math off-frustum chests need no OpenGL dispatch at all.
+        if (captureEntities && chests != null) {
+            lastOffFrustumChests = chests.captureOffFrustumChests(
+                    world, camera, partialTicks, DEFAULT_CHEST_RANGE, DEFAULT_CHEST_BUDGET);
+        }
+
+        // Guard against the very first frame after a server reconnect before RenderManager caches renderEngine.
+        if (RenderManager.instance == null || RenderManager.instance.renderEngine == null) return;
+
+        Entity localPlayer = game.thePlayer;
+        boolean wantsLocalPlayer = captureFirstPersonPlayer
+                && localPlayer != null
+                && game.renderViewEntity == localPlayer
+                && game.gameSettings.thirdPersonView == 0
+                && !localPlayer.isDead
+                && !localPlayer.isInvisible()
+                && !worldEntities.wasSeenInFrustum(localPlayer)
+                && !quarantinedClasses.contains(localPlayer.getClass());
+
+        int candidates = 0;
+        if (captureEntities && planner.begin(0)) {
+            double eyeX = camera.eyeX();
+            double eyeY = camera.eyeY();
+            double eyeZ = camera.eyeZ();
+            List<?> loaded = world.loadedEntityList;
+            for (int i = 0, n = loaded.size(); i < n; i++) {
+                Object entry = loaded.get(i);
+                if (!(entry instanceof Entity entity)) continue;
+                if (entity == localPlayer && game.gameSettings.thirdPersonView == 0) continue;
+                if (!isSweepCandidate(entity, world, worldEntities)) continue;
+                double dx = entity.posX - eyeX;
+                double dy = entity.posY - eyeY;
+                double dz = entity.posZ - eyeZ;
+                double distSq = dx * dx + dy * dy + dz * dz;
+                boolean ownsLight = ownsEntityLight != null && ownsEntityLight.test(entity.getEntityId());
+                planner.offer(entity, distSq, maxEntityRangeSq, ownsLight);
+            }
+            candidates = planner.size();
+        }
+
+        int beaconCandidates = 0;
+        int tesrCandidates = 0;
+        if (captureEntities && beaconPlanner.begin(0) && tesrPlanner.begin(0)) {
+            double eyeX = camera.eyeX();
+            double eyeY = camera.eyeY();
+            double eyeZ = camera.eyeZ();
+            double maxBeaconRangeSq = DEFAULT_BEACON_RANGE * DEFAULT_BEACON_RANGE;
+            double maxTesrRangeSq = DEFAULT_TESR_RANGE * DEFAULT_TESR_RANGE;
+            List<?> loadedTiles = world.loadedTileEntityList;
+            for (int i = 0, n = loadedTiles.size(); i < n; i++) {
+                Object entry = loadedTiles.get(i);
+                if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) {
+                    continue;
+                }
+                if (worldEntities.wasSeenInFrustum(tile)) continue;
+                if (quarantinedClasses.contains(tile.getClass())) continue;
+                if (tile instanceof TileEntityBeacon beacon) {
+                    if (!((TileEntityBeaconAccessor) beacon).remixGtnh$isComplete()) continue;
+                    double dx = (beacon.xCoord + 0.5) - eyeX;
+                    double dz = (beacon.zCoord + 0.5) - eyeZ;
+                    beaconPlanner.offer(beacon, dx * dx + dz * dz, maxBeaconRangeSq, true);
+                } else if (isHighValueOffFrustumTesr(tile)) {
+                    double dx = (tile.xCoord + 0.5) - eyeX;
+                    double dy = (tile.yCoord + 0.5) - eyeY;
+                    double dz = (tile.zCoord + 0.5) - eyeZ;
+                    tesrPlanner.offer(tile, dx * dx + dy * dy + dz * dz, maxTesrRangeSq, false);
+                }
+            }
+            beaconCandidates = beaconPlanner.size();
+            tesrCandidates = tesrPlanner.size();
+        }
+
+        if (!wantsLocalPlayer && candidates == 0 && beaconCandidates == 0 && tesrCandidates == 0) {
+            if (!wantsLocalPlayer) shadowPlacement.clear();
+            planner.clear();
+            beaconPlanner.clear();
+            tesrPlanner.clear();
+            return;
+        }
+
+        long now = System.nanoTime();
+        float dtSeconds = lastFrameNanos == 0L ? (1f / 60f) : (float) ((now - lastFrameNanos) * 1.0e-9);
+        lastFrameNanos = now;
+
+        Vec3d playerOffset = Vec3d.ZERO;
+        if (wantsLocalPlayer) {
+            playerOffset = resolveLocalPlayerOffset(world, camera, localPlayer, firstPersonLights, dtSeconds);
+        } else {
+            shadowPlacement.clear();
+        }
+
+        boolean prevRasterDiscard = glIsEnabled(GL_RASTERIZER_DISCARD);
+        boolean rMask, gMask, bMask, aMask;
+        try (var stack = MemoryStack.stackPush()) {
+            var colorMask = stack.malloc(4);
+            glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+            rMask = colorMask.get(0) != 0;
+            gMask = colorMask.get(1) != 0;
+            bMask = colorMask.get(2) != 0;
+            aMask = colorMask.get(3) != 0;
+        }
+
+        GL11.glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT);
+        GL11.glMatrixMode(GL_MODELVIEW);
+        GL11.glPushMatrix();
+        try {
+            // Hardware discard blocks all host framebuffer & depth writes while keeping
+            // GL_DEPTH_WRITEMASK=true so WorldEntityCapture's surface check accepts opaque parts.
+            glEnable(GL_RASTERIZER_DISCARD);
+            GL11.glColorMask(false, false, false, false);
+            GL11.glEnable(GL_TEXTURE_2D);
+            GL11.glEnable(GL_DEPTH_TEST);
+            GL11.glDisable(GL_BLEND);
+            GL11.glEnable(GL_ALPHA_TEST);
+            GL11.glAlphaFunc(GL_GREATER, 0.1f);
+            GL11.glColor4f(1f, 1f, 1f, 1f);
+
+            if (wantsLocalPlayer) {
+                lastFirstPersonPlayerCaptured = dispatchCaptureOnly(
+                        localPlayer, partialTicks,
+                        playerOffset.x(), playerOffset.y(), playerOffset.z(),
+                        FIRST_PERSON_PLAYER_CATEGORIES, worldEntities);
+            }
+            for (int i = 0; i < candidates; i++) {
+                Entity entity = planner.get(i);
+                if (dispatchCaptureOnly(entity, partialTicks, 0.0, 0.0, 0.0, 0, worldEntities)) {
+                    lastOffFrustumEntities++;
+                }
+            }
+            for (int i = 0; i < beaconCandidates; i++) {
+                TileEntityBeacon beacon = beaconPlanner.get(i);
+                if (dispatchTesrCaptureOnly(beacon, partialTicks, worldEntities)) {
+                    lastOffFrustumBeacons++;
+                }
+            }
+            for (int i = 0; i < tesrCandidates; i++) {
+                TileEntity tile = tesrPlanner.get(i);
+                if (dispatchTesrCaptureOnly(tile, partialTicks, worldEntities)) {
+                    lastOffFrustumTesrs++;
+                }
+            }
+        } finally {
+            planner.clear();
+            beaconPlanner.clear();
+            tesrPlanner.clear();
+            worldEntities.endOffFrustumCapture();
+            GL11.glMatrixMode(GL_MODELVIEW);
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
+            GL11.glColorMask(rMask, gMask, bMask, aMask);
+            if (!prevRasterDiscard) glDisable(GL_RASTERIZER_DISCARD);
+        }
+
+        if (!loggedSweep && (lastOffFrustumEntities > 0 || lastOffFrustumChests > 0
+                || lastOffFrustumBeacons > 0 || lastFirstPersonPlayerCaptured)) {
+            RemixClient.LOG.info("RTX Remix off-frustum sweep active (entities={}, chests={}, beacons={}, firstPersonShadow={}).",
+                    lastOffFrustumEntities, lastOffFrustumChests, lastOffFrustumBeacons, lastFirstPersonPlayerCaptured);
+            loggedSweep = true;
+        }
+    }
+
+    private Vec3d resolveLocalPlayerOffset(World world, SceneCamera camera, Entity player,
+            List<LightConstraint> firstPersonLights, float dtSeconds) {
+        List<LightConstraint> lights = firstPersonLights == null ? List.of() : firstPersonLights;
+        Vec3d headCenter = new Vec3d(camera.eyeX(), camera.eyeY(), camera.eyeZ());
+        AxisAlignedBB bb = player.boundingBox;
+        Box bounds = bb == null ? null : new Box(bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+        return shadowPlacement.resolve(headCenter, player.rotationYaw, bounds, lights, dtSeconds, query -> {
+            collisionScratch.clear();
+            AxisAlignedBB aabb = AxisAlignedBB.getBoundingBox(
+                    query.minX(), query.minY(), query.minZ(),
+                    query.maxX(), query.maxY(), query.maxZ());
+            @SuppressWarnings("unchecked")
+            List<AxisAlignedBB> blocks = world.getCollidingBoundingBoxes(player, aabb);
+            if (blocks != null) {
+                for (int i = 0, n = blocks.size(); i < n; i++) {
+                    AxisAlignedBB b = blocks.get(i);
+                    if (b != null) collisionScratch.add(new Box(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
+                }
+            }
+            return collisionScratch;
+        });
+    }
+
+    private boolean isSweepCandidate(Entity entity, World world, WorldEntityCapture worldEntities) {
+        if (entity == null || entity.isDead || entity.worldObj != world || entity.isInvisible()) return false;
+        if (entity instanceof EntityFX || entity instanceof EntityWeatherEffect) return false;
+        if (worldEntities.wasSeenInFrustum(entity)) return false;
+        return !quarantinedClasses.contains(entity.getClass());
+    }
+
+    private boolean dispatchCaptureOnly(Entity entity, float partialTicks,
+            double offsetX, double offsetY, double offsetZ,
+            int category, WorldEntityCapture worldEntities) {
+        Render render = RenderManager.instance.getEntityRenderObject(entity);
+        if (render == null) return false;
+
+        double interpX = entity.lastTickPosX + (entity.posX - entity.lastTickPosX) * partialTicks;
+        double interpY = entity.lastTickPosY + (entity.posY - entity.lastTickPosY) * partialTicks;
+        double interpZ = entity.lastTickPosZ + (entity.posZ - entity.lastTickPosZ) * partialTicks;
+        float yaw = entity.prevRotationYaw + (entity.rotationYaw - entity.prevRotationYaw) * partialTicks;
+        double relX = interpX + offsetX - RenderManager.renderPosX;
+        double relY = interpY + offsetY - RenderManager.renderPosY;
+        double relZ = interpZ + offsetZ - RenderManager.renderPosZ;
+
+        int stackDepthBefore = modelViewStackDepth();
+        GL11.glMatrixMode(GL_MODELVIEW);
+        GL11.glPushMatrix();
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+        GL11.glDisable(GL_BLEND);
+        worldEntities.beginOffFrustumCapture(category);
+        Object previousOwner = RemixClient.beginCaptureOnlyEntity(entity);
+        try {
+            render.doRender(entity, relX, relY, relZ, yaw, partialTicks);
+            return true;
+        } catch (Throwable failure) {
+            if (failure instanceof Error err && !(err instanceof LinkageError)) throw err;
+            quarantinedClasses.add(entity.getClass());
+            RemixClient.LOG.warn("Quarantined entity {} from off-frustum RTX shadow/reflection capture.",
+                    entity.getClass().getName(), failure);
+            return false;
+        } finally {
+            RemixClient.endWorldEntityRender(previousOwner);
+            worldEntities.endOffFrustumCapture();
+            GL11.glMatrixMode(GL_MODELVIEW);
+            int depthNow = modelViewStackDepth();
+            while (depthNow > stackDepthBefore) {
+                GL11.glPopMatrix();
+                depthNow--;
+            }
+        }
+    }
+
+    static boolean isHighValueOffFrustumTesr(TileEntity tile) {
+        if (tile instanceof TileEntityEnchantmentTable
+                || tile instanceof TileEntityMobSpawner
+                || tile instanceof TileEntitySign) {
+            return true;
+        }
+        String name = tile.getClass().getName();
+        return switch (name) {
+            case "ganymedes01.etfuturum.tileentities.TileEntityBanner",
+                    "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.TileEnergyStorageCore",
+                    "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.reactor.TileReactorCore",
+                    "vazkii.botania.common.block.tile.TilePylon",
+                    "thaumcraft.common.tiles.TileInfusionMatrix" -> true;
+            default -> false;
+        };
+    }
+
+    private boolean dispatchTesrCaptureOnly(TileEntity tile, float partialTicks,
+            WorldEntityCapture worldEntities) {
+        TileEntitySpecialRenderer renderer = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
+        if (renderer == null) return false;
+        double relX = tile.xCoord - RenderManager.renderPosX;
+        double relY = tile.yCoord - RenderManager.renderPosY;
+        double relZ = tile.zCoord - RenderManager.renderPosZ;
+
+        int stackDepthBefore = modelViewStackDepth();
+        GL11.glMatrixMode(GL_MODELVIEW);
+        GL11.glPushMatrix();
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+        GL11.glDisable(GL_BLEND);
+        GL11.glEnable(GL_ALPHA_TEST);
+        GL11.glAlphaFunc(GL_GREATER, 0.1f);
+        GL11.glDepthMask(true);
+        worldEntities.beginOffFrustumCapture(0);
+        Object previousOwner = RemixClient.beginCaptureOnlyEntity(tile);
+        try {
+            renderer.renderTileEntityAt(tile, relX, relY, relZ, partialTicks);
+            return true;
+        } catch (Throwable failure) {
+            if (failure instanceof Error err && !(err instanceof LinkageError)) throw err;
+            quarantinedClasses.add(tile.getClass());
+            RemixClient.LOG.warn("Quarantined TESR {} from off-frustum RTX capture.",
+                    tile.getClass().getName(), failure);
+            return false;
+        } finally {
+            RemixClient.endWorldEntityRender(previousOwner);
+            worldEntities.endOffFrustumCapture();
+            GL11.glMatrixMode(GL_MODELVIEW);
+            int depthNow = modelViewStackDepth();
+            while (depthNow > stackDepthBefore) {
+                GL11.glPopMatrix();
+                depthNow--;
+            }
+        }
+    }
+
+    private static int modelViewStackDepth() {
+        return RemixClient.angelicaLoaded()
+                ? GLSMQueries.glGetInteger(GL_MODELVIEW_STACK_DEPTH)
+                : glGetInteger(GL_MODELVIEW_STACK_DEPTH);
+    }
+
+    int lastOffFrustumEntities() { return lastOffFrustumEntities; }
+    int lastOffFrustumChests() { return lastOffFrustumChests; }
+    int lastOffFrustumBeacons() { return lastOffFrustumBeacons; }
+    int lastOffFrustumTesrs() { return lastOffFrustumTesrs; }
+    boolean lastFirstPersonPlayerCaptured() { return lastFirstPersonPlayerCaptured; }
+    int quarantinedClassCount() { return quarantinedClasses.size(); }
+}
