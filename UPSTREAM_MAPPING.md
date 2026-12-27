@@ -1096,3 +1096,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留原生输出与宿主后续图层。E 类复用已有的区域证明和晚期快照。上游全屏覆盖与 Present 无法分辨 GTNH 同一帧内的局部宿主写入。
 - **Required Differences** 旧的普通 DLSS 地形候选遇到一处局部叠加就整帧退出。实验只在区域模式、完整只写深度地形、无延迟透明层且无需写目标深度时增加普通候选。任一阶段 RGB 或深度变化保留相应组，输入失效或进度不完整仍全局否决。若宿主叠层完全延后或实机对照无收益，移除普通候选开关及条件。现有严格区域模式同样核对中间快照。
 - **Tests** 435 项 JVM，5070 旧包先复现 0 个区域样本，新包九种离屏情形、混合光学和借用深度的切换对照、夜间 224 项。独立 GPU 时间见 BENCHMARKS。未运行 Minecraft。
+
+## 2026-12-27 · P0-3 普通地形的 GPU 决策归属
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 `RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`，Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_Present`，本地 `TerrainComposite.draw`、`DirectFrameProof.sample` 和 `FramePathStats.proof`。
+- **Porting Strategy** B 类保持提交、Present 和宿主输出顺序。E 类复用 GTNH 已有的两字结果、异步栅栏和稀疏采样。
+- **Required Differences** 上游不经过 GTNH 普通地形、混合光学和告示牌区域判定。旧的模型数和光学层数不能给出两者都不存在的交集。保存发起采样时的路径，只在栅栏就绪后归入原类型。若普通地形实验移除且无须单独对照，可去掉对应计数。没有新增 GPU 同步读回。
+- **Tests** 436 项 JVM，5070 离屏切换普通与原生深度、跨样本类型归属、失败覆盖和九套开关配置，实际游戏命中率待验。

@@ -5,6 +5,7 @@ import com.nvidia.rtxremix.core.ChunkManager;
 /** Optional diagnostics. Delayed proof samples never decide visibility. */
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
+    enum Proof { EARLY, LATE, MIXED, OPAQUE_TERRAIN }
     enum Early { OPTICS, COVERAGE, VIEW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
     enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
     private final long[] early = new long[Early.values().length];
@@ -21,6 +22,7 @@ final class FramePathStats {
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
     private long mixedChecks, mixedSamples, mixedInvalid, mixedDirectGroups, mixedTotalGroups;
+    private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
     private long borrowedHandDepth, handDepthCopies;
 
     FramePathStats() { this(32); }
@@ -48,9 +50,25 @@ final class FramePathStats {
         if (written) pass0Written++; else pass0Fallback++;
     }
 
-    void proof(boolean early, int rejected, int completed, int expected) {
+    void check(Proof path) {
+        if (path == Proof.MIXED) mixedChecks++;
+        if (path == Proof.OPAQUE_TERRAIN) terrainChecks++;
+    }
+
+    void proof(Proof path, int rejected, int completed, int expected) {
+        boolean early = path == Proof.EARLY;
         boolean accepted = expected > 0 && rejected == 0 && completed == expected;
-        if (!early && rejected > 0 && rejected < expected && completed == expected) {
+        boolean partial = !early && rejected > 0 && rejected < expected && completed == expected;
+        if (path == Proof.MIXED) mixedProof(rejected, completed, expected);
+        if (path == Proof.OPAQUE_TERRAIN) {
+            if (accepted) terrainFull++;
+            else if (partial) terrainPartial++;
+            else terrainReject++;
+            // Include every group in the denominator, even when the entire proof was vetoed.
+            if (expected > 0) terrainGroups += expected;
+            if (accepted || partial) terrainDirectGroups += expected - rejected;
+        }
+        if (partial) {
             regionalSamples++;
             directGroups += expected - rejected;
             totalGroups += expected;
@@ -61,9 +79,7 @@ final class FramePathStats {
         }
     }
 
-    void mixedCheck() { mixedChecks++; }
-
-    void mixedProof(int rejected, int completed, int expected) {
+    private void mixedProof(int rejected, int completed, int expected) {
         mixedSamples++;
         if (expected <= 0 || completed != expected || rejected < 0 || rejected > expected) {
             mixedInvalid++;
@@ -160,6 +176,10 @@ final class FramePathStats {
                 .append(" mixedChecks=").append(mixedChecks).append(" mixedSamples=").append(mixedSamples)
                 .append(" mixedInvalid=").append(mixedInvalid).append(" mixedDirectGroups=").append(mixedDirectGroups)
                 .append(" mixedTotalGroups=").append(mixedTotalGroups)
+                .append(" terrainChecks=").append(terrainChecks)
+                .append(" terrainFull=").append(terrainFull).append(" terrainPartial=").append(terrainPartial)
+                .append(" terrainReject=").append(terrainReject).append(" terrainDirectGroups=").append(terrainDirectGroups)
+                .append(" terrainGroups=").append(terrainGroups)
                 .append(", ").toString();
     }
 }

@@ -229,10 +229,11 @@ final class DirectFrameProof implements AutoCloseable {
     // wait for the result or reuse an in-flight copy, even across a stats reset.
     private int snapshot, expectedGroups;
     private long fence;
-    private boolean sampledEarly, sampledMixed;
+    private FramePathStats.Proof sampledPath;
     private FramePathStats recipient;
 
-    void sample(FramePathStats stats, boolean early, boolean mixed, int groups) {
+    void sample(FramePathStats stats, FramePathStats.Proof path, int groups) {
+        stats.check(path);
         if (!stats.sampleDue()) return;
         if (fence != 0) {
             int state = glClientWaitSync(fence, 0, 0L);
@@ -243,8 +244,7 @@ final class DirectFrameProof implements AutoCloseable {
                 try (var stack = MemoryStack.stackPush()) {
                     var words = stack.mallocInt(2);
                     glGetNamedBufferSubData(snapshot, 0, words);
-                    stats.proof(sampledEarly, words.get(0), words.get(1), expectedGroups);
-                    if (sampledMixed) stats.mixedProof(words.get(0), words.get(1), expectedGroups);
+                    stats.proof(sampledPath, words.get(0), words.get(1), expectedGroups);
                 }
             }
         }
@@ -255,8 +255,7 @@ final class DirectFrameProof implements AutoCloseable {
         glCopyNamedBufferSubData(result, snapshot, 0, 0, RESULT_BYTES);
         fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         recipient = stats;
-        sampledEarly = early;
-        sampledMixed = mixed;
+        sampledPath = path;
         expectedGroups = groups;
     }
 

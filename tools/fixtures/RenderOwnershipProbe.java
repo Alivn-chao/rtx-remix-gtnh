@@ -1816,13 +1816,18 @@ final class RenderOwnershipProbe {
                 for (int pass = 0; pass < 2; pass++) {
                     colors(host, latest);
                     depths(depth, finalDepth);
-                    require(composite.drawTerrain(target, rayColor, trial == Trial.NATIVE ? full : reduced,
+                    // Consume CLEAN's pending sample on a different path to check attribution.
+                    boolean nativeDraw = trial == Trial.NATIVE || (trial == Trial.CLEAN && pass == 1);
+                    require(composite.drawTerrain(target, rayColor, nativeDraw ? full : reduced,
                             0.05f, 256f, false, 0, 0, null, true, true, null, false,
                             TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false), "opaque draw " + trial);
                     if (latest[left] == HOST_OVERLAY) require(readColor(left) == HOST_OVERLAY, "overlay " + trial);
                     if (trial == Trial.BOTH) require(readColor(right) == HOST_BLEND, "second overlay");
-                    require(Math.abs(readDepth(left) - finalDepth[left]) < 1e-6f, "host depth " + trial);
-                    require(Math.abs(readDepth(right) - OPAQUE) < 1e-6f, "neighbor depth " + trial);
+                    boolean nativeWritten = nativeDraw && trial == Trial.CLEAN;
+                    require(Math.abs(readDepth(left) - (nativeWritten ? 0.4f : finalDepth[left])) < 1e-6f,
+                            "host depth " + trial);
+                    require(Math.abs(readDepth(right) - (nativeWritten ? 0.4f : OPAQUE)) < 1e-6f,
+                            "neighbor depth " + trial);
                     if (trial == Trial.OVERLAY || trial == Trial.DEPTH || trial == Trial.CLEAN) {
                         require(readColor(right) == RTX, "clean neighbor " + trial);
                     }
@@ -1834,6 +1839,13 @@ final class RenderOwnershipProbe {
                         : clean ? "gpuProofLatePass=1 lateReject=0 regionalSamples=0"
                         : "gpuProofLatePass=0 lateReject=1 regionalSamples=0";
                 require(stats.status().contains(expected), "opaque " + trial + " " + stats.status());
+                boolean counted = trial != Trial.NATIVE && trial != Trial.COLOR_PREVIEW;
+                String plain = "terrainChecks=" + (counted ? trial == Trial.CLEAN ? 1 : 2 : 0)
+                        + " terrainFull=" + (clean ? 1 : 0) + " terrainPartial=" + (partial ? 1 : 0)
+                        + " terrainReject=" + (counted && !clean && !partial ? 1 : 0)
+                        + " terrainDirectGroups=" + (clean ? 2 : partial ? 1 : 0)
+                        + " terrainGroups=" + (counted ? 2 : 0);
+                require(stats.status().contains(plain), "opaque attribution " + trial + " " + stats.status());
             }
             require(glGetError() == GL_NO_ERROR, "opaque proof GL state");
         } finally {

@@ -2464,8 +2464,12 @@ final class TerrainComposite implements AutoCloseable {
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
             if (proofGroups != 0 && frameStats != null) {
-                if (masked) frameStats.mixedCheck();
-                directProof.sample(frameStats, early, masked, proofGroups);
+                // Classify the same eligible subset with the experiment on or off.
+                boolean plainTerrain = output == WorldOutput.DIRECT_IF_COVERED && !writeDepth
+                        && terrainPreview == TerrainPreview.DEPTH_ONLY && shape == 0 && lateTranslucency == null;
+                var path = early ? FramePathStats.Proof.EARLY : masked ? FramePathStats.Proof.MIXED
+                        : plainTerrain ? FramePathStats.Proof.OPAQUE_TERRAIN : FramePathStats.Proof.LATE;
+                directProof.sample(frameStats, path, proofGroups);
             }
             glProgramUniform1ui(program, directProofGroups, proofGroups);
             glProgramUniform1i(program, upstreamColor, proofGroups != 0 && !early

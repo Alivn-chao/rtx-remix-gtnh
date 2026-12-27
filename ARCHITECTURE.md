@@ -369,3 +369,7 @@ GeometryDepthMask 每个实例只保留一次绘制。SectionMask 区分光学�
 ### 2026-12-27 · 普通不透明区域
 
 普通候选沿用 DirectFrameProof 的 16×16 工作组。没有已提交形状或透明层可解释变化时，区域校验要求地形、实体后和最终世界画面的 RGB 与深度全部一致。持物继续使用手部之前的世界快照和单独手部保护。组内宿主变化局部回退，RTX 像素无效让整帧失去直出资格。原生深度写入、提前接管、仅颜色预览及不完整覆盖没有放宽。没有新增拷贝、读回或分派。
+
+### 2026-12-27 · 按发起帧统计直出
+
+普通地形限定为已有 DIRECT_IF_COVERED 证明、不写目标深度、只写深度的地形预览、无模型遮罩和延迟透明层。每次发起记 terrainChecks，异步样本分为 terrainFull、terrainPartial 和 terrainReject。分母 terrainGroups 包含被整体否决的样本，其通过组数为零。terrainDirectGroups 只计完整通过和局部通过的组。已有 regionalSamples 仍只计局部通过。
