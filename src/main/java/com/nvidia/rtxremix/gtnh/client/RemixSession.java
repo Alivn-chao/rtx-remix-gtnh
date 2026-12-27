@@ -171,6 +171,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean atmosphereCloudLighting;
     private long compositedFrames;
     private PrimaryRayQuery primaryRayQuery;
+    private final ResolvedUpscaler upscaler;
+    private final Path gameDirectory;
     private long primaryTerrainFrames;
     private long directOutputCandidates;
     private long directOutputHostFallbacks;
@@ -450,11 +452,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth, boolean nativePresent,
             OffscreenResizeWindow resizeWindow, Path gameDirectory) {
         this.api = api;
+        this.gameDirectory = gameDirectory;
         primaryRayQuery = PrimaryRayQuery.create(gameDirectory,
                 System.getProperty("rtxremix.gtnh.rayQueryRayGen"), System::getenv);
         this.interop = interop;
         this.composite = composite;
-        composite.reconstruction(GraphicsSettings.reconstructedColor(api.getConfigVariableResolved("rtx.upscalerType")));
+        upscaler = new ResolvedUpscaler(api::getConfigVariableResolved);
+        composite.reconstruction(upscaler.reconstructed());
         underwaterLook = new UnderwaterLook(api, gameDirectory);
         this.nativePresent = nativePresent;
         presentCall = () -> api.present(present);
@@ -2133,6 +2137,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private void acquireInterop(InteropInfo frame) {
         interop.recreateImagesIf(frame);
         interop.waitForVk(frame);
+        boolean resized = outputWidth != frame.width || outputHeight != frame.height
+                || traceWidth != frame.depthWidth || traceHeight != frame.depthHeight;
+        composite.reconstruction(upscaler.onImage(resized));
         outputWidth = frame.width;
         outputHeight = frame.height;
         traceWidth = frame.depthWidth;
@@ -2804,6 +2811,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     void setGraphicsPreset(int preset) {
         api.setConfigVariable("rtx.graphicsPreset", Integer.toString(preset));
+        upscaler.settingsChanged();
     }
 
     void queueGraphicsSettings(Map<GraphicsSettings.Option, String> values) {
@@ -2860,6 +2868,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             if (preset != null && framesWaitingForPreset == 0 && !preset.equals(graphicsValue(presetOption))) {
                 api.setConfigVariable(presetOption.key, preset);
+                upscaler.settingsChanged();
                 framesWaitingForPreset++;
                 return;
             }
@@ -2899,13 +2908,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     api.setConfigVariable(GraphicsSettings.DLFG_ENABLE, "True");
                 }
             }
-            composite.reconstruction(GraphicsSettings.reconstructedColor(pendingGraphics.getOrDefault(GraphicsSettings.Option.UPSCALER,
-                    api.getConfigVariableResolved("rtx.upscalerType"))));
-            pendingGraphics = Map.of();
         } catch (RuntimeException | LinkageError error) {
-            pendingGraphics = Map.of();
+            // Earlier options in the sequence may already have been accepted by the Runtime.
             RemixClient.LOG.warn("Unable to apply saved RTX Remix graphics settings.", error);
         }
+        if (preset != null || pendingGraphics.containsKey(Option.UPSCALER)) upscaler.settingsChanged();
+        pendingGraphics = Map.of();
     }
 
     private boolean awaitBounceLimit(String limit) {
@@ -2965,29 +2973,36 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     String graphicsStatus() {
+        var sampling = new RuntimeSampling(api::getConfigVariableResolved);
         RemixClient.LOG.info("RTX resolved settings (output {}x{}, primary depth {}x{}): {}",
-                outputWidth, outputHeight, traceWidth, traceHeight, PrimaryRayQuery.sampling(api::getConfigVariableResolved));
-        return "Graphics preset " + switch (api.getConfigVariableResolved("rtx.graphicsPreset")) {
+                outputWidth, outputHeight, traceWidth, traceHeight, sampling.resolved());
+        RemixClient.LOG.info("RTX configuration declarations (queued={}, compositorUpscaler={}): {}",
+                !pendingGraphics.isEmpty(), upscaler.mode(),
+                sampling.declarations(gameDirectory, RemixClient.graphicsSettings().values(), System::getenv));
+        return "Graphics preset " + switch (sampling.value("rtx.graphicsPreset")) {
             case "0" -> "ultra";
             case "1" -> "high";
             case "2" -> "medium";
             case "3" -> "low";
             case "4" -> "custom";
-            default -> "auto";
-        } + ", " + switch (api.getConfigVariableResolved("rtx.upscalerType")) {
-            case "1" -> switch (graphicsValue(GraphicsSettings.Option.DLSS_MODE)) {
+            case "5" -> "auto";
+            default -> "unknown";
+        } + ", " + switch (sampling.value("rtx.upscalerType")) {
+            case "0" -> "native resolution";
+            case "1" -> switch (sampling.value(GraphicsSettings.Option.DLSS_MODE.key)) {
                 case "0" -> "DLSS ultra performance";
                 case "1" -> "DLSS performance";
                 case "2" -> "DLSS balanced";
                 case "3" -> "DLSS quality";
                 case "5" -> "DLAA";
-                default -> "DLSS auto";
+                case "4" -> "DLSS auto";
+                default -> "DLSS quality unknown";
             };
             case "2" -> "NIS";
             case "3" -> "TAA-U";
             case "4" -> "XeSS";
-            default -> "native resolution";
-        } + ", G-buffer " + PrimaryRayQuery.describe(api::getConfigVariableResolved)
+            default -> "upscaler unknown";
+        } + ", G-buffer " + PrimaryRayQuery.describe(sampling::value)
                 + (nativePresent ? ", Vulkan presentation" : "");
     }
 

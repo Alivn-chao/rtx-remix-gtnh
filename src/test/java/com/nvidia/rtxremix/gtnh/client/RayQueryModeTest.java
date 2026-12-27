@@ -66,13 +66,13 @@ class RayQueryModeTest {
     }
 
     @Test void samplingReportUsesResolvedValuesAndSurvivesMissingOptions() {
-        String report = PrimaryRayQuery.sampling(key -> switch (key) {
+        String report = new RuntimeSampling(key -> switch (key) {
             case GBUFFER -> "1";
             case "rtx.useRTXDI" -> "False";
             case "rtx.pathMaxBounces" -> "3";
             case "rtx.sparseRendering.quality" -> throw new IllegalArgumentException();
             default -> null;
-        });
+        }).resolved();
         assertTrue(report.contains("renderPassGBufferRaytraceMode=1"));
         assertTrue(report.contains("sparseRendering.quality=n/a"));
         assertTrue(report.contains("useRTXDI=False"));

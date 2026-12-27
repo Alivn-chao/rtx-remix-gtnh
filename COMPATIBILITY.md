@@ -508,3 +508,9 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 2026-12-27 · 封闭灯位检查
 
 沿用默认关闭的 `-Drtxremix.gtnh.reachableLights=true`。仅原版完整不透明方块证明封闭。模组形状、门、玻璃和液体保留通路。局部结果不跨区段推断，未知边界、相机在实心格、缺少种子或重建未完成时保守放行。跨区段密室若相机处于开放空间仍可能多留灯。
+
+### 2026-12-27 · 检查实际采样与超分
+
+使用 `/rtxremix status` 后查客户端日志中的 RTX resolved settings 和 RTX configuration declarations。后者列出常规 rtx.conf、user.conf、dxvk.conf 和已保存菜单选项中的相关声明。环境重定向只报告变量名，不展开目标路径。重复且不同的声明为 multiple，不可读项为 unavailable，未解析的 Runtime 键为 n/a。声明本身不证明已生效。没有更改玩家配置文件或默认光追模式。
+
+有限复核窗口不能保证观察到超过 32 帧才生效的改动。直接从外部改设置又不改分辨率时，compositorUpscaler 可能与状态命令回读的 upscalerType 不同。

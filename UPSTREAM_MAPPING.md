@@ -1072,3 +1072,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类用上游六邻域连通和每帧分片方式。相机洪泛到达未知边界时，相机本身必然能到达所在区段的面。对实际查询过的区段从六个面所有空气格反向洪泛，排除完全封闭在单个区段内的灯位。
 - **Required Differences** E 类宿主无法区分空区段与未发布区段，原路径碰到未知边界后所有已知密室也放行。只用已发布的实心掩码做局部证明，跨区段灯、实心灯位、缺失区段、队列未完成和相机位置不明均保留。复用已释放的相机队列，单帧最多处理两个区段。宿主能提供完整列连通数据后可移除局部补充。仅作用于 reachableLights 实验路径。
 - **Tests** LightReachabilityTest 和 BlockLightsTest 在原路径先复现两项失败。修复后覆盖开门、室内外移动、卸载与换代、负坐标、受限帧预算、合并灯面和 606 个灯位。429 项 JVM 和 RTX 5070 离屏探针通过。
+
+## 2026-12-27 · P0-2 预设更新与合成器实际超分模式
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 packaging/rtx.conf、1.21.1 minecraft/RemixRenderer.submitFrame、配对 rtxremix-java/src/com/nvidia/rtxremix/RemixAPI.getConfigVariableResolved、native/remixbridge.cpp、native/include/remix_c.h。公开 src/dxvk/rtx_render 下 rtx_options.cpp 的 updateGraphicsPresets / resetUpscaler / updateRaytraceModePresets、rtx_options.h、rtx_rtxdi_rayquery.h、rtx_sparse_rendering.h、rtx_option_layer.cpp 的 resolveConfigPaths 与 rtx_option_constants.h。GTNH RemixSession.applyGraphicsSettings / acquireInterop / graphicsStatus、TerrainComposite.reconstruction。
+- **Porting Strategy** B 类继续通过配对 C API 0.19.0 获取解析值。E 类在收到提交后图像时做有限次超分复核。状态命令单次读取 29 项，控制台与聊天共用读值。报告另列本地声明与环境变量名，不推定覆盖顺序。
+- **Required Differences** API 明确说明设置可能在稍后的渲染帧才生效，多项读值不保证原子性。旧版按请求值切换边缘恢复，后续预设覆盖可能一直未反映到合成器。配对版无按图像附带的执行模式，采用有限窗口，若将来能随帧获得实际模式则可移除。公开源码仅用于对照，不能代表 2555bbc3 已启用所有同名功能。
+- **Tests** ResolvedUpscalerTest、RuntimeSamplingTest、RayQueryModeTest、GraphicsSettingsTest，重混淆包回放已有 43 份日志。435 项 JVM 和离屏通过。无本轮实机证据。

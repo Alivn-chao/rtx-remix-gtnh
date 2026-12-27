@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
@@ -11,20 +12,12 @@ import java.util.function.Function;
 final class PrimaryRayQuery {
     static final String PRESET = "rtx.raytraceModePreset";
     static final String GBUFFER = "rtx.renderPassGBufferRaytraceMode";
-    private static final String[] OVERRIDES = {
+    static final List<String> OVERRIDES = List.of(
             "DXVK_RENDER_PASS_GBUFFER_RAYTRACE_MODE", "DXVK_RAYTRACE_MODE_PRESET_TYPE",
             "DXVK_RENDER_PASS_INTEGRATE_DIRECT_RAYTRACE_MODE", "DXVK_RENDER_PASS_INTEGRATE_INDIRECT_RAYTRACE_MODE",
             "DXVK_RTX_CONFIG_FILE", "DXVK_CONFIG_FILE", "DXVK_USE_CONF_FOR_EXE"
-    };
-    private static final String[] CONFIG_FILES = {"rtx.conf", "user.conf", "dxvk.conf"};
-    private static final String[] SAMPLING = {
-            "graphicsPreset", "raytraceModePreset", "renderPassGBufferRaytraceMode",
-            "renderPassIntegrateDirectRaytraceMode", "renderPassIntegrateIndirectRaytraceMode",
-            "gpuResidentScene", "sparseRendering.enableSparseRendering", "sparseRendering.quality",
-            "sparseRendering.mode", "useRTXDI", "di.enableTemporalReuse", "di.enableSpatialReuse",
-            "di.spatialSamples", "integrateIndirectMode", "pathMinBounces", "pathMaxBounces",
-            "upscalerType", "qualityDLSS", "enableRayReconstruction", "dlfg.enable"
-    };
+    );
+    static final List<String> CONFIG_FILES = List.of("rtx.conf", "user.conf", "dxvk.conf");
 
     enum Result { WAIT, UNCHANGED, APPLIED, NOT_APPLIED }
 
@@ -75,23 +68,6 @@ final class PrimaryRayQuery {
         } catch (RuntimeException | LinkageError ex) {
             return "unavailable";
         }
-    }
-
-    // Only requested by the status command. Keep unknown options distinct from disabled features.
-    static String sampling(Function<String, String> read) {
-        var report = new StringBuilder();
-        for (String option : SAMPLING) {
-            if (!report.isEmpty()) report.append(' ');
-            report.append(option).append('=');
-            String value;
-            try {
-                value = read.apply("rtx." + option);
-            } catch (RuntimeException | LinkageError ex) {
-                value = null;
-            }
-            report.append(value == null || value.isBlank() ? "n/a" : value);
-        }
-        return report.toString();
     }
 
     // Called before applying queued graphics changes. Wait for at least one successful frame
