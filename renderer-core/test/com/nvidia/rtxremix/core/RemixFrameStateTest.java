@@ -72,6 +72,26 @@ class RemixFrameStateTest {
     }
 
     @Test
+    void ambiguousNativeSubmitFailureNeverReplaysOrPresentsThatSession() {
+        var events = new ArrayList<String>();
+        var submitFailure = new IllegalStateException("native submit failed");
+        var state = new RemixFrameState(() -> {
+            events.add("submit");
+            throw submitFailure;
+        }, InteropInfo::new, frame -> events.add("acquire"), (acquired, show) -> events.add("present"));
+
+        assertSame(submitFailure, assertThrows(IllegalStateException.class, state::submitAndAcquire));
+        assertFalse(state.isPending());
+        assertFalse(state.isAcquired());
+        state.finish(false);
+        assertThrows(IllegalStateException.class, () -> state.transferAndPresent(() -> {
+            events.add("copy");
+            return true;
+        }));
+        assertEquals(List.of("submit"), events);
+    }
+
+    @Test
     void failedPresentationCannotBeReplayedOrFollowedByAnotherNativeSubmit() {
         var events = new ArrayList<String>();
         var state = new RemixFrameState(() -> events.add("submit"), InteropInfo::new, frame -> {},

@@ -279,3 +279,97 @@ Angelica 的 solid 和 cutout_mipped 共享一次提前提交机会。CeleritasT
 `TerrainComposite` 记录自身 GL 缓冲区最后收到的列位图。摄像机、眼点和网格原点仍独立逐帧绑定，区块可见性与资源就绪判定仍在当前帧完成。
 
 启动后通过现有 Runtime API 请求 G-buffer Ray Query 执行阶段，不改采样、DLSS、反弹或材质。
+
+
+## 2026-12-26 · 灯光选择
+
+LightReachability 的遮挡位图和区段网格一起发布和撤销。每次最多遍历 8192 个单元，封闭结果只用于普通灯选择，不裁剪几何。功率使用与 LightInfo 相同的颜色、面积和半径。
+
+### 配对 Runtime 的采样设置（P0-2）
+
+默认由 Runtime 决定三个光追阶段。显式实验通过 PrimaryRayQuery 在图形设置生效后的已提交帧写一次，在另一帧回读即结束。/rtx status 按需报告 G-buffer，日志记录实际尺寸和采样解析值。没有逐帧轮询。
+
+### 混合场景的深度所有权
+
+主场景仍由 RTX 提交。Angelica 每批不透明绘制分别决定 GPU 条件回退、全彩背景、只写深度。全屏直出的 GPU 证明不变。混合分支先检查手部、物理介质和时间点之间的宿主绘制。覆盖成立、深度匹配的地形直接使用重建颜色，未覆盖对象继续保留原有路径。ReadOnlyHostDepth 仅借用合成当下的深度，在另一绘制目标写回相同颜色附件，每次释放挂接，资源跟随合成器关闭。
+
+## 2026-12-27 · 方块实体背景与模型颜色
+
+BlockEntityCandidates 区分当前列表能否释放地形颜色，以及是否需要为提前提交暂存模型。仅检查背景时，遇到缓存箱子继续遍历，遇到未知对象立即保留背景。释放背景后 keepTileModelColor 让箱子继续写入宿主颜色和深度，供后续无法验证的像素使用。TerrainComposite.visibleClearGlass 复用已提交模型的形状深度，校验的是玻璃背后的宿主深度。折射射线仍需位于玻璃上或更远处。
+
+## 2026-12-27 · 光学所有权分离与局部告示牌回退（`gemini/p0-optics-ownership`）
+
+- **`ChunkManager.SectionOwnership`**：在不破坏既有 `OpaqueStatus` 兼容语义的前提下，将区块段细分为 `INCOMPLETE`、`OPAQUE_ONLY`、`OWNED_OPTICS`（清玻璃/染色玻璃/水均就绪、启用且零 `translucentFallback`）和 `HOST_OPTICS`（存在回退材质、未完成透明构建、被禁用或缺少清玻璃透明网格）。
+- **Early Pass 0 光学与箱子接管**：`tryAngelicaPass0` 与 `compositeOpaque(submittingPass0)` 对 `OPAQUE_ONLY` / `OWNED_OPTICS` 区块及完整 `OWNED` 的 Pass 1 列表开放提前直出，启用水体时跳过旧版 `keepHostDepth` 标记，并将 Pass 1 半透明绘制挂在 `drawPass0Fallback`（`GL_QUERY_WAIT_INVERTED`）上——GPU 成功时跳过不透明地形与 Pass 1 全部绘制，失败时同帧回退。`EarlyEntityProbe` 仅在非学习帧切只写深度，确保 `VerifiedEntityLayer` 学到与 `queuePass0Fallback` 完全一致的 `RenderLayer`；视锥外箱子不再中止探测，且若发生未预期回调立即在 `finish()` 中作废验证。
+- **Late `DIRECT_IF_COVERED` 扩展**：`DirectFrameProof` 增加阶段 1（`terrain` → `beforeLate`，核验 `shapeDepth`）和阶段 2（`beforeLate` → `final`，核验 `beforeWater`/`afterWater`/`waterMask`）的逐像素校验。含已提交模型或无回退光学层时保持 `writeDepth=false`，保留宿主精确深度并持续启用 `ReadOnlyHostDepth`（`borrowedDepth`，零末次深度复制）；直接输出路径对水体应用 `scatterWater` + `transitionWater` + 大气透视，对开阔天空前的清玻璃/染色玻璃保留 RTX 颜色。
+- **告示牌局部宿主回退**：`BlockEntityCandidates.Kind.HOST_OPAQUE` 允许原版 `TileEntitySign` 释放整层地形颜色背景（保持 `keepTileModelColor=true` 保护文字及玻璃后箱子），同时标记 `stageable()=false` 阻止进入 Pass 0；若后续遇到未知混合 TESR（如 `TileExtendedNode`），仍会强制 `needsBackground()=true`。`RemixClient.beginWorldEntityRender` 排除含非空文本的告示牌，防止 Angelica 2.2.53 将木板写入 `shapeDepth` 覆盖文字；`frameHasHostOpaqueTiles` 跨越 `earlyProbe.finish()` 传递至 `compositeOpaque` 跳过无意义的 `DirectFrameProof` 派发。
+
+### 条件绘制诊断
+
+启用 frameStats 时，DirectFrameProof 在原有内存屏障后按间隔备份拒绝位与完成组数。下一次抽样只读已完成的副本，比较当时的期望组数，结果不反馈到渲染路径。
+
+Pass 0 另保留一个诊断用遮挡查询。只在下一次采样时尝试读取，未就绪则改用常规查询。换世界时丢弃旧统计对象的在途样本，关闭合成器时释放两个查询。
+
+## 2026-12-27 · 后期直出的区域校验
+
+DirectFrameProof 的 RG32UI 缓冲首对数值保存拒绝组数与完成组数。前者最高位表示全局无效。计算着色器按 16×16 工作组写入独立标志，每个后续纹素容纳两个组。每次只清零头部，其余按当前尺寸全部覆盖，扩容时重新绑定。超过纹理缓冲限制时保留整帧策略。保留原有屏障和纹理单元。
+
+TerrainComposite 仅在全部组完成且帧有效时读取标志。整帧成功沿用原有快速路径。局部宿主差异只让相应工作组回到原混合计算，其他组继续原直出逻辑，包括手部保护和雾。Pass 0 仍要求整帧校验。默认不读回，frameStats 开启时异步抽样同一份 8 字节头部。
+
+### 窗口所有权验证
+
+RendererFrameCoordinatorTest 验证早期合成拒绝后，已获取的窗口帧只复制一次含 HUD 的宿主帧，不开放后续深度读取，下一帧可重新接管。RemixFrameStateTest 验证原生提交本身抛错时禁止隐式补交。此次未更改运行时状态机。
+
+### 告示牌与其他模型重叠
+
+DIRECT_UNCHANGED_HOST 保留宿主深度。即使某个像素能匹配已提交箱子的深度，也不允许用它为告示牌的颜色变化作证。屏幕上发生宿主模型变化的组继续走原混合路径，未变化的组仍要通过完整度及既有光学校验。此模式不允许提前接管，运行时无需新拷贝或新查询。
+
+### 手物绘制后的深度读取
+
+手物清深度前保存世界深度和颜色。合成期间，世界深度用于直出校验、混合和天气，清除后绘入的手物深度只用于遮挡。只读时临时绘制目标仅挂宿主颜色，使用独立 nearest 采样器读取手物深度，结束时恢复状态。没有手物绘制时无需当前深度。
+
+### 灯光筛选的失效范围
+
+已闭合的相机区域记录走过的空气和挡住遍历的实心体素。发布新掩码时检查新旧差异与已检查体素的交集。无交集就沿用结果，且保留新的区段边关系。区域外查询过的发光位置独立跟踪，缺失、实心与断开的空气之间转换时重新选择灯，不重建房间。
+
+### 选灯坐标与排序
+
+启用灯光筛选时，球形光按实际提交给 Runtime 的相对坐标计算距离。先按物理距离、功率和可达性判定，再对本地范围内保留灯的排序距离平方乘以 0.925。本地配额、区域配额和机器指示灯各自的范围不变。
+
+### 缓存箱子超过提前提交上限时
+
+BlockEntityCandidates 以同一次列表遍历分别决定背景颜色需求和提前提交资格。遇到超限的不透明模型列表后，清除前缀并禁止提前提交，继续检查至列表末尾或总检查上限。后期始终保留宿主模型颜色，对超限列表应用与原版告示牌相同的严格变化校验。
+
+### 2026-12-27 · Pass 1 列表的有效期
+
+TerrainSection.TranslucentDraw.visit 仅在识别到完整列表时返回 true。Celeritas 仍过滤空切片、销毁的区块和非标准 pass。TranslucentDrawList 借用缓存的 Build 引用，提前与后期各保留一份可复用数组，结束帧、窗口变化或新一轮捕获时清空引用。Pass 1 比对时按顺序读取，身份或版本不一致便停止。保留 ChunkManager 在准备场景前后的网格检查。
+
+DeferredTranslucentPass 在每帧起点重置。完全没有写入或唯一一次完整接管才允许后期直出。未知绘制、嵌套调用、第二次写入和失败会令本帧保留宿主。已捕获的首层在混合路径仍要通过最终 RGB 和深度核对，后续覆盖的像素由宿主保留。
+
+### 2026-12-27 · 混合透明材质与后期不透明区域
+
+MASKED_HOST_OPTICS 表示存在完整的宿主透明回退网格。它仍阻止提前 Pass 0、跳过透明颜色和跳过排序。只有启用 mixedOpticsRegions，且唯一一次完整的宿主 Pass 1 已写入色深、地形预览仅写深度、物理与宿主两个遮罩均有效时，才有资格尝试 DIRECT_OPAQUE_REGIONS。准备场景后再次检查每个列表条目的 owner、版本、资源、选项及不透明覆盖，不能只看首次遇到的回退原因。
+
+DirectFrameProof 在该模式不接受形状或光学的误差匹配。比较地形、实体后、透明前后和最终世界快照，手持物仍用独立的保护。物理或回退遮罩深度不等于 1 的整个工作组保留混合，包括不改色深的透明像素。无效 RTX 输入、错误纹理尺寸、未完成的证明均不能授权直出。统计从延迟拷贝的同一组计数读取，采样记录同时保存发起时的模式。
+
+### 2026-12-27 · 室外相机下的局部灯光连通性
+
+相机已连到未知边界时，LightReachability 对普通灯位增加局部验证。先记录发光点，下一帧按查询顺序处理最多两个 16³ 区段。每个区段从全部六面可通行体素出发，缓存位图随对应区段失效，队列只持有坐标键。未完成、不确定或触及任一面的空间都不剔灯。完整相机洪泛仍优先。面光源任一采样点可达即保留，不改变几何驻留与光源强度。
+
+### 2026-12-27 · 超分模式读回和设置来源
+
+ResolvedUpscaler 初始读取一次。请求预设、写完超分或部分写入失败后，在获得第 1、2、4、8、16、32 张图像时重新读 upscalerType。分辨率连续变化不会逐帧触发查询，稳定两帧后可重新启动已停止的复核。读取失败与未知枚举保留上次结果，不写回 Runtime。DLSS 和 TAA-U 继续走原有的重建边缘路径。
+
+RuntimeSampling 仅由状态命令创建。已解析值、当前合成器使用的模式、菜单待应用状态和本地配置声明分开记录。日志中的多个键来自逐项调用，不能作为同一帧的原子快照。
+
+### 2026-12-27 · 区段遮罩的身份和生命周期
+
+GeometryDepthMask 每个实例只保留一次绘制。SectionMask 区分光学、回退、叶片与机器，机器层还逐项核对 ShapeBatch 的网格对象、缓冲、顶点数及模型到裁剪空间的矩阵。移除区段时，纯模型不能沿用合绘深度。移动中只记新的投影和坐标，停稳后重建一次快照。每次实际写遮罩前以及 RendererScene 清理地形时丢弃旧快照。GPU 图元查询和深度回读仅存在于离屏夹具。
+
+### 2026-12-27 · 普通不透明区域
+
+普通候选沿用 DirectFrameProof 的 16×16 工作组。没有已提交形状或透明层可解释变化时，区域校验要求地形、实体后和最终世界画面的 RGB 与深度全部一致。持物继续使用手部之前的世界快照和单独手部保护。组内宿主变化局部回退，RTX 像素无效让整帧失去直出资格。原生深度写入、提前接管、仅颜色预览及不完整覆盖没有放宽。没有新增拷贝、读回或分派。
+
+### 2026-12-27 · 按发起帧统计直出
+
+普通地形限定为已有 DIRECT_IF_COVERED 证明、不写目标深度、只写深度的地形预览、无模型遮罩和延迟透明层。每次发起记 terrainChecks，异步样本分为 terrainFull、terrainPartial 和 terrainReject。分母 terrainGroups 包含被整体否决的样本，其通过组数为零。terrainDirectGroups 只计完整通过和局部通过的组。已有 regionalSamples 仍只计局部通过。

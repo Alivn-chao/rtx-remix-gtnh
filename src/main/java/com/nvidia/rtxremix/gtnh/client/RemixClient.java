@@ -63,7 +63,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 public final class RemixClient {
     static final Logger LOG = LogManager.getLogger("RTXRemixGTNH");
@@ -591,7 +590,7 @@ public final class RemixClient {
         return session.renderTranslucent(game, draw);
     }
 
-    public static void renderCapturedTranslucent(Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
+    public static void renderCapturedTranslucent(TerrainSection.TranslucentDraw builds, Runnable draw) {
         if (wantsDeferredTranslucency() && wantsTerrainCapture() && worldRenderDepth == 1) {
             session.drawAngelicaTranslucency(Minecraft.getMinecraft(), draw, builds);
         } else {
@@ -662,13 +661,13 @@ public final class RemixClient {
     public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
             BooleanSupplier blockEntityDraws, Consumer<Predicate<TileEntity>> blockEntities,
-            BooleanSupplier emptyTranslucency, Runnable draw) {
+            TerrainSection.TranslucentDraw translucentDraws, Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1) {
             try {
                 var game = Minecraft.getMinecraft();
                 boolean reloadPending = terrainReload.pending();
                 session.assessAngelicaTerrain(game, covered, collectCoverage, withinRange, blockEntityDraws, reloadPending);
-                if (!reloadPending) session.tryAngelicaPass0(game, emptyTranslucency, blockEntityDraws, blockEntities);
+                if (!reloadPending) session.tryAngelicaPass0(game, translucentDraws, blockEntityDraws, blockEntities);
             } catch (RuntimeException | LinkageError error) {
                 fail(error);
             }
@@ -759,12 +758,22 @@ public final class RemixClient {
         }
     }
 
+    static boolean hasSignText(TileEntitySign sign) {
+        if (sign == null || sign.signText == null) return false;
+        for (String line : sign.signText) {
+            if (line != null && !line.trim().isEmpty()) return true;
+        }
+        return false;
+    }
+
     public static Object beginWorldEntityRender(Object owner) {
         var previous = renderingWorldEntity.get();
         if (previous != null && session != null && session.isFirstPersonOwner(previous)) return previous;
         if (worldRenderDepth == 1 && wantsTerrain() && session.wantsWorldEntityCapture()
                 && Minecraft.getMinecraft().func_152345_ab()
-                && !(owner instanceof TileEntity tile && isOpaqueChest(tile))) {
+                && !(owner instanceof TileEntity tile && (isOpaqueChest(tile)
+                        || (tile instanceof TileEntitySign sign && hasSignText(sign)
+                                && !session.wantsNativeSignText())))) {
             // Keep the enclosing TileEntity / EntityItemFrame owner when rendering an unspawned
             // dummy entity (MobSpawner rotating mob, ItemFrame displayed item, mod pedestals).
             if (previous != null && owner instanceof Entity entity && !isSpawnedInWorld(entity, world)) {

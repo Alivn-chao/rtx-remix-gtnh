@@ -11,6 +11,8 @@ import com.nvidia.rtxremix.LightInfoLightShaping;
 import com.nvidia.rtxremix.LightInfoRectEXT;
 import com.nvidia.rtxremix.LightInfoSphereEXT;
 import com.nvidia.rtxremix.core.BlockLightRuleSpec;
+import com.nvidia.rtxremix.core.light.LightPowerPolicy;
+import com.nvidia.rtxremix.core.light.LightShape;
 import com.nvidia.rtxremix.core.BlockLightRuleSpec.BlockMatcher;
 import com.nvidia.rtxremix.core.BlockLightRuleSpec.LightEntry;
 import com.nvidia.rtxremix.core.BlockLightRuleSpec.PositionType;
@@ -272,6 +274,19 @@ public final class BlockLightRuleManager {
     record ResolvedLight(LightEntry entry, double worldX, double worldY, double worldZ,
             ForgeDirection facing, BlockLightColor color, int lightLevel,
             BlockLightIntensityControls.Category category) {
+
+        float power() {
+            float rad = entry.effectiveRadiance(lightLevel);
+            float r = color.red() * rad;
+            float g = color.green() * rad;
+            float b = color.blue() * rad;
+            return switch (entry.shape()) {
+                case SPHERE -> LightPowerPolicy.of(LightShape.SPHERE, entry.radius(), 0f, 0f, 0f, r, g, b);
+                case CYLINDER -> LightPowerPolicy.of(LightShape.CYLINDER, entry.radius(), entry.axisLength(), 0f, 0f, r, g, b);
+                case RECT -> LightPowerPolicy.of(LightShape.RECT, 0f, 0f, entry.xSize(), entry.ySize(), r, g, b);
+                case DISK -> LightPowerPolicy.of(LightShape.DISK, 0f, 0f, entry.xSize(), entry.ySize(), r, g, b);
+            };
+        }
 
         LightInfo describe(int originX, int originZ) {
             float userScale = BlockLightIntensityControls.get(category);

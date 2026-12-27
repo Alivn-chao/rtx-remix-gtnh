@@ -334,6 +334,39 @@ class RendererFrameCoordinatorTest {
         assertEquals(1, releases.get());
     }
 
+    @Test
+    void rejectedEarlyOutputPresentsTheHostOnceAndCanRecoverOnTheNextFrame() {
+        var host = new OpaqueHost();
+        host.translucent = true;
+        var events = new ArrayList<String>();
+        var nativeFrame = new RemixFrameState(() -> events.add("submit"), InteropInfo::new,
+                frame -> events.add("acquire"), (acquired, show) -> events.add(acquired + "/" + show));
+        var frame = new RendererFrameCoordinator<String>(true, nativeFrame,
+                new CompositeDepthFrame<>(), () -> false, camera -> {});
+
+        for (boolean accepted : new boolean[]{false, true}) {
+            events.clear();
+            host.compositeSucceeds = accepted;
+            frame.beginWorld();
+            assertTrue(frame.beginPrimaryTerrainCapture(host, "world", () -> true));
+            frame.submitCapturedOpaque();
+            assertFalse(frame.hasOpaqueCapture());
+            assertTrue(frame.hasPendingNativeFrame());
+            assertEquals(accepted, frame.hasHostDepth(host.target));
+            try (var reader = frame.openReader(TRANSLUCENT)) {
+                assertEquals(accepted, reader != null);
+            }
+            frame.endWorld();
+            assertFalse(frame.hasHostDepth(host.target));
+            frame.presentWindow(true, () -> {
+                events.add("host with HUD");
+                return true;
+            });
+            assertFalse(frame.hasPendingNativeFrame());
+            assertEquals(List.of("submit", "acquire", "host with HUD", "true/true"), events);
+        }
+    }
+
     private static final class OpaqueHost implements RendererFrameCoordinator.PrimaryTerrainHost<String, String> {
         final List<String> calls = new ArrayList<>();
         final CameraInfo camera = new CameraInfo();

@@ -2,10 +2,127 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.core.ChunkManager;
 
-/** Optional CPU counters. Nothing crosses the GPU boundary and no visibility decision is cached. */
+/** Optional diagnostics. Delayed proof samples never decide visibility. */
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
-    private long late, optics, models, host, weather;
+    enum Proof { EARLY, LATE, MIXED, OPAQUE_TERRAIN }
+    enum Early { OPTICS, COVERAGE, VIEW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
+    enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
+    private final long[] early = new long[Early.values().length];
+    private final long[] opaque = new long[Opaque.values().length];
+    private final long[] tileStops = new long[BlockEntityCandidates.Stop.values().length];
+    private Class<?> lastBlocker;
+    private long opaqueModelLists, hostOpaqueLists, backgroundReleased, largeOpaqueLists;
+    private long pass0OpticsCandidates, pass0TranslucentConditional, ownedOpticsLate, hostOpticsLate;
+    private long late, optics, models, host, weather, finalDepthCopies, borrowedDepth;
+
+    private final int sampleInterval;
+    private int untilSample, untilDraw;
+    private long pass0Written, pass0Fallback;
+    private long earlyPass, earlyReject, latePass, lateReject;
+    private long regionalSamples, directGroups, totalGroups;
+    private long mixedChecks, mixedSamples, mixedInvalid, mixedDirectGroups, mixedTotalGroups;
+    private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
+    private long borrowedHandDepth, handDepthCopies;
+
+    FramePathStats() { this(32); }
+    FramePathStats(int interval) { sampleInterval = interval; }
+
+    boolean sampleDue() {
+        if (untilSample > 0) {
+            untilSample--;
+            return false;
+        }
+        untilSample = sampleInterval - 1;
+        return true;
+    }
+
+    boolean drawSampleDue() {
+        if (untilDraw > 0) {
+            untilDraw--;
+            return false;
+        }
+        untilDraw = sampleInterval - 1;
+        return true;
+    }
+
+    void pass0Result(boolean written) {
+        if (written) pass0Written++; else pass0Fallback++;
+    }
+
+    void check(Proof path) {
+        if (path == Proof.MIXED) mixedChecks++;
+        if (path == Proof.OPAQUE_TERRAIN) terrainChecks++;
+    }
+
+    void proof(Proof path, int rejected, int completed, int expected) {
+        boolean early = path == Proof.EARLY;
+        boolean accepted = expected > 0 && rejected == 0 && completed == expected;
+        boolean partial = !early && rejected > 0 && rejected < expected && completed == expected;
+        if (path == Proof.MIXED) mixedProof(rejected, completed, expected);
+        if (path == Proof.OPAQUE_TERRAIN) {
+            if (accepted) terrainFull++;
+            else if (partial) terrainPartial++;
+            else terrainReject++;
+            // Include every group in the denominator, even when the entire proof was vetoed.
+            if (expected > 0) terrainGroups += expected;
+            if (accepted || partial) terrainDirectGroups += expected - rejected;
+        }
+        if (partial) {
+            regionalSamples++;
+            directGroups += expected - rejected;
+            totalGroups += expected;
+        } else if (early) {
+            if (accepted) earlyPass++; else earlyReject++;
+        } else {
+            if (accepted) latePass++; else lateReject++;
+        }
+    }
+
+    private void mixedProof(int rejected, int completed, int expected) {
+        mixedSamples++;
+        if (expected <= 0 || completed != expected || rejected < 0 || rejected > expected) {
+            mixedInvalid++;
+            return;
+        }
+        mixedDirectGroups += expected - rejected;
+        mixedTotalGroups += expected;
+    }
+
+    void early(Early reason) { early[reason.ordinal()]++; }
+    void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+    void pass0Optics() { pass0OpticsCandidates++; }
+    void pass0Translucent() { pass0TranslucentConditional++; }
+    void lateOwnedOptics(boolean owned, boolean host) {
+        if (owned) ownedOpticsLate++;
+        if (host) hostOpticsLate++;
+    }
+
+    void tiles(BlockEntityCandidates<?> tiles) {
+        tileStops[tiles.stop().ordinal()]++;
+        if (tiles.blocker() != null) lastBlocker = tiles.blocker();
+        if (tiles.opaqueModels() > 0) opaqueModelLists++;
+        if (tiles.opaqueModels() > EarlyEntityProbe.LIMIT && !tiles.needsBackground()) largeOpaqueLists++;
+        if (tiles.hostOpaque() > 0) hostOpaqueLists++;
+        if (!tiles.needsBackground()) backgroundReleased++;
+    }
+
+    void handDepth(boolean borrowed) {
+        if (borrowed) borrowedHandDepth++; else handDepthCopies++;
+    }
+
+    void finalDepth(boolean borrowed, boolean copied) {
+        if (borrowed) borrowedDepth++;
+        else if (copied) finalDepthCopies++;
+    }
+
+    private static void summary(StringBuilder out, String label, Enum<?>[] keys, long[] counts) {
+        out.append(label);
+        for (var key : keys) {
+            long n = counts[key.ordinal()];
+            if (n != 0) out.append(' ').append(key.name()).append('=').append(n);
+        }
+    }
     private int peak, draining, longest;
 
     void begin(ChunkManager.CaptureStatus capture) {
@@ -36,6 +153,33 @@ final class FramePathStats {
         for (var reason : ChunkManager.TranslucentCoverage.values()) {
             result.append(' ').append(reason).append('=').append(passes[reason.ordinal()]);
         }
-        return result.append(", ").toString();
+        summary(result, ", early decisions", Early.values(), early);
+        summary(result, ", opaque batches", Opaque.values(), opaque);
+        summary(result, ", tile lists", BlockEntityCandidates.Stop.values(), tileStops);
+        result.append(" opaqueModelLists=").append(opaqueModelLists)
+                .append(" hostOpaqueLists=").append(hostOpaqueLists)
+                .append(" backgroundReleased=").append(backgroundReleased)
+                .append(" largeOpaqueLists=").append(largeOpaqueLists);
+        if (lastBlocker != null) result.append(" lastTileBlocker=").append(lastBlocker.getName());
+        return result.append(", finalDepthCopies=").append(finalDepthCopies)
+                .append(" borrowedDepth=").append(borrowedDepth)
+                .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
+                .append(" pass0Optics=").append(pass0OpticsCandidates)
+                .append(" pass0TransConditional=").append(pass0TranslucentConditional)
+                .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)
+                .append(" gpuProofEarlyPass=").append(earlyPass).append(" earlyReject=").append(earlyReject)
+                .append(" gpuProofLatePass=").append(latePass).append(" lateReject=").append(lateReject)
+                .append(" regionalSamples=").append(regionalSamples)
+                .append(" directGroups=").append(directGroups).append(" regionalGroups=").append(totalGroups)
+                .append(" lateOwnedOptics=").append(ownedOpticsLate)
+                .append(" lateHostOptics=").append(hostOpticsLate)
+                .append(" mixedChecks=").append(mixedChecks).append(" mixedSamples=").append(mixedSamples)
+                .append(" mixedInvalid=").append(mixedInvalid).append(" mixedDirectGroups=").append(mixedDirectGroups)
+                .append(" mixedTotalGroups=").append(mixedTotalGroups)
+                .append(" terrainChecks=").append(terrainChecks)
+                .append(" terrainFull=").append(terrainFull).append(" terrainPartial=").append(terrainPartial)
+                .append(" terrainReject=").append(terrainReject).append(" terrainDirectGroups=").append(terrainDirectGroups)
+                .append(" terrainGroups=").append(terrainGroups)
+                .append(", ").toString();
     }
 }

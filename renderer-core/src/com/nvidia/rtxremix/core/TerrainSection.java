@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.core;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /** Position and lifetime supplied by a loader's render section. */
 public record TerrainSection(int x, int y, int z, Object owner, BooleanSupplier discarded, boolean opaqueComplete,
@@ -8,6 +9,12 @@ public record TerrainSection(int x, int y, int z, Object owner, BooleanSupplier 
     @FunctionalInterface
     public interface OpaqueCoverage {
         boolean covers(int x, int y, int z, Object owner, int buildTime);
+    }
+
+    /** A true result certifies a recognized pass visited in full, including an empty pass. */
+    @FunctionalInterface
+    public interface TranslucentDraw {
+        boolean visit(Predicate<Build> visitor);
     }
 
     public TerrainSection(int x, int y, int z, Object owner, BooleanSupplier discarded) {

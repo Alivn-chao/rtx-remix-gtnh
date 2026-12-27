@@ -36,11 +36,11 @@ public abstract class CeleritasTerrainDrawMixin {
                                     occlusionCamera, x, y, z, distance), manager::isSectionVisible),
                     () -> CeleritasTerrainCoverage.hasBlockEntityDraws(manager),
                     visitor -> CeleritasTerrainCoverage.visitBlockEntities(manager, visitor),
-                    () -> CeleritasTerrainCoverage.hasEmptyTranslucentDraw(manager),
+                    visitor -> CeleritasTerrainCoverage.visitTranslucent(manager, visitor),
                     () -> original.call(manager, matrices, pass, occlusionCamera, camera));
             return;
         }
-        RemixClient.renderCapturedTranslucent(() -> CeleritasTerrainCoverage.translucentDraw(manager, pass),
+        RemixClient.renderCapturedTranslucent(visitor -> CeleritasTerrainCoverage.visitTranslucent(manager, pass, visitor),
                 () -> original.call(manager, matrices, pass, occlusionCamera, camera));
     }
 }

@@ -2,6 +2,31 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  独立本地实现，尚未交叉审查或合入远端。
 
+## 2026-12-27 · P0-3 扩大 RTX 整帧直出与渲染所有权（`gemini/p0-optics-ownership`，基线 `2ff4391`）
+
+- **目标与配置**：RTX 5070 Desktop、2560×1440、DLSS Quality（`1707×960`）、Ray Reconstruction ON、Frame Generation OFF、128 灯预算、最多 3 次反弹（`min=1`），保持全部画质与 GPU 覆盖证明不变。
+- **Git 分支与 4 个独立功能提交（未合并主线，未修改 Codex 目录）**：
+  - `74cf0662aca4ed233fa53c4f5f6cc39e33f9b224` — `feat(pass0)`: 分离 `ChunkManager.SectionOwnership`、解锁 Early Pass 0 接管 RTX 拥有的清玻璃/染色玻璃/水、Pass 1 接入 `drawPass0Fallback` 条件跳过、修复 `EarlyEntityProbe` 学习帧材质层失配/视锥外箱子中止/转头子集校验/GT 已审计通用分派器与 `populated` 判定。
+  - `a35d6ae5a5fde2bf6b48a03efdb83c421fb35a3e` — `feat(direct)`: 扩展 `DirectFrameProof` 与 `TerrainComposite` 的 Late `DIRECT_IF_COVERED` 路径，在 DH 开启/夜间/学习帧等场景下验证已提交模型（`shapeDepth`）和无回退光学层（`waterMask`），保持 `ReadOnlyHostDepth`（`borrowedDepth`）与水体散射一致。
+  - `134cd69a16eacd8785f26eeec04352ed4cabb47f` — `feat(ownership)`: 新增 `BlockEntityCandidates.Kind.HOST_OPAQUE` 释放原版站立/墙面告示牌整层地形背景，并在 `RemixClient.beginWorldEntityRender` 排除含文本告示牌保护 Angelica 2.2.53 文字；`GeometryDepthMask.renderShapes` 缓存检查前移省去移动帧冗余 GL 查询。
+  - `e0803360bd72efb6427d0dd166410d0f50172d99` — `fix(pass0)`: 修复 `RemixSession.hasTranslucentGeometry()` 在 `submittingPass0 && pass0OwnedOptics` 启用水体后返回 `true` 导致 `keepHostDepth=true` 拒掉 Pass 0 的实机问题；跨 `earlyProbe.finish()` 保留 `frameHasHostOpaqueTiles`。
+- **回退开关（均默认 `true`）**：`rtxremix.gtnh.pass0OwnedOptics`、`rtxremix.gtnh.pass0KnownGtDispatcher`、`rtxremix.gtnh.directOwnedOptics`、`rtxremix.gtnh.hostOpaqueTileBackground`。
+- **验证证据**：
+  - **JVM 单测**：**`401/401` PASS**（0 errors / 0 failures / 0 skipped）。
+  - **RTX 5070 离屏探针**：`RenderOwnershipProbe`（含 Pass 1 条件跳过、模型/光学直出与水体散射、告示牌局部回退且玻璃后箱子无灰白块）全项 PASS；`NightCutoutProbe` **`224/224` PASS**。
+  - **RTX 5070 隔离实机（`p0-on3` / `p0-off` / `p0-dh-on`，2560×1440 DLSS Quality，240 帧/场景）**：
+    - `base`：`0% → 100%`（241/241 Early Pass 0，482 批不透明地形 GPU 跳过），`50.0 FPS` vs `56.3 FPS`（`p0-off`）。
+    - `baseglass`：`0% → 100%`（241/241 Early Pass 0，482 批跳过），`48.5 FPS` vs `55.7 FPS`。
+    - `baseglasswater`：`0% → 100%`（241/241 Early Pass 0 + 241/241 Pass 1 GPU 跳过），`48.4 FPS` vs `53.6 FPS`。
+    - `basepanglasswater`：`0% → 100%`（220/241 Early Pass 0 + 21/241 Late Direct），`47.0 FPS` vs `52.9 FPS`。
+    - `baselargeglasswatersign`：地形全彩批次 **`482 → 0`（100% `DEPTH_ONLY`）**，`48.8 FPS` vs `52.8 FPS`；告示牌 `"TEST" / "ABCD 0123"` 锐利可读。
+    - `p0-dh-on`（DH 开启 `baseglasswater`）：**`241/241 (100%)` Late Direct**，**`51.7 FPS`**（P50 `19.38 ms`），`borrowedDepth=241`、`finalDepthCopies=0`。
+    - 画面像素差：`ON vs OFF` `meanMaxChDiff` `1.04–1.40/255`，玻璃后箱子无灰白块，水/玻璃反射折射完好。
+- **诚实阻塞与待 Codex 复核**：
+  1. 独立进程 A/B 存在 GPU 升频频率差（`p0-on3` 均值 `2270 MHz` vs `p0-off` `2375 MHz`），且 Pass 0 新增 `DirectFrameProof` 2560×1440 计算着色器 + `GL_QUERY_WAIT_INVERTED` 同步开销尚未拆解；下一步请做**同进程 `ABBA` 交替对照**并加 GPU 时间戳定位 Host 开销。
+  2. `TileExtendedNode` 等未知/半透明 TESR、降水、夜间、`translucentFallback` 仍触发混合或宿主路径。
+  3. 真实大型玩家存档、自定义资源包与长时间动态箱子/重载回归尚未执行。
+
 ## 2026-12-22 · 大型 GTNH 基地帧率综合优化（`gemini/base-fps-optimization`，基线 `e5fb8a5`）
 
 - **用户实机诊断**：在大型 GTNH 基地（2560×1361 / DLSS Auto，约 38–39 fps）的 `/rtx status` 显示四大主瓶颈：
@@ -689,3 +714,101 @@ Codex 在 codex/dh-recovery 上完成多对象与低分辨率提前接管，尚�
 基于 `gemini/base-fps-optimization`，独立重编译与 Test SHA-256 一致。请复核 `setSectionColorCoverage` 在重定位、待上传位变化、DH 与透明物同屏时的行为。保留所有权判定和每帧 fallback，尚未合入主线。
 
 请交叉检查 RTX 5070 自动模式的 G-buffer 请求和不同驱动上的慢帧情况。
+
+
+## 2026-12-26 · 灯光复核
+
+Antigravity 对 edcc597 配置与 P0-1 分别做独立审查。已核实 2555bbc3 初始化请求 RGS 后实际仍为 CS。灯光依同帧发布结果和同值选择保留迟滞，封闭场景实测未达到默认切换条件。暂不扩大实心模组墙和独立指示灯的排除范围。
+
+### P0-2 交接
+
+Antigravity 已独立核对配对选项与实验分组。实机确认延迟写入后可回读 RGS，夜间与 DH 未稳定受益，改为显式开启。请在合入前复核 PrimaryRayQuery 对用户设置、预设时序和读取失败的处理。不要用首次请求日志替代运行中的解析值。
+
+### P0-3 交接
+
+保留 DirectFrameProof、GeometryDepthMask 和 GPU 条件回退。请在合入前复核 ReadOnlyHostDepth 对附件、深度采样器、天气及生命周期的限制，及混合着色器对实体颜色变化的保护。未新增逐帧 GPU 回读。主机房早期阻塞项为 OPTICS，不透明颜色保留原因为 TILE_BACKGROUND。缩小范围前必须确认同帧透明材质及未知 TESR 的背景需求。
+
+### P0-3 缓存箱子与混合帧
+
+待独立复核。请检查 Angelica 缓存模型和 GT 通用分派器的边界，尤其是第三方替换材质、双箱与末影箱。核对 visibleClearGlass 对提交形状和两处宿主检查点的要求，以及后续未知 TESR 能否否决整份列表。保留未覆盖对象及原有 Pass 0 条件回退。
+
+## 2026-12-27 · Codex 交叉审查 35c7556
+
+交接中的 100% 等数字应视为候选比例。RemixSession 在 GPU 校验前计数，drawPass0Fallback 返回 true 只代表条件绘制已发出。请复核诊断抽样的跨帧与重置隔离。后续同进程 ABBA 分开统计候选、GPU 校验通过和实际呈现，补上 GPU 时间戳、CPU 扫描耗时、故障恢复、真实基地和资源包验证。未合并主线。
+
+### 同进程复核
+
+opt1 证实提前路径在相近频率下有节省，后期光学路径的候选数会高估校验通过数。opt2 定位到清玻璃叠水和模型之后的局部深度变化。请复核独立遮挡查询的生命周期与统计重置，后续局部化仅作用于晚期合成。
+
+### 区域直出审查
+
+独立分支 `codex/p0-optics-review` 延续 35c7556。请复核 DirectFrameProof 的全局无效位、奇数组填充、重用后的写入顺序，以及 TerrainComposite 对手部、深度、混合回退的限制。RenderOwnershipProbe 可在默认和 `-Drtxremix.gtnh.regionalDirect=false` 下运行，覆盖移动的未知片段、跨行、扩缩容与无效光追输入。opt3dh 固定场景平均值改善但 P99 仍不稳定。未合并。
+
+### 恢复边界
+
+opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、自动恢复和 refreshResources 后重新接管。真实提交抛错仅有 JVM 模拟，该场景会关闭失败会话，不应在同一会话盲目重试。
+
+### 标准告示牌复核
+
+在 `codex/p0-optics-review` 复核 DIRECT_UNCHANGED_HOST。不要将该模式套用到未识别的 TESR。已在 RenderOwnershipProbe 覆盖深度重合的模型与宿主叠层，opt7 复用了同一帧的光追与光栅输入。重点检查高对比边界、动态文字、手持物和不同资源包。生产包无截帧器，QA 图像与脚本留在独立实验目录。
+
+## 2026-12-27 · 本轮暂停点与待办
+
+- 代码停在 `7b765d3a019f76ab5951d0326700efed19e82835`，GitHub 已核实。该提交包含 `2ff4391` 与 Antigravity 的 `35c7556`。独立分支 `codex/p0-optics-review`，没有合并主线或更新正式、Test 实例。
+- 7 轮隔离游戏 opt1 至 opt7 均退出 0，共 82 张截图及 82 个计时段。opt5 至 opt7 的 32 张游戏截图逐像素匹配同帧最终 RGB。405 项 JVM 测试、默认与关闭 regionalDirect 的离屏探针及 224 组夜间回归通过。构建摘要见 PROGRESS，量测细节见 BENCHMARKS。
+- P0-1 的可达性筛选在封闭场景减少候选，但灯光切换和亮度仍需校准。继续在 128 灯预算下对照开门、拆墙、玻璃隔断、彩灯和工作线圈，保留旧默认策略。
+- P0-2 保持 Runtime 自动选择。夜间和 DH 尾帧没有稳定改善，若继续调整需读回预设生效后的值，不能由请求日志推断实际执行模式。
+- P0-3 下一步优先复核开 HUD 时的 P99 和高对比边界。用获准的真实基地副本在 DH 关闭与 64 区块下复跑同路线，检查动态文字、手持物、工业玻璃、复杂 TESR 和资源包切换。排查 opt6 隐藏 HUD 后的 35、7 个后续改色像素。两类提交失败的恢复范围见 COMPATIBILITY。原生异常仅做了状态机模拟。
+- 暂不勾选 GOAL 的 P0 验收。合入前仍需独立交叉审查，确认与最新上游版本的适配边界。
+
+### 第一人称深度复核
+
+检查 TerrainComposite.draw 的两类深度源。手物绘制后绝不能把清除过的深度用作世界深度。离屏已验证开关、相同 RGB 的遮挡和采样器恢复。实机待对照手持工具、雨雪、替换手部渲染的模组与 HUD。
+
+### P0-1 增量失效复核
+
+请关注实际走过的空气与挡路实心体素的区别、发光坐标所在区段装卸、断开区域内的灯位变化。400 步 CPU 差分测试通过。亮度与预算边界的选灯变化仍需独立核对。
+
+### 近灯选择复核
+
+对比可达性开关与原选择策略。已验证同一区域 129 选 128 的小幅晃动，待实机验证不同颜色竞争、移动过本地配额边界与工作线圈切换。
+
+### 仓库尾部检查
+
+复核模型上限与列表检查上限的区别。超限时不能提前提交任何前缀。后期以严格宿主保护处理大列表。待验证大量双箱、打开的箱盖及混合模组 TESR。
+
+### 2026-12-27 · Pass 1 列表与回退交叉复核
+
+请复核 TerrainSection.TranslucentDraw.visit 的提前终止契约和 CeleritasTerrainDrawMixin 的实际注入，尤其是在排序上传或加载新地图后同坐标 owner 替换。另查多次宿主绘制时 DeferredTranslucentPass 对直出的否决，以及首次仅写深度后新增绘制对局部像素的影响。已测列表借用、异常恢复、等值实例、额外绘制和 RGB / 深度变化，未测实际包内的额外 pass。
+
+### 2026-12-27 · 本轮交接与待办
+
+本轮在 codex/p0-optics-review 上接续 ab40839。5f91ba9 复用手部实时深度，459112f 修正可达性失效，f888622 修正光源坐标和近灯排序，7d18ec3 区分大量箱子的背景与预提交预算，c3964a2 复用半透明列表并修正多次绘制，最后增加 mixedOpticsRegions 实验。独立分支保留，不合入主线。
+
+1. 交叉复核 MASKED_HOST_OPTICS 仍阻止提前直出和省略宿主颜色。检查第一个宿主材质之后的过期区块、同帧新上传、资源重载、区域边界和标牌。mixedOpticsRegions 默认关闭，开关与计数定义见 COMPATIBILITY 和 BENCHMARKS。
+2. 后续开发优先用存量离屏样例与 CPU 测试验证，补多模组回调顺序和动态遮罩边缘。实机验收集中在一次受控窗口，留下开启 HUD 的 606 台机器、仓库、真实基地、工业玻璃与水边、DH 关闭和 64 区块对照。对照 P99、区域接管率、颜色差异，保留旧版对照和回退。
+3. P0-1 可达光与近灯稳定仍需真实机房开关、彩灯、线圈及负坐标移动核验。P0-2 不改 Runtime 自动选择和用户配置，需实测各模式的生效值与同画质尾帧。本轮没有启动 Minecraft 或改动用户实例。
+
+### 2026-12-27 · P0-1 局部连通复核
+
+核对相机洪泛接触未知边界后从区段六面反向查找的必要条件与队列复用。关注同值区段替换、封闭机房外的合并灯面以及 pending 期间回退。localFloods 与 localPending 仅在开放边界模式显示。实机留验多层基地内外换位时的亮度切换和切换次数。
+
+### 2026-12-27 · P0-2 设置复核
+
+复核 ResolvedUpscaler 的图像计数与失败重试，特别是自定义和自动预设之间切换、DLAA 与原生同尺寸、连续缩放。RuntimeSampling 只对状态命令读 29 项，原日志回放一致。下次实机检查输出与主深度尺寸、queued、compositorUpscaler 和 upscalerType，分别记录过渡帧和稳定值。切勿用配置文件声明替代缺失的 Runtime 证据。
+
+### 2026-12-27 · P0-3 区段遮罩复核
+
+请核对 SectionDepthBuffers.Page.write 和模型缓存是否全部遵守对象身份不变期间顶点不变的前提，并检查切世界、刷新资源、机器退场和箱盖动画。对照 RenderOwnershipProbe.verifySectionMaskReuse，后续 Forge 实机只切 reuseSectionDepthMasks。未合并，未改实例。
+
+### 2026-12-27 · P0-3 普通地形区域实验
+
+优先复核 DirectFrameProof 中区域校验的中间快照绑定及完整性，关注临时对象、手部、原生与 DLSS 切换、无效深度。RenderOwnershipProbe 不带参数跑功能检查，`--time-opaque` 只计时。实验默认关闭。下一次实机宜对照树林与移动路线，分开记录同一帧确实没有模型和透明层的候选及区域通过率。
+
+### 2026-12-27 · 本轮暂停点
+
+独立分支 codex/p0-optics-review，本轮从 2ff6231 继续。复核 836fc9e 的机房连通证明、62dcdeb 的预设延迟读值、95962be 的区段遮罩、6cc4842 的普通地形实验和本次样本归属。未改 Antigravity 分支。待交叉审查，暂不合并。
+
+1. P0-1 同 128 灯预算对照 reachableLights 开关，检查拆墙、门、彩灯和工作线圈。默认关。
+2. P0-2 对照 1440p 下预设切换后真实的分辨率、解析值及 RTXDI 复用证据。状态仍返回 n/a 的项不能由文件声明推断。未改 Runtime 采样默认值。
+3. P0-3 先看树林移动和纯地形下的 terrainChecks 与三类样本。对照 opaqueTerrainRegions 开关，按相同 HUD 和稳定驻留条件核对 P95/P99。再测 Forge 叶片和机器，以及 606 台机器、箱子、玻璃、水、告示牌、DH 和回退后的重接管。大型基地 50–60 FPS 尚未验收。

@@ -934,3 +934,173 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 
 - **Upstream Reference** 同上。**Reference Files** 公开 Runtime `src/dxvk/rtx_render/rtx_options.cpp#updateRaytraceModePresets`、`rtx_options.h` 与 `rtx_pathtracer_gbuffer.{h,cpp}`。配对 Java `RemixAPI.getConfigVariableResolved/setConfigVariable`。实测 2555bbc3 日志确认 0 是 Ray Query (CS)，1 是 Ray Query (RGS)，2 为 Trace Ray。
 - **Porting Strategy** B 类，使用 Runtime 原有 G-buffer 查询，不替换着色算法。**Required Differences** 仅在实测桌面 RTX 5070 自动配置且当前为 0 时请求 1。其他设备沿用上游，显式环境变量和自定义光追模式优先。**Tests** 331 项 JVM，隔离 GTNH 压力和森林路线见 BENCHMARKS。
+
+
+## 2026-12-26 · P0-1 区段灯光可达性
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `9ead8c2b959d5f12287f2120dc237d29a19b179f` 与 main `aca09afafe4e779d940c80fcac97d4b5daa51996` 的相关地形逻辑一致。配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，2555bbc3 / 0.19.0。公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。隔离 GTNH 2.9.0 使用 Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 和 GT5 `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft 下 terrain/ChunkManager.draw、TerrainState.ensureReachabilityOnce、localFloodFill、isSectionReachableForLights、TerrainLight.shouldDraw / thresholdFor、light/LightPowerPolicy、LightShape 与对应测试。1.21.1 light/LightPower.torchReference。Angelica MixinRenderGlobal.markBlocksForUpdate、DebugWorldChanges.touch。
+- **Porting Strategy** A 类照搬功率策略、形状和测试，仅改包名。B 类将上游功率距离比、1.5 倍迟滞及局部位图洪泛适配到 GTNH 按需选择，实际灯面面积乘以合并后辐亮度。E 类保留配额与宿主发布/撤销时机。
+- **Required Differences** 1.7.10 宿主无完整列连通图，只有随驻留网格发布的方块快照。分片遍历精确体素，只有闭合结果才排除普通灯。队列溢出、触及未知区段、相机在实心体内或重建未完成时保留。网格、机器指示灯和原有区域配额不受连通性限制。已有闭合区域不因无关上传而失效。近 48 格跳过功率门槛。后续有完整场景列信息时收敛至上游。
+- **Tests** 382 项 JVM，RTX 5070 两组离屏探针和独立进程对照见 BENCHMARKS。Antigravity 交叉审查指出全局 pending 导致重选、同值对象重建破坏迟滞，已按发布边界和内容相等修正。模组实心墙、临界区段和开门瞬时跳变仍需验证。
+
+## 2026-12-26 · P0-2 Runtime 设置读回
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `9ead8c2b959d5f12287f2120dc237d29a19b179f`、main `aca09afafe4e779d940c80fcac97d4b5daa51996`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。公开 NVIDIAGameWorks/dxvk-remix `a437ee8c763e95442150ef28d39077a7bd6b866a`、`98b84ec85ecafc8a75d63e85e855987f5b078c0c`。
+- **Reference Files** packaging/rtx.conf、rtxremix-java/src/com/nvidia/rtxremix/RemixAPI.java#getConfigVariableResolved / setConfigVariable、native/remixbridge.cpp 和 native/include/remix_c.h。公开 src/dxvk/rtx_render/rtx_options.cpp#updateRaytraceModePresets、rtx_options.h 及 rtx_option_layer.cpp#resolveConfigPaths、rtx_option_constants.h。
+- **Porting Strategy** B 类原样调用配对 0.19.0。E 类启动适配仅用于显式实验。公开实现的 Auto 会延后写三个阶段，配对版在实际启动后覆盖了原请求。等队列清空并完成合成，改一次再读回，后续不对抗用户配置。等 Runtime 可在同一事务保证预设与选项顺序时移除。
+- **Required Differences** 未知选项单独标记，报告区分原生接口解析值和配置声明。没有新增 JNI 或降低采样。用户设定、配置重定向和非自动模式优先。
+- **Tests** RayQueryModeTest 覆盖启动顺序、错误恢复、手动配置、未知选项。实机与限制见 BENCHMARKS 中 P0-2。
+
+## 2026-12-26 · P0-3 第一批混合帧所有权
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、`9ead8c2b959d5f12287f2120dc237d29a19b179f`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`、GTNewHorizons/GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.java 的地形与 blockentities 分派，minecraft/RemixRenderer.java#renderAndSubmitFrame、submitFrame、presentHostFrame。公开 Runtime rtx_remix_api.cpp#remixapi_Present。Angelica CeleritasWorldRenderer.drawChunkLayer 与区段/全局方块实体列表，GT 基础机器分派沿用 BasicMachinePass 已审查的白名单。
+- **Porting Strategy** B 类保留提交顺序与 Present。E 类处理宿主后续绘制仍依赖原深度的差异。纯色输出时，借用当帧深度，建立仅挂颜色的临时绘制目标。采样器沿用深度副本的 nearest/clamp。原深度不挂在正在写的目标上，不依赖有邻域采样风险的原地读写。
+- **Required Differences** 宿主先画地形，再分派实体、透明与晚期叠层。保留两个时间点的 RGB 和深度验证，手部、天气与深度写入继续保留快照。精确匹配的地形像素提前结束，物理透明只处理有对应表面的像素。未知 TESR 仍保留宿主背景。只扩大检查上限，不扩大模型信任范围。若宿主能像上游直接提交全部层，可以移除此桥。
+- **Tests** BlockEntityCandidatesTest、FramePathStatsTest、RenderOwnershipProbe 的 RG32F 透明玻璃与未采集实体遮挡、GL 目标和采样器恢复、NightCutoutProbe。实机范围与未测项见 BENCHMARKS。
+
+## 2026-12-27 · P0-3 缓存箱子与地形背景
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft main `aca09afafe4e779d940c80fcac97d4b5daa51996`、基线 `9ead8c2b959d5f12287f2120dc237d29a19b179f`、发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3）。公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica 2.2.43、46、53 分别为 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`、`996fb54cb05e256ea6039f4e2c8457a221a179b7`、`dc59b57c7d7c4754f143da9f02713de65c066972`。GTNewHorizons/GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`、5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`，另核对实机 5.09.54.265 字节码。
+- **Reference Files** 上游 1.21.1 的 minecraft/mixin/WorldRendererMixin.java 区段和全局 blockentities、minecraft/RemixRenderer.java#renderAndSubmitFrame、submitFrame，公开 src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_Present。Angelica 的 tesr/MixinTileEntityChestRenderer、MixinTileEntityEnderChestRenderer、VanillaModelMeshes.renderChest、TesrMaterial 在上述三版的对应文件逐个相同。GT 的 gregtech/common/render/BaseMetaTileEntityRenderer.renderTileEntityAt 仅调用 IMTERenderer。
+- **Porting Strategy** B 类沿用上游实体提交顺序，E 类在 Angelica 地形绘制之前复用一次方块实体列表遍历。已知不透明的晚期模型可以不依赖地形颜色，但仍需经过常规分派、采集和绘制。提前提交仍需保存候选模型且受数量限制。仅判断背景时才扩大 GT 通用分派器范围。
+- **Required Differences** 1.7.10 的透明与方块实体在宿主上分时绘制。地形和箱子同时只写深度会让被清玻璃拒绝的像素露出底色。保留模型自身颜色，沿用 GeometryDepthMask 已提交形状及原深度容差，在两次宿主检查点均通过时允许折射射线偏离箱子。未新增 GPU 回读。宿主不再需要晚期合成时可移除这一适配。
+- **Tests** BlockEntityCandidatesTest、TileBackgroundTest、RenderOwnershipProbe 的 RG32F 玻璃模型匹配、深度错位、叠层和前景射线，NightCutoutProbe。实机范围见 BENCHMARKS。
+
+## 2026-12-27 · P0-3 光学所有权分离、整帧直出与告示牌局部回退（`gemini/p0-optics-ownership`）
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft main `aca09afafe4e779d940c80fcac97d4b5daa51996`、移植基线 `9ead8c2b959d5f12287f2120dc237d29a19b179f`、发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3` / C API `0.19.0`）。公开 NVIDIAGameWorks/dxvk-remix `d454fd08`。GTNewHorizons/Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`（并核对 2.2.53 `MixinTileEntitySignRenderer`）。GTNewHorizons/GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`（`BaseMetaTileEntityRenderer` 仅委派 `IMTERenderer`）。
+- **Reference Files** 上游 1.21.1 `WorldRendererMixin#rtxremix$skipVanillaTerrainLayer`、`RemixRenderer#submitFrame,presentHostFrame`、`MinecraftOpenGlGraphicsIntegration#compositeOutput`、`TextureOverlay`、`ChunkManager`、`RemixBlockEntityPass`。本地 `ChunkManager.sectionOwnership`、`TerrainScene.sectionOwnership`、`CeleritasTerrainCoverage.translucentDraw`、`CeleritasTerrainDrawMixin`、`BasicMachinePass`、`EarlyEntityProbe`、`BlockEntityCandidates`、`DirectFrameProof`、`TerrainComposite`、`GeometryDepthMask`、`RemixSession`、`RemixClient`、`FramePathStats`。
+- **Porting Strategy** B 类保留上游整帧提交、透明直出与原生呈现顺序；E 类为 1.7.10 Angelica/Celeritas 构建与同帧宿主叠层保留 GPU 验证和条件回退。
+  1. `74cf066`：分离 `SectionOwnership`（`INCOMPLETE`/`OPAQUE_ONLY`/`OWNED_OPTICS`/`HOST_OPTICS`），允许完整覆盖且无回退的透明几何（清玻璃/染色玻璃/水）进入 Early Pass 0，并把 Pass 1 挂到 `drawPass0Fallback`（`GL_QUERY_WAIT_INVERTED`）；修复 `EarlyEntityProbe` 学习帧材质层失配、视锥外箱子中止探测、转头子集校验、`loadedTileEntityList` 误触发及 GT 已审计通用分派器在 Pass 0 的分类。
+  2. `a35d6ae`：扩展 `DirectFrameProof` 与 `TerrainComposite` 的 Late `DIRECT_IF_COVERED` 分支，在 DH 开启、夜间、学习帧等场景下对已提交模型（`shapeDepth`）和无回退光学层（`waterMask`）进行逐像素 GPU 校验，同时保持 `ReadOnlyHostDepth`（`borrowedDepth`）与水体散射一致。
+  3. `134cd69`：新增 `BlockEntityCandidates.Kind.HOST_OPAQUE`，将原版站立/墙面告示牌从“强制整层地形全彩”收窄为局部宿主绘制（同时在 `RemixClient.beginWorldEntityRender` 排除含文本告示牌，防止 Angelica 2.2.53 将木板写入 `shapeDepth` 覆盖文字）；调整 `GeometryDepthMask.renderShapes` 缓存检查顺序避免移动帧冗余 GL 状态查询。
+  4. `e080336`：修复实机 `p0-on2` 发现的 `RemixSession.hasTranslucentGeometry()` 在 `submittingPass0 && pass0OwnedOptics` 启用水体后仍返回 `true` 导致 `keepHostDepth=true` 拒掉 Pass 0 的缺陷；保留 `frameHasHostOpaqueTiles` 跨 `earlyProbe.finish()` 避免告示牌帧冗余 `DirectFrameProof` 派发。
+- **Required Differences** 保留所有 GPU 覆盖证明与同帧宿主回退；`TileEntitySign` 仅释放背景而不暂存至 Pass 0；未知 TESR（如 `TileExtendedNode`）、自定义 `IMTERenderer`、降水、水下与 `translucentFallback` 仍走混合或宿主路径。待 1.7.10 宿主彻底交出透明与方块实体绘制后移除。
+- **Rollback Switches** `-Drtxremix.gtnh.pass0OwnedOptics=false`、`-Drtxremix.gtnh.pass0KnownGtDispatcher=false`、`-Drtxremix.gtnh.directOwnedOptics=false`、`-Drtxremix.gtnh.hostOpaqueTileBackground=false`。
+- **Tests** 401/401 JVM 单测（0 失败）、RTX 5070 `RenderOwnershipProbe`（新增 Pass 1 条件回退、模型/光学整帧直出及水体散射、告示牌局部回退且玻璃后箱子保持 RTX）、`NightCutoutProbe`（224/224），以及隔离 RTX 5070 实机 `p0-on3` / `p0-off` / `p0-dh-on`（见 BENCHMARKS）。
+
+## 2026-12-27 · P0-3 校验统计复核
+
+- **Upstream Reference** 沿用上一节 NVIDIA Minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e` 和 Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** RemixRenderer.submitFrame、TextureOverlay，GTNH DirectFrameProof.check、TerrainComposite.drawPass0Fallback、FramePathStats。
+- **Porting Strategy / Required Differences** E 类，仅诊断 GTNH 条件回退。上游整帧提交没有这里的两字校验结果。复用着色器结果与已有内存屏障，复制八字节后用零超时栅栏检查，不改呈现决策。移除宿主条件回退时一起移除。
+- **Tests** RenderOwnershipProbe 对照已提交箱子与禁止的颜色变化，验证异步读数。
+
+## 2026-12-27 · Pass 0 实际绘制抽样
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、`bf4d8711020e01953bed13fa0eb13122ae79190e`，Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** 1.21.1 的 WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，GTNH TerrainComposite.drawPass0、drawPass0Fallback。
+- **Porting Strategy / Required Differences** E 类。上游直接跳过被接管的地形层，GTNH 需要对宿主绘制附加 GPU 条件。即使计算着色器认可全帧，全是天空时仍可能没有片段写入。仅在统计模式下交替使用普通与抽样查询，结果就绪后统计，复用已有绘制，查询状态不参与下一帧决策。无需条件回退后移除。
+- **Tests** FramePathStatsTest、RenderOwnershipProbe 的连续通过、拒绝、状态重置与恢复，NightCutoutProbe。
+
+## 2026-12-27 · 后期合成按区域保留已验证的 RTX 颜色
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，C API 0.19.0、Runtime 2555bbc3。Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** 1.21.1 的 WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput、RemixRenderer.submitFrame。公开 dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c` 的 src/dxvk/rtx_render/rtx_remix_api.cpp 用于核对 Present 边界。
+- **Porting Strategy** B 类沿用已接管场景输出 RTX 颜色、随后处理宿主层的顺序。E 类在 GTNH DirectFrameProof.check 与 TerrainComposite 的现有全屏绘制内完成分区选择。未改原生接口、Present 或提交次数。
+- **Required Differences** 1.7.10 的 Pass 1 及未覆盖模型仍会写入宿主帧缓冲。opt2 中约 162/14,400 组发生局部变化，旧路径为此重算整屏混合。只在后期保留宿主深度、已具备模型或光学层校验时使用局部结果。移除晚期宿主混合需求时一并删除。遇到无效 RTX 输出仍全局拒绝。
+- **Tests** FramePathStatsTest、RenderOwnershipProbe、NightCutoutProbe、[DH 实测 opt3dh](BENCHMARKS.md)。
+
+### 2026-12-27 · 窗口提交失败测试
+
+- **Upstream Reference / Reference Files** 沿用上节配对。对照 RemixRenderer.submitFrame 和公开 rtx_remix_api.cpp 的 Present 边界。
+- **Porting Strategy / Required Differences** E 类测试，GTNH 的后续 HUD 和窗口复制需要明确已获取与未完成提交的区别。未改生产代码。
+- **Tests** RendererFrameCoordinatorTest、RemixFrameStateTest、[opt4 隔离故障模拟](BENCHMARKS.md)。
+
+### 2026-12-27 · 已知宿主告示牌与后期模型遮挡
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`、Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`。
+- **Reference Files** 1.21.1 WorldRendererMixin、RemixRenderer.submitFrame、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，GTNH EarlyEntityProbe.stockSign、RemixSession.compositeOpaque、TerrainComposite.draw。
+- **Porting Strategy** B 类保留宿主叠层。E 类仅对已分类为原版告示牌的后期场景允许未改动区域直出。
+- **Required Differences** 1.7.10 宿主绘制板面与文字。opt4 一块牌子就使整个画面混合。光学层之前的模型颜色或深度变化在严格模式下均拒绝该组，不能借用其他已提交模型的深度放行。原生深度播种、未知光学层、天气及未完成覆盖保持原限制。告示牌可完整提交时移除此特殊处理。
+- **Tests** RenderOwnershipProbe 与 [opt5 / opt6 同帧对照](BENCHMARKS.md)。
+
+## 2026-12-27 · 手物绘制后的只读深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 minecraft/entity/RemixFirstPersonPass.submitPending、RemixRenderer.renderAndSubmitFrame 和 compositeHostOutput、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput。公开 Runtime 的 src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_Present，Angelica CeleritasWorldRenderer.drawChunkLayer 和 renderBlockEntities。本地 RemixSession.afterForgeHand、afterFirstPersonItem、TerrainComposite.checkpointBeforeHand 和 draw。
+- **Porting Strategy** B 类保留上游提交与后续宿主绘制顺序，E 类沿用 ReadOnlyHostDepth 的纯颜色 FBO。只在当前深度已经代表手物时用纹理单元 9 读取它。原世界深度仍由单元 2 读取。
+- **Required Differences** Forge 手部在世界深度清除之后绘制。即使宿主 RGB 未变，手部也需要独立遮挡。此前保存了世界深度，又在颜色合成前复制整张手物深度。无需深度写入且附件可安全采样时只读当前附件。若完全由上游方式提交手物、无需恢复宿主遮挡，则移除此桥。
+- **Tests** FramePathStatsTest、RenderOwnershipProbe 第一人称与 DLSS 用例、NightCutoutProbe。
+
+## 2026-12-27 · 灯光连通性增量失效
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft/terrain 下 TerrainState.addSection、ensureReachabilityOnce、ensureReachability、localFloodFill，ChunkManager.draw、TerrainLight.shouldDraw。GTNH TerrainScene.sectionChanged、BlockLights.beginFrame 与 canReach、LightReachability.replace。原实现见 980f755。
+- **Porting Strategy** B 类沿用上游区分连通性变化与普通区段变化的策略。上游有列和六面连通掩码，当前按 GTNH 已发布网格的精确体素判断。原有 4096 位访问表同时记录空气和实际接触的实心边界。只有访问过且非实心的位置能复用相机种子。
+- **Required Differences** E 类记录闭合区域外查询过的发光位置。远处区段由未知变为空气时，灯的保守保留条件变化，但房间本身没有改变。此时只重新选灯。墙后其他改动不再触发临时全放行。边界变化、卸载和不确定连通性继续保守处理。后续有完整上游列数据时可替换。
+- **Tests** LightReachabilityTest 的两个旧版本失败用例、400 步独立洪泛对照、BlockLightsTest 对连续待上传场景的保留检查。
+
+## 2026-12-27 · 发光位置和近距离选灯稳定性
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/TerrainLight.shouldDraw、thresholdFor 和 ChunkManager.draw，GTNH BlockLights.gather、describe 和 Selection.chooseOrdinary。
+- **Porting Strategy** B 类使用提交位置计算功率距离比，球形光的三个坐标函数与原生提交共用。E 类在可达性选项开启时把 GTNH 现有的远灯排序保留系数 0.925 也用于 48 格以内已选中灯的距离平方。只用于排序，不跨过本地配额边界，不修改上游功率阈值或照度。
+- **Required Differences** 1.7.10 火把和小方块发光点偏离方块中心。GTNH 另有近灯与区域配额，达到硬预算时仅用功率滞回无法稳定近处等距候选。无本地配额限制时可删除排序补偿。
+- **Tests** BlockLightsTest 校验火把两侧的阈值、六个方向及负坐标移位、128 名额下的机位微动和大幅移动。
+
+## 2026-12-27 · 大量缓存箱子的后期绘制
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.rtxremix$iterateBlockEntityChunks，Angelica rendering/celeritas/CeleritasWorldRenderer.renderBlockEntities、rendering/tesr/VanillaModelMeshes.renderChest、MixinTileEntityChestRenderer.angelica$cachedRenderAll。GTNH EarlyEntityProbe.inspectTiles、BlockEntityCandidates.collect、ChestScene.capture、RemixSession.tryAngelicaPass0。
+- **Porting Strategy** B 类继续以实际分派列表为准。E 类区分“能提前提交整个列表”与“能省略地形背景颜色”。缓存的原版箱子超过 128 个时丢弃预暂存的列表，保留后期逐个绘制，继续检查未知对象。
+- **Required Differences** 上游无 GTNH 的双阶段模型预算。上限前的部分列表不能代表整个仓库。仅允许已识别的不透明层释放地形颜色，后期对超限列表按宿主变化严格回退，避免对未捕获模型借用别的模型深度。移除两阶段暂存时取消该分支。
+- **Tests** TileBackgroundTest、BlockEntityCandidatesTest、RenderOwnershipProbe、NightCutoutProbe。
+
+## 2026-12-27 · Angelica 半透明列表与多次绘制
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、RemixRenderer.submitFrame、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，公开 src/dxvk/rtx_render/rtx_remix_api.cpp 的 remixapi_Present。Angelica rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer。GTNH CeleritasSectionVersionMixin.remixGtnh$build、CeleritasTerrainCoverage.visitTranslucent、RemixSession.earlyBlocker / drawAngelicaTranslucency / captureDeferredTranslucency、ChunkManager.translucentAssets、TerrainComposite 的前后色深核对。
+- **Porting Strategy** B 类保留上游覆盖后省去宿主层的顺序。E 类以宿主可见列表作证，提前快照与后期快照独立借用。Pass 1 重读当前序列，用区块实例、坐标和版本逐项比对。实际空层无需绘制，接口不支持或异常保留宿主。
+- **Required Differences** 上游没有 1.7.10 的 Pass 0 预测与 Angelica 后续绘制分离问题，Present 也不提供区块生命周期。旧 List.equals 允许相等但不同的 owner，第二次绘制还可能继承第一次的直出许可。多次写入撤销直出，保留首轮色深证据仅用于逐像素混合。全量接管且无需后续宿主层时可去掉两次访问和快照。
+- **Tests** TranslucentDrawListTest、TranslucentDrawAllocationProbe、RenderOwnershipProbe 叠层玻璃后续 RGB 或深度单独改变，NightCutoutProbe。未启动 Minecraft，发行运行时和实际世界留验。
+
+## 2026-12-27 · 混合透明材质旁的不透明区域直出实验
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、RemixRenderer.submitFrame、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，公开 Runtime src/dxvk/rtx_render/rtx_remix_api.cpp 的 remixapi_Present。Angelica rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer。GTNH ChunkManager.sectionOwnership / translucentAssets、RemixSession.publishTerrain / prepareDeferredTranslucentComposite / compositeOpaque、GeometryDepthMask.renderPhysicalTranslucency / renderTranslucentFallback、DirectFrameProof.changedHostLayer、TerrainComposite.draw。
+- **Porting Strategy** B 类沿用覆盖后交付 RTX 颜色的顺序。E 类只扩展已有 16×16 区域判断。宿主材质继续绘制颜色，复用现有两套遮罩及色深快照，不追加几何绘制、全屏复制或同步查询。新的 mixedOpticsRegions 默认关闭。
+- **Required Differences** 上游取消受支持的整层，旧版透明层同时包含物理玻璃、水和只能由宿主绘制的材质。一个完整的宿主回退网格曾使整帧不能尝试直出。Present 无法区分画面内这些对象。新分支只允许遮罩外且每个检查点不变的不透明区域，仍保留原着色器混合路径。风险为遮罩边界、额外 GPU 采样与 DLSS 邻域。全部材质由同一渲染器接管或测量无收益时可移除此分支。
+- **Tests** RendererSceneTest 复核完整宿主网格、过期版本、错误 owner、未完成或禁用的尾项。TranslucentDrawListTest、FramePathStatsTest 复核多次绘制及延迟采样。RenderOwnershipProbe.verifyMixedOpticsRegions 在 RTX 5070 离屏覆盖 12 种输入。尚无真实 Runtime 帧时间结论。
+
+## 2026-12-27 · P0-1 开放空间旁的封闭机房
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 相对上轮 aca09af 的改动集中于图集和日语翻译，相关灯光文件无变化。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft/terrain 下 ChunkManager.draw、TerrainState.ensureReachabilityOnce、localFloodFill、isSectionReachableHybrid、TerrainLight.shouldDraw / thresholdFor。Angelica mixins/early/celeritas/terrain/MixinRenderGlobal.markBlocksForUpdate。GTNH TerrainScene.sectionChanged / drawPrepared、BlockLights.beginFrame / gather / canReach、LightReachability.replace / ensureReachabilityOnce。
+- **Porting Strategy** B 类用上游六邻域连通和每帧分片方式。相机洪泛到达未知边界时，相机本身必然能到达所在区段的面。对实际查询过的区段从六个面所有空气格反向洪泛，排除完全封闭在单个区段内的灯位。
+- **Required Differences** E 类宿主无法区分空区段与未发布区段，原路径碰到未知边界后所有已知密室也放行。只用已发布的实心掩码做局部证明，跨区段灯、实心灯位、缺失区段、队列未完成和相机位置不明均保留。复用已释放的相机队列，单帧最多处理两个区段。宿主能提供完整列连通数据后可移除局部补充。仅作用于 reachableLights 实验路径。
+- **Tests** LightReachabilityTest 和 BlockLightsTest 在原路径先复现两项失败。修复后覆盖开门、室内外移动、卸载与换代、负坐标、受限帧预算、合并灯面和 606 个灯位。429 项 JVM 和 RTX 5070 离屏探针通过。
+
+## 2026-12-27 · P0-2 预设更新与合成器实际超分模式
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 packaging/rtx.conf、1.21.1 minecraft/RemixRenderer.submitFrame、配对 rtxremix-java/src/com/nvidia/rtxremix/RemixAPI.getConfigVariableResolved、native/remixbridge.cpp、native/include/remix_c.h。公开 src/dxvk/rtx_render 下 rtx_options.cpp 的 updateGraphicsPresets / resetUpscaler / updateRaytraceModePresets、rtx_options.h、rtx_rtxdi_rayquery.h、rtx_sparse_rendering.h、rtx_option_layer.cpp 的 resolveConfigPaths 与 rtx_option_constants.h。GTNH RemixSession.applyGraphicsSettings / acquireInterop / graphicsStatus、TerrainComposite.reconstruction。
+- **Porting Strategy** B 类继续通过配对 C API 0.19.0 获取解析值。E 类在收到提交后图像时做有限次超分复核。状态命令单次读取 29 项，控制台与聊天共用读值。报告另列本地声明与环境变量名，不推定覆盖顺序。
+- **Required Differences** API 明确说明设置可能在稍后的渲染帧才生效，多项读值不保证原子性。旧版按请求值切换边缘恢复，后续预设覆盖可能一直未反映到合成器。配对版无按图像附带的执行模式，采用有限窗口，若将来能随帧获得实际模式则可移除。公开源码仅用于对照，不能代表 2555bbc3 已启用所有同名功能。
+- **Tests** ResolvedUpscalerTest、RuntimeSamplingTest、RayQueryModeTest、GraphicsSettingsTest，重混淆包回放已有 43 份日志。435 项 JVM 和离屏通过。无本轮实机证据。
+
+## 2026-12-27 · P0-3 静止区段深度重放
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 `mixin/WorldRendererMixin.java` 地形层跳过条件、`RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`，dxvk-remix `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_Present`。Angelica `early/celeritas/terrain/MixinRenderGlobal.markBlocksForUpdate` 调度重建。本地 `SectionDepthBuffers.Page.write` 每次写入生成新 DepthGeometry，`SceneCamera.rasterOffset` 使用 renderX/Y/Z。
+- **Porting Strategy** B 类沿用提交及合成顺序。E 类沿用 GTNH 的 GeometryDepthMask、ShapeBatch 和水面缓存，抽出共用 SectionMask，加入树叶及机器与动态部件合绘的判定。
+- **Required Differences** 上游跳过已接管的地形，Present 无法识别 1.7.10 的 Forge 机器和叶片重放缓冲。只复用同一遮罩实例，上帧投影、相机偏移、网格身份、扩边、尺寸和模型完全一致且 GL 状态受支持时生效。重载、换世界清除引用。将来若 Forge 获得与主深度等价的原生遮挡，移除对应遮罩及其复用。若网格改为原位修改，必须增加代际或停用复用。
+- **Tests** 435 项 JVM、5070 离屏核心与兼容上下文、两组单开关和 224 项夜间对照。旧 JAR 在静止叶片生成 2 个图元，启用点阵的首版误命中也由测试捕获。实际 Forge 场景与 Runtime 帧时间待验。
+
+## 2026-12-27 · P0-3 普通不透明地形的局部宿主变化
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 `mixin/WorldRendererMixin.java` 的地形层开关、`RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`，dxvk-remix `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_Present`。Angelica `early/celeritas/terrain/MixinRenderGlobal.java` 及本地 `RemixSession.compositeOpaque`、`TerrainComposite.draw`、`DirectFrameProof.changedHostLayer`。
+- **Porting Strategy** B 类保留原生输出与宿主后续图层。E 类复用已有的区域证明和晚期快照。上游全屏覆盖与 Present 无法分辨 GTNH 同一帧内的局部宿主写入。
+- **Required Differences** 旧的普通 DLSS 地形候选遇到一处局部叠加就整帧退出。实验只在区域模式、完整只写深度地形、无延迟透明层且无需写目标深度时增加普通候选。任一阶段 RGB 或深度变化保留相应组，输入失效或进度不完整仍全局否决。若宿主叠层完全延后或实机对照无收益，移除普通候选开关及条件。现有严格区域模式同样核对中间快照。
+- **Tests** 435 项 JVM，5070 旧包先复现 0 个区域样本，新包九种离屏情形、混合光学和借用深度的切换对照、夜间 224 项。独立 GPU 时间见 BENCHMARKS。未运行 Minecraft。
+
+## 2026-12-27 · P0-3 普通地形的 GPU 决策归属
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 `RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`，Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_Present`，本地 `TerrainComposite.draw`、`DirectFrameProof.sample` 和 `FramePathStats.proof`。
+- **Porting Strategy** B 类保持提交、Present 和宿主输出顺序。E 类复用 GTNH 已有的两字结果、异步栅栏和稀疏采样。
+- **Required Differences** 上游不经过 GTNH 普通地形、混合光学和告示牌区域判定。旧的模型数和光学层数不能给出两者都不存在的交集。保存发起采样时的路径，只在栅栏就绪后归入原类型。若普通地形实验移除且无须单独对照，可去掉对应计数。没有新增 GPU 同步读回。
+- **Tests** 436 项 JVM，5070 离屏切换普通与原生深度、跨样本类型归属、失败覆盖和九套开关配置，实际游戏命中率待验。

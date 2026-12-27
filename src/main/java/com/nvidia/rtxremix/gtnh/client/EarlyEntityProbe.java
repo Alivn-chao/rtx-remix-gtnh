@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.gtnewhorizons.angelica.api.tesr.TesrMeshProvider;
+import com.gtnewhorizons.angelica.config.AngelicaConfig;
 import com.gtnewhorizons.angelica.mixins.interfaces.ITileEntityBoundingBoxCache;
 import com.gtnewhorizons.angelica.rendering.TileEntityRenderBoundsRegistry;
 import com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer;
@@ -24,6 +26,7 @@ import net.minecraft.client.renderer.entity.RenderSheep;
 import net.minecraft.client.renderer.tileentity.TileEntityChestRenderer;
 import net.minecraft.client.renderer.tileentity.TileEntityEnderChestRenderer;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
+import net.minecraft.client.renderer.tileentity.TileEntitySignRenderer;
 import net.minecraft.entity.passive.EntityAnimal;
 import net.minecraft.entity.passive.EntityChicken;
 import net.minecraft.entity.passive.EntityCow;
@@ -33,6 +36,7 @@ import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.tileentity.TileEntitySign;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.ResourceLocation;
@@ -50,8 +54,12 @@ final class EarlyEntityProbe {
     private static final float SCALE = 1f / 16;
     private static final float EPSILON = 0.001f;
     static final int LIMIT = 128;
-    private static final int MAX_INSPECT = 512;
+    // The 606-machine fixture exceeds the old walk limit even with no model draws.
+    // Bound the scan separately from the much smaller verified-model budget.
+    static final int MAX_INSPECT = 1024;
     private static final boolean EXTENDED = Boolean.getBoolean("rtxremix.gtnh.pass0ExtendedOwners");
+    private static final boolean HOST_OPAQUE_BACKGROUND =
+            RemixClient.booleanProperty("rtxremix.gtnh.hostOpaqueTileBackground", true);
 
     private static final class Batch {
         final ResourceLocation texture;
@@ -121,6 +129,7 @@ final class EarlyEntityProbe {
     private final BasicMachinePass machines = RemixClient.booleanProperty("rtxremix.gtnh.pass0BasicMachines", true)
             ? new BasicMachinePass(EXTENDED) : null;
     private boolean complete;
+    private boolean unexpectedCallback;
     private int animals, expectedParts, boxes, frames, dispatched, unresolved;
     private final Samples animalSamples = new Samples(), chestSamples = new Samples();
 
@@ -192,6 +201,7 @@ final class EarlyEntityProbe {
         tiles.reset();
         halves.clear();
         complete = false;
+        unexpectedCallback = false;
         animals = expectedParts = boxes = 0;
         for (Batch b : batches) {
             b.count = b.armed = 0;
@@ -229,7 +239,8 @@ final class EarlyEntityProbe {
         return (MathHelper.sin(phase) + 1) * amplitude;
     }
 
-    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit) {
+    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit,
+            boolean classifyBackground, boolean allowCachedChest, FramePathStats stats) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
         if (renderer == null || renderer.getWorld() != world) return false;
         tiles.collect(candidates, modelLimit, MAX_INSPECT, tile -> {
@@ -243,13 +254,43 @@ final class EarlyEntityProbe {
                 var actual = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
                 var expected = tile.getClass() == TileEntityChest.class
                         ? TileEntityChestRenderer.class : TileEntityEnderChestRenderer.class;
-                return actual != null && actual.getClass() == expected
-                        ? BlockEntityCandidates.Kind.MODEL : BlockEntityCandidates.Kind.UNKNOWN;
+                if (actual == null || actual.getClass() != expected || actual instanceof TesrMeshProvider) {
+                    return BlockEntityCandidates.Kind.UNKNOWN;
+                }
+                if (allowCachedChest && AngelicaConfig.enableTESRChestCache && stockChest(world, tile)) {
+                    // VanillaModelMeshes only uses WHITE (OPAQUE, depth writes) for the base,
+                    // lid and knob. The normal dispatcher still captures and draws each part.
+                    return BlockEntityCandidates.Kind.OPAQUE_MODEL;
+                }
+                return BlockEntityCandidates.Kind.MODEL;
             }
-            if (machines != null && machines.terrainOnly(world, tile)) return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+            if (machines != null && machines.terrainOnly(world, tile, classifyBackground && modelLimit == 0)) {
+                return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+            }
+            if (HOST_OPAQUE_BACKGROUND && classifyBackground && tile.getClass() == TileEntitySign.class
+                    && stockSign(world, tile)) {
+                return BlockEntityCandidates.Kind.HOST_OPAQUE;
+            }
             return outsideStaticBounds(renderer, tile) ? BlockEntityCandidates.Kind.CULLED : BlockEntityCandidates.Kind.UNKNOWN;
         });
+        if (stats != null) stats.tiles(tiles);
         return tiles.complete();
+    }
+
+    private static boolean stockSign(World world, TileEntity tile) {
+        if (world.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord) != tile) return false;
+        var block = world.getBlock(tile.xCoord, tile.yCoord, tile.zCoord);
+        if (block != tile.getBlockType() || (block != Blocks.standing_sign && block != Blocks.wall_sign)) return false;
+        var actual = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
+        return actual != null && actual.getClass() == TileEntitySignRenderer.class && !(actual instanceof TesrMeshProvider);
+    }
+
+    private static boolean stockChest(World world, TileEntity tile) {
+        if (world.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord) != tile) return false;
+        var block = world.getBlock(tile.xCoord, tile.yCoord, tile.zCoord);
+        if (block != tile.getBlockType()) return false;
+        return tile.getClass() == TileEntityChest.class ? block == Blocks.chest || block == Blocks.trapped_chest
+                : tile.getClass() == TileEntityEnderChest.class && block == Blocks.ender_chest;
     }
 
     // Section-gated Angelica can accept the whole section without testing individual boxes.
@@ -267,11 +308,17 @@ final class EarlyEntityProbe {
                 && !inView(renderer, box);
     }
 
+    boolean hasOpaqueTileModels() { return tiles.opaqueModels() != 0; }
+    boolean hasHostOpaqueTiles() { return tiles.hostOpaque() != 0; }
+    // Large lists may exceed the later capture budget as well. Even a submitted
+    // model with matching depth cannot certify the color of an untracked neighbor.
+    boolean requiresHostTileProof() { return hasHostOpaqueTiles() || tiles.opaqueModels() > LIMIT; }
+    boolean canStageTiles() { return tiles.stageable(); }
     boolean needsBlockEntityBackground() { return tiles.needsBackground(); }
 
     void capture(World world, Object viewer, SceneCamera camera, float tick, WorldEntityCapture cache) {
         var renderer = CeleritasWorldRenderer.getInstanceOrNull();
-        if (renderer == null || !tiles.complete() || world.loadedEntityList.size() - 1 > LIMIT) return;
+        if (renderer == null || !tiles.stageable() || world.loadedEntityList.size() - 1 > LIMIT) return;
         for (Object owner : world.loadedEntityList) {
             if (owner == viewer) continue;
             Batch batch;
@@ -319,6 +366,7 @@ final class EarlyEntityProbe {
         for (TileEntity owner : tiles.models()) {
             Batch batch;
             float lid;
+            TileEntityChest partner = null;
             if (owner.getClass() == TileEntityChest.class) {
                 TileEntityChest c = (TileEntityChest) owner;
                 if (!c.adjacentChestChecked) return;
@@ -332,6 +380,7 @@ final class EarlyEntityProbe {
                     if (previous == null) halves.put(key, secondary);
                     else if (previous == secondary) return;
                     if (secondary) continue;
+                    partner = positiveHalf(c);
                 }
                 if (c.getBlockType() == Blocks.chest) batch = neighbors == 0 ? normal : largeNormal;
                 else if (c.getBlockType() == Blocks.trapped_chest) batch = neighbors == 0 ? trapped : largeTrapped;
@@ -344,13 +393,15 @@ final class EarlyEntityProbe {
                 lid = lidRotation(c.field_145975_i, c.field_145972_a, tick);
             } else return;
             TileEntity c = owner;
-            if (c.isInvalid() || c.getWorldObj() != world || world.getTileEntity(c.xCoord, c.yCoord, c.zCoord) != c
-                    || !inView(renderer, c.getRenderBoundingBox())) return;
+            if (c.isInvalid() || c.getWorldObj() != world || world.getTileEntity(c.xCoord, c.yCoord, c.zCoord) != c) return;
+            int facing = c.getBlockMetadata();
+            if (facing < 2 || facing > 5) return;
+            boolean visible = inView(renderer, c.getRenderBoundingBox())
+                    || (partner != null && inView(renderer, partner.getRenderBoundingBox()));
+            if (!visible) continue;
             Entry e = add(c, batch);
             boxes++;
             e.lid = lid;
-            int facing = c.getBlockMetadata();
-            if (facing < 2 || facing > 5) return;
             int angle = switch (facing) { case 2 -> 180; case 3 -> 0; case 4 -> 90; default -> -90; };
             e.root.translation(c.xCoord - camera.originX() + 0.5f, c.yCoord + 0.5f, c.zCoord - camera.originZ() + 0.5f)
                     .scale(1, -1, -1);
@@ -359,7 +410,7 @@ final class EarlyEntityProbe {
             if (large && facing == 5) e.root.translate(0, 0, -1);
             e.root.rotateY((float) Math.toRadians(angle)).translate(-0.5f, -0.5f, -0.5f);
             e.chest = large ? largeBox : box;
-            if (large) e.partner = positiveHalf((TileEntityChest) owner);
+            if (large) e.partner = partner;
             e.meshes[0] = cache.modelGeometry(e.chest.chestBelow, SCALE);
             e.meshes[1] = cache.modelGeometry(e.chest.chestLid, SCALE);
             e.meshes[2] = cache.modelGeometry(e.chest.chestKnob, SCALE);
@@ -389,8 +440,16 @@ final class EarlyEntityProbe {
         return (facing == 4 || facing == 5) && (dz < 0 ? other.adjacentChestZPos : other.adjacentChestZNeg) == c;
     }
 
+    static boolean canStageSubset(boolean complete, boolean unexpectedCallback) {
+        return complete && !unexpectedCallback;
+    }
+
+    static boolean finishValid(boolean unexpectedCallback, boolean allEntriesVerified) {
+        return !unexpectedCallback && allEntriesVerified;
+    }
+
     boolean stage(WorldEntityCapture entities, ChestScene chests, SceneCamera camera) {
-        if (!complete || verified.size() != owners.size()) return false;
+        if (!canStageSubset(complete, unexpectedCallback)) return false;
         for (var item : owners.entrySet()) {
             var b = item.getValue().batch;
             if (verifiedPartners.get(item.getKey()) != item.getValue().partner) return false;
@@ -452,7 +511,11 @@ final class EarlyEntityProbe {
 
     void observe(Object owner, Matrix4fc pose, CapturedEntityGeometry geometry, int id, EntitySurface state) {
         Entry e = owners.get(owner);
-        if (e == null || e.batch.model == null) return;
+        if (e == null) {
+            if (complete) unexpectedCallback = true;
+            return;
+        }
+        if (e.batch.model == null) return;
         e.draws++;
         e.material &= id == e.batch.id && !state.blended() && state.alphaReference() == 26;
         for (int i = 0; i < e.batch.parts.length; i++) {
@@ -465,7 +528,11 @@ final class EarlyEntityProbe {
 
     void observeChest(Object owner, Matrix4fc pose, ModelChest actual, WorldEntityCapture cache, int id) {
         Entry e = owners.get(owner);
-        if (e == null || e.batch.model != null) return;
+        if (e == null) {
+            if (complete) unexpectedCallback = true;
+            return;
+        }
+        if (e.batch.model != null) return;
         e.draws++;
         e.material &= id == e.batch.id;
         if (e.root.equals(pose, EPSILON) && Math.abs(actual.chestLid.rotateAngleX - e.lid) <= EPSILON
@@ -481,7 +548,8 @@ final class EarlyEntityProbe {
             reset();
             return;
         }
-        boolean valid = true;
+        boolean valid = finishValid(unexpectedCallback, true);
+        if (unexpectedCallback) chestSamples.unexpected++;
         for (var item : owners.entrySet()) {
             Entry e = item.getValue();
             boolean animal = e.batch.model != null;
@@ -494,6 +562,7 @@ final class EarlyEntityProbe {
                 if (e.partner != null) verifiedPartners.put((TileEntityChest) item.getKey(), e.partner);
             } else valid = false;
         }
+        if (!valid) invalidate();
         for (Batch b : batches) b.layer.approve(valid && b.count != 0);
         if (++frames % 120 == 0) {
             RemixClient.LOG.info("Early pose probe animals={} chests={} dispatched={} unresolved={}",

@@ -434,4 +434,95 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 
 内容相同的 128×128 R32UI 表复用现有缓冲。任一就绪位或待上传位变化都触发更新，包括静止视角。保持 Forge、DH、透明回退、DLSS、光照和 Runtime 配置。
 
-桌面 RTX 5070 自动路径默认请求 Ray Query (RGS)。`-Drtxremix.gtnh.rayQueryRayGen=false` 恢复 Runtime 选择。其他 GPU 默认不变。
+2026-12-26 起保留 Runtime 自动模式。仅 `-Drtxremix.gtnh.rayQueryRayGen=true` 在自动 CS 模式下请求 RGS。已指定光追执行选项、配置文件环境重定向或无法读取配置时保留现状。其他显卡不自动改写。见 P0-2 对照。
+
+
+## 2026-12-26 · 灯光实验
+
+原选择仍为默认。-Drtxremix.gtnh.reachableLights=true 启用实验，lightReachBlocks 默认 128，设 -Drtxremix.gtnh.lightReachBlocks=0 可单独关闭功率筛选。-Drtxremix.gtnh.frameStats=true 时状态含合并、遮挡、功率、淘汰和累计增删。仅将已知原版实心方块计为墙。缺区段保留灯光。
+
+### P0-3 混合帧深度
+
+`-Drtxremix.gtnh.borrowHostDepth=false` 禁用末次深度借用。非标准目标、渲染缓冲、深度写回、手部和待绘制降水保持旧逻辑。启用 `-Drtxremix.gtnh.frameStats=true` 时，early decisions 是提前路径遇到的首个原因，opaque batches 按宿主调用计数，QUERY 表示交给 GPU 判断。finalDepthCopies / borrowedDepth 只统计最后一次合成的深度来源，不含更早的地形、实体和透明快照。
+
+## 2026-12-27 · 缓存箱子背景优化
+
+`-Drtxremix.gtnh.opaqueTileBackground=false` 可关闭新增列表分类。默认开启，要求第一人称、世界实体列表仅含观察者、当帧地形覆盖及采集可用。仅接受原版箱子、陷阱箱和末影箱对应的原版分派器、方块身份和 Angelica 箱子缓存。GT 通用分派器的扩展仅限 5.09.54.265 和 5.09.54.279，排除 IMTERenderer 和自定义网格提供器。未知可见方块实体、列表超限、失效对象继续保留地形颜色。lastTileBlocker 表示最近一次阻塞类型，需结合本段计数增量判断。双箱、末影箱、动态开合、自定义材质和 DH 联用尚未单独实测。
+
+## 2026-12-27 · 光学所有权与局部告示牌回退开关（`gemini/p0-optics-ownership`）
+
+新增 4 个独立回退开关（均默认 `true`，设 `false` 并重启即可逐项退回 `2ff4391` 行为）：
+
+| JVM 参数 | 作用 | 关闭后行为 |
+| --- | --- | --- |
+| `-Drtxremix.gtnh.pass0OwnedOptics=false` | 允许完整归属且零 `translucentFallback` 的清玻璃/染色玻璃/水进入 Early Pass 0，并由 `drawPass0Fallback` 条件跳过 Pass 1 | 退回仅纯不透明区块可进入 Pass 0 |
+| `-Drtxremix.gtnh.pass0KnownGtDispatcher=false` | 允许已审计 GT 5.09.54.265/279 无 `IMTERenderer` 通用分派器在 Pass 0 分类 | 退回仅背景检查阶段放宽该分派器 |
+| `-Drtxremix.gtnh.directOwnedOptics=false` | 允许含已提交模型或无回退光学层的帧走 Late `DIRECT_IF_COVERED`（保留 `ReadOnlyHostDepth`） | 退回仅纯不透明无模型帧可走后期直出 |
+| `-Drtxremix.gtnh.hostOpaqueTileBackground=false` | 允许原版 `TileEntitySign`（站立/墙面，原生渲染器）以 `HOST_OPAQUE` 释放地形背景并保护文本 | 退回告示牌触发整层地形全彩 |
+
+- **已知边界**：含 `translucentFallback`、未完成透明构建、夜间（`sunY < -0.04`）、水下、降水或 `distantTerrain` 时 Pass 0 自动回退至 Late Direct（DH 开启下 `baseglasswater` 实测 100% 后期直出）或混合合成；`TileExtendedNode` 等未知/半透明 TESR 仍保留整层背景与混合路径；含文本告示牌排除出 `WorldEntityCapture` 以保护 Angelica 2.2.53 上的文字，不参与直出证明。
+- **未验证项**：真实大型玩家存档、自定义资源包、多方块/动态开合箱子长时间回归、降水与夜间直出、跨进程 ABBA 性能复测及 `DirectFrameProof` 耗时拆解。
+
+### P0-3 诊断字段
+
+`-Drtxremix.gtnh.frameStats=true` 时，pass0TransSkipped 更名为 pass0TransConditional。gpuProofEarlyPass / earlyReject 与 gpuProofLatePass / lateReject 分别记录 GPU 校验样本。默认关闭，未改变画质配置。
+
+启用 frameStats 后，pass0WrittenSamples 和 pass0FallbackSamples 对应实际 GL_ANY_SAMPLES_PASSED 的两种结果，每 32 次提前绘制尝试抽样一次。它们反映宿主条件命令的执行条件，和 GPU 覆盖校验样本分开统计。
+
+## 2026-12-27 · 晚期颜色回退
+
+`-Drtxremix.gtnh.regionalDirect=false` 可恢复原来的整帧决策，默认开启。适用条件包括深度预览、保留宿主深度、具备直出资格及可校验的模型或透明层。RTX 颜色未写满、深度异常、输入尺寸不满足校验要求或工作组未全部完成时禁止区域直出。不放宽物体白名单、手部或 HUD 保护。
+
+### 无法消费图像与原生提交异常
+
+已提交但不能消费输出图像时，可在同一帧恢复宿主全彩，下帧重新评估。原生提交抛错时无法判定调用是否已经生效，当前会话禁止再次提交或显示该帧，RemixClient 关闭失败会话并保留原版渲染。两种故障的恢复条件不同。
+
+### 原版告示牌局部保护
+
+仅沿用 EarlyEntityProbe 已识别的原版告示牌和标准渲染器。后期校验遇到板面、文字或其他模型写入时保留相应区域的原混合。未给其他 TESR 新增白名单。关闭 `rtxremix.gtnh.regionalDirect` 可恢复原来的整屏混合。HUD、准星、物品栏和游戏暗角仍按原顺序绘制。
+
+### 第一人称深度
+
+手物深度沿用 `rtxremix.gtnh.borrowHostDepth` 开关。关闭、深度需要写入、宿主深度无法安全采样或有后续天气读取时沿用复制路径。统计中的 `handDepthCopies` 与 `borrowedHandDepth` 只计清深度后的手物遮挡，不计入世界深度复制。
+
+### 连通性开关
+
+`-Drtxremix.gtnh.reachableLights=true` 仍需显式启用。墙后无关更新不再让封闭房间临时失效。未知发光坐标保守保留，实际墙面变化在重建完成前不排除灯。该逻辑不裁剪几何。
+
+### 灯光配额
+
+默认策略不变。试验性可达性筛选采用实际发光点计算球形光距离，并对已入选的近灯使用排序滞回。只剩一个灯位时，较小的距离变化可能继续保留原灯。移除、遮挡或实际越过功率门槛的灯不受此排序保护。
+
+### 大型仓库
+
+提前提交仍最多暂存 128 个模型，方块实体检查上限仍为 1024。仅已验证的缓存箱子可以在超出提前暂存预算后继续检查背景需求。列表不完整、后续未知渲染器、需混合的模型仍保留宿主地形背景。统计中的 `largeOpaqueLists` 表示通过背景检查且缓存模型超过 128 个的列表数。
+
+### 2026-12-27 · 非标准半透明绘制
+
+不支持的 pass、区块更换、列表不完整、接口读取异常均交回宿主。额外空层不覆盖已借出的列表。额外的实际绘制禁止当帧直出。Forge 的绘制后枚举继续使用原接口，Angelica 通过内部 Mixin 与客户端共同更新的 visitor 传递数据。已检查重混淆包中的回调签名，未实测启动时的 Mixin 注入、多模组嵌套绘制或实际重载。
+
+### 2026-12-27 · mixedOpticsRegions 实验
+
+默认关闭。单独对照时用 `-Drtxremix.gtnh.mixedOpticsRegions=true`，仍需允许 directOwnedOptics 和 regionalDirect。该选项不改变宿主透明绘制，不替代 HUD、实体、手部或水面逻辑。关闭区域直出时实验也关闭。未验证的列表、重复绘制、缺少任一遮罩、DH、水下、待画天气、原生深度播种、未完整覆盖的地形和仅有宿主颜色预览的情形不能通过新分支。未验证真实包的混合透明材质和 DLSS 动态边界，暂不改默认值。
+
+### 2026-12-27 · 封闭灯位检查
+
+沿用默认关闭的 `-Drtxremix.gtnh.reachableLights=true`。仅原版完整不透明方块证明封闭。模组形状、门、玻璃和液体保留通路。局部结果不跨区段推断，未知边界、相机在实心格、缺少种子或重建未完成时保守放行。跨区段密室若相机处于开放空间仍可能多留灯。
+
+### 2026-12-27 · 检查实际采样与超分
+
+使用 `/rtxremix status` 后查客户端日志中的 RTX resolved settings 和 RTX configuration declarations。后者列出常规 rtx.conf、user.conf、dxvk.conf 和已保存菜单选项中的相关声明。环境重定向只报告变量名，不展开目标路径。重复且不同的声明为 multiple，不可读项为 unavailable，未解析的 Runtime 键为 n/a。声明本身不证明已生效。没有更改玩家配置文件或默认光追模式。
+
+有限复核窗口不能保证观察到超过 32 帧才生效的改动。直接从外部改设置又不改分辨率时，compositorUpscaler 可能与状态命令回读的 upscalerType 不同。
+
+### 2026-12-27 · Forge 叶片和机器深度
+
+默认复用静止区段深度，`-Drtxremix.gtnh.reuseSectionDepthMasks=false` 恢复逐帧重放。关闭 `reuseShapeDepthMasks` 也会禁止携带模型的混合遮罩复用。兼容上下文开启 GL_POLYGON_STIPPLE 时重画。不改变 Angelica 是否提供区段、宿主绘制权及 HUD。
+
+### 2026-12-27 · 普通地形区域实验
+
+`-Drtxremix.gtnh.opaqueTerrainRegions=true` 单独开启，`regionalDirect=false` 总开关优先。适用于已满足直出条件、保留完整宿主深度的普通地形。不会把未捕获透明层、未知 TESR 或天气改成已覆盖。干净画面和大面积遮挡的离屏 GPU 时间增加，默认关闭。
+
+### 2026-12-27 · 统计口径
+
+沿用现有路径统计开关和采样频率，实验开关两侧使用相同的普通地形判定。terrainChecks 为发起次数，另三个结果只统计已取回样本。开启统计不决定像素归属。

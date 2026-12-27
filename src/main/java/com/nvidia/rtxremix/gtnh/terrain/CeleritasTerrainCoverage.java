@@ -112,9 +112,18 @@ public final class CeleritasTerrainCoverage {
         return hasOpaque;
     }
 
-    public static List<TerrainSection.Build> translucentDraw(AngelicaRenderSectionManager manager, TerrainRenderPass pass) {
-        if (!isSupportedTranslucentPass(pass) || !pass.equals(configuredTranslucentPass(manager))) return null;
-        var builds = new ArrayList<TerrainSection.Build>();
+    public static boolean visitTranslucent(AngelicaRenderSectionManager manager, Predicate<TerrainSection.Build> visitor) {
+        return visitConfiguredPass(manager, configuredTranslucentPass(manager), visitor);
+    }
+
+    public static boolean visitTranslucent(AngelicaRenderSectionManager manager, TerrainRenderPass pass,
+            Predicate<TerrainSection.Build> visitor) {
+        return pass != null && pass.equals(configuredTranslucentPass(manager)) && visitConfiguredPass(manager, pass, visitor);
+    }
+
+    private static boolean visitConfiguredPass(AngelicaRenderSectionManager manager, TerrainRenderPass pass,
+            Predicate<TerrainSection.Build> visitor) {
+        if (!isSupportedTranslucentPass(pass)) return false;
         var lists = manager.getRenderLists().iterator(false);
         while (lists.hasNext()) {
             var list = lists.next();
@@ -126,24 +135,10 @@ public final class CeleritasTerrainCoverage {
                 int index = Byte.toUnsignedInt(sections[i]);
                 if (storage.getSliceMask(index) == 0) continue;
                 var section = region.getSection(index);
-                if (!(section instanceof CeleritasTerrainBuild version) || section.isDisposed()) return null;
-                builds.add(version.remixGtnh$build(section.getOriginX(), section.getOriginY(), section.getOriginZ()));
-            }
-        }
-        return builds;
-    }
-
-    public static boolean hasEmptyTranslucentDraw(AngelicaRenderSectionManager manager) {
-        var pass = configuredTranslucentPass(manager);
-        if (!isSupportedTranslucentPass(pass)) return false;
-        var lists = manager.getRenderLists().iterator(false);
-        while (lists.hasNext()) {
-            var list = lists.next();
-            var storage = list.getRegion().getStorage(pass);
-            if (storage == null) continue;
-            var sections = list.getSectionsWithGeometry();
-            for (int i = 0; i < list.getSectionsWithGeometryCount(); i++) {
-                if (storage.getSliceMask(Byte.toUnsignedInt(sections[i])) != 0) return false;
+                if (!(section instanceof CeleritasTerrainBuild version) || section.isDisposed()) return false;
+                if (!visitor.test(version.remixGtnh$build(section.getOriginX(), section.getOriginY(), section.getOriginZ()))) {
+                    return false;
+                }
             }
         }
         return true;

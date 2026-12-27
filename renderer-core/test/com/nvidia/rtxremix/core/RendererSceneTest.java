@@ -570,6 +570,88 @@ class RendererSceneTest {
     }
 
     @Test
+    void sectionOwnershipSeparatesOwnedOpticsFromHostOptics() {
+        var fixture = new Fixture(false);
+        var owner = new Object();
+        var opaqueOnly = new TerrainSection(0, 64, 0, owner, () -> false, true, true);
+        var clearGlassOnly = new TerrainSection(16, 64, 0, owner, () -> false, true, false);
+        var fullOptics = new TerrainSection(32, 64, 0, owner, () -> false, true, true);
+        var incompleteTrans = new TerrainSection(48, 64, 0, owner, () -> false, true, false);
+        var withFallback = new TerrainSection(64, 64, 0, owner, () -> false, true, true);
+        var clearGlassCutoutOnly = new TerrainSection(80, 64, 0, owner, () -> false, true, true);
+        var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection s,
+                    List<String> surfaces) {
+                var opaque = new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "opaque-depth");
+                var water = (s == fullOptics || s == incompleteTrans)
+                        ? new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "water-depth") : null;
+                var glass = s == fullOptics
+                        ? new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "glass-depth") : null;
+                TerrainSectionMeshes.ClearGlass<String> clearGlass = null;
+                if (s == clearGlassOnly) {
+                    clearGlass = new TerrainSectionMeshes.ClearGlass<>(
+                            new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "cg-cutout"),
+                            new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "cg-trans"));
+                } else if (s == clearGlassCutoutOnly) {
+                    clearGlass = new TerrainSectionMeshes.ClearGlass<>(
+                            new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "cg-cutout"), null);
+                }
+                var fallback = s == withFallback ? "fallback-depth" : null;
+                return new TerrainSectionMeshes<>(opaque, null, null, water, glass, clearGlass, fallback, "meta");
+            }
+            @Override public void requestRebuild(String frame, TerrainSection s) {}
+            @Override public void releaseDepth(String depth) {}
+            @Override public void sectionChanged(String previous, String replacement) {}
+        }, false, surface -> surface);
+
+        for (var s : List.of(opaqueOnly, clearGlassOnly, fullOptics, incompleteTrans, withFallback, clearGlassCutoutOnly)) {
+            manager.accept(s, 3, 16, 16, () -> List.of("s"));
+        }
+        for (int frame = 0; frame < 4 && manager.hasPendingCaptures(); frame++) {
+            manager.beginFrame();
+            assertTrue(manager.update("frame", 0, 0, 0));
+        }
+        assertFalse(manager.hasPendingCaptures());
+
+        assertEquals(ChunkManager.SectionOwnership.INCOMPLETE,
+                manager.sectionOwnership(0, 64, 0, owner, 4, true, true, true));
+        assertEquals(ChunkManager.SectionOwnership.OPAQUE_ONLY,
+                manager.sectionOwnership(0, 64, 0, owner, 3, true, true, true));
+        assertEquals(ChunkManager.SectionOwnership.OWNED_OPTICS,
+                manager.sectionOwnership(16, 64, 0, owner, 3, true, true, true));
+        assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
+                manager.sectionOwnership(16, 64, 0, owner, 3, true, true, false));
+        assertEquals(ChunkManager.SectionOwnership.OWNED_OPTICS,
+                manager.sectionOwnership(32, 64, 0, owner, 3, true, true, true));
+        assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
+                manager.sectionOwnership(32, 64, 0, owner, 3, false, true, true));
+        assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
+                manager.sectionOwnership(32, 64, 0, owner, 3, true, false, true));
+        assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
+                manager.sectionOwnership(48, 64, 0, owner, 3, true, true, true));
+        assertEquals(ChunkManager.SectionOwnership.MASKED_HOST_OPTICS,
+                manager.sectionOwnership(64, 64, 0, owner, 3, true, true, true));
+        var masked = new TerrainSection.Build(64, 64, 0, owner, 3);
+        var nativeLayer = new TerrainSection.Build(32, 64, 0, owner, 3);
+        assertFalse(manager.ownsTranslucentColor(List.of(masked), true, true));
+        assertFalse(manager.ownsTranslucentSection(64, 64, 0, owner, 3, true, true));
+        assertTrue(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), true, true));
+        assertFalse(manager.canMaskHostTranslucency(List.of(nativeLayer), true, true));
+        assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), false, true));
+        assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), true, false));
+        for (var stale : List.of(new TerrainSection.Build(32, 64, 0, owner, 2),
+                new TerrainSection.Build(32, 64, 0, new Object(), 3),
+                new TerrainSection.Build(48, 64, 0, owner, 3))) {
+            assertFalse(manager.canMaskHostTranslucency(List.of(masked, stale), true, true));
+        }
+        assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
+                manager.sectionOwnership(80, 64, 0, owner, 3, true, true, true));
+        fixture.scene.close(fixture);
+    }
+
+    @Test
     void unpublishedMeshCanBeDiscardedWithoutWaitingForAFrame() {
         var fixture = new Fixture(true);
         fixture.createMesh().discard();
