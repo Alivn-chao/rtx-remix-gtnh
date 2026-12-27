@@ -631,8 +631,21 @@ class RendererSceneTest {
                 manager.sectionOwnership(32, 64, 0, owner, 3, true, false, true));
         assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
                 manager.sectionOwnership(48, 64, 0, owner, 3, true, true, true));
-        assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
+        assertEquals(ChunkManager.SectionOwnership.MASKED_HOST_OPTICS,
                 manager.sectionOwnership(64, 64, 0, owner, 3, true, true, true));
+        var masked = new TerrainSection.Build(64, 64, 0, owner, 3);
+        var nativeLayer = new TerrainSection.Build(32, 64, 0, owner, 3);
+        assertFalse(manager.ownsTranslucentColor(List.of(masked), true, true));
+        assertFalse(manager.ownsTranslucentSection(64, 64, 0, owner, 3, true, true));
+        assertTrue(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), true, true));
+        assertFalse(manager.canMaskHostTranslucency(List.of(nativeLayer), true, true));
+        assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), false, true));
+        assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), true, false));
+        for (var stale : List.of(new TerrainSection.Build(32, 64, 0, owner, 2),
+                new TerrainSection.Build(32, 64, 0, new Object(), 3),
+                new TerrainSection.Build(48, 64, 0, owner, 3))) {
+            assertFalse(manager.canMaskHostTranslucency(List.of(masked, stale), true, true));
+        }
         assertEquals(ChunkManager.SectionOwnership.HOST_OPTICS,
                 manager.sectionOwnership(80, 64, 0, owner, 3, true, true, true));
         fixture.scene.close(fixture);

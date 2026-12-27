@@ -228,6 +228,10 @@ public final class TerrainScene {
         return chunks.translucentCoverage(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
     }
 
+    public boolean canMaskHostTranslucency(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        return chunks.canMaskHostTranslucency(builds, water && !waterUploadFailed, glass && !glassUploadFailed);
+    }
+
     public ChunkManager.CaptureStatus captureStatus() { return chunks.captureStatus(); }
 
     public boolean ownsTranslucentSection(int x, int y, int z, Object owner, int buildTime, boolean water, boolean glass) {

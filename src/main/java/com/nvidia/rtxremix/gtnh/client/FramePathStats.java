@@ -20,6 +20,7 @@ final class FramePathStats {
     private long pass0Written, pass0Fallback;
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
+    private long mixedChecks, mixedSamples, mixedInvalid, mixedDirectGroups, mixedTotalGroups;
     private long borrowedHandDepth, handDepthCopies;
 
     FramePathStats() { this(32); }
@@ -58,6 +59,18 @@ final class FramePathStats {
         } else {
             if (accepted) latePass++; else lateReject++;
         }
+    }
+
+    void mixedCheck() { mixedChecks++; }
+
+    void mixedProof(int rejected, int completed, int expected) {
+        mixedSamples++;
+        if (expected <= 0 || completed != expected || rejected < 0 || rejected > expected) {
+            mixedInvalid++;
+            return;
+        }
+        mixedDirectGroups += expected - rejected;
+        mixedTotalGroups += expected;
     }
 
     void early(Early reason) { early[reason.ordinal()]++; }
@@ -144,6 +157,9 @@ final class FramePathStats {
                 .append(" directGroups=").append(directGroups).append(" regionalGroups=").append(totalGroups)
                 .append(" lateOwnedOptics=").append(ownedOpticsLate)
                 .append(" lateHostOptics=").append(hostOpticsLate)
+                .append(" mixedChecks=").append(mixedChecks).append(" mixedSamples=").append(mixedSamples)
+                .append(" mixedInvalid=").append(mixedInvalid).append(" mixedDirectGroups=").append(mixedDirectGroups)
+                .append(" mixedTotalGroups=").append(mixedTotalGroups)
                 .append(", ").toString();
     }
 }

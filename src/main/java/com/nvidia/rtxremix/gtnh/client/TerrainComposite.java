@@ -15,6 +15,8 @@ import static org.lwjgl.opengl.GL45C.*;
 final class TerrainComposite implements AutoCloseable {
     static final boolean REGIONAL_DIRECT = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
+    static final boolean MIXED_OPTICS_REGIONS = REGIONAL_DIRECT
+            && Boolean.getBoolean("rtxremix.gtnh.mixedOpticsRegions");
     private static final String FRAGMENT = String.join("", """
             #version 330 core
             #extension GL_ARB_texture_gather : require
@@ -2047,7 +2049,7 @@ final class TerrainComposite implements AutoCloseable {
         return terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewDepth(target) != 0;
     }
 
-    enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, DIRECT_UNCHANGED_HOST, EARLY_PASS0 }
+    enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, DIRECT_UNCHANGED_HOST, DIRECT_OPAQUE_REGIONS, EARLY_PASS0 }
 
     boolean canTryPass0() { return !directProofFailed; }
 
@@ -2233,13 +2235,17 @@ final class TerrainComposite implements AutoCloseable {
         boolean directOptics = lateTranslucency != null && lateTranslucency.fallbackMask() == 0;
         // A host-only tile can share a pixel with a submitted model. Reject all
         // changes there, even if the depth is within the model matching tolerance.
-        boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST;
+        boolean mixed = output == WorldOutput.DIRECT_OPAQUE_REGIONS;
+        boolean masked = mixed && MIXED_OPTICS_REGIONS && lateTranslucency != null
+                && lateTranslucency.mask() != 0 && lateTranslucency.fallbackMask() != 0
+                && lateTranslucency.hostDrawCaptured() && !lateTranslucency.hostDepthOnly() && lateTranslucency.writesDepth();
+        boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST || masked;
         boolean checkUnchanged = unchangedHost && REGIONAL_DIRECT && !seedNativeDepth
                 && terrainPreview == TerrainPreview.DEPTH_ONLY;
         boolean candidateDirect = (output == WorldOutput.DIRECT_IF_COVERED || checkUnchanged)
                 && preserveRaster && ownedTerrain && !useSections
                 && !directProofFailed && !strictDepth && !keepTerrainDepth && leaves == 0
-                && handoff == null && (lateTranslucency == null || directOptics);
+                && handoff == null && (lateTranslucency == null || directOptics || masked);
         boolean candidateSeed = seedNativeDepth && ownedTerrain && !keepTerrainDepth && !hand && !strictDepth;
         boolean standardClip = (!candidateDirect && !candidateSeed)
                 || (glGetInteger(GL_CLIP_ORIGIN) == GL_LOWER_LEFT
@@ -2443,7 +2449,7 @@ final class TerrainComposite implements AutoCloseable {
             boolean compareShapes = !early && !unchangedHost && shape != 0;
             boolean compareOptics = !early && lateTranslucency != null && lateTranslucency.hostDrawCaptured();
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
-                    compareShapes, compareShapes && allowShapeColor, compareOptics,
+                    compareShapes, compareShapes && allowShapeColor, compareOptics, masked,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
                     lateTranslucency != null && lateTranslucency.hostDepthOnly(),
                     REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
@@ -2451,7 +2457,10 @@ final class TerrainComposite implements AutoCloseable {
             if (early && proof == 0) return false;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
-            if (proofGroups != 0 && frameStats != null) directProof.sample(frameStats, early, proofGroups);
+            if (proofGroups != 0 && frameStats != null) {
+                if (masked) frameStats.mixedCheck();
+                directProof.sample(frameStats, early, masked, proofGroups);
+            }
             glProgramUniform1ui(program, directProofGroups, proofGroups);
             glProgramUniform1i(program, upstreamColor, proofGroups != 0 && !early
                     && Boolean.getBoolean("rtxremix.gtnh.experimentalUpstreamColor") ? 1 : 0);
@@ -2556,12 +2565,12 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     private int checkDirectFrame(int width, int height, boolean compareSnapshots, boolean allowReducedDepth,
-            boolean beforeHand, boolean compareShapes, boolean allowShapeColor, boolean compareOptics,
+            boolean beforeHand, boolean compareShapes, boolean allowShapeColor, boolean compareOptics, boolean masked,
             boolean writesDepth, boolean translucentDepthOnly, boolean allowRegions, float near, float far) {
         try {
             if (directProof == null) directProof = new DirectFrameProof();
             return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand,
-                    compareShapes, allowShapeColor, compareOptics, writesDepth, translucentDepthOnly, allowRegions, near, far);
+                    compareShapes, allowShapeColor, compareOptics, masked, writesDepth, translucentDepthOnly, allowRegions, near, far);
         } catch (RuntimeException | LinkageError failure) {
             directProofFailed = true;
             RemixClient.LOG.warn("RTX direct output proof unavailable. Using hybrid output.", failure);

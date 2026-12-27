@@ -1056,3 +1056,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留上游覆盖后省去宿主层的顺序。E 类以宿主可见列表作证，提前快照与后期快照独立借用。Pass 1 重读当前序列，用区块实例、坐标和版本逐项比对。实际空层无需绘制，接口不支持或异常保留宿主。
 - **Required Differences** 上游没有 1.7.10 的 Pass 0 预测与 Angelica 后续绘制分离问题，Present 也不提供区块生命周期。旧 List.equals 允许相等但不同的 owner，第二次绘制还可能继承第一次的直出许可。多次写入撤销直出，保留首轮色深证据仅用于逐像素混合。全量接管且无需后续宿主层时可去掉两次访问和快照。
 - **Tests** TranslucentDrawListTest、TranslucentDrawAllocationProbe、RenderOwnershipProbe 叠层玻璃后续 RGB 或深度单独改变，NightCutoutProbe。未启动 Minecraft，发行运行时和实际世界留验。
+
+## 2026-12-27 · 混合透明材质旁的不透明区域直出实验
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、RemixRenderer.submitFrame、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，公开 Runtime src/dxvk/rtx_render/rtx_remix_api.cpp 的 remixapi_Present。Angelica rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer。GTNH ChunkManager.sectionOwnership / translucentAssets、RemixSession.publishTerrain / prepareDeferredTranslucentComposite / compositeOpaque、GeometryDepthMask.renderPhysicalTranslucency / renderTranslucentFallback、DirectFrameProof.changedHostLayer、TerrainComposite.draw。
+- **Porting Strategy** B 类沿用覆盖后交付 RTX 颜色的顺序。E 类只扩展已有 16×16 区域判断。宿主材质继续绘制颜色，复用现有两套遮罩及色深快照，不追加几何绘制、全屏复制或同步查询。新的 mixedOpticsRegions 默认关闭。
+- **Required Differences** 上游取消受支持的整层，旧版透明层同时包含物理玻璃、水和只能由宿主绘制的材质。一个完整的宿主回退网格曾使整帧不能尝试直出。Present 无法区分画面内这些对象。新分支只允许遮罩外且每个检查点不变的不透明区域，仍保留原着色器混合路径。风险为遮罩边界、额外 GPU 采样与 DLSS 邻域。全部材质由同一渲染器接管或测量无收益时可移除此分支。
+- **Tests** RendererSceneTest 复核完整宿主网格、过期版本、错误 owner、未完成或禁用的尾项。TranslucentDrawListTest、FramePathStatsTest 复核多次绘制及延迟采样。RenderOwnershipProbe.verifyMixedOpticsRegions 在 RTX 5070 离屏覆盖 12 种输入。尚无真实 Runtime 帧时间结论。

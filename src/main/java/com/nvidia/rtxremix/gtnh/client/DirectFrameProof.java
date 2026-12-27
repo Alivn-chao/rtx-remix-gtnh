@@ -25,6 +25,7 @@ final class DirectFrameProof implements AutoCloseable {
             layout(binding = 11) uniform sampler2D beforeLateDepth;
             layout(binding = 12) uniform sampler2D beforeWaterColor;
             layout(binding = 13) uniform sampler2D afterWaterColor;
+            layout(binding = 14) uniform sampler2D fallbackDepth;
             layout(binding = 15) uniform sampler2D beforeHandColor;
             layout(binding = 16) uniform sampler2D terrainColor;
             layout(binding = 17) uniform sampler2D terrainDepth;
@@ -34,6 +35,7 @@ final class DirectFrameProof implements AutoCloseable {
             uniform bool compareShapes;
             uniform bool allowShapeColorChange;
             uniform bool compareOptics;
+            uniform bool opaqueRegionsOnly;
             uniform bool deferredWaterWritesDepth;
             uniform bool hostTranslucentDepthOnly;
             uniform vec2 clipPlanes;
@@ -111,6 +113,13 @@ final class DirectFrameProof implements AutoCloseable {
                 float dW1 = texelFetch(afterWaterDepth, pixel, 0).r;
                 vec3 cW1 = texelFetch(afterWaterColor, pixel, 0).rgb;
                 if (d1 != dW0 || any(notEqual(c1, cW0)) || dF != dW1 || any(notEqual(cF, cW1))) return true;
+                if (opaqueRegionsOnly) {
+                    // A transparent texel can leave RGB and depth unchanged. Reject the entire
+                    // workgroup for either mask, including hidden surfaces and nonfinite samples.
+                    return dW1 != dW0 || any(notEqual(cW1, cW0))
+                            || texelFetch(waterMask, pixel, 0).r != 1.0
+                            || texelFetch(fallbackDepth, pixel, 0).r != 1.0;
+                }
                 if (dW1 != dW0 || any(notEqual(cW1, cW0))) {
                     if (hostTranslucentDepthOnly && any(notEqual(cW1, cW0))) return true;
                     vec2 phys = texelFetch(waterMask, pixel, 0).rg;
@@ -159,7 +168,8 @@ final class DirectFrameProof implements AutoCloseable {
                                     || any(notEqual(size, textureSize(afterWaterDepth, 0)))
                                     || any(notEqual(size, textureSize(beforeWaterColor, 0)))
                                     || any(notEqual(size, textureSize(afterWaterColor, 0)))
-                                    || any(notEqual(size, textureSize(waterMask, 0)));
+                                    || any(notEqual(size, textureSize(waterMask, 0)))
+                                    || (opaqueRegionsOnly && any(notEqual(size, textureSize(fallbackDepth, 0))));
                         }
                     }
                     groupInvalid = invalid ? 1u : 0u;
@@ -202,6 +212,7 @@ final class DirectFrameProof implements AutoCloseable {
     private final int compareShapes = glGetUniformLocation(program, "compareShapes");
     private final int allowShapeColorChange = glGetUniformLocation(program, "allowShapeColorChange");
     private final int compareOptics = glGetUniformLocation(program, "compareOptics");
+    private final int opaqueRegionsOnly = glGetUniformLocation(program, "opaqueRegionsOnly");
     private final int deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
     private final int hostTranslucentDepthOnly = glGetUniformLocation(program, "hostTranslucentDepthOnly");
     private final int clipPlanes = glGetUniformLocation(program, "clipPlanes");
@@ -216,10 +227,10 @@ final class DirectFrameProof implements AutoCloseable {
     // wait for the result or reuse an in-flight copy, even across a stats reset.
     private int snapshot, expectedGroups;
     private long fence;
-    private boolean sampledEarly;
+    private boolean sampledEarly, sampledMixed;
     private FramePathStats recipient;
 
-    void sample(FramePathStats stats, boolean early, int groups) {
+    void sample(FramePathStats stats, boolean early, boolean mixed, int groups) {
         if (!stats.sampleDue()) return;
         if (fence != 0) {
             int state = glClientWaitSync(fence, 0, 0L);
@@ -231,6 +242,7 @@ final class DirectFrameProof implements AutoCloseable {
                     var words = stack.mallocInt(2);
                     glGetNamedBufferSubData(snapshot, 0, words);
                     stats.proof(sampledEarly, words.get(0), words.get(1), expectedGroups);
+                    if (sampledMixed) stats.mixedProof(words.get(0), words.get(1), expectedGroups);
                 }
             }
         }
@@ -242,6 +254,7 @@ final class DirectFrameProof implements AutoCloseable {
         fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         recipient = stats;
         sampledEarly = early;
+        sampledMixed = mixed;
         expectedGroups = groups;
     }
 
@@ -258,14 +271,15 @@ final class DirectFrameProof implements AutoCloseable {
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand) {
         return check(width, height, compareSnapshots, reducedDepthAllowed, beforeHand,
-                false, false, false, false, false, false, 0.05f, 256f);
+                false, false, false, false, false, false, false, 0.05f, 256f);
     }
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand,
-            boolean shapes, boolean allowShapeColor, boolean optics, boolean writesDepth, boolean translucentDepthOnly,
+            boolean shapes, boolean allowShapeColor, boolean optics, boolean masked, boolean writesDepth, boolean translucentDepthOnly,
             boolean allowRegions, float near, float far) {
         int texels = 1 + (groupCount(width, height) + 1) / 2;
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
+        if (masked && (!useRegions || !optics || shapes || !writesDepth || translucentDepthOnly)) return 0;
         ensureResult(useRegions ? texels : 1);
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         try (var binding = new Binding(); var stack = MemoryStack.stackPush()) {
@@ -279,6 +293,7 @@ final class DirectFrameProof implements AutoCloseable {
             glProgramUniform1i(program, compareShapes, shapes ? 1 : 0);
             glProgramUniform1i(program, allowShapeColorChange, allowShapeColor ? 1 : 0);
             glProgramUniform1i(program, compareOptics, optics ? 1 : 0);
+            glProgramUniform1i(program, opaqueRegionsOnly, masked ? 1 : 0);
             glProgramUniform1i(program, deferredWaterWritesDepth, writesDepth ? 1 : 0);
             glProgramUniform1i(program, hostTranslucentDepthOnly, translucentDepthOnly ? 1 : 0);
             glProgramUniform2f(program, clipPlanes, near, far);

@@ -91,6 +91,7 @@ final class RenderOwnershipProbe {
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
                 verifyDirectFrameModelsAndOptics();
+                verifyMixedOpticsRegions();
                 verifyDirectRegionsAfterResize();
                 verifyLocalHostSignFallback();
                 verifyEarlyPass0Fallback();
@@ -1705,6 +1706,104 @@ final class RenderOwnershipProbe {
             glViewport(0, 0, WIDTH, 1);
         }
         System.out.println("PASS partial 16x16 groups across odd dimensions, growth and shrink");
+    }
+
+    private static void verifyMixedOpticsRegions() {
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8), depth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8), rayDepth = texture(GL_R32F);
+        int physical = texture(GL_RG32F), fallback = texture(GL_R32F), wider = texture(GL_R32F, WIDTH + 1, 1);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>()); var stack = stackPush()) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            int[] terrain = new int[WIDTH], rays = new int[WIDTH];
+            Arrays.fill(terrain, HOST_BACKGROUND);
+            Arrays.fill(rays, RTX);
+            float[] baseDepth = new float[WIDTH], mask = new float[WIDTH];
+            Arrays.fill(baseDepth, OPAQUE);
+            depths(rayDepth, baseDepth);
+            glClearTexImage(wider, 0, GL_RED, GL_FLOAT, new float[]{1f});
+            var physicalMask = stack.mallocFloat(WIDTH * 2);
+            int right = WIDTH - 2;
+            String[] trials = {"covered right", "silent fallback", "silent glass", "invalid RTX",
+                    "wrong mask extent", "late color", "late depth", "temporary entity", "no capture",
+                    "legacy candidate", "unchanged host", "no fallback mask"};
+            for (int trial = 0; trial < trials.length; trial++) {
+                colors(host, terrain);
+                depths(depth, baseDepth);
+                colors(rayColor, rays);
+                if (trial == 3) glTextureSubImage2D(rayColor, 0, 0, 0, 1, 1, GL_RGBA, GL_FLOAT,
+                        new float[]{0f, 1f, 0f, 0f});
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                if (trial == 7) {
+                    int[] temporary = terrain.clone();
+                    temporary[right] = HOST_OVERLAY;
+                    colors(host, temporary);
+                }
+                require(composite.checkpointLateRaster(target), "mixed optics checkpoint");
+                colors(host, terrain);
+                composite.captureDeferredTranslucency(target, false, false);
+                int[] after = terrain.clone();
+                float[] afterDepth = baseDepth.clone();
+                after[2] = HOST_BLEND;
+                afterDepth[2] = 0.55f;
+                colors(host, after);
+                depths(depth, afterDepth);
+                composite.captureDeferredTranslucency(target, true, false);
+                if (trial == 5) after[right] = HOST_OVERLAY;
+                if (trial == 6) afterDepth[right] = 0.42f;
+                Arrays.fill(mask, 1f);
+                mask[2] = 0.55f;
+                if (trial == 1) mask[right] = 0.91f;
+                depths(fallback, mask);
+                physicalMask.clear();
+                for (int x = 0; x < WIDTH; x++) {
+                    physicalMask.put(x == 4 || (trial == 2 && x == right) ? GLASS : 1f).put(1f);
+                }
+                glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, physicalMask.flip());
+                var state = new TerrainComposite.DeferredTranslucency(physical,
+                        trial == 4 ? wider : trial == 11 ? 0 : fallback, true, true, trial != 8,
+                        new CameraInfoParameterizedEXT(), 0f, 0f, false);
+                var mode = trial == 9 ? TerrainComposite.WorldOutput.DIRECT_IF_COVERED
+                        : trial == 10 ? TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST
+                        : TerrainComposite.WorldOutput.DIRECT_OPAQUE_REGIONS;
+                var stats = new FramePathStats(1);
+                composite.frameStats(stats);
+                for (int pass = 0; pass < 2; pass++) {
+                    colors(host, after);
+                    depths(depth, afterDepth);
+                    require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                            0, 0, null, true, true, state, false, mode, true, false), trials[trial]);
+                    require(readColor(2) == HOST_BLEND && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
+                            "protected translucent pixel " + trials[trial]);
+                    if (trial == 0) require(readColor(right) == RTX, "opaque neighbor keeps RTX");
+                    if (trial == 5) require(readColor(right) == HOST_OVERLAY, "late right overlay survives");
+                    if (trial == 6) require(Math.abs(readDepth(right) - 0.42f) < 1e-6f, "late right depth survives");
+                }
+                boolean checked = TerrainComposite.MIXED_OPTICS_REGIONS && trial < 8;
+                String expected = !checked ? "gpuProofLatePass=0 lateReject=0 regionalSamples=0"
+                        : trial == 0 ? "regionalSamples=1 directGroups=1 regionalGroups=2"
+                        : "gpuProofLatePass=0 lateReject=1 regionalSamples=0";
+                require(stats.status().contains(expected), "mixed optics " + trials[trial] + " " + stats.status());
+                String checks = checked ? "mixedChecks=2 mixedSamples=1" : "mixedChecks=0 mixedSamples=0";
+                require(stats.status().contains(checks), "mixed checks " + trials[trial] + " " + stats.status());
+                if (checked) {
+                    String groups = trial == 3 || trial == 4 ? "mixedInvalid=1 mixedDirectGroups=0 mixedTotalGroups=0"
+                            : trial == 0 ? "mixedInvalid=0 mixedDirectGroups=1 mixedTotalGroups=2"
+                            : "mixedInvalid=0 mixedDirectGroups=0 mixedTotalGroups=2";
+                    require(stats.status().contains(groups), "mixed groups " + trials[trial] + " " + stats.status());
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "mixed optics regions GL state");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{host, depth, rayColor, rayDepth, physical, fallback, wider});
+        }
+        System.out.println("PASS mixed optics protected regions (" + TerrainComposite.MIXED_OPTICS_REGIONS + ")");
     }
 
     private static void verifyDirectFrameModelsAndOptics() {

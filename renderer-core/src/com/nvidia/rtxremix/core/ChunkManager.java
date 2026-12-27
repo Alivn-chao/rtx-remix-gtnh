@@ -94,7 +94,11 @@ public final class ChunkManager<F, S, D, M> {
         return opaqueStatus(x, y, z, owner, buildTime) == OpaqueStatus.OPAQUE_ONLY;
     }
 
-    public enum SectionOwnership { INCOMPLETE, OPAQUE_ONLY, OWNED_OPTICS, HOST_OPTICS }
+    public enum SectionOwnership {
+        INCOMPLETE, OPAQUE_ONLY, OWNED_OPTICS, HOST_OPTICS,
+        /** Host material has a complete fallback mesh. Never a license to skip host color. */
+        MASKED_HOST_OPTICS
+    }
 
     /**
      * Separates unowned host optics (translucent fallback, incomplete translucent builds, disabled
@@ -112,7 +116,8 @@ public final class ChunkManager<F, S, D, M> {
         boolean hasAnyOptics = assets.clearGlass != null || assets.water != null
                 || assets.glass != null || assets.translucentFallback() != null;
         if (!hasAnyOptics) return SectionOwnership.OPAQUE_ONLY;
-        if (assets.translucentFallback() != null) return SectionOwnership.HOST_OPTICS;
+        boolean masked = assets.translucentFallback() != null;
+        if (masked && !section.translucentComplete()) return SectionOwnership.HOST_OPTICS;
         if (assets.clearGlass != null) {
             if (!clearGlassEnabled || !available(assets.clearGlass.translucent())
                     || assets.clearGlass.translucent().depth == null) {
@@ -128,7 +133,7 @@ public final class ChunkManager<F, S, D, M> {
                 return SectionOwnership.HOST_OPTICS;
             }
         }
-        return SectionOwnership.OWNED_OPTICS;
+        return masked ? SectionOwnership.MASKED_HOST_OPTICS : SectionOwnership.OWNED_OPTICS;
     }
 
     /** True when this section already has a live resident opaque mesh for the same owner while a rebuild is queued. */
@@ -177,6 +182,18 @@ public final class ChunkManager<F, S, D, M> {
     /** The host can omit color only when every drawn build has live native optics. */
     public boolean ownsTranslucentColor(List<TerrainSection.Build> builds, boolean water, boolean glass) {
         return translucentCoverage(builds, water, glass) == TranslucentCoverage.OWNED;
+    }
+
+    /** Recheck the entire late list after prepare. A fallback near the front can hide a stale tail. */
+    public boolean canMaskHostTranslucency(List<TerrainSection.Build> builds, boolean water, boolean glass) {
+        if (builds == null) return false;
+        boolean masked = false;
+        for (var build : builds) {
+            var assets = translucentAssets(build);
+            if (assets == null || (assets.water != null && !water) || (assets.glass != null && !glass)) return false;
+            masked |= assets.translucentFallback() != null;
+        }
+        return masked;
     }
 
     /** Report the first blocker in draw order without a second resident scan. */

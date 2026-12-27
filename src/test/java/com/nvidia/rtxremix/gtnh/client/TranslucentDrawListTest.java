@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static com.nvidia.rtxremix.core.ChunkManager.TranslucentCoverage.*;
 import static com.nvidia.rtxremix.gtnh.client.TranslucentDrawList.Match.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -133,15 +134,33 @@ class TranslucentDrawListTest {
         assertTrue(pass.permitsDirect());
         assertTrue(pass.begin());
         assertFalse(pass.permitsDirect());
-        pass.finish(true);
+        pass.finish(OWNED);
         assertTrue(pass.permitsDirect());
         assertFalse(pass.begin());
         assertFalse(pass.permitsDirect());
-        pass.finish(true);
+        pass.finish(OWNED);
         assertFalse(pass.permitsDirect());
         pass.reset();
         assertTrue(pass.begin());
-        pass.finish(false);
+        pass.finish(UNAVAILABLE);
+        assertFalse(pass.permitsDirect());
+    }
+
+    @Test
+    void mixedPassNeedsItsOwnProofAndASecondDrawRevokesIt() {
+        var pass = new DeferredTranslucentPass();
+        assertTrue(pass.begin());
+        pass.finish(HOST_MATERIAL);
+        assertTrue(pass.capturedMixed());
+        assertFalse(pass.permitsDirect());
+        pass.requireHost();
+        assertFalse(pass.capturedMixed());
+        pass.finish(HOST_MATERIAL);
+        assertFalse(pass.capturedMixed());
+        pass.reset();
+        assertTrue(pass.begin());
+        pass.finish(DISABLED);
+        assertFalse(pass.capturedMixed());
         assertFalse(pass.permitsDirect());
     }
 
@@ -155,7 +174,7 @@ class TranslucentDrawListTest {
         assertTrue(pass.begin());
         pass.requireHost();
         assertFalse(pass.capturing());
-        pass.finish(true);
+        pass.finish(OWNED);
         assertFalse(pass.permitsDirect());
         pass.reset();
         assertTrue(pass.untouched());

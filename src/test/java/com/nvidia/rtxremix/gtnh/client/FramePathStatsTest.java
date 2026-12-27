@@ -42,6 +42,18 @@ class FramePathStatsTest {
         assertTrue(status.contains("gpuProofEarlyPass=1 earlyReject=0 gpuProofLatePass=0 lateReject=1"));
     }
 
+    @Test void mixedCountersSeparateIssuedChecksFromValidSamples() {
+        var stats = new FramePathStats();
+        for (int i = 0; i < 100; i++) stats.mixedCheck();
+        stats.mixedProof(1, 2, 2);
+        stats.mixedProof(0, 3, 3);
+        stats.mixedProof(5, 5, 5);
+        stats.mixedProof(Integer.MIN_VALUE, 2, 2);
+        stats.mixedProof(0, 1, 2);
+        stats.mixedProof(3, 2, 2);
+        assertTrue(stats.status().contains("mixedChecks=100 mixedSamples=6 mixedInvalid=3 mixedDirectGroups=4 mixedTotalGroups=10"));
+    }
+
     @Test void incompleteAndGloballyInvalidFramesNeverCountAsRegional() {
         var stats = new FramePathStats();
         stats.proof(false, 2, 6, 6);

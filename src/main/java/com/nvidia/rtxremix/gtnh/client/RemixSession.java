@@ -669,7 +669,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (ownership == ChunkManager.SectionOwnership.OWNED_OPTICS) {
             primaryTerrainHasOptics = true;
             primaryTerrainHasOwnedOptics = true;
-        } else if (ownership == ChunkManager.SectionOwnership.HOST_OPTICS) {
+        } else if (ownership == ChunkManager.SectionOwnership.HOST_OPTICS
+                || ownership == ChunkManager.SectionOwnership.MASKED_HOST_OPTICS) {
             primaryTerrainHasOptics = true;
             primaryTerrainHasHostOptics = true;
         }
@@ -1344,14 +1345,18 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 pathStats.lateOwnedOptics(hasOwnedOptics, hasHostOptics);
             }
             boolean protectHost = requireHostTileProof && TerrainComposite.REGIONAL_DIRECT && DIRECT_OWNED_OPTICS && !seedNativeDepth;
-            boolean directEligible = !needsHost && (!requireHostTileProof || protectHost) && !weather.hasPendingDraws() && !hasHostOptics
-                    && (DIRECT_OWNED_OPTICS || (!hasOwnedOptics && shapeDepth == 0));
+            boolean mixed = TerrainComposite.MIXED_OPTICS_REGIONS && DIRECT_OWNED_OPTICS && !needsHost && !seedNativeDepth
+                    && !weather.hasPendingDraws() && composite.hasDepthOnlyTerrainPreview(target)
+                    && canCheckMixedOptics(deferred);
+            boolean directEligible = !needsHost && (!requireHostTileProof || protectHost) && !weather.hasPendingDraws()
+                    && (!hasHostOptics || mixed) && (DIRECT_OWNED_OPTICS || (!hasOwnedOptics && shapeDepth == 0));
             if (directEligible && imagesColorMatchesTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
-                    && directTerrainCoverage.test(terrain::coversOpaque)) {
-                output = protectHost ? TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST
+                    && directTerrainCoverage.test(mixed ? this::coversMixedTerrain : terrain::coversOpaque)) {
+                output = mixed ? TerrainComposite.WorldOutput.DIRECT_OPAQUE_REGIONS
+                        : protectHost ? TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST
                         : TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
                 var game = Minecraft.getMinecraft();
-                allowShapeColor = !protectHost && keepTileModelColor && !keepBlockEntityBackground
+                allowShapeColor = !mixed && !protectHost && keepTileModelColor && !keepBlockEntityBackground
                         && onlyViewer(game.theWorld.loadedEntityList, game.renderViewEntity);
                 directOutputCandidates++;
             }
@@ -1444,6 +1449,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean previousImagesMatchTarget(CompositeDepthFrame.Target target) {
         return target != null && outputWidth == target.width() && outputHeight == target.height()
                 && traceWidth == target.width() && traceHeight == target.height();
+    }
+
+    private boolean canCheckMixedOptics(TerrainComposite.DeferredTranslucency deferred) {
+        // The mask must describe exactly one complete host draw, after any pending section uploads.
+        return deferredPass.capturedMixed() && !deferredTranslucencyFailed && !distantTerrain && !cameraUnderwater
+                && primaryTerrainCovered && coveredHostTranslucency && deferred != null && deferred.hostDrawCaptured()
+                && deferred.writesDepth() && !deferred.hostDepthOnly() && deferred.mask() != 0 && deferred.fallbackMask() != 0
+                && !deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()
+                && assessWaterAllowed == waterAllowed(Minecraft.getMinecraft())
+                && assessGlassAllowed == glassAllowed(Minecraft.getMinecraft())
+                && terrain.canMaskHostTranslucency(deferredTranslucentBuilds, assessWaterAllowed, assessGlassAllowed);
+    }
+
+    private boolean coversMixedTerrain(int x, int y, int z, Object owner, int version) {
+        return switch (terrain.sectionOwnership(x, y, z, owner, version, assessWaterAllowed, assessGlassAllowed)) {
+            case OPAQUE_ONLY, OWNED_OPTICS, MASKED_HOST_OPTICS -> true;
+            default -> false;
+        };
     }
 
     private TerrainComposite.DeferredTranslucency prepareDeferredTranslucentComposite(CompositeDepthFrame.Target target,
@@ -1962,8 +1985,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     () -> composite.captureDeferredTranslucency(target, true, depthOnly))) {
                 deferredTranslucentBuilds = drawn;
                 translucentDepthOnly = depthOnly;
-                deferredPass.finish(terrain.translucentCoverage(drawn, water, glass)
-                        == ChunkManager.TranslucentCoverage.OWNED);
+                deferredPass.finish(terrain.translucentCoverage(drawn, water, glass));
                 translucentPassStatus = capturedStatus;
             }
         } catch (RuntimeException | LinkageError error) {

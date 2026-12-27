@@ -894,3 +894,11 @@ Java 25，独立进程两轮，-Xmx256m。以重混淆 JAR 为 classpath 编译 
 |4096|100480 B|0 B|
 
 两次结果相同。仅测列表与比对，未计宿主迭代器、首次扩容、其他渲染工作。RTX 5070 离屏后续改色、只改深度均保住宿主。没有游戏帧时间结论。
+
+### 2026-12-27 · 混合透明材质的局部回退
+
+RTX 5070 离屏，重混淆包。默认、开启 mixedOpticsRegions、实验开启同时关闭 regionalDirect、实验开启同时关闭 borrowHostDepth、单独关闭 regionalDirect，五组各 36 条 PASS。另跑 NightCutoutProbe 的 224 项对照。verifyMixedOpticsRegions 在每组内覆盖 12 种输入，每个输入绘制两次，第二次读取前一次已完成的异步统计。
+
+在 21×1 的双工作组样例中，启用实验时完整的左侧宿主混合色深保留，右侧干净区域通过，延迟读数为 1/2。右侧增加不改色深的回退网格或玻璃、晚到颜色或深度、临时实体时通过 0/2。RTX alpha 无效和遮罩宽度不匹配均判为整帧无效。未捕获、旧模式和缺少回退遮罩不发起本实验的证明。默认及关闭 regionalDirect 时实验检查数为零。
+
+日志 mixedChecks 为实际发起的 GPU 检查次数，mixedSamples 为已读样本，mixedInvalid 为无效样本。mixedDirectGroups / mixedTotalGroups 仅统计有效样本，分母包含全部回退的有效帧。工作组数不代表像素或帧时间，未测游戏收益。
