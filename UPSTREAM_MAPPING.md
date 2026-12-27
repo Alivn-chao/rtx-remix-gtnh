@@ -1024,3 +1024,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留上游提交与后续宿主绘制顺序，E 类沿用 ReadOnlyHostDepth 的纯颜色 FBO。只在当前深度已经代表手物时用纹理单元 9 读取它。原世界深度仍由单元 2 读取。
 - **Required Differences** Forge 手部在世界深度清除之后绘制。即使宿主 RGB 未变，手部也需要独立遮挡。此前保存了世界深度，又在颜色合成前复制整张手物深度。无需深度写入且附件可安全采样时只读当前附件。若完全由上游方式提交手物、无需恢复宿主遮挡，则移除此桥。
 - **Tests** FramePathStatsTest、RenderOwnershipProbe 第一人称与 DLSS 用例、NightCutoutProbe。
+
+## 2026-12-27 · 灯光连通性增量失效
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft/terrain 下 TerrainState.addSection、ensureReachabilityOnce、ensureReachability、localFloodFill，ChunkManager.draw、TerrainLight.shouldDraw。GTNH TerrainScene.sectionChanged、BlockLights.beginFrame 与 canReach、LightReachability.replace。原实现见 980f755。
+- **Porting Strategy** B 类沿用上游区分连通性变化与普通区段变化的策略。上游有列和六面连通掩码，当前按 GTNH 已发布网格的精确体素判断。原有 4096 位访问表同时记录空气和实际接触的实心边界。只有访问过且非实心的位置能复用相机种子。
+- **Required Differences** E 类记录闭合区域外查询过的发光位置。远处区段由未知变为空气时，灯的保守保留条件变化，但房间本身没有改变。此时只重新选灯。墙后其他改动不再触发临时全放行。边界变化、卸载和不确定连通性继续保守处理。后续有完整上游列数据时可替换。
+- **Tests** LightReachabilityTest 的两个旧版本失败用例、400 步独立洪泛对照、BlockLightsTest 对连续待上传场景的保留检查。

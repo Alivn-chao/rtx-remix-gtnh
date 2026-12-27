@@ -484,3 +484,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 第一人称深度
 
 手物深度沿用 `rtxremix.gtnh.borrowHostDepth` 开关。关闭、深度需要写入、宿主深度无法安全采样或有后续天气读取时沿用复制路径。统计中的 `handDepthCopies` 与 `borrowedHandDepth` 只计清深度后的手物遮挡，不计入世界深度复制。
+
+### 连通性开关
+
+`-Drtxremix.gtnh.reachableLights=true` 仍需显式启用。墙后无关更新不再让封闭房间临时失效。未知发光坐标保守保留，实际墙面变化在重建完成前不排除灯。该逻辑不裁剪几何。

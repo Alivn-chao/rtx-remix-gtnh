@@ -23,7 +23,8 @@ public final class LightReachability {
     public static final class Section {
         private final int x, y, z;
         private final long[] solid = new long[64];
-        private final long[] visited = new long[64];
+        // Includes both air reached by the flood and the blocking faces that stopped it.
+        private final long[] examined = new long[64];
         private final Section[] edges = new Section[6];
         private long epoch;
 
@@ -39,7 +40,19 @@ public final class LightReachability {
         }
 
         private boolean blocked(int i) { return (solid[i >>> 6] & (1L << i)) != 0; }
-        private boolean visited(int i) { return (visited[i >>> 6] & (1L << i)) != 0; }
+        private boolean examined(int i) { return (examined[i >>> 6] & (1L << i)) != 0; }
+
+        private boolean connects(long flood, int i) {
+            return epoch == flood && examined(i) && !blocked(i);
+        }
+
+        private boolean changed(Section replacement, long[] mask) {
+            if (replacement == null) return true;
+            for (int i = 0; i < mask.length; i++) {
+                if (((solid[i] ^ replacement.solid[i]) & mask[i]) != 0) return true;
+            }
+            return false;
+        }
 
         private long neighborKey(int d) {
             int delta = (d & 1) == 0 ? -16 : 16;
@@ -49,6 +62,10 @@ public final class LightReachability {
     }
 
     private final HashMap<Long, Section> sections = new HashMap<>();
+    // A queried emitter outside the closed flood can change from unknown/solid
+    // (conservatively kept) to disconnected air without changing the camera room.
+    private final HashMap<Long, long[]> emissionChecks = new HashMap<>();
+    private boolean selectionDirty;
     private final Section[] queue = new Section[SLICE];
     private final int[] indices = new int[SLICE];
     private int head, tail;
@@ -66,6 +83,22 @@ public final class LightReachability {
         long key = TerrainSection.key(location.x, location.y, location.z);
         Section old = sections.get(key);
         if (old == next || old != null && next != null && Arrays.equals(old.solid, next.solid)) return;
+        if (next != null) next.epoch = 0;
+        if (!complete()) {
+            dirty = true;
+        } else {
+            if (old != null && old.epoch == epoch) {
+                if (old.changed(next, old.examined)) {
+                    dirty = true;
+                } else {
+                    // Replacing blocks behind the wall preserves the exact same component.
+                    System.arraycopy(old.examined, 0, next.examined, 0, old.examined.length);
+                    next.epoch = epoch;
+                }
+            }
+            long[] checks = emissionChecks.get(key);
+            if (checks != null && (old == null || old.changed(next, checks))) selectionDirty = true;
+        }
         if (next == null) sections.remove(key);
         else sections.put(key, next);
         for (int d = 0; d < 6; d++) {
@@ -73,12 +106,12 @@ public final class LightReachability {
             if (neighbor != null) neighbor.edges[d ^ 1] = next;
             if (next != null) next.edges[d] = neighbor;
         }
-        // A closed flood also stamps the solid boundary it touched. Remote changes cannot open it.
-        if (!complete || old != null && old.epoch == epoch) dirty = true;
     }
 
     public void clear() {
         sections.clear();
+        emissionChecks.clear();
+        selectionDirty = false;
         clearQueue();
         dirty = true;
         complete = false;
@@ -96,19 +129,22 @@ public final class LightReachability {
     /** True when the retained selection must be gathered again. No partial result is observable. */
     public boolean ensureReachabilityOnce(int x, int y, int z, boolean pending) {
         boolean prior = complete;
+        boolean refreshSelection = selectionDirty;
+        selectionDirty = false;
         boolean moved = seedX != x || seedY != y || seedZ != z;
-        if (!dirty && complete) {
+        if (complete()) {
             // The mask and mesh share the publication boundary. An unrelated queued build
             // cannot change this closed room. A changed wall or retirement dirties it in replace.
-            if (!moved) return false;
+            if (!moved) return refreshSelection;
             Section s = section(x, y, z);
-            if (s != null && s.epoch == epoch && s.visited(local(x, y, z))) {
+            if (s != null && s.connects(epoch, local(x, y, z))) {
                 seedX = x;
                 seedY = y;
                 seedZ = z;
-                return false;
+                return refreshSelection;
             }
         }
+        emissionChecks.clear();
         if (pending) {
             fallback = "pending";
             clearQueue();
@@ -122,7 +158,7 @@ public final class LightReachability {
             seedX = x;
             seedY = y;
             seedZ = z;
-            if (dirty || start == null || start.epoch != epoch || !start.visited(i)) {
+            if (dirty || start == null || !start.connects(epoch, i)) {
                 clearQueue();
                 dirty = complete = false;
                 if (start == null || start.blocked(i)) {
@@ -161,31 +197,36 @@ public final class LightReachability {
 
     private boolean offer(Section s, int i) {
         if (s.epoch != epoch) {
-            Arrays.fill(s.visited, 0);
+            Arrays.fill(s.examined, 0);
             s.epoch = epoch;
         }
-        if (s.visited(i) || s.blocked(i)) return true;
+        if (s.examined(i)) return true;
+        s.examined[i >>> 6] |= 1L << i;
+        if (s.blocked(i)) return true;
         if (tail - head == queue.length || tail == MAX_CELLS) return false;
-        s.visited[i >>> 6] |= 1L << i;
         int slot = tail++ & (SLICE - 1);
         queue[slot] = s;
         indices[slot] = i;
         return true;
     }
 
-    public boolean complete() { return complete; }
+    public boolean complete() { return complete && !dirty; }
 
     public String status() {
-        if (complete) return "closed:" + tail;
+        if (complete()) return "closed:" + tail;
+        if (complete) return "dirty";
         return fallback.equals("boundary") ? fallback + ":" + lastX + "/" + lastY + "/" + lastZ : fallback;
     }
 
     /** Test the actual emission point, including the offset on a one-sided face. */
     public boolean reachable(int x, int y, int z) {
-        if (!complete) return true;
-        Section s = section(x, y, z);
-        if (s == null) return true;
+        if (!complete()) return true;
+        long key = TerrainSection.key(x & ~15, y & ~15, z & ~15);
+        Section s = sections.get(key);
         int i = local(x, y, z);
-        return s.blocked(i) || s.epoch == epoch && s.visited(i);
+        if (s != null && s.epoch == epoch && s.examined(i)) return true;
+        long[] checks = emissionChecks.computeIfAbsent(key, ignored -> new long[64]);
+        checks[i >>> 6] |= 1L << i;
+        return s == null || s.blocked(i);
     }
 }

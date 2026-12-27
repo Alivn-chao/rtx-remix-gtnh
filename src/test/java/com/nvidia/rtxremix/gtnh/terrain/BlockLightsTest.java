@@ -42,13 +42,18 @@ class BlockLightsTest {
         assertTrue(lights.selectionStatus().contains("added=0 removed=0"));
     }
 
-    @Test
-    void onlyClosedRoomsRemoveSourcesAndCrossingPanelSurvives() {
-        var lights = new BlockLights(null, true, 128);
+    private static com.nvidia.rtxremix.core.LightReachability.Section twoRooms() {
         var section = new com.nvidia.rtxremix.core.LightReachability.Section(0, 0, 0);
         for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) {
             if (x == 0 || x == 6 || x == 15 || z == 0 || z == 15 || y == 0 || y == 15) section.markSolid(x, y, z);
         }
+        return section;
+    }
+
+    @Test
+    void onlyClosedRoomsRemoveSourcesAndCrossingPanelSurvives() {
+        var lights = new BlockLights(null, true, 128);
+        var section = twoRooms();
         lights.replaceMask(null, section);
         var panel = new BlockLights.Lamp(8, 8, 4, 7.98f, 0.98f,
                 new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 1, 0),
@@ -61,7 +66,14 @@ class BlockLightsTest {
         assertEquals(1, lights.activeCount());
         assertTrue(lights.selectionStatus().contains("raw=9 merged=2 range=0 sealed=1"));
         assertFalse(lights.beginFrame(2, 3, 4, 0, 0, true));
-        lights.replaceMask(section, null);
+        var otherRoom = twoRooms();
+        otherRoom.markSolid(11, 4, 5);
+        lights.replaceMask(section, otherRoom);
+        assertFalse(lights.beginFrame(2, 3, 4, 0, 0, true));
+        lights.draw();
+        assertEquals(1, lights.activeCount());
+        assertEquals(1, lights.reconcileCount());
+        lights.replaceMask(otherRoom, null);
         assertTrue(lights.beginFrame(2, 3, 4, 0, 0, true));
         lights.gather(candidates, 7);
         lights.draw();
