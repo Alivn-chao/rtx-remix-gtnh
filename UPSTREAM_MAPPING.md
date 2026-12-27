@@ -1080,3 +1080,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类继续通过配对 C API 0.19.0 获取解析值。E 类在收到提交后图像时做有限次超分复核。状态命令单次读取 29 项，控制台与聊天共用读值。报告另列本地声明与环境变量名，不推定覆盖顺序。
 - **Required Differences** API 明确说明设置可能在稍后的渲染帧才生效，多项读值不保证原子性。旧版按请求值切换边缘恢复，后续预设覆盖可能一直未反映到合成器。配对版无按图像附带的执行模式，采用有限窗口，若将来能随帧获得实际模式则可移除。公开源码仅用于对照，不能代表 2555bbc3 已启用所有同名功能。
 - **Tests** ResolvedUpscalerTest、RuntimeSamplingTest、RayQueryModeTest、GraphicsSettingsTest，重混淆包回放已有 43 份日志。435 项 JVM 和离屏通过。无本轮实机证据。
+
+## 2026-12-27 · P0-3 静止区段深度重放
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 `mixin/WorldRendererMixin.java` 地形层跳过条件、`RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`，dxvk-remix `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_Present`。Angelica `early/celeritas/terrain/MixinRenderGlobal.markBlocksForUpdate` 调度重建。本地 `SectionDepthBuffers.Page.write` 每次写入生成新 DepthGeometry，`SceneCamera.rasterOffset` 使用 renderX/Y/Z。
+- **Porting Strategy** B 类沿用提交及合成顺序。E 类沿用 GTNH 的 GeometryDepthMask、ShapeBatch 和水面缓存，抽出共用 SectionMask，加入树叶及机器与动态部件合绘的判定。
+- **Required Differences** 上游跳过已接管的地形，Present 无法识别 1.7.10 的 Forge 机器和叶片重放缓冲。只复用同一遮罩实例，上帧投影、相机偏移、网格身份、扩边、尺寸和模型完全一致且 GL 状态受支持时生效。重载、换世界清除引用。将来若 Forge 获得与主深度等价的原生遮挡，移除对应遮罩及其复用。若网格改为原位修改，必须增加代际或停用复用。
+- **Tests** 435 项 JVM、5070 离屏核心与兼容上下文、两组单开关和 224 项夜间对照。旧 JAR 在静止叶片生成 2 个图元，启用点阵的首版误命中也由测试捕获。实际 Forge 场景与 Runtime 帧时间待验。

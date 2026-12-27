@@ -2701,6 +2701,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override public void resetTerrainState() {
         rocketTextures.reset();
         distantScene.reset();
+        submittedShapes.clear();
+        if (machineMask != null) machineMask.invalidateCache();
+        if (leafMask != null) leafMask.invalidateCache();
+        if (specialMask != null) specialMask.invalidateCache();
+        if (fallbackTranslucencyMask != null) fallbackTranslucencyMask.invalidateCache();
         if (distantWaterMask != null) distantWaterMask.invalidateCache();
         terrain.resetHostState();
     }
@@ -3058,7 +3063,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + (RemixClient.wantsPhysicalGlass() ? ", " + deferredGlassFrames + " stained glass/ice composites, "
                                 + clearGlassFrames + " clear glass composites" : "") : "")
                 + (machineMask == null ? "" : ", " + machineMask.reusedShapeMasks() + " entity/chest depth mask reuses, "
-                        + machineMask.savedShapeDraws() + " batched depth draws avoided")
+                        + machineMask.savedShapeDraws() + " batched depth draws avoided, "
+                        + machineMask.reusedSectionMasks() + " machine section mask reuses")
+                + (leafMask == null ? "" : ", " + leafMask.reusedSectionMasks() + " leaf section mask reuses")
                 + (specialMask == null ? "" : ", " + specialMask.reusedTranslucentMasks() + " translucent terrain mask reuses")
                 + (pathStats == null ? "" : ", " + ((specialMask == null ? 0 : specialMask.savedSectionDraws())
                         + (fallbackTranslucencyMask == null ? 0 : fallbackTranslucencyMask.savedSectionDraws()))

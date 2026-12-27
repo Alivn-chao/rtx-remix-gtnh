@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
+import static org.lwjgl.opengl.GL11.GL_POLYGON_STIPPLE;
 import static org.lwjgl.opengl.GL45C.*;
 import static org.lwjgl.system.MemoryUtil.memAddress;
 
@@ -109,11 +110,14 @@ final class GeometryDepthMask implements AutoCloseable {
     private int width;
     private int height;
     private final ShapeBatch cachedShapes = new ShapeBatch();
-    private final TranslucentMask cachedTranslucency = new TranslucentMask();
+    private final SectionMask cachedSections = new SectionMask();
     private long reusedTranslucentMasks;
     private long reusedDistantWaterMasks;
     private long distantWaterDraws;
     private long reusedShapeMasks;
+    private long reusedSectionMasks;
+    private static final boolean REUSE_SECTION_MASKS = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.reuseSectionDepthMasks", "true"));
     private long savedShapeDraws;
     private static final boolean REUSE_SHAPE_MASKS = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.reuseShapeDepthMasks", "true"));
@@ -148,13 +152,22 @@ final class GeometryDepthMask implements AutoCloseable {
         }
         if (!hasSections && models.isEmpty()) return 0;
         if (batchShapeDraws && models.count >= MIN_SHAPE_INSTANCES) models.groupByGeometry();
-        boolean cacheCandidate = REUSE_SHAPE_MASKS && !forgeExpansion && !hasSections;
-        if (cacheCandidate && width == frameWidth && height == frameHeight
-                && cachedShapes.matches(models) && standardShapeDepthState()) {
+        boolean sectionCandidate = hasSections && REUSE_SECTION_MASKS && (models.isEmpty() || REUSE_SHAPE_MASKS);
+        boolean modelCandidate = !hasSections && !forgeExpansion && REUSE_SHAPE_MASKS;
+        // Model transforms alone do not include the camera-relative offsets of terrain sections.
+        boolean cacheSections = sectionCandidate && cacheSectionView(camera);
+        if (cacheSections && width == frameWidth && height == frameHeight
+                && cachedSections.matchesLayer(Layer.MACHINES, sections, forgeExpansion)
+                && cachedShapes.matches(models)) {
+            reusedSectionMasks++;
+            return depth;
+        }
+        boolean cacheModels = modelCandidate && standardShapeDepthState();
+        if (cacheModels && width == frameWidth && height == frameHeight
+                && !cachedSections.hasView && cachedShapes.matches(models)) {
             reusedShapeMasks++;
             return depth;
         }
-        boolean cacheable = cacheCandidate && standardShapeDepthState();
         boolean drawVisibleSections = hasSections;
         int rendered = render(frameWidth, frameHeight, drawVisibleSections, drawVisibleSections && forgeExpansion,
                 SurfaceMode.DEPTH_ONLY, () -> {
@@ -170,13 +183,16 @@ final class GeometryDepthMask implements AutoCloseable {
             drawShapeModels(models);
         });
         if (rendered != 0) {
-            if (cacheable) cachedShapes.copyFrom(models);
-            else cachedShapes.clear();
+            if (sectionCandidate) {
+                recordSectionLayer(camera, Layer.MACHINES, sections, forgeExpansion, cacheSections);
+            }
+            if (cacheModels || cacheSections) cachedShapes.copyFrom(models);
         }
         return rendered;
     }
 
     long reusedShapeMasks() { return reusedShapeMasks; }
+    long reusedSectionMasks() { return reusedSectionMasks; }
 
     long savedShapeDraws() { return savedShapeDraws; }
 
@@ -218,7 +234,9 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private boolean standardShapeDepthState() {
         if (glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT || glGetInteger(GL_CLIP_DEPTH_MODE) != GL_NEGATIVE_ONE_TO_ONE
-                || glIsEnabled(GL_DEPTH_CLAMP)) return false;
+                || glIsEnabled(GL_DEPTH_CLAMP) || (compatibilityProfile && glIsEnabled(GL_POLYGON_STIPPLE))) {
+            return false;
+        }
         try (var stack = MemoryStack.stackPush()) {
             var depthRange = stack.mallocDouble(2);
             var polygon = stack.callocInt(2);
@@ -230,7 +248,7 @@ final class GeometryDepthMask implements AutoCloseable {
         }
     }
 
-    private boolean standardTranslucentDepthState() {
+    private boolean standardSectionDepthState() {
         if (!standardShapeDepthState() || glIsEnabled(GL_POLYGON_SMOOTH)) return false;
         for (int i = 0; i < clipDistances; i++) {
             if (glIsEnabled(GL_CLIP_DISTANCE0 + i)) return false;
@@ -331,15 +349,15 @@ final class GeometryDepthMask implements AutoCloseable {
     int renderWater(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
         if (geometry == null || geometry.isEmpty()) return 0;
-        boolean cacheable = reuseTranslucentMasks && stableTranslucentView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedTranslucency.matches(geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f)) {
+        boolean cacheable = reuseTranslucentMasks && stableSectionView(frameWidth, frameHeight, camera);
+        if (cacheable && cachedSections.matches(geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f)) {
             return reusedTranslucentMask();
         }
         int mask = render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
         if (mask != 0 && reuseTranslucentMasks) {
-            cachedTranslucency.recordView(camera);
-            if (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState())) {
-                cachedTranslucency.save(mask, geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
+            cachedSections.recordView(camera);
+            if (cacheable || (width == frameWidth && height == frameHeight && standardSectionDepthState())) {
+                cachedSections.save(mask, geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
             }
         }
         return mask;
@@ -351,8 +369,8 @@ final class GeometryDepthMask implements AutoCloseable {
         // TerrainComposite reads terrainPreviewDepth live on texture unit 17, so the RG32F
         // depth/classification mask is purely geometric and can be reused even with clear glass.
         var activeClearGlass = previewDepth != 0 && clearGlass != null ? clearGlass : List.<TerrainScene.DepthGeometry>of();
-        boolean cacheable = reuseTranslucentMasks && stableTranslucentView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedTranslucency.matches(water, glass, activeClearGlass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f)) {
+        boolean cacheable = reuseTranslucentMasks && stableSectionView(frameWidth, frameHeight, camera);
+        if (cacheable && cachedSections.matches(water, glass, activeClearGlass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f)) {
             return reusedTranslucentMask();
         }
         var projection = camera.rasterProjection();
@@ -377,24 +395,24 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         });
         if (reuseTranslucentMasks) {
-            cachedTranslucency.recordView(camera);
-            if (mask != 0 && (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState()))) {
-                cachedTranslucency.save(mask, water, glass, activeClearGlass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f);
+            cachedSections.recordView(camera);
+            if (mask != 0 && (cacheable || (width == frameWidth && height == frameHeight && standardSectionDepthState()))) {
+                cachedSections.save(mask, water, glass, activeClearGlass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f);
             }
         }
         return mask;
     }
 
-    private boolean stableTranslucentView(int frameWidth, int frameHeight, SceneCamera camera) {
+    private boolean stableSectionView(int frameWidth, int frameHeight, SceneCamera camera) {
         // Avoid GL state queries and geometry snapshots while the camera is moving.
         return width == frameWidth && height == frameHeight
-                && cachedTranslucency.matchesView(camera)
-                && standardTranslucentDepthState();
+                && cachedSections.matchesView(camera)
+                && standardSectionDepthState();
     }
 
     private int reusedTranslucentMask() {
         reusedTranslucentMasks++;
-        return cachedTranslucency.texture;
+        return cachedSections.texture;
     }
 
     long reusedTranslucentMasks() { return reusedTranslucentMasks; }
@@ -403,27 +421,30 @@ final class GeometryDepthMask implements AutoCloseable {
 
     void invalidateCache() {
         cachedShapes.clear();
-        cachedTranslucency.clear();
+        cachedSections.clear();
     }
 
-    private static final class TranslucentMask {
+    private enum Layer { OPTICS, FALLBACK, LEAVES, MACHINES }
+
+    private static final class SectionMask {
         private final Matrix4f projection = new Matrix4f();
-        private final List<TerrainScene.DepthGeometry> water = new ArrayList<>();
+        private final List<TerrainScene.DepthGeometry> primary = new ArrayList<>();
         private final List<TerrainScene.DepthGeometry> glass = new ArrayList<>();
         private final List<TerrainScene.DepthGeometry> clearGlass = new ArrayList<>();
         private double x, y, z;
         private boolean hasView;
         private boolean forgeExpansion;
-        private boolean fallbackOnly;
+        private Layer layer = Layer.OPTICS;
         private SurfaceMode mode;
         private float farPlane;
         private int texture;
 
         void clear() {
             texture = 0;
-            hasView = fallbackOnly = false;
+            hasView = false;
+            layer = Layer.OPTICS;
             farPlane = 0f;
-            water.clear();
+            primary.clear();
             glass.clear();
             clearGlass.clear();
         }
@@ -436,15 +457,15 @@ final class GeometryDepthMask implements AutoCloseable {
             hasView = true;
         }
 
-        void save(int texture, List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
+        void save(int texture, List<TerrainScene.DepthGeometry> primary, List<TerrainScene.DepthGeometry> glass,
                 List<TerrainScene.DepthGeometry> clearGlass, boolean forgeExpansion, SurfaceMode mode, float farPlane) {
             this.forgeExpansion = forgeExpansion;
             this.mode = mode;
             this.farPlane = farPlane;
-            this.water.clear();
+            this.primary.clear();
             this.glass.clear();
             this.clearGlass.clear();
-            if (water != null) for (var mesh : water) this.water.add(mesh);
+            if (primary != null) for (var mesh : primary) this.primary.add(mesh);
             if (glass != null) for (var mesh : glass) this.glass.add(mesh);
             if (clearGlass != null) for (var mesh : clearGlass) this.clearGlass.add(mesh);
             this.texture = texture;
@@ -455,16 +476,16 @@ final class GeometryDepthMask implements AutoCloseable {
                     && projection.equals(camera.rasterProjection());
         }
 
-        boolean matches(List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
+        boolean matches(List<TerrainScene.DepthGeometry> primary, List<TerrainScene.DepthGeometry> glass,
                 List<TerrainScene.DepthGeometry> clearGlass, boolean forgeExpansion, SurfaceMode mode, float farPlane) {
-            return !fallbackOnly && texture != 0 && this.mode == mode && this.forgeExpansion == forgeExpansion
+            return layer == Layer.OPTICS && texture != 0 && this.mode == mode && this.forgeExpansion == forgeExpansion
                     && Float.floatToRawIntBits(this.farPlane) == Float.floatToRawIntBits(farPlane)
-                    && sameMeshes(this.water, water) && sameMeshes(this.glass, glass)
+                    && sameMeshes(this.primary, primary) && sameMeshes(this.glass, glass)
                     && sameMeshes(this.clearGlass, clearGlass);
         }
 
-        boolean matchesFallback(List<TerrainScene.DepthGeometry> meshes, boolean expanded) {
-            return fallbackOnly && texture != 0 && forgeExpansion == expanded && sameMeshes(water, meshes);
+        boolean matchesLayer(Layer expected, List<TerrainScene.DepthGeometry> meshes, boolean expanded) {
+            return layer == expected && texture != 0 && forgeExpansion == expanded && sameMeshes(primary, meshes);
         }
 
         private static boolean sameMeshes(List<TerrainScene.DepthGeometry> previous, List<TerrainScene.DepthGeometry> current) {
@@ -481,8 +502,8 @@ final class GeometryDepthMask implements AutoCloseable {
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, List<TerrainSection.Build> unresolved, boolean forgeExpansion) {
         boolean stable = reuseTranslucentMasks && (unresolved == null || unresolved.isEmpty());
-        if (stable && stableTranslucentView(frameWidth, frameHeight, camera)
-                && cachedTranslucency.matchesFallback(geometry, forgeExpansion)) return reusedTranslucentMask();
+        if (stable && stableSectionView(frameWidth, frameHeight, camera)
+                && cachedSections.matchesLayer(Layer.FALLBACK, geometry, forgeExpansion)) return reusedTranslucentMask();
         var projection = camera.rasterProjection();
         frustum.set(projection);
         boolean hasGeometry = hasVisibleSection(camera, geometry);
@@ -493,10 +514,10 @@ final class GeometryDepthMask implements AutoCloseable {
             if (hasGeometry) drawSections(camera, geometry, true);
             if (hasUnresolved) drawSectionBounds(camera, unresolved);
         });
-        if (stable && mask != 0 && standardTranslucentDepthState()) {
-            cachedTranslucency.recordView(camera);
-            cachedTranslucency.save(mask, geometry, null, null, forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
-            cachedTranslucency.fallbackOnly = true;
+        if (stable && mask != 0 && standardSectionDepthState()) {
+            cachedSections.recordView(camera);
+            cachedSections.save(mask, geometry, null, null, forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
+            cachedSections.layer = Layer.FALLBACK;
         }
         return mask;
     }
@@ -607,7 +628,30 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     int renderLeaves(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
-        return renderSections(frameWidth, frameHeight, camera, geometry, true, true, true);
+        if (geometry == null || geometry.isEmpty()) return 0;
+        boolean cache = REUSE_SECTION_MASKS && cacheSectionView(camera);
+        if (cache && width == frameWidth && height == frameHeight
+                && cachedSections.matchesLayer(Layer.LEAVES, geometry, true)) {
+            reusedSectionMasks++;
+            return depth;
+        }
+        int rendered = renderSections(frameWidth, frameHeight, camera, geometry, true, true, true);
+        if (rendered != 0 && REUSE_SECTION_MASKS) recordSectionLayer(camera, Layer.LEAVES, geometry, true, cache);
+        return rendered;
+    }
+
+    // A moving view only needs a new projection and eye. Skip GL queries and snapshot copies until it settles.
+    private boolean cacheSectionView(SceneCamera camera) {
+        return (!cachedSections.hasView || cachedSections.matchesView(camera)) && standardSectionDepthState();
+    }
+
+    private void recordSectionLayer(SceneCamera camera, Layer layer, List<TerrainScene.DepthGeometry> geometry,
+            boolean expanded, boolean cache) {
+        cachedSections.recordView(camera);
+        if (cache) {
+            cachedSections.save(depth, geometry, null, null, expanded, SurfaceMode.DEPTH_ONLY, 0f);
+            cachedSections.layer = layer;
+        }
     }
 
     private int renderSections(int frameWidth, int frameHeight, SceneCamera camera,
@@ -627,8 +671,8 @@ final class GeometryDepthMask implements AutoCloseable {
     int renderDistantWater(int frameWidth, int frameHeight, SceneCamera camera, List<TerrainScene.DepthGeometry> water) {
         if (water == null || water.isEmpty()) return 0;
         float far = camera.parameters().farPlane;
-        boolean cacheable = reuseTranslucentMasks && stableTranslucentView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedTranslucency.matches(water, List.of(), List.of(), false, SurfaceMode.DEPTH_ONLY, far)) {
+        boolean cacheable = reuseTranslucentMasks && stableSectionView(frameWidth, frameHeight, camera);
+        if (cacheable && cachedSections.matches(water, List.of(), List.of(), false, SurfaceMode.DEPTH_ONLY, far)) {
             reusedDistantWaterMasks++;
             return reusedTranslucentMask();
         }
@@ -645,9 +689,9 @@ final class GeometryDepthMask implements AutoCloseable {
             drawSections(camera, water, false);
         });
         if (mask != 0 && reuseTranslucentMasks) {
-            cachedTranslucency.recordView(camera);
-            if (cacheable || (width == frameWidth && height == frameHeight && standardTranslucentDepthState())) {
-                cachedTranslucency.save(mask, water, List.of(), List.of(), false, SurfaceMode.DEPTH_ONLY, far);
+            cachedSections.recordView(camera);
+            if (cacheable || (width == frameWidth && height == frameHeight && standardSectionDepthState())) {
+                cachedSections.save(mask, water, List.of(), List.of(), false, SurfaceMode.DEPTH_ONLY, far);
             }
         }
         return mask;
@@ -751,8 +795,7 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
             SurfaceMode mode, Runnable drawGeometry) {
-        cachedShapes.clear();
-        cachedTranslucency.clear();
+        invalidateCache();
         boolean classify = mode != SurfaceMode.DEPTH_ONLY;
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);

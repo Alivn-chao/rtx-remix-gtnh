@@ -514,3 +514,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 使用 `/rtxremix status` 后查客户端日志中的 RTX resolved settings 和 RTX configuration declarations。后者列出常规 rtx.conf、user.conf、dxvk.conf 和已保存菜单选项中的相关声明。环境重定向只报告变量名，不展开目标路径。重复且不同的声明为 multiple，不可读项为 unavailable，未解析的 Runtime 键为 n/a。声明本身不证明已生效。没有更改玩家配置文件或默认光追模式。
 
 有限复核窗口不能保证观察到超过 32 帧才生效的改动。直接从外部改设置又不改分辨率时，compositorUpscaler 可能与状态命令回读的 upscalerType 不同。
+
+### 2026-12-27 · Forge 叶片和机器深度
+
+默认复用静止区段深度，`-Drtxremix.gtnh.reuseSectionDepthMasks=false` 恢复逐帧重放。关闭 `reuseShapeDepthMasks` 也会禁止携带模型的混合遮罩复用。兼容上下文开启 GL_POLYGON_STIPPLE 时重画。不改变 Angelica 是否提供区段、宿主绘制权及 HUD。

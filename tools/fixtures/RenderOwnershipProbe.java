@@ -32,6 +32,8 @@ final class RenderOwnershipProbe {
     private static final int HOST_BACKGROUND = 0xf4f4f4;
     private static final int HOST_BLEND = 0xe83692;
     private static final int HOST_OVERLAY = 0xffee0c;
+    private static final boolean REUSE_SHAPES = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.reuseShapeDepthMasks", "true"));
     private static final boolean BORROW_DEPTH = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.borrowHostDepth", "true"));
     private static final int RTX = 0x17dc64;
@@ -99,6 +101,7 @@ final class RenderOwnershipProbe {
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT32F);
                 verifyTranslucentMaskReuse();
                 verifyDistantWaterMaskReuse();
+                verifySectionMaskReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyReconstructedEdge();
@@ -137,6 +140,7 @@ final class RenderOwnershipProbe {
             verifyBatchedShapeDepth();
             verifyTranslucentMaskReuse();
             verifyDistantWaterMaskReuse();
+            verifySectionMaskReuse();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
             glEnable(GL_BLEND);
@@ -2109,7 +2113,127 @@ final class RenderOwnershipProbe {
         System.out.println("PASS local host fallback keeps sign text intact and chest behind glass RTX");
     }
 
+    // Blocking queries and pixel checks belong only in the offscreen test.
+    private static int countPrimitives(java.util.function.IntSupplier draw, int expected, String label) {
+        int query = glGenQueries();
+        try {
+            int result;
+            glBeginQuery(GL_PRIMITIVES_GENERATED, query);
+            try {
+                result = draw.getAsInt();
+            } finally {
+                glEndQuery(GL_PRIMITIVES_GENERATED);
+            }
+            int count = glGetQueryObjecti(query, GL_QUERY_RESULT);
+            require(count == expected, label + " expected " + expected + " primitives, got " + count);
+            return result;
+        } finally {
+            glDeleteQueries(query);
+        }
+    }
+
+    private static float[] sectionDepth(int texture) {
+        float[] pixels = new float[32 * 32];
+        glGetTextureImage(texture, 0, GL_DEPTH_COMPONENT, GL_FLOAT, pixels);
+        return pixels;
+    }
+
+    private static void verifySectionMaskReuse() {
+        boolean reuse = Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.reuseSectionDepthMasks", "true"));
+        int buffer = glCreateBuffers(), part = glCreateBuffers();
+        glNamedBufferStorage(buffer, new float[] {
+                2, 2, 6, 14, 2, 6, 14, 14, 6, 2, 2, 6, 14, 14, 6, 2, 14, 6
+        }, 0);
+        glNamedBufferStorage(part, new float[] {-1, -1, 0, 1, -1, 0, 0, 1, 0}, 0);
+        try (var mask = new GeometryDepthMask()) {
+            var camera = new SceneCamera();
+            var view = new Matrix4f();
+            var projection = new Matrix4f().ortho(-8, 8, -8, 8, 1, 32);
+            camera.update(view, projection, 8, 8, 0);
+            var sections = new ArrayList<>(List.of(new TerrainScene.DepthGeometry(buffer, 6, 0, 0, -16)));
+            var models = new GeometryDepthMask.ShapeBatch();
+            java.util.function.IntSupplier leaves = () -> mask.renderLeaves(32, 32, camera, sections);
+            java.util.function.IntSupplier machines = () -> mask.renderShapes(32, 32, camera, sections, true, models);
+            int center = 16 * 32 + 16;
+            float[] initial = sectionDepth(countPrimitives(leaves, 2, "initial leaf mask"));
+            require(initial[center] < 1 && initial[0] == 1, "leaf coverage");
+            for (int i = 0; i < 30; i++) {
+                int next = countPrimitives(leaves, reuse ? 0 : 2, "stationary leaves");
+                require(Arrays.equals(initial, sectionDepth(next)), "leaf depth unchanged");
+            }
+            sections.set(0, new TerrainScene.DepthGeometry(buffer, 6, 0, 0, -16));
+            countPrimitives(leaves, 2, "new mesh with recycled buffer name");
+            countPrimitives(leaves, reuse ? 0 : 2, "stable replacement");
+            camera.update(view, projection, 15, 8, 0);
+            int moved = countPrimitives(leaves, 2, "camera translation");
+            require(sectionDepth(moved)[center] == 1, "no stale silhouette after translation");
+            camera.update(view, projection, 8, 8, 0);
+            countPrimitives(leaves, 2, "camera return");
+            camera.update(view, projection.scale(0.9f), 8, 8, 0);
+            countPrimitives(leaves, 2, "projection changed");
+            glEnable(GL_DEPTH_CLAMP);
+            try {
+                countPrimitives(leaves, 2, "nonstandard depth state");
+                countPrimitives(leaves, 2, "nonstandard state never reused");
+            } finally {
+                glDisable(GL_DEPTH_CLAMP);
+            }
+            countPrimitives(leaves, 2, "standard state restored");
+            countPrimitives(() -> mask.renderLeaves(16, 16, camera, sections), 2, "resized");
+            countPrimitives(leaves, 2, "size restored");
+            mask.invalidateCache();
+            countPrimitives(leaves, 2, "resource reload");
+            if ((glGetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0) {
+                GL11.glEnable(GL11.GL_POLYGON_STIPPLE);
+                try {
+                    countPrimitives(leaves, 2, "compatibility polygon stipple");
+                } finally {
+                    GL11.glDisable(GL11.GL_POLYGON_STIPPLE);
+                }
+                countPrimitives(leaves, 2, "stippled mask never reused");
+            }
+            mask.invalidateCache();
+            countPrimitives(machines, 2, "machines only");
+            countPrimitives(machines, reuse ? 0 : 2, "stationary machines");
+            countPrimitives(() -> mask.renderShapes(32, 32, camera, sections, false, models),
+                    2, "Forge expansion disabled");
+            countPrimitives(machines, 2, "Forge expansion restored");
+            var mesh = new Object();
+            models.add(mesh, part, 3, new Matrix4f().translation(0, 0, -0.9f));
+            float[] mixed = sectionDepth(countPrimitives(machines, 3, "machine plus animated part"));
+            require(Math.abs(mixed[center] - 0.05f) < 1e-5f, "near model over machine");
+            for (int i = 0; i < 30; i++) {
+                int next = countPrimitives(machines, reuse && REUSE_SHAPES ? 0 : 3, "stationary mixed scene");
+                require(Arrays.equals(mixed, sectionDepth(next)), "mixed machine and model depth unchanged");
+            }
+            models.clear();
+            models.add(mesh, part, 3, new Matrix4f().translation(2, 0, -0.9f));
+            float exposed = sectionDepth(countPrimitives(machines, 3, "part moved"))[center];
+            require(exposed > 0.1f && exposed < 1, "moving model exposes machine");
+            countPrimitives(leaves, 2, "leaves never inherit models");
+            countPrimitives(machines, 3, "mixed mask restored");
+            int isolated = countPrimitives(() -> mask.renderShapes(32, 32, camera, List.of(), false, models),
+                    1, "model only after removing sections");
+            require(sectionDepth(isolated)[center] == 1, "discard removed machine depth");
+            countPrimitives(machines, 3, "machine returns");
+            models.clear();
+            countPrimitives(machines, 2, "model removed");
+            sections.clear();
+            require(countPrimitives(machines, 0, "empty scene") == 0, "no retained empty mask");
+            require(mask.reusedSectionMasks() == (reuse ? 32 + (REUSE_SHAPES ? 30 : 0) : 0),
+                    "leaf and machine mask counters");
+            require(mask.reusedTranslucentMasks() == 0 && mask.reusedShapeMasks() == 0,
+                    "section cache never credited as optical or model-only reuse");
+            System.out.println("PASS section mask draws, depth and reset, static section reuses="
+                    + mask.reusedSectionMasks());
+        } finally {
+            glDeleteBuffers(part);
+            glDeleteBuffers(buffer);
+        }
+    }
+
     private static void verifyShapeMaskReuse() {
+        long hits = REUSE_SHAPES ? 1 : 0;
         int buffer = glCreateBuffers();
         glNamedBufferStorage(buffer, new float[] {-1f, -1f, 0f, 1f, -1f, 0f, 0f, 1f, 0f}, 0);
         var commands = new GeometryDepthMask.ShapeBatch();
@@ -2122,19 +2246,19 @@ final class RenderOwnershipProbe {
             require(Math.abs(readMaskDepth(depth) - 0.5f) < 1e-6f, "entity depth covers the center pixel");
             matrix.translation(2, 0, 0);
             require(mask.renderShapes(WIDTH, 1, null, List.of(), false, commands) == depth
-                    && mask.reusedShapeMasks() == 1, "identical recorded part reuses depth mask");
+                    && mask.reusedShapeMasks() == hits, "identical recorded part reuses depth mask");
 
             commands.clear();
             commands.add(mesh, buffer, 3, matrix);
             require(mask.renderShapes(WIDTH, 1, null, List.of(), false, commands) == depth
-                    && mask.reusedShapeMasks() == 1, "moving the part replays its mask");
+                    && mask.reusedShapeMasks() == hits, "moving the part replays its mask");
             require(readMaskDepth(depth) == 1f, "moving the part clears the previous silhouette");
             commands.clear();
             commands.add(new Object(), buffer, 3, matrix);
             mask.renderShapes(WIDTH, 1, null, List.of(), false, commands);
-            require(mask.reusedShapeMasks() == 1, "new mesh using the same GL buffer name replays its mask");
+            require(mask.reusedShapeMasks() == hits, "new mesh using the same GL buffer name replays its mask");
             mask.renderShapes(WIDTH, 2, null, List.of(), false, commands);
-            require(mask.reusedShapeMasks() == 1, "resized framebuffer replays the mask");
+            require(mask.reusedShapeMasks() == hits, "resized framebuffer replays the mask");
             commands.clear();
             require(mask.renderShapes(WIDTH, 2, null, List.of(), false, commands) == 0, "empty replay skips the mask");
             require(glGetError() == GL_NO_ERROR, "shape mask OpenGL errors");

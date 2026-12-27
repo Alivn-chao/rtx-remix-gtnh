@@ -796,3 +796,7 @@ opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、
 ### 2026-12-27 · P0-2 设置复核
 
 复核 ResolvedUpscaler 的图像计数与失败重试，特别是自定义和自动预设之间切换、DLAA 与原生同尺寸、连续缩放。RuntimeSampling 只对状态命令读 29 项，原日志回放一致。下次实机检查输出与主深度尺寸、queued、compositorUpscaler 和 upscalerType，分别记录过渡帧和稳定值。切勿用配置文件声明替代缺失的 Runtime 证据。
+
+### 2026-12-27 · P0-3 区段遮罩复核
+
+请核对 SectionDepthBuffers.Page.write 和模型缓存是否全部遵守对象身份不变期间顶点不变的前提，并检查切世界、刷新资源、机器退场和箱盖动画。对照 RenderOwnershipProbe.verifySectionMaskReuse，后续 Forge 实机只切 reuseSectionDepthMasks。未合并，未改实例。
