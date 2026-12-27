@@ -1040,3 +1040,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类使用提交位置计算功率距离比，球形光的三个坐标函数与原生提交共用。E 类在可达性选项开启时把 GTNH 现有的远灯排序保留系数 0.925 也用于 48 格以内已选中灯的距离平方。只用于排序，不跨过本地配额边界，不修改上游功率阈值或照度。
 - **Required Differences** 1.7.10 火把和小方块发光点偏离方块中心。GTNH 另有近灯与区域配额，达到硬预算时仅用功率滞回无法稳定近处等距候选。无本地配额限制时可删除排序补偿。
 - **Tests** BlockLightsTest 校验火把两侧的阈值、六个方向及负坐标移位、128 名额下的机位微动和大幅移动。
+
+## 2026-12-27 · 大量缓存箱子的后期绘制
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.rtxremix$iterateBlockEntityChunks，Angelica rendering/celeritas/CeleritasWorldRenderer.renderBlockEntities、rendering/tesr/VanillaModelMeshes.renderChest、MixinTileEntityChestRenderer.angelica$cachedRenderAll。GTNH EarlyEntityProbe.inspectTiles、BlockEntityCandidates.collect、ChestScene.capture、RemixSession.tryAngelicaPass0。
+- **Porting Strategy** B 类继续以实际分派列表为准。E 类区分“能提前提交整个列表”与“能省略地形背景颜色”。缓存的原版箱子超过 128 个时丢弃预暂存的列表，保留后期逐个绘制，继续检查未知对象。
+- **Required Differences** 上游无 GTNH 的双阶段模型预算。上限前的部分列表不能代表整个仓库。仅允许已识别的不透明层释放地形颜色，后期对超限列表按宿主变化严格回退，避免对未捕获模型借用别的模型深度。移除两阶段暂存时取消该分支。
+- **Tests** TileBackgroundTest、BlockEntityCandidatesTest、RenderOwnershipProbe、NightCutoutProbe。

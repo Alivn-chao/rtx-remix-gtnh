@@ -13,14 +13,14 @@ final class BlockEntityCandidates<T> {
     enum Stop { NONE, INVALID, INSPECT_LIMIT, MODEL_LIMIT, UNKNOWN }
 
     private final ArrayList<T> models = new ArrayList<>();
-    private boolean complete, machines, background;
+    private boolean complete, machines, background, lateOnly;
     private int inspected, opaqueModels, hostOpaque;
     private Stop stop = Stop.NONE;
     private Class<?> blocker;
 
     void reset() {
         models.clear();
-        complete = machines = background = false;
+        complete = machines = background = lateOnly = false;
         inspected = opaqueModels = hostOpaque = 0;
         stop = Stop.NONE;
         blocker = null;
@@ -51,9 +51,16 @@ final class BlockEntityCandidates<T> {
                         // The late draw still owns its geometry. Only the background check may
                         // omit staging it, and must keep walking in case another tile blends.
                         opaqueModels++;
-                        if (modelLimit == 0 || hostOpaque > 0) return true;
-                        if (models.size() >= modelLimit) return stopAt(candidate, Stop.MODEL_LIMIT);
-                        models.add(candidate);
+                        if (lateOnly) return true;
+                        if (models.size() >= modelLimit) {
+                            if (background) return stopAt(candidate, Stop.MODEL_LIMIT);
+                            // Never stage only a prefix. A full walk may still prove the
+                            // terrain color unnecessary, even in a large chest room.
+                            lateOnly = true;
+                            models.clear();
+                        } else {
+                            models.add(candidate);
+                        }
                         return true;
                     }
                     case HOST_OPAQUE -> {
@@ -62,12 +69,14 @@ final class BlockEntityCandidates<T> {
                         // terrain behind them, but cannot be staged into Pass 0. Keep walking so
                         // any subsequent blending tile still forces full-color terrain.
                         hostOpaque++;
+                        lateOnly = true;
+                        models.clear();
                         return true;
                     }
                     case MODEL -> {
                         if (models.size() >= modelLimit) return stopAt(candidate, Stop.MODEL_LIMIT);
                         background = true;
-                        models.add(candidate);
+                        if (!lateOnly) models.add(candidate);
                         return true;
                     }
                     case UNKNOWN -> { return stopAt(candidate, Stop.UNKNOWN); }
@@ -94,7 +103,7 @@ final class BlockEntityCandidates<T> {
     }
 
     boolean complete() { return complete; }
-    boolean stageable() { return complete && hostOpaque == 0; }
+    boolean stageable() { return complete && !lateOnly; }
     boolean needsBackground() { return !complete || background; }
     int opaqueModels() { return opaqueModels; }
     int hostOpaque() { return hostOpaque; }

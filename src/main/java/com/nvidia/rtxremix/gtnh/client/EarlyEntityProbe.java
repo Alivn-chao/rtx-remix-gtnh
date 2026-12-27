@@ -310,6 +310,9 @@ final class EarlyEntityProbe {
 
     boolean hasOpaqueTileModels() { return tiles.opaqueModels() != 0; }
     boolean hasHostOpaqueTiles() { return tiles.hostOpaque() != 0; }
+    // Large lists may exceed the later capture budget as well. Even a submitted
+    // model with matching depth cannot certify the color of an untracked neighbor.
+    boolean requiresHostTileProof() { return hasHostOpaqueTiles() || tiles.opaqueModels() > LIMIT; }
     boolean canStageTiles() { return tiles.stageable(); }
     boolean needsBlockEntityBackground() { return tiles.needsBackground(); }
 

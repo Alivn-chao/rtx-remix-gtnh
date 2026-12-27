@@ -2231,7 +2231,7 @@ final class TerrainComposite implements AutoCloseable {
         // Whole-frame proof covers verified terrain, submitted models, and owned optics
         // (including DLSS, DH, and held first-person items) while keeping ReadOnlyHostDepth active.
         boolean directOptics = lateTranslucency != null && lateTranslucency.fallbackMask() == 0;
-        // A visible host sign can share a pixel with a submitted model. Reject all
+        // A host-only tile can share a pixel with a submitted model. Reject all
         // changes there, even if the depth is within the model matching tolerance.
         boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST;
         boolean checkUnchanged = unchangedHost && REGIONAL_DIRECT && !seedNativeDepth

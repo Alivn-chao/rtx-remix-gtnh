@@ -21,9 +21,39 @@ class TileBackgroundTest {
         entries.collect(models.iterator(), 2, tile -> OPAQUE_MODEL);
         assertEquals(models, entries.models());
         assertFalse(entries.needsBackground());
+        assertTrue(entries.stageable());
         entries.collect(models.iterator(), 1, tile -> OPAQUE_MODEL);
+        assertTrue(entries.complete());
+        assertFalse(entries.stageable());
+        assertTrue(entries.models().isEmpty());
+        assertFalse(entries.needsBackground());
+        assertEquals(BlockEntityCandidates.Stop.NONE, entries.stop());
+    }
+
+    @Test void oversizedChestListsUseOnlyTheLatePassAndStillCheckTheTail() {
+        var entries = new BlockEntityCandidates<Integer>();
+        int limit = EarlyEntityProbe.LIMIT;
+        for (var tail : List.of(OPAQUE_MODEL, HOST_OPAQUE, TERRAIN_ONLY, MODEL, UNKNOWN)) {
+            entries.collect(visit -> {
+                for (int i = 0; i < 606 + limit + 2 && visit.test(i); i++) {}
+            }, limit, EarlyEntityProbe.MAX_INSPECT,
+                    i -> i < 606 ? TERRAIN_ONLY : i <= 606 + limit ? OPAQUE_MODEL : tail);
+            assertFalse(entries.stageable());
+            assertTrue(entries.models().isEmpty(), "cannot publish a partial early list");
+            assertEquals(tail == UNKNOWN || tail == MODEL, entries.needsBackground(), tail.name());
+            assertEquals(tail != UNKNOWN, entries.complete(), tail.name());
+            var stats = new FramePathStats();
+            stats.tiles(entries);
+            assertTrue(stats.status().contains("largeOpaqueLists=" + (entries.needsBackground() ? 0 : 1)));
+        }
+        entries.collect(visit -> {
+            for (int i = 0; i <= EarlyEntityProbe.MAX_INSPECT && visit.test(i); i++) {}
+        }, limit, EarlyEntityProbe.MAX_INSPECT, i -> OPAQUE_MODEL);
+        assertEquals(BlockEntityCandidates.Stop.INSPECT_LIMIT, entries.stop());
         assertTrue(entries.needsBackground());
-        assertEquals(BlockEntityCandidates.Stop.MODEL_LIMIT, entries.stop());
+        entries.collect(List.of(1, 2).iterator(), limit, i -> OPAQUE_MODEL);
+        assertTrue(entries.stageable());
+        assertEquals(List.of(1, 2), entries.models());
     }
 
     @Test void cachedChestNeverHidesALaterUnverifiedTileOrLimit() {
