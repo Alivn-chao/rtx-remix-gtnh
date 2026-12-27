@@ -92,6 +92,9 @@ final class RenderOwnershipProbe {
                 verifyReducedPhysicalEdges(false, false);
                 verifyReducedPhysicalEdges(true, false);
                 verifyReducedPhysicalEdges(true, true);
+                verifyGrazingWater(40, 20, false);
+                verifyGrazingWater(41, 24, true);
+                verifyGrazingWater(40, 40, false);
                 verifyCutoutFrameOverGlass();
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
@@ -1053,6 +1056,101 @@ final class RenderOwnershipProbe {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback, machines});
+        }
+    }
+
+    // A narrow crop of a flat river in perspective. Window depth is affine on the
+    // plane, but at this angle half a screen pixel corresponds to several blocks.
+    private static float riverDepth(float y) {
+        return 0.99952f + 0.000012f * (y - 20f);
+    }
+
+    private static void verifyGrazingWater(int height, int rayHeight, boolean depthOnly) {
+        int fbo = glCreateFramebuffers();
+        int hostColor = texture(GL_RGBA8, 1, height);
+        int hostDepth = texture(GL_DEPTH_COMPONENT24, 1, height);
+        int rtxColor = texture(GL_RGBA8, 1, height);
+        int rtxDepth = texture(GL_R32F, 1, rayHeight);
+        int physical = texture(GL_RG32F, 1, height);
+        int fallback = texture(GL_R32F, 1, height);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, hostColor, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, 1, height);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            composite.reconstruction(true);
+            var target = TerrainComposite.currentTarget(fbo, 1, height);
+            var camera = CameraInfoParameterizedEXT.builder().forward(0, -0.05f, 0.99875f)
+                    .right(1, 0, 0).up(0, 0.99875f, 0.05f).build();
+            var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, false, true,
+                    camera, 0, 0, depthOnly);
+            var mask = stack.mallocFloat(height * 2);
+            var depth = stack.mallocFloat(height);
+            var rgba = stack.malloc(height * 4);
+            var rays = stack.mallocFloat(rayHeight);
+            for (int y = 0; y < height; y++) {
+                float water = riverDepth(y + 0.5f);
+                mask.put(water).put(0);
+                depth.put(water);
+                // Y-flipped, full-resolution color identifies any neighboring-row substitution.
+                rgba.put((byte) (height - y)).put((byte) 0xe4).put((byte) 0xbe).put((byte) 255);
+            }
+            glTextureSubImage2D(rtxColor, 0, 0, 0, 1, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.flip());
+            glTextureSubImage2D(physical, 0, 0, 0, 1, height, GL_RG, GL_FLOAT, mask.flip());
+            glClearTexImage(fallback, 0, GL_RED, GL_FLOAT, stack.floats(1f));
+            glClearTexImage(hostDepth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(1f));
+            var background = stack.bytes((byte) 11, (byte) 16, (byte) 20, (byte) 255);
+            var blue = stack.bytes((byte) 80, (byte) 94, (byte) 215, (byte) 255);
+            glClearTexImage(hostColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, background);
+            composite.captureTerrainPreview(target, true);
+            require(composite.checkpointLateRaster(target), "river checkpoint");
+            composite.captureDeferredTranslucency(target, false, false);
+            glTextureSubImage2D(hostDepth, 0, 0, 0, 1, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.flip());
+            if (!depthOnly) glClearTexImage(hostColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, blue);
+            composite.captureDeferredTranslucency(target, true, depthOnly);
+            int host = depthOnly ? 0x0b1014 : 0x505ed7;
+            String[] cases = {"plane", "foreground", "sky", "outside footprint", "negative jitter", "positive jitter"};
+            for (int trial = 0; trial < (rayHeight < height ? cases.length : 4); trial++) {
+                float jitter = trial == 3 ? -1.3f : trial == 4 ? -0.4f : trial == 5 ? 0.35f : 0f;
+                for (int y = 0; y < rayHeight; y++) {
+                    float center = height - (y + 0.5f - jitter) * height / rayHeight;
+                    rays.put(y, trial == 1 ? 0.998f : trial == 2 ? 1f : riverDepth(center));
+                }
+                glTextureSubImage2D(rtxDepth, 0, 0, 0, 1, rayHeight, GL_RED, GL_FLOAT, rays);
+                glClearTexImage(hostColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, depthOnly ? background : blue);
+                require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, state, false), "river composite");
+                int missed = 0, shifted = 0;
+                for (int y = 3; y < height - 3; y++) {
+                    int actual = readColor(0, y);
+                    boolean blocked = trial == 1 || trial == 3;
+                    if (actual == host && !blocked) missed++;
+                    else if (actual != (blocked ? host : (y + 1) << 16 | 0xe4be)) shifted++;
+                }
+                require(missed + shifted == 0, "grazing water " + height + "/" + rayHeight
+                        + " " + cases[trial] + " host rows=" + missed + " incorrect rows=" + shifted);
+                if (trial == 0 && height == 2 * rayHeight) {
+                    // Row 15 shares a nearer ray with 14. No slope can be inferred
+                    // across host-only transparency or a late change on that row.
+                    for (int i = 0; i < 3; i++) {
+                        glClearTexImage(hostColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, blue);
+                        glClearTexImage(fallback, 0, GL_RED, GL_FLOAT, stack.floats(1f));
+                        if (i == 0) glTextureSubImage2D(fallback, 0, 0, 14, 1, 1, GL_RED, GL_FLOAT, stack.floats(0.5f));
+                        if (i == 1) glTextureSubImage2D(hostColor, 0, 0, 14, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, background);
+                        if (i == 2) glTextureSubImage2D(physical, 0, 0, 14, 1, 1, GL_RG, GL_FLOAT, stack.floats(1f, 0f));
+                        require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                                0, 0, null, true, true, state, false), "river edge composite");
+                        require(readColor(0, 15) == host, "no river plane across a coverage break " + i);
+                    }
+                    glTextureSubImage2D(physical, 0, 0, 0, 1, height, GL_RG, GL_FLOAT, mask);
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "river OpenGL error");
+            System.out.println("PASS grazing water " + height + "/" + rayHeight + " preserves full-resolution reflections");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {hostColor, hostDepth, rtxColor, rtxDepth, physical, fallback});
         }
     }
 

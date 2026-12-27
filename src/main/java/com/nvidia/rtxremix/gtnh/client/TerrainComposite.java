@@ -395,13 +395,14 @@ final class TerrainComposite implements AutoCloseable {
                 return error <= depthTolerance(distance)
                     || (abs(traced - raster) <= 1.1 * slope && error <= 0.06 * distance);
             }
-            float planeDepthGradient(vec2 step, float depth) {
-                float before = terrainAt(uv - step);
-                float after = terrainAt(uv + step);
+            float planeDepthGradient(float before, float depth, float after) {
                 if (!surface(before) || !surface(after)) return 0.0;
                 float previous = depth - before, next = after - depth;
                 if (previous * next <= 0.0 || abs(previous - next) > 0.125 * max(abs(previous), abs(next))) return 0.0;
                 return 0.5 * (previous + next);
+            }
+            float planeDepthGradient(vec2 step, float depth) {
+                return planeDepthGradient(terrainAt(uv - step), depth, terrainAt(uv + step));
             }
             bool coveredPlaneMatchesRay(float traced, float raster, vec2 size, vec2 raySize) {
                 if (!surface(traced) || !any(lessThan(raySize, size))) return false;
@@ -795,8 +796,24 @@ final class TerrainComposite implements AutoCloseable {
                 vec2 point = remixUv(screenUv);
                 return writtenColor(point) && hitsAtOrBeyond(hostDepthFromRemix(texture(remixDepth, point).r), water);
             }
-            vec3 waterColor(float water) {
-                bool centerValid = validWaterRay(uv, water);
+            bool matchesWaterPlane(float traced, float water, vec2 adjacent) {
+                float rows = float(textureSize(terrainDepth, 0).y);
+                float rays = float(textureSize(remixDepth, 0).y);
+                // A level river recedes toward the top of the viewport. Verify the
+                // same visible plane on both sides before allowing any depth offset.
+                float slope = planeDepthGradient(adjacent.x, water, adjacent.y);
+                if (slope <= 0.0) return false;
+                // Primary depth is point sampled at the flipped, downscaled ray.
+                // Bound jitter to that texel, as in coveredPlaneMatchesRay. Only
+                // depth moves to the ray center, never the full-resolution color.
+                float center = 1.0 - (floor((1.0 - uv.y) * rays) + 0.5) / rays;
+                float expected = water + slope * (center - uv.y) * rows;
+                return surface(expected) && (hitsAtOrBeyond(traced, expected)
+                        || abs(traced - expected) <= slope * (0.5 * rows / rays) + 2.0 / 16777216.0);
+            }
+            vec3 waterColor(float water, float traced) {
+                // main already checked the center alpha and converted its depth.
+                bool centerValid = hitsAtOrBeyond(traced, water);
                 if (!repairEdges) {
                     if (!centerValid) discard;
                     return readRemixColor(remixUv(uv));
@@ -805,29 +822,35 @@ final class TerrainComposite implements AutoCloseable {
                 vec2 footprint = max(pixel, 1.0 / vec2(textureSize(remixDepth, 0)));
                 vec2 axes[4] = vec2[4](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
                 vec2 inward = vec2(0.0);
-                for (int index = 0; index < 4; index++) {
-                    vec2 axis = axes[index];
-                    if (!surface(visibleWater(uv + axis * footprint))) inward -= axis;
+                bool interior = true;
+                bool checkPlane = !centerValid && surface(traced) && footprint.y > pixel.y;
+                vec2 adjacent = vec2(1.0);
+                // Share the visibility test with the shoreline search. Only a failed
+                // reduced-depth center needs the two extra full-resolution rows.
+                for (int index = 0; index < (checkPlane ? 6 : 4); index++) {
+                    vec2 offset = index < 4 ? axes[index] * footprint
+                            : vec2(0.0, index == 4 ? -pixel.y : pixel.y);
+                    float d = visibleWater(uv + offset);
+                    if (index >= 4) adjacent[index - 4] = d;
+                    else if (!surface(d)) {
+                        inward -= axes[index];
+                        interior = false;
+                    }
+                }
+                if (checkPlane && interior && matchesWaterPlane(traced, water, adjacent)) {
+                    return readRemixColor(remixUv(uv));
                 }
                 vec2 samplePoint = uv;
-                if (dot(inward, inward) > 0.0 || !centerValid) {
-                    vec2 towardWater = clamp(inward, vec2(-1), vec2(1));
-                    vec2 candidate = uv + towardWater * footprint;
+                // Prefer the inward sample, then try the axes only for a missing center.
+                int first = dot(inward, inward) > 0.0 ? -1 : 0;
+                for (int index = first; index < (centerValid ? 0 : 4); index++) {
+                    vec2 step = index < 0 ? clamp(inward, vec2(-1), vec2(1)) : axes[index];
+                    vec2 candidate = uv + step * footprint;
                     float nearby = visibleWater(candidate);
                     if (surface(nearby) && validWaterRay(candidate, nearby)) {
                         samplePoint = candidate;
                         centerValid = true;
-                    }
-                }
-                if (!centerValid) {
-                    for (int index = 0; index < 4; index++) {
-                        vec2 candidate = uv + axes[index] * footprint;
-                        float nearby = visibleWater(candidate);
-                        if (surface(nearby) && validWaterRay(candidate, nearby)) {
-                            samplePoint = candidate;
-                            centerValid = true;
-                            break;
-                        }
+                        break;
                     }
                 }
                 if (!centerValid) discard;
@@ -1223,7 +1246,7 @@ final class TerrainComposite implements AutoCloseable {
                                 color = vec4(applyAerialPerspective(readRemixColor(tracedUv), viewDepth(nearest)), 1.0);
                             } else {
                                 float distance = viewDepth(nearest);
-                                vec3 lit = transitionWater(scatterWater(waterColor(nearest), nearest), distance);
+                                vec3 lit = transitionWater(scatterWater(waterColor(nearest, traced), nearest), distance);
                                 lit = applyAerialPerspective(lit, distance);
                                 if (!hostTranslucentDepthOnly) lit = fadeTerrain(lit, distance, pixel, afterWaterColor);
                                 color = vec4(lit, 1.0);
@@ -1386,7 +1409,7 @@ final class TerrainComposite implements AutoCloseable {
                 if (translucent) {
                     float water = visibleWater(uv);
                     if (!surface(water)) discard;
-                    vec3 lit = transitionWater(scatterWater(waterColor(water), water), viewDepth(water));
+                    vec3 lit = transitionWater(scatterWater(waterColor(water, traced), water), viewDepth(water));
                     color = vec4(applyAerialPerspective(lit, viewDepth(water)), 1.0);
                     return;
                 }

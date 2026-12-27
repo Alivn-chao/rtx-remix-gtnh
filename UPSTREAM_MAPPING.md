@@ -1120,3 +1120,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留提交顺序。E 类沿用 GTNH 的 SectionMask、未解析范围和实体变换。上游没有同时分流旧宿主回退几何和待加载区段框的深度附件。
 - **Required Differences** 旧路径只要存在未解析项就重画整张遮罩。框的顶点固定，只使用区段三坐标，可在相机、框坐标序列和已知网格身份均未变时复用。仍逐帧检查地形覆盖，不能据此证明材质已接管。Forge 扩边只作用于实际可见区段，纯模型顶点在两宿主上完全相同。若后续框形状依赖版本或材质，必须扩充缓存条件或停止复用。原生深度可取代重放时移除。
 - **Tests** 双分支依赖下的 JVM、5070 核心及兼容上下文、夜间 224 项，另在已安装的合并包副本和本次隔离集成包上核对原生手部。尚无本轮游戏帧时间。
+
+## 2026-12-28 · 掠射角水面与低分辨率主深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** NVIDIA 1.21.1 `mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer`、`RemixRenderer.compositeHostOutput`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`、renderer-core `texture/BlockTextureManager` 水面法线与透射材质。配对 `gl/GlInterop` 以 depthWidth、depthHeight 和 GL_NEAREST 导入深度，`rtxremix-java/native/include/remix_c.h` 定义 DEPTH 输出。公开 dxvk-remix `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 DEPTH 来自 m_downscaled.primaryDepth，`rtx_camera.cpp` 的 applyAndGetJitter。Angelica `CeleritasWorldRenderer.drawChunkLayer`。本地 `TerrainComposite.visiblePhysicalSurface / waterColor / coveredPlaneMatchesRay` 和 `GeometryDepthMask.renderPhysicalTranslucency`。
+- **Porting Strategy** B 类保留官方全分辨率颜色、水面材质与法线。E 类在宿主仍保留 Pass 1 时复用普通平面梯度检查，垂直方向按实际翻转的主深度纹素中心比较。仅对中心深度被拒且四向都属于可见水面的低分辨率内部像素，验证上下两行的投影深度斜率与采样范围。
+- **Required Differences** GTNH 的混合路径还要拒绝未覆盖的透明层和后绘制物体。把远处水面和偏近半行的射线当成同一点会误拒并露出宿主蓝水。保留同帧前后深度、颜色、遮罩与前景检查，不扩大通用深度容差。原生分辨率、有效中心和岸边保持原处理。若全场景归 NVIDIA 合成或提供逐输出像素的匹配深度，移除额外判定。
+- **Tests** `RenderOwnershipProbe.verifyGrazingWater` 在旧集成包复现 17/34 行漏色。两种依赖的隐藏 GL 实测与缺口反例见 BENCHMARKS。尚无修复后的游戏截图。
