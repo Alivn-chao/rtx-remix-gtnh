@@ -23,6 +23,7 @@ import static org.lwjgl.system.MemoryStack.stackPush;
 
 /** Runs the release JAR's real compositor in a hidden OpenGL 4.5 context. */
 final class RenderOwnershipProbe {
+    private static final TerrainComposite.RasterAccess LIVE = TerrainComposite.RasterAccess.LIVE_COLOR_AND_DEPTH;
     private static final int WIDTH = 21;
     private static final float OPAQUE = 0.90f;
     private static final float WATER = 0.70f;
@@ -103,6 +104,7 @@ final class RenderOwnershipProbe {
                 verifyOpaqueRegions();
                 verifyMixedOpticsRegions();
                 verifyDirectRegionsAfterResize();
+                verifyHostColorTiles();
                 verifyLocalHostSignFallback();
                 verifyEarlyPass0Fallback();
                 verifySharedOpaqueDepth(GL_DEPTH_COMPONENT24);
@@ -1831,6 +1833,86 @@ final class RenderOwnershipProbe {
         System.out.println("PASS whole-frame RTX color/depth, fog parity, same-frame fallbacks and asynchronous output counts");
     }
 
+    private static void verifyHostColorTiles() throws ReflectiveOperationException {
+        int width = 35, height = 19; // Six tiles with partial groups on both axes.
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8, width, height), depth = texture(GL_DEPTH_COMPONENT32F, width, height);
+        int rays = texture(GL_RGBA8, width, height), traced = texture(GL_R32F, 18, 10);
+        int foreign = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, width, height);
+        var previous = ImageBinding.read(0);
+        glBindImageTexture(0, foreign, 0, false, 0, GL_READ_WRITE, GL_R32F);
+        var binding = ImageBinding.read(0);
+        boolean sparse = TerrainComposite.SPARSE_HOST_COLOR && BORROW_DEPTH;
+        var field = TerrainComposite.class.getDeclaredField("rasterColor");
+        field.setAccessible(true);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, width, height);
+            var stats = new FramePathStats(1);
+            composite.frameStats(stats);
+            glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, stack.floats(OPAQUE));
+            glClearTexImage(traced, 0, GL_RED, GL_FLOAT, stack.floats(OPAQUE));
+            var red = stack.floats(1f, 0f, 0f, 1f);
+            var blue = stack.floats(0f, 0f, 1f, 1f);
+            var green = stack.floats(0f, 1f, 0f, 1f);
+            glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, red);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+            require(composite.checkpointLateRaster(target), "tile color checkpoint");
+            for (int trial = 0; trial < 6; trial++) {
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, red);
+                glClearTexImage(rays, 0, GL_RGBA, GL_FLOAT, green);
+                if (trial >= 1 && trial <= 3) {
+                    glTextureSubImage2D(host, 0, 16, 0, 1, 1, GL_RGBA, GL_FLOAT, blue);
+                    if (trial == 2) glTextureSubImage2D(host, 0, 34, 18, 1, 1, GL_RGBA, GL_FLOAT,
+                            stack.floats(1f, 0f, 0f, 0.5f));
+                    if (trial == 3) glTextureSubImage2D(rays, 0, 0, height - 1, 1, 1, GL_RGBA, GL_FLOAT,
+                            stack.floats(0f, 1f, 0f, 0f));
+                }
+                if (trial == 5) glTextureParameteri(host, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+                if (trial > 0) glClearTexImage(field.getInt(composite), 0, GL_RGBA, GL_FLOAT, green);
+                require(composite.drawTerrain(target, rays, traced, 0.05f, 256f, false, 0, 0, null, true, true,
+                        null, false, TerrainComposite.WorldOutput.DIRECT_IF_COVERED,
+                        trial == 4 ? TerrainComposite.RasterAccess.COPIES : LIVE, false), "tile draw");
+                require(binding.equals(ImageBinding.read(0)), "foreign image unit restored");
+                if (trial <= 3 && trial > 0) {
+                    require(readColor(16) == 0x0000ff, "late overlay at group boundary " + trial);
+                    if (trial == 3) require(readColor(0) == 0xff0000, "unwritten ray preserves unrelated tile");
+                } else {
+                    require(readColor(0) == 0x00ff00, "full direct without overlays " + trial);
+                }
+                if (trial == 0) continue;
+                int saved = field.getInt(composite);
+                var data = stack.malloc(width * height * 4);
+                glGetTextureImage(saved, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+                int stored = 0;
+                for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+                    boolean changed = x >= 16 && x < 32 && y < 16 && trial <= 3;
+                    boolean alpha = x >= 32 && y >= 16 && trial == 2;
+                    boolean written = !sparse || trial >= 4 || changed || alpha;
+                    int pos = (y * width + x) * 4;
+                    boolean wasGreen = data.get(pos + 1) == (byte) 255;
+                    if (!wasGreen) stored++;
+                    require(written != wasGreen, "unexpected color write or stale tile " + trial);
+                    if (alpha && x == 34 && y == 18) require((data.get(pos + 3) & 255) == 128, "alpha-only change");
+                }
+                if (trial == 1) require(stored == (sparse ? 256 : width * height), "single changed tile");
+                if (trial == 2) require(stored == (sparse ? 265 : width * height), "partial alpha-only tile");
+                if (trial == 4) require(composite.weatherHostColor() == saved, "weather has full host snapshot");
+            }
+            if (sparse) require(stats.status().contains("finalColorCopies=2 tiledColorFrames=4"), stats.status());
+            require(glGetError() == GL_NO_ERROR, "sparse host color OpenGL error");
+            System.out.println("PASS color tiles, late overlay, alpha, invalid ray, image state and weather sparse=" + sparse);
+        } finally {
+            previous.restore(0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {host, depth, rays, traced, foreign});
+        }
+    }
+
     private static void verifyDirectRegionsAfterResize() {
         int fbo = glCreateFramebuffers();
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -1859,7 +1941,7 @@ final class RenderOwnershipProbe {
                     require(composite.checkpointLateRaster(target), "resized regional checkpoint");
                     require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
                             shape, 0, null, true, true, null, false,
-                            TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false), "resized region draw");
+                            TerrainComposite.WorldOutput.DIRECT_IF_COVERED, LIVE, false), "resized region draw");
                     require(readColor(width - 1, height - 1) == 0xff0000, "last partial group is unowned");
                     int verified = regional ? 0x00ff00 : 0xff0000;
                     require(readColor(width - 1, 0) == verified && readColor(0, height - 1) == verified
@@ -1912,7 +1994,7 @@ final class RenderOwnershipProbe {
                     try {
                         drawn = composite.drawTerrain(target, rays, traced, 0.05f, 256f, false,
                                 0, 0, null, true, true, null, false,
-                                TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false);
+                                TerrainComposite.WorldOutput.DIRECT_IF_COVERED, LIVE, false);
                     } finally {
                         if (i >= 0) glEndQuery(GL_TIME_ELAPSED);
                     }
@@ -1982,7 +2064,7 @@ final class RenderOwnershipProbe {
                     boolean nativeDraw = trial == Trial.NATIVE || (trial == Trial.CLEAN && pass == 1);
                     require(composite.drawTerrain(target, rayColor, nativeDraw ? full : reduced,
                             0.05f, 256f, false, 0, 0, null, true, true, null, false,
-                            TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false), "opaque draw " + trial);
+                            TerrainComposite.WorldOutput.DIRECT_IF_COVERED, LIVE, false), "opaque draw " + trial);
                     if (latest[left] == HOST_OVERLAY) require(readColor(left) == HOST_OVERLAY, "overlay " + trial);
                     if (trial == Trial.BOTH) require(readColor(right) == HOST_BLEND, "second overlay");
                     boolean nativeWritten = nativeDraw && trial == Trial.CLEAN;
@@ -2086,7 +2168,7 @@ final class RenderOwnershipProbe {
                     colors(host, after);
                     depths(depth, afterDepth);
                     require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                            0, 0, null, true, true, state, false, mode, true, false), trials[trial]);
+                            0, 0, null, true, true, state, false, mode, LIVE, false), trials[trial]);
                     require(readColor(2) == HOST_BLEND && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                             "protected translucent pixel " + trials[trial]);
                     if (trial == 0) require(readColor(right) == RTX, "opaque neighbor keeps RTX");
@@ -2153,7 +2235,7 @@ final class RenderOwnershipProbe {
             depths(shapes, shape);
             require(composite.checkpointLateRaster(target), "direct chest depth-only checkpoint");
             require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                    shapes, 0, null, true, true, null, false, direct, true, false), "direct chest depth-only draw");
+                    shapes, 0, null, true, true, null, false, direct, LIVE, false), "direct chest depth-only draw");
             require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "direct output accepts submitted depth-only chest without overwriting host depth");
             require(stats.status().contains(BORROW_DEPTH ? "borrowedDepth=1" : "finalDepthCopies=1"), "direct output with models borrows live host depth");
@@ -2168,13 +2250,13 @@ final class RenderOwnershipProbe {
             depths(hostDepth, afterChest);
             require(composite.checkpointLateRaster(target), "direct chest color checkpoint");
             require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                    shapes, 0, null, true, true, null, false, direct, true, false), "direct chest color rejected");
+                    shapes, 0, null, true, true, null, false, direct, LIVE, false), "direct chest color rejected");
             require(readColor(2) == HOST_OVERLAY && readColor(0) == RTX,
                     "disallowed chest color change rejects direct output and preserves host color");
             colors(hostColor, chestColor);
             depths(hostDepth, afterChest);
             require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                    shapes, 0, null, true, true, null, false, direct, true, true), "direct chest color accepted");
+                    shapes, 0, null, true, true, null, false, direct, LIVE, true), "direct chest color accepted");
             require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "allowShapeColor accepts submitted chest color over depth-only terrain");
 
@@ -2190,7 +2272,7 @@ final class RenderOwnershipProbe {
             depths(hostDepth, afterChest);
             require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
                     shapes, 0, null, true, true, null, false,
-                    TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST, true, true), "host overlap at shape depth");
+                    TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST, LIVE, true), "host overlap at shape depth");
             require(readColor(2) == HOST_OVERLAY && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "a matching shape cannot overwrite a protected host overlay");
 
@@ -2204,7 +2286,7 @@ final class RenderOwnershipProbe {
             depths(hostDepth, afterChest);
             require(composite.checkpointLateRaster(target), "direct mismatched chest checkpoint");
             require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                    shapes, 0, null, true, true, null, false, direct, true, true), "direct mismatched chest draw");
+                    shapes, 0, null, true, true, null, false, direct, LIVE, true), "direct mismatched chest draw");
             require(readColor(3) == HOST_OVERLAY && readColor(0) == RTX,
                     "mismatched entity depth rejects direct output and preserves host entity");
 
@@ -2224,7 +2306,7 @@ final class RenderOwnershipProbe {
                 colors(hostColor, chestColor);
                 require(composite.checkpointLateRaster(target), "regional ownership checkpoint");
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        shapes, 0, null, true, true, null, false, direct, true, true), "regional model draw");
+                        shapes, 0, null, true, true, null, false, direct, LIVE, true), "regional model draw");
                 int adjacent = bad == 0 ? 1 : WIDTH - 2;
                 int other = bad == 0 ? WIDTH - 1 : 0;
                 require(readColor(bad) == HOST_OVERLAY && readColor(adjacent) == HOST_OVERLAY,
@@ -2236,14 +2318,14 @@ final class RenderOwnershipProbe {
                 glTextureSubImage2D(rayColor, 0, bad, 0, 1, 1, GL_RGBA, GL_FLOAT, stack.floats(0f, 0f, 0f, 0f));
                 colors(hostColor, chestColor);
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        shapes, 0, null, true, true, null, false, direct, true, true), "invalid alpha draw");
+                        shapes, 0, null, true, true, null, false, direct, LIVE, true), "invalid alpha draw");
                 require(readColor(other) == HOST_OVERLAY, "one unwritten RTX texel vetoes every region");
                 colors(rayColor, rtx);
                 traced[bad] = Float.NaN;
                 depths(rayDepth, traced);
                 colors(hostColor, chestColor);
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        shapes, 0, null, true, true, null, false, direct, true, true), "invalid depth draw");
+                        shapes, 0, null, true, true, null, false, direct, LIVE, true), "invalid depth draw");
                 require(readColor(other) == HOST_OVERLAY, "one invalid RTX depth vetoes every region");
                 traced[bad] = OPAQUE;
                 depths(rayDepth, traced);
@@ -2283,7 +2365,7 @@ final class RenderOwnershipProbe {
                         CameraInfoParameterizedEXT.builder().forward(0, -0.5f, 0.866f).right(1, 0, 0).up(0, 0.866f, 0.5f).build(),
                         1f, 1f, depthOnlyPass1);
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, opticsState, false, direct, true, false),
+                        0, 0, null, true, true, opticsState, false, direct, LIVE, false),
                         "direct optics draw depthOnly=" + depthOnlyPass1);
                 require(readColor(4) != RTX && readColor(4) != HOST_BLEND && Math.abs(readDepth(4) - WATER) < 1e-6f,
                         "direct water applies scattering and preserves host water depth (got color=%06x depth=%.5f)"
@@ -2309,7 +2391,7 @@ final class RenderOwnershipProbe {
                 var badState = new TerrainComposite.DeferredTranslucency(physical, 0, true, true, true,
                         new CameraInfoParameterizedEXT(), 0f, 0f, false);
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, badState, false, direct, true, false), "direct bad pass1 draw");
+                        0, 0, null, true, true, badState, false, direct, LIVE, false), "direct bad pass1 draw");
                 require(readColor(5) == HOST_OVERLAY && Math.abs(readDepth(5) - 0.25f) < 1e-6f,
                         "closer unowned Pass 1 depth rejects direct output and preserves host");
 
@@ -2326,7 +2408,7 @@ final class RenderOwnershipProbe {
                 lateOverlay[4] = HOST_OVERLAY;
                 colors(hostColor, lateOverlay);
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, opticsState, false, direct, true, false), "direct late overlay draw");
+                        0, 0, null, true, true, opticsState, false, direct, LIVE, false), "direct late overlay draw");
                 require(readColor(4) == HOST_OVERLAY,
                         "late particle/overlay after Pass 1 rejects direct output and preserves overlay");
             }
@@ -2403,7 +2485,7 @@ final class RenderOwnershipProbe {
                 depths(hostDepth, tileDepth);
                 require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
                         shapes, 0, null, true, true, state, false,
-                        TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST, true, true), "protected sign composite");
+                        TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST, LIVE, true), "protected sign composite");
                 require(readColor(1) == RTX && readColor(2) == 0x3b2a14, "sign stays over the glass and model");
                 require(Math.abs(readDepth(2) - 0.55f) < 1e-6f, "sign preserves authoritative host depth");
             }

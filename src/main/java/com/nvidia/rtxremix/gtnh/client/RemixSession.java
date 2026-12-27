@@ -1377,8 +1377,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 hostFar, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
-                requireTerrainCoverage, deferred, seedNativeDepth, output, !weather.hasPendingDraws(),
-                allowShapeColor)) {
+                requireTerrainCoverage, deferred, seedNativeDepth, output,
+                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.COPIES
+                        : TerrainComposite.RasterAccess.LIVE_COLOR_AND_DEPTH, allowShapeColor)) {
             if (verifyNativeOutput) directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
             return false;

@@ -826,3 +826,7 @@ opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、
 ### 2026-12-28 · 水面行间漏色
 
 保留合并版原生手部与法线初始化。请对照 `TerrainComposite.matchesWaterPlane`、`visibleWater` 和 1.21.1 GlInterop 的最近邻降采样深度，检查同一行全分辨率颜色、上下遮罩缺口与前景安全。旧包与新包的离屏结果见 BENCHMARKS。正式实例未动，建议后续只做一次河道固定视角和缓慢转头对照，记录实际深度尺寸。
+
+### 2026-12-28 · 同帧颜色快照
+
+请检查合并树的 isHandPixel 也使用 rasterAt，分别覆盖颜色变化、仅深度手部、未写入 RTX 和天气。统计 finalColorCopies、tiledColorFrames 与 writtenColorTiles / sampledColorTiles，前两项为提交数，后两项为异步样本。部分覆盖下耗时有回退，先不开默认。

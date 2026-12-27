@@ -24,6 +24,7 @@ final class FramePathStats {
     private long mixedChecks, mixedSamples, mixedInvalid, mixedDirectGroups, mixedTotalGroups;
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
     private long borrowedHandDepth, handDepthCopies;
+    private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -87,6 +88,17 @@ final class FramePathStats {
         }
         mixedDirectGroups += expected - rejected;
         mixedTotalGroups += expected;
+    }
+
+    void finalColor(boolean tiled) {
+        if (tiled) tiledColorFrames++;
+        else finalColorCopies++;
+    }
+
+    void colorTiles(int copied, int completed, int expected) {
+        if (expected <= 0 || completed != expected || copied < 0 || copied > expected) return;
+        sampledColorTiles += expected;
+        writtenColorTiles += copied;
     }
 
     void early(Early reason) { early[reason.ordinal()]++; }
@@ -164,6 +176,8 @@ final class FramePathStats {
         return result.append(", finalDepthCopies=").append(finalDepthCopies)
                 .append(" borrowedDepth=").append(borrowedDepth)
                 .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
+                .append(" finalColorCopies=").append(finalColorCopies).append(" tiledColorFrames=").append(tiledColorFrames)
+                .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

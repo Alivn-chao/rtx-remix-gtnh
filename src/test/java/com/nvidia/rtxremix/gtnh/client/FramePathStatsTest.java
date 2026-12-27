@@ -103,4 +103,19 @@ class FramePathStatsTest {
         stats.finalDepth(false, true);
         assertTrue(stats.status().contains("finalDepthCopies=1 borrowedDepth=1"));
     }
+
+    @Test
+    void countsSnapshotsSeparatelyFromValidatedGpuSamples() {
+        var stats = new FramePathStats(1);
+        stats.finalColor(false);
+        stats.finalColor(true);
+        stats.finalColor(true);
+        stats.colorTiles(0, 6, 6);
+        stats.colorTiles(2, 6, 6);
+        stats.colorTiles(4, 5, 6);
+        stats.colorTiles(-1, 6, 6);
+        stats.colorTiles(7, 6, 6);
+        stats.colorTiles(0, 0, 0);
+        assertTrue(stats.status().contains("finalColorCopies=1 tiledColorFrames=2 writtenColorTiles=2 sampledColorTiles=12"));
+    }
 }

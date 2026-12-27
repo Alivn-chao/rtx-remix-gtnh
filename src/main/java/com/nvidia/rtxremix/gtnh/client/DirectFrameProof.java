@@ -9,7 +9,9 @@ import static org.lwjgl.opengl.GL45C.*;
 @Lwjgl3Aware
 final class DirectFrameProof implements AutoCloseable {
     static final int WORKGROUP_SIZE = 16;
-    private static final int RESULT_BYTES = 2 * Integer.BYTES;
+    private static final int TEXEL_BYTES = 2 * Integer.BYTES;
+    static final int HEADER_TEXELS = 2;
+    private static final int HEADER_BYTES = HEADER_TEXELS * TEXEL_BYTES;
     private static final String SHADER = """
             #version 430 core
             layout(local_size_x = %d, local_size_y = %d) in;
@@ -29,6 +31,9 @@ final class DirectFrameProof implements AutoCloseable {
             layout(binding = 15) uniform sampler2D beforeHandColor;
             layout(binding = 16) uniform sampler2D terrainColor;
             layout(binding = 17) uniform sampler2D terrainDepth;
+            layout(rgba8, binding = 0) writeonly uniform image2D changedColor;
+            uniform sampler2D colorReference;
+            uniform bool trackColor;
             uniform bool compareHost;
             uniform bool allowReducedDepth;
             uniform bool compareBeforeHand;
@@ -41,15 +46,18 @@ final class DirectFrameProof implements AutoCloseable {
             uniform vec2 clipPlanes;
             uniform ivec2 frameSize;
             uniform bool regional;
-            // RG32UI texel zero is the frame header. Each subsequent texel holds
-            // two adjacent workgroup results. A bad RTX input vetoes every region.
+            // Two RG32UI header texels, followed by two tile flags per texel.
+            // A bad RTX input vetoes every direct region but not the color snapshot.
             layout(std430, binding = 0) buffer FrameOutputProof {
                 uint rejected;
                 uint completedGroups;
-                uint accepted[];
+                uint copiedGroups;
+                uint padding;
+                uint flags[];
             };
             const uint INVALID_FRAME = 0x80000000u;
             shared uint groupRejected;
+            shared uint colorChanged;
             shared uint groupInvalid;
             shared ivec2 sharedDepthSize;
             shared uint sharedNativeDepth;
@@ -88,9 +96,8 @@ final class DirectFrameProof implements AutoCloseable {
                 return !(depth > 0.0 && depth <= 1.0);
             }
 
-            bool changedHostLayer(ivec2 pixel) {
-                vec3 cF = (compareBeforeHand ? texelFetch(beforeHandColor, pixel, 0)
-                        : texelFetch(rasterColor, pixel, 0)).rgb;
+            bool changedHostLayer(ivec2 pixel, vec4 current) {
+                vec3 cF = (compareBeforeHand ? texelFetch(beforeHandColor, pixel, 0) : current).rgb;
                 float dF = texelFetch(rasterDepth, pixel, 0).r;
                 float d0 = texelFetch(terrainDepth, pixel, 0).r;
                 vec3 c0 = texelFetch(terrainColor, pixel, 0).rgb;
@@ -144,6 +151,7 @@ final class DirectFrameProof implements AutoCloseable {
                 ivec2 size = frameSize;
                 if (gl_LocalInvocationIndex == 0u) {
                     groupRejected = 0u;
+                    colorChanged = 0u;
                     ivec2 depthSize = textureSize(remixDepth, 0);
                     sharedDepthSize = depthSize;
                     bool nativeDepth = all(equal(size, depthSize));
@@ -151,7 +159,7 @@ final class DirectFrameProof implements AutoCloseable {
                     bool invalid = any(notEqual(size, textureSize(remixColor, 0)))
                             || any(lessThanEqual(depthSize, ivec2(0)))
                             || (!nativeDepth && !allowReducedDepth)
-                            || (regional && uint(accepted.length()) < gl_NumWorkGroups.x * gl_NumWorkGroups.y);
+                            || (regional && uint(flags.length()) < gl_NumWorkGroups.x * gl_NumWorkGroups.y);
                     if (!invalid && compareHost) {
                         ivec2 hostColorSize = compareBeforeHand ? textureSize(beforeHandColor, 0) : textureSize(rasterColor, 0);
                         invalid = any(notEqual(size, textureSize(rasterDepth, 0)))
@@ -177,26 +185,39 @@ final class DirectFrameProof implements AutoCloseable {
                     groupInvalid = invalid ? 1u : 0u;
                 }
                 barrier();
-                if (groupInvalid != 0u) {
-                    if (gl_LocalInvocationIndex == 0u) {
-                        atomicOr(rejected, INVALID_FRAME);
-                        atomicAdd(completedGroups, 1u);
-                    }
-                    return;
-                }
                 ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-                if (all(lessThan(pixel, size))) {
-                    if (invalidRay(pixel, size, sharedDepthSize, sharedNativeDepth != 0u)) {
-                        atomicOr(groupRejected, INVALID_FRAME);
-                    } else if (compareHost && changedHostLayer(pixel)) {
-                        atomicOr(groupRejected, 1u);
+                bool inside = all(lessThan(pixel, size));
+                vec4 current = vec4(0.0);
+                if (inside) {
+                    // The snapshot must remain complete even if an invalid RTX ray
+                    // rejects the entire frame. Compare all four channels, including
+                    // alpha used by the hybrid sky and transparency paths.
+                    if (trackColor) {
+                        current = texelFetch(rasterColor, pixel, 0);
+                        if (any(notEqual(current, texelFetch(colorReference, pixel, 0)))) {
+                            atomicOr(colorChanged, 1u);
+                        }
+                    } else if (compareHost && !compareBeforeHand && groupInvalid == 0u) {
+                        current = texelFetch(rasterColor, pixel, 0);
+                    }
+                    if (groupInvalid == 0u) {
+                        if (invalidRay(pixel, size, sharedDepthSize, sharedNativeDepth != 0u)) {
+                            atomicOr(groupRejected, INVALID_FRAME);
+                        } else if (compareHost && changedHostLayer(pixel, current)) {
+                            atomicOr(groupRejected, 1u);
+                        }
                     }
                 }
                 barrier();
+                if (trackColor && inside && colorChanged != 0u) imageStore(changedColor, pixel, current);
                 if (gl_LocalInvocationIndex == 0u) {
-                    if (regional) {
+                    if (groupInvalid != 0u) groupRejected = INVALID_FRAME;
+                    if (regional || trackColor) {
                         uint index = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-                        accepted[index] = groupRejected == 0u ? 1u : 0u;
+                        // Color reuse is independent of whether direct output was accepted.
+                        if (trackColor && colorChanged != 0u) atomicAdd(copiedGroups, 1u);
+                        flags[index] = (groupRejected == 0u ? 1u : 0u)
+                                | (trackColor && colorChanged == 0u ? 2u : 0u);
                     }
                     if (groupRejected != 0u) {
                         if (!regional || (groupRejected & INVALID_FRAME) != 0u) atomicOr(rejected, INVALID_FRAME);
@@ -208,6 +229,8 @@ final class DirectFrameProof implements AutoCloseable {
             """.formatted(WORKGROUP_SIZE, WORKGROUP_SIZE);
 
     private final int program = GlProgram.compute(SHADER);
+    private final int trackColor = glGetUniformLocation(program, "trackColor");
+    private final int colorReference = glGetUniformLocation(program, "colorReference");
     private final int compareHost = glGetUniformLocation(program, "compareHost");
     private final int allowReducedDepth = glGetUniformLocation(program, "allowReducedDepth");
     private final int compareBeforeHand = glGetUniformLocation(program, "compareBeforeHand");
@@ -225,14 +248,15 @@ final class DirectFrameProof implements AutoCloseable {
     private int allocatedBytes;
     private final int texture = glCreateTextures(GL_TEXTURE_BUFFER);
 
-    // Snapshot the two proof words before the next dispatch overwrites them. Never
+    // Snapshot only the header before the next dispatch overwrites them. Never
     // wait for the result or reuse an in-flight copy, even across a stats reset.
     private int snapshot, expectedGroups;
     private long fence;
     private FramePathStats.Proof sampledPath;
+    private boolean sampledColor;
     private FramePathStats recipient;
 
-    void sample(FramePathStats stats, FramePathStats.Proof path, int groups) {
+    void sample(FramePathStats stats, FramePathStats.Proof path, int groups, boolean track) {
         stats.check(path);
         if (!stats.sampleDue()) return;
         if (fence != 0) {
@@ -242,28 +266,30 @@ final class DirectFrameProof implements AutoCloseable {
             fence = 0;
             if (recipient == stats) {
                 try (var stack = MemoryStack.stackPush()) {
-                    var words = stack.mallocInt(2);
+                    var words = stack.mallocInt(HEADER_BYTES / Integer.BYTES);
                     glGetNamedBufferSubData(snapshot, 0, words);
                     stats.proof(sampledPath, words.get(0), words.get(1), expectedGroups);
+                    if (sampledColor) stats.colorTiles(words.get(2), words.get(1), expectedGroups);
                 }
             }
         }
         if (snapshot == 0) {
             snapshot = glCreateBuffers();
-            glNamedBufferStorage(snapshot, RESULT_BYTES, GL_CLIENT_STORAGE_BIT);
+            glNamedBufferStorage(snapshot, HEADER_BYTES, GL_CLIENT_STORAGE_BIT);
         }
-        glCopyNamedBufferSubData(result, snapshot, 0, 0, RESULT_BYTES);
+        glCopyNamedBufferSubData(result, snapshot, 0, 0, HEADER_BYTES);
         fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         recipient = stats;
         sampledPath = path;
         expectedGroups = groups;
+        sampledColor = track;
     }
 
     // Keep the buffer through camera motion and only grow on a larger target.
     // Every dispatched group writes its own word. No CPU-side map or mask clear.
     private void ensureResult(int texels) {
         // Reserve one RG32UI pair for the unsized SSBO tail even in whole-frame mode.
-        int required = Math.max(2, texels) * RESULT_BYTES;
+        int required = Math.max(HEADER_TEXELS + 1, texels) * TEXEL_BYTES;
         if (required <= allocatedBytes) return;
         glNamedBufferData(result, required, GL_DYNAMIC_DRAW);
         glTextureBuffer(texture, GL_RG32UI, result);
@@ -272,21 +298,30 @@ final class DirectFrameProof implements AutoCloseable {
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand) {
         return check(width, height, compareSnapshots, reducedDepthAllowed, beforeHand,
-                false, false, false, false, false, false, false, 0.05f, 256f);
+                false, false, false, false, false, false, false, 0.05f, 256f, 0, 0, 0);
     }
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand,
             boolean shapes, boolean allowShapeColor, boolean optics, boolean masked, boolean writesDepth, boolean translucentDepthOnly,
-            boolean allowRegions, float near, float far) {
-        int texels = 1 + (groupCount(width, height) + 1) / 2;
+            boolean allowRegions, float near, float far, int source, int destination, int referenceUnit) {
+        int texels = HEADER_TEXELS + (groupCount(width, height) + 1) / 2;
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
         if (masked && (!useRegions || !optics || shapes || !writesDepth || translucentDepthOnly)) return 0;
-        ensureResult(useRegions ? texels : 1);
+        boolean track = source != 0;
+        if (track && (texels > maxResultTexels || !compareSnapshots || source == destination)) return 0;
+        ensureResult(useRegions || track ? texels : HEADER_TEXELS);
+        var previousDestination = track ? ImageBinding.read(0) : null;
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         try (var binding = new Binding(); var stack = MemoryStack.stackPush()) {
-            glNamedBufferSubData(result, 0, stack.ints(0, 0));
+            glNamedBufferSubData(result, 0, stack.ints(0, 0, 0, 0));
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, result);
             glUseProgram(program);
+            if (track) {
+                glBindImageTexture(0, destination, 0, false, 0, GL_WRITE_ONLY, GL_RGBA8);
+                glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            }
+            glProgramUniform1i(program, trackColor, track ? 1 : 0);
+            glProgramUniform1i(program, colorReference, referenceUnit);
             glProgramUniform1i(program, regional, useRegions ? 1 : 0);
             glProgramUniform1i(program, compareHost, compareSnapshots ? 1 : 0);
             glProgramUniform1i(program, allowReducedDepth, reducedDepthAllowed ? 1 : 0);
@@ -300,9 +335,11 @@ final class DirectFrameProof implements AutoCloseable {
             glProgramUniform2f(program, clipPlanes, near, far);
             glProgramUniform2i(program, frameSize, width, height);
             glDispatchCompute(groups(width), groups(height), 1);
-            glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+            glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT
+                    | (track ? GL_TEXTURE_UPDATE_BARRIER_BIT : 0));
             return texture;
         } finally {
+            if (track) previousDestination.restore(0);
             glUseProgram(previousProgram);
         }
     }

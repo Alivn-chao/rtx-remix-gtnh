@@ -1128,3 +1128,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留官方全分辨率颜色、水面材质与法线。E 类在宿主仍保留 Pass 1 时复用普通平面梯度检查，垂直方向按实际翻转的主深度纹素中心比较。仅对中心深度被拒且四向都属于可见水面的低分辨率内部像素，验证上下两行的投影深度斜率与采样范围。
 - **Required Differences** GTNH 的混合路径还要拒绝未覆盖的透明层和后绘制物体。把远处水面和偏近半行的射线当成同一点会误拒并露出宿主蓝水。保留同帧前后深度、颜色、遮罩与前景检查，不扩大通用深度容差。原生分辨率、有效中心和岸边保持原处理。若全场景归 NVIDIA 合成或提供逐输出像素的匹配深度，移除额外判定。
 - **Tests** `RenderOwnershipProbe.verifyGrazingWater` 在旧集成包复现 17/34 行漏色。两种依赖的隐藏 GL 实测与缺口反例见 BENCHMARKS。尚无修复后的游戏截图。
+
+## 2026-12-28 · P0-3 在直出检查中保存变化的宿主颜色
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** 1.21.1 `mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer`、`RemixRenderer.compositeHostOutput` 和 `gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`，配对 `gl/GlInterop.copyFromFramebuffer`，公开 dxvk-remix `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 FINAL_COLOR 与 Present。Angelica `CeleritasWorldRenderer.drawChunkLayer`。本地 `RemixSession` 后期提交、`DirectFrameProof.check`、`TerrainComposite.draw`、`TessellatorColorHandoff` 的图像单元保护。
+- **Porting Strategy** B 类复用主输出与 HUD 交付顺序。E 类将既有同帧检查与颜色快照合并到同一计算派发，每个 16×16 分组独立记录直出和颜色复用资格。任何 RGBA 变化都写完整组，跨组取样按实际坐标查表。诊断只异步读取 16 字节头部。
+- **Required Differences** 宿主手部、第三方覆盖与透明绘制仍会改变帧缓冲。只有调用者允许、深度可借用、颜色为匹配尺寸的正常 RGBA8 且具备后期直出检查时才尝试。雨雪、未通过的附件、CPU 侧拒绝检查仍复制整图。无效射线否决直出但保留所有颜色变化。上游能独占全部世界及手部时移除桥接。
+- **Tests** 开关、混合区域、禁用借用和禁用分区、手部、边界、透明度与 GPU 延迟统计。收益依赖覆盖物，保持默认关闭，详见 BENCHMARKS。
