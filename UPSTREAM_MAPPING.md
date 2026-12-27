@@ -1112,3 +1112,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留上游实体提交和最终显示。E 类仅缩减 GTNH 现有 GeometryDepthMask 的部件重放范围。复用上传时从实际顶点获得的 DepthBounds、现有 ShapeBatch 顺序、实例化和深度附件。
 - **Required Differences** 1.7.10 同时保留未接管的 TESR。直接覆盖无法识别宿主遮挡，整批缓存遇到一个动画部件就会失效。只有目标尺寸、GL 深度状态、上次纯模型遮罩都可信且变化局部时才清除和重画对应矩形，未知投影和大范围变化退回完整重放。未按视锥删除 RTX 实例。若宿主能直接提供等价的已提交部件深度，则移除此重放。
 - **Tests** 439 个 JVM 用例，RTX 5070 OpenGL 核心与兼容上下文，默认、关闭局部更新和关闭全部模型复用，224 项夜间对照。另在 9ffcc02 隔离副本叠加灯光修正后 535 项 JVM 通过。实机待复核。
+
+## 2026-12-27 · P0-3 待解析区段与 Forge 纯模型
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** NVIDIA `renderer-core/.../entity/RemixEntitySubmitter.submitEntity`、1.21.1 `mixin/WorldRendererMixin` 地形层跳过逻辑、`RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`、配对 `gl/GlInterop.copyFromFramebuffer`、公开 dxvk-remix `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_Present`。Angelica `CeleritasWorldRenderer.drawChunkLayer`、`VanillaModelMeshes.renderChest`。本地 `ChunkManager` 遍历透明层、`TerrainScene` 分流、`GeometryDepthMask.drawSectionBounds` 和 `renderShapes`。
+- **Porting Strategy** B 类保留提交顺序。E 类沿用 GTNH 的 SectionMask、未解析范围和实体变换。上游没有同时分流旧宿主回退几何和待加载区段框的深度附件。
+- **Required Differences** 旧路径只要存在未解析项就重画整张遮罩。框的顶点固定，只使用区段三坐标，可在相机、框坐标序列和已知网格身份均未变时复用。仍逐帧检查地形覆盖，不能据此证明材质已接管。Forge 扩边只作用于实际可见区段，纯模型顶点在两宿主上完全相同。若后续框形状依赖版本或材质，必须扩充缓存条件或停止复用。原生深度可取代重放时移除。
+- **Tests** 双分支依赖下的 JVM、5070 核心及兼容上下文、夜间 224 项，另在已安装的合并包副本和本次隔离集成包上核对原生手部。尚无本轮游戏帧时间。

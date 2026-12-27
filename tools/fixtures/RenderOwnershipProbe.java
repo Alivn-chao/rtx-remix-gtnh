@@ -107,7 +107,9 @@ final class RenderOwnershipProbe {
                 verifyTranslucentMaskReuse();
                 verifyDistantWaterMaskReuse();
                 verifySectionMaskReuse();
-                verifyMovingShapeDepth();
+                verifyMovingShapeDepth(false);
+                verifyMovingShapeDepth(true);
+                verifyPendingBoundsReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyReconstructedEdge();
@@ -147,7 +149,9 @@ final class RenderOwnershipProbe {
             verifyTranslucentMaskReuse();
             verifyDistantWaterMaskReuse();
             verifySectionMaskReuse();
-            verifyMovingShapeDepth();
+            verifyMovingShapeDepth(false);
+            verifyMovingShapeDepth(true);
+            verifyPendingBoundsReuse();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
             glEnable(GL_BLEND);
@@ -237,6 +241,64 @@ final class RenderOwnershipProbe {
         }
         require(glGetError() == GL_NO_ERROR, "chest cleanup OpenGL error");
         System.out.println("PASS chest depth buffer release repeated without a stale handle");
+    }
+
+    private static void verifyPendingBoundsReuse() {
+        int width = 269, height = 139;
+        var view = new Matrix4f();
+        var projection = new Matrix4f().ortho(-134, 135, -69, 70, 1, 128);
+        var camera = new SceneCamera();
+        camera.update(view, projection, 0, 0, 0);
+        var pending = new ArrayList<TerrainSection.Build>();
+        for (int i = 0; i < 128; i++) {
+            pending.add(new TerrainSection.Build((i % 16 - 8) * 16, (i / 16 - 4) * 16, -48, new Object(), i));
+        }
+        var expected = new float[width * height];
+        var actual = new float[expected.length];
+        int buffer = glCreateBuffers();
+        glNamedBufferStorage(buffer, new float[]{1, 1, 0, 13, 1, 0, 1, 13, 0}, 0);
+        var meshes = new ArrayList<TerrainScene.DepthGeometry>();
+        try (var mask = new GeometryDepthMask()) {
+            java.util.function.IntSupplier draw =
+                    () -> mask.renderTranslucentFallback(width, height, camera, meshes, pending, false);
+            int first = countPrimitives(draw, 128 * 12, "initial pending bounds");
+            glGetTextureImage(first, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            for (int i = 0; i < 30; i++) {
+                // Owner changes without geometry changes still describe the same padded box.
+                var old = pending.get(i);
+                pending.set(i, new TerrainSection.Build(old.x(), old.y(), old.z(), new Object(), -i));
+                int next = countPrimitives(draw, 0, "unchanged pending bounds");
+                glGetTextureImage(next, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "pending bounds depth unchanged");
+            }
+            int center = 8 + 4 * 16;
+            pending.set(center, new TerrainSection.Build(0, 0, -32, new Object(), 1));
+            int replaced = countPrimitives(draw, 128 * 12, "moved pending box in reused list");
+            glGetTextureImage(replaced, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            int probe = 76 * width + 141;
+            require(actual[probe] < expected[probe], "changed box comes forward");
+            pending.remove(center);
+            int removed = countPrimitives(draw, 127 * 12, "one pending box resolved");
+            glGetTextureImage(removed, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(actual[probe] == 1f, "resolved box leaves no stale depth");
+            meshes.add(new TerrainScene.DepthGeometry(buffer, 3, 0, 0, -32));
+            countPrimitives(draw, 127 * 12 + 1, "fallback mesh added");
+            countPrimitives(draw, 0, "stable fallback mesh and pending bounds");
+            meshes.set(0, new TerrainScene.DepthGeometry(buffer, 3, 0, 0, -32));
+            countPrimitives(draw, 127 * 12 + 1, "new fallback geometry with a recycled name");
+            camera.update(view, projection, 1, 0, 0);
+            countPrimitives(draw, 127 * 12 + 1, "camera moved over pending geometry");
+            mask.invalidateCache();
+            countPrimitives(draw, 127 * 12 + 1, "reload pending geometry");
+            pending.clear();
+            countPrimitives(draw, 1, "no pending geometry");
+            countPrimitives(draw, 0, "stable mesh after pending clears");
+            require(mask.reusedTranslucentMasks() == 32, "pending fallback mask hits");
+            require(glGetError() == GL_NO_ERROR, "pending bounds GL state");
+        } finally {
+            glDeleteBuffers(buffer);
+        }
+        System.out.println("PASS pending box cache, changed, resolved, mesh replacement, motion and reset");
     }
 
     private static void verifyUnresolvedSectionBounds() {
@@ -2284,7 +2346,7 @@ final class RenderOwnershipProbe {
         return pixels;
     }
 
-    private static void verifyMovingShapeDepth() {
+    private static void verifyMovingShapeDepth(boolean forgeExpansion) {
         boolean partial = REUSE_SHAPES && Boolean.parseBoolean(
                 System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
         int width = 321, height = 137;
@@ -2318,12 +2380,12 @@ final class RenderOwnershipProbe {
                 }
                 int full = frame == 31 ? 128 : 129;
                 reference.invalidateCache();
-                int control = countPrimitives(() -> reference.renderShapes(width, height, null, List.of(), false, models),
+                int control = countPrimitives(() -> reference.renderShapes(width, height, null, List.of(), forgeExpansion, models),
                         full, "reference shape replay");
                 glGetTextureImage(control, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
                 int narrowed = frame == 0 ? 129 : frame == 31 ? 1 : frame == 32 ? 2 : frame == 33 ? 0 : 3;
                 int count = frame == 33 && REUSE_SHAPES ? 0 : partial ? narrowed : full;
-                int depth = countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                int depth = countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), forgeExpansion, models),
                         count, "moving part frame " + frame);
                 glGetTextureImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
                 require(Arrays.equals(expected, actual), "full and partial depth differ at frame " + frame);
@@ -2341,14 +2403,14 @@ final class RenderOwnershipProbe {
             glDisablei(GL_SCISSOR_TEST, 0);
             // This small addition fits in the gap between the four central parts.
             models.add(mesh, buffer, 3, new Matrix4f().scale(0.005f), bounds);
-            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), forgeExpansion, models),
                     partial ? 1 : 130, "new independent shape");
             require(!glIsEnabledi(GL_SCISSOR_TEST, 0), "restore disabled scissor");
             models.add(mesh, buffer, 3, new Matrix4f(), DepthBounds.UNBOUNDED);
-            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), forgeExpansion, models),
                     131, "unknown changed bounds force full depth replay");
             mask.invalidateCache();
-            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), forgeExpansion, models),
                     131, "reload invalidates partial depth");
             // A chest's lid and knob can be far apart in the sorted list while touching the same pixels.
             for (int frame = 0; frame < 3; frame++) {
@@ -2366,9 +2428,9 @@ final class RenderOwnershipProbe {
                 }
                 if (frame == 0) mask.invalidateCache();
                 reference.invalidateCache();
-                int control = reference.renderShapes(width, height, null, List.of(), false, models);
+                int control = reference.renderShapes(width, height, null, List.of(), forgeExpansion, models);
                 glGetTextureImage(control, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
-                int next = countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                int next = countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), forgeExpansion, models),
                         partial && frame > 0 ? 5 : 128, "separated animated parts");
                 glGetTextureImage(next, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
                 require(Arrays.equals(expected, actual), "sparse animation depth matches at " + frame);
@@ -2379,7 +2441,7 @@ final class RenderOwnershipProbe {
             if (enabled) glEnablei(GL_SCISSOR_TEST, 0); else glDisablei(GL_SCISSOR_TEST, 0);
             glDeleteBuffers(buffer);
         }
-        System.out.println("PASS partial depth for moving, departing and overlapping parts, partial=" + partial);
+        System.out.println("PASS partial depth for moving, departing and overlapping parts, partial=" + partial + " Forge=" + forgeExpansion);
     }
 
     private static void verifySectionMaskReuse() {
@@ -2468,6 +2530,14 @@ final class RenderOwnershipProbe {
                     "leaf and machine mask counters");
             require(mask.reusedTranslucentMasks() == 0 && mask.reusedShapeMasks() == 0,
                     "section cache never credited as optical or model-only reuse");
+            models.add(mesh, part, 3, new Matrix4f().translation(0, 0, -0.9f));
+            countPrimitives(machines, 1, "Forge model without sections");
+            sections.add(new TerrainScene.DepthGeometry(buffer, 6, 1000, 0, -16));
+            countPrimitives(machines, REUSE_SHAPES ? 0 : 1, "culled Forge sections do not affect models");
+            sections.set(0, new TerrainScene.DepthGeometry(buffer, 6, 0, 0, -16));
+            countPrimitives(machines, 3, "section enters the frustum");
+            sections.clear();
+            countPrimitives(machines, 1, "visible section leaves the frustum");
             System.out.println("PASS section mask draws, depth and reset, static section reuses="
                     + mask.reusedSectionMasks());
         } finally {

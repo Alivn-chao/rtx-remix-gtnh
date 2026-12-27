@@ -159,7 +159,9 @@ final class GeometryDepthMask implements AutoCloseable {
         if (!hasSections && models.isEmpty()) return 0;
         if (batchShapeDraws && models.count >= MIN_SHAPE_INSTANCES) models.groupByGeometry();
         boolean sectionCandidate = hasSections && REUSE_SECTION_MASKS && (models.isEmpty() || REUSE_SHAPE_MASKS);
-        boolean modelCandidate = !hasSections && !forgeExpansion && REUSE_SHAPE_MASKS;
+        // Forge expansion only affects visible section vertices. Model-only depth uses
+        // identical geometry and clip matrices on both hosts, including after frustum culling.
+        boolean modelCandidate = !hasSections && REUSE_SHAPE_MASKS;
         // Model transforms alone do not include the camera-relative offsets of terrain sections.
         boolean cacheSections = sectionCandidate && cacheSectionView(camera);
         if (cacheSections && width == frameWidth && height == frameHeight
@@ -565,6 +567,8 @@ final class GeometryDepthMask implements AutoCloseable {
         private boolean hasView;
         private boolean forgeExpansion;
         private Layer layer = Layer.OPTICS;
+        private int[] boxOrigins;
+        private int boxCount;
         private SurfaceMode mode;
         private float farPlane;
         private int texture;
@@ -573,6 +577,7 @@ final class GeometryDepthMask implements AutoCloseable {
             texture = 0;
             hasView = false;
             layer = Layer.OPTICS;
+            boxCount = 0;
             farPlane = 0f;
             primary.clear();
             glass.clear();
@@ -614,6 +619,33 @@ final class GeometryDepthMask implements AutoCloseable {
                     && sameMeshes(this.clearGlass, clearGlass);
         }
 
+        // drawSectionBounds consumes only the ordered integer origins, never the owner or version.
+        // Copy the coordinates because the host reuses its list. Avoid retaining chunk owners.
+        void saveBounds(List<TerrainSection.Build> boxes) {
+            int count = boxes == null ? 0 : boxes.size();
+            if (count == 0) return;
+            if (boxOrigins == null || count > boxOrigins.length / 3) {
+                boxOrigins = new int[Math.multiplyExact(3, count)];
+            }
+            for (int i = 0; i < count; i++) {
+                var box = boxes.get(i);
+                boxOrigins[3 * i] = box.x();
+                boxOrigins[3 * i + 1] = box.y();
+                boxOrigins[3 * i + 2] = box.z();
+            }
+            boxCount = count;
+        }
+
+        boolean matchesBounds(List<TerrainSection.Build> boxes) {
+            if (boxCount != (boxes == null ? 0 : boxes.size())) return false;
+            for (int i = 0; i < boxCount; i++) {
+                var box = boxes.get(i);
+                if (boxOrigins[3 * i] != box.x() || boxOrigins[3 * i + 1] != box.y()
+                        || boxOrigins[3 * i + 2] != box.z()) return false;
+            }
+            return true;
+        }
+
         boolean matchesLayer(Layer expected, List<TerrainScene.DepthGeometry> meshes, boolean expanded) {
             return layer == expected && texture != 0 && forgeExpansion == expanded && sameMeshes(primary, meshes);
         }
@@ -631,9 +663,11 @@ final class GeometryDepthMask implements AutoCloseable {
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> geometry, List<TerrainSection.Build> unresolved, boolean forgeExpansion) {
-        boolean stable = reuseTranslucentMasks && (unresolved == null || unresolved.isEmpty());
-        if (stable && stableSectionView(frameWidth, frameHeight, camera)
-                && cachedSections.matchesLayer(Layer.FALLBACK, geometry, forgeExpansion)) return reusedTranslucentMask();
+        if ((geometry == null || geometry.isEmpty()) && (unresolved == null || unresolved.isEmpty())) return 0;
+        boolean cache = reuseTranslucentMasks && cacheSectionView(camera);
+        if (cache && width == frameWidth && height == frameHeight
+                && cachedSections.matchesLayer(Layer.FALLBACK, geometry, forgeExpansion)
+                && cachedSections.matchesBounds(unresolved)) return reusedTranslucentMask();
         var projection = camera.rasterProjection();
         frustum.set(projection);
         boolean hasGeometry = hasVisibleSection(camera, geometry);
@@ -644,10 +678,9 @@ final class GeometryDepthMask implements AutoCloseable {
             if (hasGeometry) drawSections(camera, geometry, true);
             if (hasUnresolved) drawSectionBounds(camera, unresolved);
         });
-        if (stable && mask != 0 && standardSectionDepthState()) {
-            cachedSections.recordView(camera);
-            cachedSections.save(mask, geometry, null, null, forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f);
-            cachedSections.layer = Layer.FALLBACK;
+        if (reuseTranslucentMasks && mask != 0) {
+            recordSectionLayer(camera, Layer.FALLBACK, geometry, forgeExpansion, cache);
+            if (cache) cachedSections.saveBounds(unresolved);
         }
         return mask;
     }

@@ -530,3 +530,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 2026-12-27 · 局部深度重放
 
 默认对已有资格的纯模型缓存开启。使用 `-Drtxremix.gtnh.partialShapeDepth=false` 单独关闭，关闭 `reuseShapeDepthMasks` 同样禁用。Forge 扩边及含机器区段的混合遮罩不走局部更新。场景切换、尺寸变化、非标准 GL 状态沿用重建策略。诊断统计 partial depth updates 与 unchanged depth parts skipped。
+
+### 2026-12-27 · 透明回退与 Forge 的开关
+
+待解析区段的深度复用沿用 `reuseTranslucentMasks`。Forge 无可见机器区段时，纯模型和 Angelica 共用 `reuseShapeDepthMasks`、`partialShapeDepth`。兼容扩边、未确认网格和完整重画路径仍保留。复用不改变透明层的宿主所有权。
