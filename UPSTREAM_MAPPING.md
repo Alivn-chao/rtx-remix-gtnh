@@ -1136,3 +1136,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用主输出与 HUD 交付顺序。E 类将既有同帧检查与颜色快照合并到同一计算派发，每个 16×16 分组独立记录直出和颜色复用资格。任何 RGBA 变化都写完整组，跨组取样按实际坐标查表。诊断只异步读取 16 字节头部。
 - **Required Differences** 宿主手部、第三方覆盖与透明绘制仍会改变帧缓冲。只有调用者允许、深度可借用、颜色为匹配尺寸的正常 RGBA8 且具备后期直出检查时才尝试。雨雪、未通过的附件、CPU 侧拒绝检查仍复制整图。无效射线否决直出但保留所有颜色变化。上游能独占全部世界及手部时移除桥接。
 - **Tests** 开关、混合区域、禁用借用和禁用分区、手部、边界、透明度与 GPU 延迟统计。收益依赖覆盖物，保持默认关闭，详见 BENCHMARKS。
+
+## 2026-12-28 · P0-3 仅视锥外区段变化时复用可见深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** NVIDIA renderer-core `terrain/ChunkManager.draw` 的场景提交、1.21.1 `mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`、配对 `GlInterop.copyFromFramebuffer` 和公开 dxvk-remix `rtx_remix_api.cpp` 的最终输出。Angelica `CeleritasWorldRenderer.drawChunkLayer` 使用真实渲染相机。本地 `SceneCamera.rasterOffset`、`TerrainScene.DepthGeometry`、`GeometryDepthMask.drawSections / drawSectionBounds`。
+- **Porting Strategy** B 类保留 RTX 场景与反射、阴影的提交范围。E 类只优化旧宿主的深度附件。相机不变时，沿用实际绘制的包围盒、外扩、相机偏移和裁剪条件。按原顺序核对可见网格身份与待解析框坐标，遇到不同项才做裁剪。
+- **Required Differences** 过去把输出外的区段变化也当作整层失效，造成重放。无界网格、可见增删、移动、重载、尺寸变化和不兼容深度状态仍回退。DH 远水不走本地视锥裁剪，保留严格输入比较。若宿主改为直接提供权威逐层深度，移除该层缓存。
+- **Tests** 旧集成前的独立构建，新增视野外待解析框会重新提交 1536 图元。新版本同场景 0，缓存深度逐项一致。覆盖水、染色玻璃、叶、机器、无界网格、同名缓冲替换和相机变换。详见 BENCHMARKS。

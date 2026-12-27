@@ -165,7 +165,7 @@ final class GeometryDepthMask implements AutoCloseable {
         // Model transforms alone do not include the camera-relative offsets of terrain sections.
         boolean cacheSections = sectionCandidate && cacheSectionView(camera);
         if (cacheSections && width == frameWidth && height == frameHeight
-                && cachedSections.matchesLayer(Layer.MACHINES, sections, forgeExpansion)
+                && cachedSections.matchesLayer(camera, Layer.MACHINES, sections, forgeExpansion)
                 && cachedShapes.matches(models)) {
             reusedSectionMasks++;
             return depth;
@@ -482,7 +482,7 @@ final class GeometryDepthMask implements AutoCloseable {
             List<TerrainScene.DepthGeometry> geometry, boolean forgeExpansion) {
         if (geometry == null || geometry.isEmpty()) return 0;
         boolean cacheable = reuseTranslucentMasks && stableSectionView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedSections.matches(geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f)) {
+        if (cacheable && cachedSections.matches(camera, geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f)) {
             return reusedTranslucentMask();
         }
         int mask = render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
@@ -502,7 +502,7 @@ final class GeometryDepthMask implements AutoCloseable {
         // depth/classification mask is purely geometric and can be reused even with clear glass.
         var activeClearGlass = previewDepth != 0 && clearGlass != null ? clearGlass : List.<TerrainScene.DepthGeometry>of();
         boolean cacheable = reuseTranslucentMasks && stableSectionView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedSections.matches(water, glass, activeClearGlass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f)) {
+        if (cacheable && cachedSections.matches(camera, water, glass, activeClearGlass, forgeExpansion, SurfaceMode.WATER_GLASS, 0f)) {
             return reusedTranslucentMask();
         }
         var projection = camera.rasterProjection();
@@ -558,7 +558,7 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private enum Layer { OPTICS, FALLBACK, LEAVES, MACHINES }
 
-    private static final class SectionMask {
+    private final class SectionMask {
         private final Matrix4f projection = new Matrix4f();
         private final List<TerrainScene.DepthGeometry> primary = new ArrayList<>();
         private final List<TerrainScene.DepthGeometry> glass = new ArrayList<>();
@@ -611,12 +611,13 @@ final class GeometryDepthMask implements AutoCloseable {
                     && projection.equals(camera.rasterProjection());
         }
 
-        boolean matches(List<TerrainScene.DepthGeometry> primary, List<TerrainScene.DepthGeometry> glass,
+        boolean matches(SceneCamera cullingCamera, List<TerrainScene.DepthGeometry> primary,
+                List<TerrainScene.DepthGeometry> glass,
                 List<TerrainScene.DepthGeometry> clearGlass, boolean forgeExpansion, SurfaceMode mode, float farPlane) {
             return layer == Layer.OPTICS && texture != 0 && this.mode == mode && this.forgeExpansion == forgeExpansion
                     && Float.floatToRawIntBits(this.farPlane) == Float.floatToRawIntBits(farPlane)
-                    && sameMeshes(this.primary, primary) && sameMeshes(this.glass, glass)
-                    && sameMeshes(this.clearGlass, clearGlass);
+                    && sameMeshes(cullingCamera, this.primary, primary) && sameMeshes(cullingCamera, this.glass, glass)
+                    && sameMeshes(cullingCamera, this.clearGlass, clearGlass);
         }
 
         // drawSectionBounds consumes only the ordered integer origins, never the owner or version.
@@ -636,29 +637,70 @@ final class GeometryDepthMask implements AutoCloseable {
             boxCount = count;
         }
 
-        boolean matchesBounds(List<TerrainSection.Build> boxes) {
-            if (boxCount != (boxes == null ? 0 : boxes.size())) return false;
-            for (int i = 0; i < boxCount; i++) {
-                var box = boxes.get(i);
-                if (boxOrigins[3 * i] != box.x() || boxOrigins[3 * i + 1] != box.y()
-                        || boxOrigins[3 * i + 2] != box.z()) return false;
+        boolean matchesBounds(SceneCamera camera, List<TerrainSection.Build> boxes) {
+            int count = boxes == null ? 0 : boxes.size();
+            int i = 0, j = 0;
+            boolean testing = false;
+            while (i < boxCount || j < count) {
+                var box = j < count ? boxes.get(j) : null;
+                if (i < boxCount && box != null && boxOrigins[3 * i] == box.x()
+                        && boxOrigins[3 * i + 1] == box.y() && boxOrigins[3 * i + 2] == box.z()) {
+                    i++;
+                    j++;
+                    continue;
+                }
+                if (!testing) {
+                    frustum.set(projection);
+                    testing = true;
+                }
+                if (i < boxCount && !visibleBox(camera, boxOrigins[3 * i], boxOrigins[3 * i + 1], boxOrigins[3 * i + 2])) i++;
+                else if (box != null && !visibleBox(camera, box.x(), box.y(), box.z())) j++;
+                else return false;
             }
             return true;
         }
 
-        boolean matchesLayer(Layer expected, List<TerrainScene.DepthGeometry> meshes, boolean expanded) {
-            return layer == expected && texture != 0 && forgeExpansion == expanded && sameMeshes(primary, meshes);
+        boolean matchesLayer(SceneCamera camera, Layer expected, List<TerrainScene.DepthGeometry> meshes, boolean expanded) {
+            return layer == expected && texture != 0 && forgeExpansion == expanded && sameMeshes(camera, primary, meshes);
         }
 
-        private static boolean sameMeshes(List<TerrainScene.DepthGeometry> previous, List<TerrainScene.DepthGeometry> current) {
-            if (current == null) return previous.isEmpty();
-            if (previous.size() != current.size()) return false;
-            // The GL buffer name can be recycled after a chunk rebuild or resource reload.
-            for (int i = 0; i < previous.size(); i++) {
-                if (previous.get(i) != current.get(i)) return false;
+        // Compare ordered draw inputs, skipping only entries the exact same raster
+        // frustum would discard. A replaced visible mesh is different even if GL
+        // recycled its name. DH draws without section culling and passes null.
+        private boolean sameMeshes(SceneCamera camera, List<TerrainScene.DepthGeometry> previous,
+                List<TerrainScene.DepthGeometry> current) {
+            int n = previous.size(), m = current == null ? 0 : current.size();
+            int i = 0, j = 0;
+            boolean testing = false;
+            while (i < n || j < m) {
+                var old = i < n ? previous.get(i) : null;
+                var next = j < m ? current.get(j) : null;
+                if (old == next) {
+                    i++;
+                    j++;
+                    continue;
+                }
+                if (camera == null) return false;
+                if (!testing) {
+                    frustum.set(projection);
+                    testing = true;
+                }
+                if (old != null && !visibleMesh(camera, old)) i++;
+                else if (next != null && !visibleMesh(camera, next)) j++;
+                else return false;
             }
             return true;
         }
+    }
+
+    private boolean visibleMesh(SceneCamera camera, TerrainScene.DepthGeometry mesh) {
+        camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
+        return meshInFrustum(frustum, mesh, rasterOffset.x, rasterOffset.y, rasterOffset.z);
+    }
+
+    private boolean visibleBox(SceneCamera camera, int x, int y, int z) {
+        camera.rasterOffset(x, y, z, rasterOffset);
+        return sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z);
     }
 
     int renderTranslucentFallback(int frameWidth, int frameHeight, SceneCamera camera,
@@ -666,8 +708,8 @@ final class GeometryDepthMask implements AutoCloseable {
         if ((geometry == null || geometry.isEmpty()) && (unresolved == null || unresolved.isEmpty())) return 0;
         boolean cache = reuseTranslucentMasks && cacheSectionView(camera);
         if (cache && width == frameWidth && height == frameHeight
-                && cachedSections.matchesLayer(Layer.FALLBACK, geometry, forgeExpansion)
-                && cachedSections.matchesBounds(unresolved)) return reusedTranslucentMask();
+                && cachedSections.matchesLayer(camera, Layer.FALLBACK, geometry, forgeExpansion)
+                && cachedSections.matchesBounds(camera, unresolved)) return reusedTranslucentMask();
         var projection = camera.rasterProjection();
         frustum.set(projection);
         boolean hasGeometry = hasVisibleSection(camera, geometry);
@@ -715,8 +757,7 @@ final class GeometryDepthMask implements AutoCloseable {
         bindPositionBuffer(sectionBounds);
         boxes.reset(sectionBounds);
         for (var section : unresolved) {
-            camera.rasterOffset(section.x(), section.y(), section.z(), rasterOffset);
-            if (!sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) continue;
+            if (!visibleBox(camera, section.x(), section.y(), section.z())) continue;
             boxes.add(0, BOX_TRIANGLES.length, rasterOffset);
             if (boxes.count() == MAX_SECTION_DRAWS) flush(boxes, true);
         }
@@ -775,8 +816,7 @@ final class GeometryDepthMask implements AutoCloseable {
     private boolean hasVisibleSection(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
         if (geometry == null || geometry.isEmpty()) return false;
         for (var mesh : geometry) {
-            camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
-            if (meshInFrustum(frustum, mesh, rasterOffset.x, rasterOffset.y, rasterOffset.z)) return true;
+            if (visibleMesh(camera, mesh)) return true;
         }
         return false;
     }
@@ -784,8 +824,7 @@ final class GeometryDepthMask implements AutoCloseable {
     private boolean hasVisibleBounds(SceneCamera camera, List<TerrainSection.Build> unresolved) {
         if (unresolved == null || unresolved.isEmpty()) return false;
         for (var section : unresolved) {
-            camera.rasterOffset(section.x(), section.y(), section.z(), rasterOffset);
-            if (sectionInFrustum(frustum, rasterOffset.x, rasterOffset.y, rasterOffset.z)) return true;
+            if (visibleBox(camera, section.x(), section.y(), section.z())) return true;
         }
         return false;
     }
@@ -794,7 +833,7 @@ final class GeometryDepthMask implements AutoCloseable {
         if (geometry == null || geometry.isEmpty()) return 0;
         boolean cache = REUSE_SECTION_MASKS && cacheSectionView(camera);
         if (cache && width == frameWidth && height == frameHeight
-                && cachedSections.matchesLayer(Layer.LEAVES, geometry, true)) {
+                && cachedSections.matchesLayer(camera, Layer.LEAVES, geometry, true)) {
             reusedSectionMasks++;
             return depth;
         }
@@ -835,7 +874,7 @@ final class GeometryDepthMask implements AutoCloseable {
         if (water == null || water.isEmpty()) return 0;
         float far = camera.parameters().farPlane;
         boolean cacheable = reuseTranslucentMasks && stableSectionView(frameWidth, frameHeight, camera);
-        if (cacheable && cachedSections.matches(water, List.of(), List.of(), false, SurfaceMode.DEPTH_ONLY, far)) {
+        if (cacheable && cachedSections.matches(null, water, List.of(), List.of(), false, SurfaceMode.DEPTH_ONLY, far)) {
             reusedDistantWaterMasks++;
             return reusedTranslucentMask();
         }
@@ -904,8 +943,11 @@ final class GeometryDepthMask implements AutoCloseable {
         boolean multi = false;
         try {
             for (var mesh : geometry) {
-                camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
-                if (cullSections && !meshInFrustum(frustum, mesh, rasterOffset.x, rasterOffset.y, rasterOffset.z)) continue;
+                if (cullSections) {
+                    if (!visibleMesh(camera, mesh)) continue;
+                } else {
+                    camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
+                }
                 if (!batch || mesh.storage() == null) {
                     if (multi) {
                         glUniform1i(sectionBatch, 0);

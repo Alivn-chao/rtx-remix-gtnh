@@ -830,3 +830,7 @@ opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、
 ### 2026-12-28 · 同帧颜色快照
 
 请检查合并树的 isHandPixel 也使用 rasterAt，分别覆盖颜色变化、仅深度手部、未写入 RTX 和天气。统计 finalColorCopies、tiledColorFrames 与 writtenColorTiles / sampledColorTiles，前两项为提交数，后两项为异步样本。部分覆盖下耗时有回退，先不开默认。
+
+### 2026-12-28 · 视锥外变更
+
+检查 SectionMask 在旧列表和当前列表分别跳过视锥外元素时的可见顺序。保留与 drawSections、drawSectionBounds 完全相同的包围盒与外扩。重建的可见网格即使 GL 名称相同也要求重画。下一轮应在机器房背景区段刷新、河岸转头和透明层交界检查真实命中率与回退。

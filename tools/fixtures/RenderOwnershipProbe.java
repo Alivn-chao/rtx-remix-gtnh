@@ -276,6 +276,15 @@ final class RenderOwnershipProbe {
                 glGetTextureImage(next, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
                 require(Arrays.equals(expected, actual), "pending bounds depth unchanged");
             }
+            pending.add(3, new TerrainSection.Build(4000, 0, -48, new Object(), 0));
+            countPrimitives(draw, 0, "added hidden pending box");
+            pending.set(3, new TerrainSection.Build(-4000, 0, -48, new Object(), 1));
+            meshes.add(new TerrainScene.DepthGeometry(buffer, 3, 5000, 0, -16));
+            int unchanged = countPrimitives(draw, 0, "pending and fallback changes outside frustum");
+            glGetTextureImage(unchanged, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "offscreen edits preserve visible pending depth");
+            pending.remove(3);
+            meshes.clear();
             int center = 8 + 4 * 16;
             pending.set(center, new TerrainSection.Build(0, 0, -32, new Object(), 1));
             int replaced = countPrimitives(draw, 128 * 12, "moved pending box in reused list");
@@ -298,7 +307,7 @@ final class RenderOwnershipProbe {
             pending.clear();
             countPrimitives(draw, 1, "no pending geometry");
             countPrimitives(draw, 0, "stable mesh after pending clears");
-            require(mask.reusedTranslucentMasks() == 32, "pending fallback mask hits");
+            require(mask.reusedTranslucentMasks() == 34, "pending fallback mask hits");
             require(glGetError() == GL_NO_ERROR, "pending bounds GL state");
         } finally {
             glDeleteBuffers(buffer);
@@ -2647,6 +2656,16 @@ final class RenderOwnershipProbe {
                 int next = countPrimitives(leaves, reuse ? 0 : 2, "stationary leaves");
                 require(Arrays.equals(initial, sectionDepth(next)), "leaf depth unchanged");
             }
+            var outside = new TerrainScene.DepthGeometry(buffer, 6, 4096, 0, -16);
+            sections.add(0, outside);
+            countPrimitives(leaves, reuse ? 0 : 2, "new culled mesh before visible leaves");
+            sections.set(0, new TerrainScene.DepthGeometry(buffer, 6, -4096, 0, -16));
+            int identical = countPrimitives(leaves, reuse ? 0 : 2, "culled mesh replaced");
+            require(Arrays.equals(initial, sectionDepth(identical)), "hidden leaf edits preserve every depth sample");
+            sections.set(0, new TerrainScene.DepthGeometry(buffer, 6, 4096, 0, -16, 0, null, DepthBounds.UNBOUNDED));
+            countPrimitives(leaves, 4, "unbounded mesh cannot be ignored");
+            sections.remove(0);
+            countPrimitives(leaves, 2, "removed visible mesh");
             sections.set(0, new TerrainScene.DepthGeometry(buffer, 6, 0, 0, -16));
             countPrimitives(leaves, 2, "new mesh with recycled buffer name");
             countPrimitives(leaves, reuse ? 0 : 2, "stable replacement");
@@ -2681,6 +2700,9 @@ final class RenderOwnershipProbe {
             mask.invalidateCache();
             countPrimitives(machines, 2, "machines only");
             countPrimitives(machines, reuse ? 0 : 2, "stationary machines");
+            sections.add(outside);
+            countPrimitives(machines, reuse ? 0 : 2, "machine update behind camera");
+            sections.remove(1);
             countPrimitives(() -> mask.renderShapes(32, 32, camera, sections, false, models),
                     2, "Forge expansion disabled");
             countPrimitives(machines, 2, "Forge expansion restored");
@@ -2706,7 +2728,7 @@ final class RenderOwnershipProbe {
             countPrimitives(machines, 2, "model removed");
             sections.clear();
             require(countPrimitives(machines, 0, "empty scene") == 0, "no retained empty mask");
-            require(mask.reusedSectionMasks() == (reuse ? 32 + (REUSE_SHAPES ? 30 : 0) : 0),
+            require(mask.reusedSectionMasks() == (reuse ? 35 + (REUSE_SHAPES ? 30 : 0) : 0),
                     "leaf and machine mask counters");
             require(mask.reusedTranslucentMasks() == 0 && mask.reusedShapeMasks() == 0,
                     "section cache never credited as optical or model-only reuse");
@@ -3111,6 +3133,17 @@ final class RenderOwnershipProbe {
             mask.renderTranslucentFallback(32, 16, camera, glass,
                     List.of(new TerrainSection.Build(0, 0, -16, new Object(), 1)), true);
             require(mask.reusedTranslucentMasks() == 6, "pending sections invalidate fallback depth");
+            var visible = glass;
+            var hidden = new TerrainScene.DepthGeometry(glass.get(0).buffer(), 6, 8192, 0, -16);
+            var mixed = new ArrayList<>(glass);
+            mixed.add(hidden);
+            int wet = mask.renderWater(32, 16, camera, mixed, true);
+            countPrimitives(() -> mask.renderWater(32, 16, camera, visible, true), 0, "dropped hidden water mesh");
+            require(wet != 0 && mask.reusedTranslucentMasks() == 7, "water mask reuse after offscreen removal");
+            int optics = mask.renderPhysicalTranslucency(32, 16, camera, glass, List.of(), List.of(), 0, true);
+            countPrimitives(() -> mask.renderPhysicalTranslucency(32, 16, camera, visible,
+                    List.of(hidden), List.of(), 0, true), 0, "added hidden tinted glass");
+            require(optics != 0 && mask.reusedTranslucentMasks() == 8, "glass culling respects material groups");
             require(glGetError() == GL_NO_ERROR, "translucent mask cache OpenGL state");
         } finally {
             glDeleteTextures(preview);
