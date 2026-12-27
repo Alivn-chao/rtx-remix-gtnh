@@ -107,6 +107,7 @@ final class RenderOwnershipProbe {
                 verifyTranslucentMaskReuse();
                 verifyDistantWaterMaskReuse();
                 verifySectionMaskReuse();
+                verifyMovingShapeDepth();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
                 verifyReconstructedEdge();
@@ -146,6 +147,7 @@ final class RenderOwnershipProbe {
             verifyTranslucentMaskReuse();
             verifyDistantWaterMaskReuse();
             verifySectionMaskReuse();
+            verifyMovingShapeDepth();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
             glEnable(GL_BLEND);
@@ -2280,6 +2282,104 @@ final class RenderOwnershipProbe {
         float[] pixels = new float[32 * 32];
         glGetTextureImage(texture, 0, GL_DEPTH_COMPONENT, GL_FLOAT, pixels);
         return pixels;
+    }
+
+    private static void verifyMovingShapeDepth() {
+        boolean partial = REUSE_SHAPES && Boolean.parseBoolean(
+                System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
+        int width = 321, height = 137;
+        int buffer = glCreateBuffers();
+        glNamedBufferStorage(buffer, new float[]{-1, -1, 0, 1, -1, 0, 0, 1, 0}, 0);
+        var bounds = new DepthBounds(-1, -1, 0, 1, 1, 0);
+        var mesh = new Object();
+        var models = new GeometryDepthMask.ShapeBatch();
+        var actual = new float[width * height];
+        var expected = new float[actual.length];
+        int[] scissor = new int[4];
+        glGetIntegeri_v(GL_SCISSOR_BOX, 0, scissor);
+        boolean enabled = glIsEnabledi(GL_SCISSOR_TEST, 0);
+        try (var mask = new GeometryDepthMask(); var reference = new GeometryDepthMask()) {
+            glEnablei(GL_SCISSOR_TEST, 0);
+            glScissorIndexed(0, 5, 4, 7, 8);
+            for (int frame = 0; frame < 34; frame++) {
+                models.clear();
+                for (int i = 0; i < 128; i++) {
+                    float x = -0.9375f + 0.125f * (i % 16);
+                    float y = -0.875f + 0.25f * (i / 16);
+                    var pose = new Matrix4f().translation(x, y, 0).scale(0.04f, 0.085f, 1);
+                    models.add(mesh, buffer, 3, pose, bounds);
+                }
+                // Cross the first row twice, remove the foreground object, then reinsert it.
+                if (frame != 31) {
+                    int cell = frame < 16 ? frame : frame < 31 ? 30 - frame : 7;
+                    var pose = new Matrix4f().translation(-0.9375f + 0.125f * cell, -0.875f, -0.6f)
+                            .scale(0.04f, 0.085f, 1);
+                    models.add(mesh, buffer, 3, pose, bounds);
+                }
+                int full = frame == 31 ? 128 : 129;
+                reference.invalidateCache();
+                int control = countPrimitives(() -> reference.renderShapes(width, height, null, List.of(), false, models),
+                        full, "reference shape replay");
+                glGetTextureImage(control, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+                int narrowed = frame == 0 ? 129 : frame == 31 ? 1 : frame == 32 ? 2 : frame == 33 ? 0 : 3;
+                int count = frame == 33 && REUSE_SHAPES ? 0 : partial ? narrowed : full;
+                int depth = countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                        count, "moving part frame " + frame);
+                glGetTextureImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "full and partial depth differ at frame " + frame);
+                int[] restored = new int[4];
+                glGetIntegeri_v(GL_SCISSOR_BOX, 0, restored);
+                require(glIsEnabledi(GL_SCISSOR_TEST, 0) && Arrays.equals(restored, new int[]{5, 4, 7, 8}),
+                        "restore host scissor after depth repair");
+                if (frame == 1) {
+                    require(Math.abs(actual[8 * width + 10] - 0.5f) < 1e-5f, "uncovered part restored");
+                    require(Math.abs(actual[8 * width + 30] - 0.2f) < 1e-5f, "moving part occludes next part");
+                }
+            }
+            require(mask.partialShapeMasks() == (partial ? 32 : 0)
+                    && mask.skippedShapeParts() == (partial ? 4034 : 0), "partial replay stats");
+            glDisablei(GL_SCISSOR_TEST, 0);
+            // This small addition fits in the gap between the four central parts.
+            models.add(mesh, buffer, 3, new Matrix4f().scale(0.005f), bounds);
+            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                    partial ? 1 : 130, "new independent shape");
+            require(!glIsEnabledi(GL_SCISSOR_TEST, 0), "restore disabled scissor");
+            models.add(mesh, buffer, 3, new Matrix4f(), DepthBounds.UNBOUNDED);
+            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                    131, "unknown changed bounds force full depth replay");
+            mask.invalidateCache();
+            countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                    131, "reload invalidates partial depth");
+            // A chest's lid and knob can be far apart in the sorted list while touching the same pixels.
+            for (int frame = 0; frame < 3; frame++) {
+                models.clear();
+                for (int i = 0; i < 128; i++) {
+                    float x = -0.9375f + 0.125f * (i % 16);
+                    float y = -0.875f + 0.25f * (i / 16);
+                    if (i == 1 || i == 126) {
+                        x = -0.9375f + frame * 0.125f;
+                        y = i == 1 ? -0.875f : -0.625f;
+                    }
+                    var pose = new Matrix4f().translation(x, y, i == 1 || i == 126 ? -0.5f : 0)
+                            .scale(0.04f, 0.085f, 1);
+                    models.add(mesh, buffer, 3, pose, bounds);
+                }
+                if (frame == 0) mask.invalidateCache();
+                reference.invalidateCache();
+                int control = reference.renderShapes(width, height, null, List.of(), false, models);
+                glGetTextureImage(control, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+                int next = countPrimitives(() -> mask.renderShapes(width, height, null, List.of(), false, models),
+                        partial && frame > 0 ? 5 : 128, "separated animated parts");
+                glGetTextureImage(next, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "sparse animation depth matches at " + frame);
+            }
+            require(glGetError() == GL_NO_ERROR, "partial shape depth GL state");
+        } finally {
+            glScissorIndexed(0, scissor[0], scissor[1], scissor[2], scissor[3]);
+            if (enabled) glEnablei(GL_SCISSOR_TEST, 0); else glDisablei(GL_SCISSOR_TEST, 0);
+            glDeleteBuffers(buffer);
+        }
+        System.out.println("PASS partial depth for moving, departing and overlapping parts, partial=" + partial);
     }
 
     private static void verifySectionMaskReuse() {

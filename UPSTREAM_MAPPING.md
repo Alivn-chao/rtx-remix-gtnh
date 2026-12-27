@@ -1104,3 +1104,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保持提交、Present 和宿主输出顺序。E 类复用 GTNH 已有的两字结果、异步栅栏和稀疏采样。
 - **Required Differences** 上游不经过 GTNH 普通地形、混合光学和告示牌区域判定。旧的模型数和光学层数不能给出两者都不存在的交集。保存发起采样时的路径，只在栅栏就绪后归入原类型。若普通地形实验移除且无须单独对照，可去掉对应计数。没有新增 GPU 同步读回。
 - **Tests** 436 项 JVM，5070 离屏切换普通与原生深度、跨样本类型归属、失败覆盖和九套开关配置，实际游戏命中率待验。
+
+## 2026-12-27 · P0-3 局部更新实体深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** NVIDIA 的 `renderer-core/.../entity/RemixEntitySubmitter.submitEntity`、1.21.1 `mixin/WorldRendererMixin`、`RemixRenderer.submitFrame`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput` 和 `gl/GlInterop.copyFromFramebuffer`。配对版本的后期提交和覆盖顺序相同，最新上游变更仅涉及发行。公开 Runtime 的 `src/dxvk/rtx_render/rtx_remix_api.cpp` 中 `remixapi_Present` 无 GTNH 模型深度层。Angelica `rendering/tesr/VanillaModelMeshes.renderChest` 和 `MixinTileEntityChestRenderer.angelica$cachedRenderAll`，开盖时分别旋转盖子及锁扣。
+- **Porting Strategy** B 类保留上游实体提交和最终显示。E 类仅缩减 GTNH 现有 GeometryDepthMask 的部件重放范围。复用上传时从实际顶点获得的 DepthBounds、现有 ShapeBatch 顺序、实例化和深度附件。
+- **Required Differences** 1.7.10 同时保留未接管的 TESR。直接覆盖无法识别宿主遮挡，整批缓存遇到一个动画部件就会失效。只有目标尺寸、GL 深度状态、上次纯模型遮罩都可信且变化局部时才清除和重画对应矩形，未知投影和大范围变化退回完整重放。未按视锥删除 RTX 实例。若宿主能直接提供等价的已提交部件深度，则移除此重放。
+- **Tests** 439 个 JVM 用例，RTX 5070 OpenGL 核心与兼容上下文，默认、关闭局部更新和关闭全部模型复用，224 项夜间对照。另在 9ffcc02 隔离副本叠加灯光修正后 535 项 JVM 通过。实机待复核。

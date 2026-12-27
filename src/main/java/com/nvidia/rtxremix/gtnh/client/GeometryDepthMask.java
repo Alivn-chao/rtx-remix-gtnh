@@ -71,7 +71,7 @@ final class GeometryDepthMask implements AutoCloseable {
             }
             """;
     private static final int[] STATES = {
-            GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST, GL_SCISSOR_TEST,
+            GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST,
             GL_COLOR_LOGIC_OP, GL_POLYGON_OFFSET_FILL, GL_RASTERIZER_DISCARD, GL_SAMPLE_ALPHA_TO_COVERAGE
     };
     private final boolean[] enabled = new boolean[STATES.length];
@@ -110,6 +110,12 @@ final class GeometryDepthMask implements AutoCloseable {
     private int width;
     private int height;
     private final ShapeBatch cachedShapes = new ShapeBatch();
+    private final ShapeBatch partialShapes = new ShapeBatch();
+    private final ShapeDepthRegion dirtyRegion = new ShapeDepthRegion();
+    private final ShapeDepthRegion projected = new ShapeDepthRegion();
+    private static final boolean PARTIAL_SHAPE_DEPTH = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
+    private long partialShapeMasks, skippedShapeParts;
     private final SectionMask cachedSections = new SectionMask();
     private long reusedTranslucentMasks;
     private long reusedDistantWaterMasks;
@@ -162,11 +168,32 @@ final class GeometryDepthMask implements AutoCloseable {
             reusedSectionMasks++;
             return depth;
         }
-        boolean cacheModels = modelCandidate && standardShapeDepthState();
-        if (cacheModels && width == frameWidth && height == frameHeight
-                && !cachedSections.hasView && cachedShapes.matches(models)) {
-            reusedShapeMasks++;
-            return depth;
+        boolean cacheModels = modelCandidate && standardSectionDepthState();
+        if (cacheModels && width == frameWidth && height == frameHeight && !cachedSections.hasView) {
+            int first = cachedShapes.commonPrefix(models);
+            if (first == models.count && first == cachedShapes.count) {
+                reusedShapeMasks++;
+                return depth;
+            }
+            if (PARTIAL_SHAPE_DEPTH && !cachedShapes.isEmpty() && models.count >= 32) {
+                try {
+                    if (models.collectPartial(cachedShapes, first, partialShapes, dirtyRegion, projected, width, height)) {
+                        int rendered = render(width, height, false, false, SurfaceMode.DEPTH_ONLY, dirtyRegion,
+                                () -> drawShapeModels(partialShapes));
+                        if (rendered != 0) {
+                            cachedShapes.replaceChanged(models, partialShapes);
+                            partialShapeMasks++;
+                            skippedShapeParts += models.count - partialShapes.count;
+                        } else invalidateCache();
+                        return rendered;
+                    }
+                } catch (RuntimeException | Error failure) {
+                    invalidateCache();
+                    throw failure;
+                } finally {
+                    partialShapes.clear();
+                }
+            }
         }
         boolean drawVisibleSections = hasSections;
         int rendered = render(frameWidth, frameHeight, drawVisibleSections, drawVisibleSections && forgeExpansion,
@@ -192,6 +219,8 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     long reusedShapeMasks() { return reusedShapeMasks; }
+    long partialShapeMasks() { return partialShapeMasks; }
+    long skippedShapeParts() { return skippedShapeParts; }
     long reusedSectionMasks() { return reusedSectionMasks; }
 
     long savedShapeDraws() { return savedShapeDraws; }
@@ -260,28 +289,35 @@ final class GeometryDepthMask implements AutoCloseable {
     static final class ShapeBatch {
         private final List<ShapeDraw> draws = new ArrayList<>();
         private int count;
+        // Limit CPU work when a camera change moves the entire batch.
+        private final int[] changed = new int[16];
+        private int changes;
 
         boolean isEmpty() { return count == 0; }
 
         void clear() {
-            for (int i = 0; i < count; i++) draws.get(i).mesh = null;
+            for (int i = 0; i < count; i++) {
+                var draw = draws.get(i);
+                draw.mesh = null;
+                draw.bounds = null;
+            }
             count = 0;
         }
 
         void add(Object mesh, int buffer, int vertices, Matrix4fc transform) {
+            add(mesh, buffer, vertices, transform, DepthBounds.UNBOUNDED);
+        }
+
+        void add(Object mesh, int buffer, int vertices, Matrix4fc transform, DepthBounds bounds) {
             if (count == draws.size()) draws.add(new ShapeDraw());
-            var draw = draws.get(count++);
-            draw.mesh = mesh;
-            draw.buffer = buffer;
-            draw.vertices = vertices;
-            draw.transform.set(transform);
+            draws.get(count++).set(mesh, buffer, vertices, transform, bounds);
         }
 
         void copyFrom(ShapeBatch source) {
             clear();
             for (int i = 0; i < source.count; i++) {
                 var draw = source.draws.get(i);
-                add(draw.mesh, draw.buffer, draw.vertices, draw.transform);
+                add(draw.mesh, draw.buffer, draw.vertices, draw.transform, draw.bounds);
             }
         }
 
@@ -318,13 +354,77 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         }
 
+        int commonPrefix(ShapeBatch other) {
+            int i = 0, limit = Math.min(count, other.count);
+            while (i < limit && draws.get(i).same(other.draws.get(i))) i++;
+            return i;
+        }
+
         boolean matches(ShapeBatch other) {
-            if (count != other.count) return false;
+            return count == other.count && commonPrefix(other) == count;
+        }
+
+        void replaceChanged(ShapeBatch source, ShapeBatch replay) {
+            if (count != source.count) {
+                copyFrom(source);
+                return;
+            }
+            // Unchanged commands retain their projected bounds across animations.
+            for (int slot = 0; slot < replay.changes; slot++) {
+                int i = replay.changed[slot];
+                var draw = source.draws.get(i);
+                draws.get(i).set(draw.mesh, draw.buffer, draw.vertices, draw.transform, draw.bounds);
+            }
+        }
+
+        // Scratch state is caller-owned. Only a small, well-bounded change can repair an
+        // existing depth texture. Additions and removals may shift an unchanged suffix.
+        boolean collectPartial(ShapeBatch old, int first, ShapeBatch replay, ShapeDepthRegion dirty,
+                ShapeDepthRegion scratch, int width, int height) {
+            int end = count, oldEnd = old.count;
+            while (end > first && oldEnd > first && draws.get(end - 1).same(old.draws.get(oldEnd - 1))) {
+                end--;
+                oldEnd--;
+            }
+            boolean shifted = count != old.count;
+            replay.changes = 0;
+            if (shifted) {
+                if (Math.max(end, oldEnd) - first > Math.min(count / 4, replay.changed.length)) return false;
+            } else {
+                // Sorting by geometry separates the lid and knob of a single animated chest.
+                for (int i = first; i < end; i++) {
+                    if (draws.get(i).same(old.draws.get(i))) continue;
+                    if (replay.changes >= Math.min(count / 4, replay.changed.length)) return false;
+                    replay.changed[replay.changes++] = i;
+                }
+            }
+            dirty.reset(width, height);
+            for (int j = 0; j < (shifted ? oldEnd - first : replay.changes); j++) {
+                int i = shifted ? first + j : replay.changed[j];
+                if (!old.draws.get(i).project(scratch, width, height)) return false;
+                dirty.include(scratch);
+            }
+            for (int j = 0; j < (shifted ? end - first : replay.changes); j++) {
+                int i = shifted ? first + j : replay.changed[j];
+                if (!draws.get(i).project(scratch, width, height)) return false;
+                dirty.include(scratch);
+            }
+            if (!dirty.small(width, height)) return false;
+            // A departing part can uncover an unchanged part. Replay every possible occluder
+            // in the dirty rectangle, preserving the original order and the instancing path.
+            int slot = 0;
             for (int i = 0; i < count; i++) {
-                var a = draws.get(i);
-                var b = other.draws.get(i);
-                if (a.mesh != b.mesh || a.buffer != b.buffer || a.vertices != b.vertices
-                        || !a.transform.equals(b.transform)) return false;
+                var draw = draws.get(i);
+                boolean modified = shifted ? i >= first && i < end
+                        : slot < replay.changes && i == replay.changed[slot];
+                if (modified) {
+                    slot++;
+                } else {
+                    int previous = i < first ? i : i + oldEnd - end;
+                    if (old.draws.get(previous).outside(dirty, width, height)) continue;
+                }
+                if (replay.count >= count / 2) return false;
+                replay.add(draw.mesh, draw.buffer, draw.vertices, draw.transform, draw.bounds);
             }
             return true;
         }
@@ -334,6 +434,36 @@ final class GeometryDepthMask implements AutoCloseable {
             private Object mesh;
             private int buffer;
             private int vertices;
+
+            private DepthBounds bounds;
+            private ShapeDepthRegion projection;
+            private boolean projected;
+
+            void set(Object mesh, int buffer, int vertices, Matrix4fc transform, DepthBounds bounds) {
+                this.mesh = mesh;
+                this.buffer = buffer;
+                this.vertices = vertices;
+                this.bounds = bounds;
+                this.transform.set(transform);
+                projected = false;
+            }
+
+            // Called only on matching cached commands at the same viewport dimensions.
+            boolean outside(ShapeDepthRegion dirty, int width, int height) {
+                if (!projected) {
+                    if (projection == null) projection = new ShapeDepthRegion();
+                    projected = project(projection, width, height);
+                }
+                return projected && !dirty.overlaps(projection);
+            }
+
+            private boolean same(ShapeDraw other) {
+                return mesh == other.mesh && sharesGeometry(other) && transform.equals(other.transform);
+            }
+
+            private boolean project(ShapeDepthRegion region, int width, int height) {
+                return region.project(width, height, transform, bounds);
+            }
 
             private boolean sharesGeometry(ShapeDraw other) {
                 return buffer == other.buffer && vertices == other.vertices;
@@ -795,7 +925,13 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
             SurfaceMode mode, Runnable drawGeometry) {
-        invalidateCache();
+        return render(frameWidth, frameHeight, chunkGeometry, forgeExpansion, mode, null, drawGeometry);
+    }
+
+    private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
+            SurfaceMode mode, ShapeDepthRegion region, Runnable drawGeometry) {
+        // A partial update keeps the unchanged cache entries. Its caller invalidates on failure.
+        if (region == null) invalidateCache();
         boolean classify = mode != SurfaceMode.DEPTH_ONLY;
         if (depth == 0 || frameWidth != width || frameHeight != height) {
             if (depth != 0) glDeleteTextures(depth);
@@ -837,6 +973,9 @@ final class GeometryDepthMask implements AutoCloseable {
         try (var stack = MemoryStack.stackPush()) {
             var viewport = stack.mallocInt(4);
             glGetIntegerv(GL_VIEWPORT, viewport);
+            boolean scissor = glIsEnabledi(GL_SCISSOR_TEST, 0);
+            var oldBox = region == null ? null : stack.mallocInt(4);
+            if (oldBox != null) nglGetIntegeri_v(GL_SCISSOR_BOX, 0, memAddress(oldBox));
             var colorMask = classify ? stack.malloc(4) : null;
             boolean blend = classify && glIsEnabledi(GL_BLEND, 0);
             // Angelica 2.2.43 redirects the buffer overload through a scalar query.
@@ -857,7 +996,10 @@ final class GeometryDepthMask implements AutoCloseable {
                 if (chunkGeometry) glEnable(GL_CULL_FACE);
                 else glDisable(GL_CULL_FACE);
                 glDisable(GL_STENCIL_TEST);
-                glDisable(GL_SCISSOR_TEST);
+                if (region != null) {
+                    glScissorIndexed(0, region.left, region.bottom, region.width(), region.height());
+                    glEnablei(GL_SCISSOR_TEST, 0);
+                } else if (scissor) glDisablei(GL_SCISSOR_TEST, 0);
                 glDisable(GL_COLOR_LOGIC_OP);
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 glDisable(GL_RASTERIZER_DISCARD);
@@ -900,6 +1042,9 @@ final class GeometryDepthMask implements AutoCloseable {
                     else glDisable(STATES[i]);
                 }
                 if (oldAlphaTest) glEnable(GL_ALPHA_TEST);
+                if (oldBox != null) glScissorIndexed(0, oldBox.get(0), oldBox.get(1), oldBox.get(2), oldBox.get(3));
+                if (scissor) glEnablei(GL_SCISSOR_TEST, 0);
+                else if (region != null) glDisablei(GL_SCISSOR_TEST, 0);
                 glViewport(viewport.get(0), viewport.get(1), viewport.get(2), viewport.get(3));
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
             }

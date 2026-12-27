@@ -339,7 +339,7 @@ final class WorldEntityCapture {
             var mesh = (DepthMesh) part.geometry();
             camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
             if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
-                shapes.add(mesh, mesh.buffer(), mesh.vertices(), partToClip);
+                shapes.add(mesh, mesh.buffer(), mesh.vertices(), partToClip, mesh.bounds());
             }
         }
     }

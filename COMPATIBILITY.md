@@ -526,3 +526,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 2026-12-27 · 统计口径
 
 沿用现有路径统计开关和采样频率，实验开关两侧使用相同的普通地形判定。terrainChecks 为发起次数，另三个结果只统计已取回样本。开启统计不决定像素归属。
+
+### 2026-12-27 · 局部深度重放
+
+默认对已有资格的纯模型缓存开启。使用 `-Drtxremix.gtnh.partialShapeDepth=false` 单独关闭，关闭 `reuseShapeDepthMasks` 同样禁用。Forge 扩边及含机器区段的混合遮罩不走局部更新。场景切换、尺寸变化、非标准 GL 状态沿用重建策略。诊断统计 partial depth updates 与 unchanged depth parts skipped。

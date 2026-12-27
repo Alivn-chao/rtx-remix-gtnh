@@ -158,7 +158,7 @@ final class ChestScene {
         var mesh = part.mesh();
         camera.modelToRaster(part.transform(), part.originX(), part.originZ(), partToClip);
         if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
-            shapes.add(mesh, mesh.depthBuffer(), mesh.depthVertices(), partToClip);
+            shapes.add(mesh, mesh.depthBuffer(), mesh.depthVertices(), partToClip, mesh.bounds());
         }
     }
 
