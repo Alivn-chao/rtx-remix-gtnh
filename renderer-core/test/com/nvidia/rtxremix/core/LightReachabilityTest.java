@@ -11,8 +11,12 @@ class LightReachabilityTest {
         assertFalse(reach.ensureReachabilityOnce(-1, 4, 3, false));
         var left = corridor(-16, false);
         reach.replace(null, left);
-        assertFalse(reach.ensureReachabilityOnce(-1, 4, 3, false));
+        assertTrue(reach.ensureReachabilityOnce(-1, 4, 3, false), "gather local candidates on first boundary");
+        assertFalse(reach.complete());
         assertTrue(reach.reachable(4, 4, 8));
+        assertTrue(reach.reachable(-2, 4, 8));
+        assertFalse(reach.ensureReachabilityOnce(-1, 4, 3, false));
+        assertTrue(reach.reachable(-2, 4, 8), "air connected to a section face stays lit");
         var right = corridor(0, false);
         reach.replace(null, right);
         assertTrue(reach.ensureReachabilityOnce(-1, 4, 3, false));
@@ -192,6 +196,118 @@ class LightReachabilityTest {
         assertTrue(reach.ensureReachabilityOnce(4, 1, 4, false));
         assertTrue(reach.reachable(4, 61, 4));
         assertFalse(reach.reachable(4, 63, 4));
+    }
+
+    @Test void openCameraOnlyExcludesAirEnclosedEntirelyInsideOnePublishedSection() {
+        var reach = new LightReachability();
+        var cells = machineRoom(-16, false);
+        reach.replace(null, cells);
+        reach.ensureReachabilityOnce(-16, 2, 0, false);
+        assertFalse(reach.complete());
+        assertTrue(reach.reachable(-9, 7, 7), "unprocessed room must remain lit");
+        assertTrue(reach.ensureReachabilityOnce(-16, 2, 0, false));
+        assertFalse(reach.reachable(-9, 7, 7));
+        assertTrue(reach.reachable(-11, 7, 7), "solid emitter");
+        assertTrue(reach.reachable(-4, 7, 7), "open air");
+        assertTrue(reach.reachable(7, 7, 7), "unpublished neighbor");
+        assertFalse(reach.ensureReachabilityOnce(-16, 2, 0, false));
+        var open = machineRoom(-16, true);
+        reach.replace(cells, open);
+        assertTrue(reach.reachable(-9, 7, 7), "invalidated before next gather");
+        assertTrue(reach.ensureReachabilityOnce(-16, 2, 0, false));
+        assertTrue(reach.reachable(-9, 7, 7));
+        reach.ensureReachabilityOnce(-16, 2, 0, false);
+        assertTrue(reach.reachable(-9, 7, 7), "single air or transparent cell breaks the seal");
+        reach.replace(open, cells);
+        assertTrue(reach.ensureReachabilityOnce(-16, 2, 0, false));
+        assertFalse(reach.reachable(-9, 7, 7));
+        assertTrue(reach.ensureReachabilityOnce(-9, 7, 7, false));
+        assertTrue(reach.reachable(-9, 7, 7), "camera moved into the room");
+        assertFalse(reach.reachable(-4, 7, 7));
+        assertTrue(reach.ensureReachabilityOnce(-16, 2, 0, false));
+        assertFalse(reach.reachable(-9, 7, 7));
+        assertTrue(reach.ensureReachabilityOnce(-16, 2, 0, true));
+        assertTrue(reach.reachable(-9, 7, 7));
+        reach.clear();
+        reach.ensureReachabilityOnce(-16, 2, 0, false);
+        assertTrue(reach.reachable(-9, 7, 7));
+    }
+
+    @Test void localWorkIsBoundedAndRetiredAndReplacedSectionsAreNotPublished() {
+        var reach = new LightReachability();
+        for (int i = 0; i < 9; i++) reach.replace(null, machineRoom(i * 16, false));
+        reach.ensureReachabilityOnce(0, 0, 0, false);
+        for (int i = 0; i < 10; i++) assertTrue(reach.reachable(i * 16 + 7, 7, 7));
+        reach.replace(machineRoom(0, false), machineRoom(0, true));
+        reach.replace(machineRoom(16, false), null);
+        reach.replace(null, machineRoom(144, false));
+        int count = 0;
+        for (int frame = 0; frame < 10; frame++) {
+            boolean refresh = reach.ensureReachabilityOnce(0, 0, 0, false);
+            assertTrue(reach.reachable(7, 7, 7));
+            assertTrue(reach.reachable(23, 7, 7));
+            int current = 0;
+            for (int i = 2; i < 10; i++) if (!reach.reachable(i * 16 + 7, 7, 7)) current++;
+            assertTrue(current - count <= 2, "at most two section floods per frame");
+            if (current != count) assertTrue(refresh);
+            count = current;
+        }
+        assertEquals(8, count);
+        assertFalse(reach.ensureReachabilityOnce(0, 0, 0, false));
+    }
+
+    @Test void exteriorCacheMatchesIndependentEmitterFloodAfterRepeatedWallEdits() {
+        var reach = new LightReachability();
+        reach.replace(null, new LightReachability.Section(0, 0, 0));
+        var random = new java.util.Random(270323);
+        LightReachability.Section previous = null;
+        boolean[] solid = new boolean[256];
+        for (int i = 0; i < solid.length; i++) solid[i] = random.nextBoolean();
+        for (int step = 0; step < 100; step++) {
+            int edit = random.nextInt(256);
+            solid[edit] = !solid[edit];
+            var section = new LightReachability.Section(-32, 48, -16);
+            for (int i = 0; i < 256; i++) {
+                section.markSolid(i % 16, 5, i / 16);
+                section.markSolid(i % 16, 7, i / 16);
+                if (solid[i]) section.markSolid(i % 16, 6, i / 16);
+            }
+            reach.replace(previous, section);
+            previous = section;
+            assertTrue(reach.ensureReachabilityOnce(0, 0, 0, false));
+            reach.beginSelection();
+            for (int i = 0; i < 256; i++) assertTrue(reach.reachable(i % 16 - 32, 54, i / 16 - 16));
+            reach.ensureReachabilityOnce(0, 0, 0, false);
+            for (int i = 0; i < 256; i++) {
+                boolean escapes = solid[i];
+                var seen = new boolean[256];
+                var queue = new java.util.ArrayDeque<Integer>();
+                queue.add(i);
+                while (!escapes && !queue.isEmpty()) {
+                    int j = queue.removeFirst();
+                    if (solid[j] || seen[j]) continue;
+                    seen[j] = true;
+                    if (j < 16 || j >= 240 || j % 16 == 0 || j % 16 == 15) {
+                        escapes = true;
+                        break;
+                    }
+                    queue.add(j - 1);
+                    queue.add(j + 1);
+                    queue.add(j - 16);
+                    queue.add(j + 16);
+                }
+                assertEquals(escapes, reach.reachable(i % 16 - 32, 54, i / 16 - 16), "edit " + step + " cell " + i);
+            }
+        }
+    }
+
+    private static LightReachability.Section machineRoom(int origin, boolean door) {
+        var section = new LightReachability.Section(origin, 0, 0);
+        for (int y = 5; y <= 10; y++) for (int z = 5; z <= 10; z++) for (int x = 5; x <= 10; x++) {
+            if (door && y == 7 && z == 7 && x == 5) continue;
+            if (x == 5 || x == 10 || y == 5 || y == 10 || z == 5 || z == 10) section.markSolid(x, y, z);
+        }
+        return section;
     }
 
     @Test void powerThresholdScalesWithAreaAndPreviousSelection() {

@@ -563,6 +563,7 @@ final class BlockLights {
             dirty = dx * dx + dy * dy + dz * dz >= thresholdSq;
         }
         if (dirty) {
+            if (connectivity != null) connectivity.beginSelection();
             cameraX = x;
             cameraY = y;
             cameraZ = z;
@@ -621,7 +622,7 @@ final class BlockLights {
                     continue;
                 }
             } else {
-                if (connectivity != null && connectivity.complete() && !canReach(light)) {
+                if (connectivity != null && connectivity.canFilter() && !canReach(light)) {
                     occluded++;
                     continue;
                 }

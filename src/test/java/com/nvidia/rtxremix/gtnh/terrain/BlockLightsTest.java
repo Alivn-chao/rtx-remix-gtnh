@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.LightReachability;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockGlowstone;
 import net.minecraft.block.material.Material;
@@ -102,12 +103,78 @@ class BlockLightsTest {
         assertTrue(lights.selectionStatus().contains("added=0 removed=0"));
     }
 
-    private static com.nvidia.rtxremix.core.LightReachability.Section twoRooms() {
-        var section = new com.nvidia.rtxremix.core.LightReachability.Section(0, 0, 0);
+    private static LightReachability.Section twoRooms() {
+        var section = new LightReachability.Section(0, 0, 0);
         for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int y = 0; y < 16; y++) {
             if (x == 0 || x == 6 || x == 15 || z == 0 || z == 15 || y == 0 || y == 15) section.markSolid(x, y, z);
         }
         return section;
+    }
+
+    @Test
+    void exteriorFilterReturnsBudgetToOutdoorLightsAndReusesTheSectionProof() {
+        var room = new LightReachability.Section(0, 0, 0);
+        var candidates = new java.util.ArrayList<BlockLights.Source>();
+        for (int y = 1; y <= 14; y++) for (int z = 1; z <= 14; z++) for (int x = 1; x <= 14; x++) {
+            if (x == 1 || y == 1 || z == 1 || x == 14 || y == 14 || z == 14) room.markSolid(x, y, z);
+            else if (candidates.size() < 606) {
+                candidates.add(new BlockLights.Source(x, y, z, 14, BlockLights.Emitter.TORCH, 0, false));
+            }
+        }
+        for (int i = 0; i < 128; i++) {
+            candidates.add(new BlockLights.Source(32 + (i & 15), 3, i >> 4, 14, BlockLights.Emitter.TORCH, 0, false));
+        }
+        var lights = new BlockLights(null, true, 128);
+        lights.setMaxLights(128);
+        lights.replaceMask(null, room);
+        assertTrue(lights.beginFrame(0.5, 3.5, 4.5, 0, 0));
+        lights.gather(candidates);
+        lights.draw();
+        assertTrue(lights.selectionStatus().contains("eligible=734 budgetDropped=606 active=128"));
+        assertTrue(lights.beginFrame(0.5, 3.5, 4.5, 0, 0));
+        lights.gather(candidates);
+        lights.draw();
+        assertTrue(lights.selectionStatus().contains("sealed=606"));
+        assertTrue(lights.selectionStatus().contains("localFloods=1 localPending=0 eligible=128 budgetDropped=0 active=128"));
+        for (int i = 0; i < 30; i++) {
+            assertFalse(lights.beginFrame(0.5, 3.5, 4.5, 0, 0));
+            lights.draw();
+        }
+        assertEquals(2, lights.reconcileCount());
+        assertTrue(lights.selectionStatus().contains("localFloods=1 localPending=0"));
+    }
+
+    @Test
+    void exteriorCameraKeepsMixedPanelAndRestoresTheEnclosedTorchOnAnOpening() {
+        var lights = new BlockLights(null, true, 128);
+        var sealed = new LightReachability.Section(0, 0, 0);
+        var opened = new LightReachability.Section(0, 0, 0);
+        for (int x = 4; x <= 10; x++) for (int y = 4; y <= 10; y++) for (int z = 4; z <= 10; z++) {
+            if (x == 4 || y == 4 || z == 4 || x == 10 || y == 10 || z == 10) {
+                sealed.markSolid(x, y, z);
+                if (x != 4 || y != 7 || z != 7) opened.markSolid(x, y, z);
+            }
+        }
+        var panel = new BlockLights.Lamp(9, 7, 7, 7.98f, 0.98f,
+                new org.joml.Vector3f(1, 0, 0), new org.joml.Vector3f(0, 1, 0),
+                new org.joml.Vector3f(0, 0, 1), 1, 2, 3);
+        var lamps = List.of(new BlockLights.Source(7, 7, 7, 14, BlockLights.Emitter.TORCH, 0, false),
+                new BlockLights.Source(6, 7, 7, 15, BlockLights.Emitter.GLOWSTONE_FACE, 5, true, panel, null, 5));
+        lights.replaceMask(null, sealed);
+        for (int frame = 0; frame < 2; frame++) {
+            assertTrue(lights.beginFrame(0, 3, 4, 0, 0));
+            lights.gather(lamps);
+            lights.draw();
+            assertEquals(2 - frame, lights.activeCount());
+        }
+        assertFalse(lights.beginFrame(0, 3, 4, 0, 0));
+        assertTrue(lights.selectionStatus().contains("sealed=1"));
+        lights.replaceMask(sealed, opened);
+        assertTrue(lights.beginFrame(0, 3, 4, 0, 0));
+        lights.gather(lamps);
+        lights.draw();
+        assertEquals(2, lights.activeCount());
+        assertFalse(lights.beginFrame(0, 3, 4, 0, 0));
     }
 
     @Test

@@ -1064,3 +1064,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类沿用覆盖后交付 RTX 颜色的顺序。E 类只扩展已有 16×16 区域判断。宿主材质继续绘制颜色，复用现有两套遮罩及色深快照，不追加几何绘制、全屏复制或同步查询。新的 mixedOpticsRegions 默认关闭。
 - **Required Differences** 上游取消受支持的整层，旧版透明层同时包含物理玻璃、水和只能由宿主绘制的材质。一个完整的宿主回退网格曾使整帧不能尝试直出。Present 无法区分画面内这些对象。新分支只允许遮罩外且每个检查点不变的不透明区域，仍保留原着色器混合路径。风险为遮罩边界、额外 GPU 采样与 DLSS 邻域。全部材质由同一渲染器接管或测量无收益时可移除此分支。
 - **Tests** RendererSceneTest 复核完整宿主网格、过期版本、错误 owner、未完成或禁用的尾项。TranslucentDrawListTest、FramePathStatsTest 复核多次绘制及延迟采样。RenderOwnershipProbe.verifyMixedOpticsRegions 在 RTX 5070 离屏覆盖 12 种输入。尚无真实 Runtime 帧时间结论。
+
+## 2026-12-27 · P0-1 开放空间旁的封闭机房
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `475e39a214c7e6f1c2e05b911d9084082b864f48`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 相对上轮 aca09af 的改动集中于图集和日语翻译，相关灯光文件无变化。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft/terrain 下 ChunkManager.draw、TerrainState.ensureReachabilityOnce、localFloodFill、isSectionReachableHybrid、TerrainLight.shouldDraw / thresholdFor。Angelica mixins/early/celeritas/terrain/MixinRenderGlobal.markBlocksForUpdate。GTNH TerrainScene.sectionChanged / drawPrepared、BlockLights.beginFrame / gather / canReach、LightReachability.replace / ensureReachabilityOnce。
+- **Porting Strategy** B 类用上游六邻域连通和每帧分片方式。相机洪泛到达未知边界时，相机本身必然能到达所在区段的面。对实际查询过的区段从六个面所有空气格反向洪泛，排除完全封闭在单个区段内的灯位。
+- **Required Differences** E 类宿主无法区分空区段与未发布区段，原路径碰到未知边界后所有已知密室也放行。只用已发布的实心掩码做局部证明，跨区段灯、实心灯位、缺失区段、队列未完成和相机位置不明均保留。复用已释放的相机队列，单帧最多处理两个区段。宿主能提供完整列连通数据后可移除局部补充。仅作用于 reachableLights 实验路径。
+- **Tests** LightReachabilityTest 和 BlockLightsTest 在原路径先复现两项失败。修复后覆盖开门、室内外移动、卸载与换代、负坐标、受限帧预算、合并灯面和 606 个灯位。429 项 JVM 和 RTX 5070 离屏探针通过。
