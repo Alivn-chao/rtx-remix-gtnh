@@ -1048,3 +1048,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类继续以实际分派列表为准。E 类区分“能提前提交整个列表”与“能省略地形背景颜色”。缓存的原版箱子超过 128 个时丢弃预暂存的列表，保留后期逐个绘制，继续检查未知对象。
 - **Required Differences** 上游无 GTNH 的双阶段模型预算。上限前的部分列表不能代表整个仓库。仅允许已识别的不透明层释放地形颜色，后期对超限列表按宿主变化严格回退，避免对未捕获模型借用别的模型深度。移除两阶段暂存时取消该分支。
 - **Tests** TileBackgroundTest、BlockEntityCandidatesTest、RenderOwnershipProbe、NightCutoutProbe。
+
+## 2026-12-27 · Angelica 半透明列表与多次绘制
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 上游 1.21.1 minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer、RemixRenderer.submitFrame、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput，公开 src/dxvk/rtx_render/rtx_remix_api.cpp 的 remixapi_Present。Angelica rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer。GTNH CeleritasSectionVersionMixin.remixGtnh$build、CeleritasTerrainCoverage.visitTranslucent、RemixSession.earlyBlocker / drawAngelicaTranslucency / captureDeferredTranslucency、ChunkManager.translucentAssets、TerrainComposite 的前后色深核对。
+- **Porting Strategy** B 类保留上游覆盖后省去宿主层的顺序。E 类以宿主可见列表作证，提前快照与后期快照独立借用。Pass 1 重读当前序列，用区块实例、坐标和版本逐项比对。实际空层无需绘制，接口不支持或异常保留宿主。
+- **Required Differences** 上游没有 1.7.10 的 Pass 0 预测与 Angelica 后续绘制分离问题，Present 也不提供区块生命周期。旧 List.equals 允许相等但不同的 owner，第二次绘制还可能继承第一次的直出许可。多次写入撤销直出，保留首轮色深证据仅用于逐像素混合。全量接管且无需后续宿主层时可去掉两次访问和快照。
+- **Tests** TranslucentDrawListTest、TranslucentDrawAllocationProbe、RenderOwnershipProbe 叠层玻璃后续 RGB 或深度单独改变，NightCutoutProbe。未启动 Minecraft，发行运行时和实际世界留验。

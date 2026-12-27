@@ -1,0 +1,164 @@
+package com.nvidia.rtxremix.gtnh.client;
+
+import com.nvidia.rtxremix.core.TerrainSection.Build;
+import com.nvidia.rtxremix.core.TerrainSection.TranslucentDraw;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static com.nvidia.rtxremix.gtnh.client.TranslucentDrawList.Match.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TranslucentDrawListTest {
+    private record Owner(int id) {}
+    private final Build a = new Build(-32, 0, 16, new Owner(5), 99);
+    private final Build b = new Build(0, 16, 32, new Owner(6), 101);
+    private final TranslucentDrawList snapshot = new TranslucentDrawList(error -> fail(error));
+
+    private static TranslucentDraw draw(Build... builds) {
+        return visitor -> {
+            for (var build : builds) if (!visitor.test(build)) return false;
+            return true;
+        };
+    }
+
+    @Test
+    void replacementEvenWithEqualOwnerValueIsNotTheSameMesh() {
+        snapshot.capture(draw(a, b));
+        assertEquals(SAME, snapshot.compare(draw(a, b)));
+        assertEquals(SAME, snapshot.compare(draw(new Build(-32, 0, 16, a.owner(), 99), b)));
+        var replacement = new Build(-32, 0, 16, new Owner(5), 99);
+        assertEquals(a, replacement);
+        assertEquals(CHANGED, snapshot.compare(draw(replacement, b)));
+        assertEquals(CHANGED, snapshot.compare(draw(new Build(-32, 0, 16, a.owner(), 100), b)));
+        assertEquals(CHANGED, snapshot.compare(draw(new Build(-16, 0, 16, a.owner(), 99), b)));
+        assertEquals(CHANGED, snapshot.compare(draw(new Build(-32, 16, 16, a.owner(), 99), b)));
+        assertEquals(CHANGED, snapshot.compare(draw(new Build(-32, 0, 0, a.owner(), 99), b)));
+    }
+
+    @Test
+    void onlyRecognizedEmptyOrExactOrderedSequenceCanSkipWork() {
+        var entries = snapshot.capture(draw(a, b));
+        assertEquals(CHANGED, snapshot.compare(visitor -> false));
+        assertEquals(CHANGED, snapshot.compare(draw(b, a)));
+        assertEquals(CHANGED, snapshot.compare(draw(a)));
+        assertEquals(CHANGED, snapshot.compare(draw(a, b, a)));
+        assertEquals(CHANGED, snapshot.compare(visitor -> {
+            assertTrue(visitor.test(a));
+            assertTrue(visitor.test(b));
+            return false;
+        }));
+        assertEquals(EMPTY, snapshot.compare(draw()));
+        assertEquals(List.of(a, b), entries);
+        assertSame(entries, snapshot.capture(draw()));
+        assertEquals(CHANGED, snapshot.compare(draw(a)));
+        assertEquals(EMPTY, snapshot.compare(draw()));
+    }
+
+    @Test
+    void mismatchShortCircuitsAndRejectedVisitorCannotBeRevived() {
+        snapshot.capture(draw(a, b));
+        assertEquals(CHANGED, snapshot.compare(visitor -> {
+            assertFalse(visitor.test(b));
+            assertFalse(visitor.test(a));
+            return true;
+        }));
+        assertEquals(SAME, snapshot.compare(draw(a, b)));
+        assertNull(snapshot.capture(draw(a, null)));
+        assertNull(snapshot.capture(draw(new Build(0, 0, 0, null, 0))));
+    }
+
+    @Test
+    void adapterFailureKeepsHostAndDoesNotPoisonNextFrame() {
+        var failures = new java.util.ArrayList<Throwable>();
+        var lists = new TranslucentDrawList(failures::add);
+        var borrowed = lists.capture(draw(a, b));
+        assertEquals(CHANGED, lists.compare(visitor -> { throw new NoSuchMethodError(); }));
+        assertFalse(lists.emptyPass(visitor -> { throw new IllegalArgumentException(); }));
+        assertEquals(List.of(a, b), borrowed);
+        assertNull(lists.capture(visitor -> {
+            visitor.test(a);
+            throw new IllegalStateException();
+        }));
+        assertTrue(borrowed.isEmpty());
+        assertEquals(3, failures.size());
+        assertEquals(List.of(b), lists.capture(draw(b)));
+        assertTrue(lists.emptyPass(draw()));
+        assertFalse(lists.emptyPass(draw(a)));
+        assertEquals(List.of(b), borrowed);
+    }
+
+    @Test
+    void failureAndReentryDropPartialDataWithoutLeakingIntoNextFrame() {
+        var borrowed = snapshot.capture(draw(a, b));
+        assertThrows(UnsupportedOperationException.class, borrowed::clear);
+        assertNull(snapshot.capture(visitor -> {
+            assertTrue(visitor.test(b));
+            return false;
+        }));
+        assertTrue(borrowed.isEmpty());
+        assertNull(snapshot.capture(visitor -> {
+            visitor.test(a);
+            assertNull(snapshot.capture(draw(a, b)));
+            return true;
+        }));
+        assertTrue(borrowed.isEmpty());
+        assertSame(borrowed, snapshot.capture(draw(b)));
+        assertEquals(List.of(b), borrowed);
+        snapshot.clear();
+        assertTrue(borrowed.isEmpty());
+    }
+
+    @Test
+    void largeEarlyAndLateListsStayIndependent() {
+        var late = new TranslucentDrawList(error -> fail(error));
+        TranslucentDraw many = visitor -> {
+            for (int i = 0; i < 4096; i++) if (!visitor.test((i & 1) == 0 ? a : b)) return false;
+            return true;
+        };
+        var earlyEntries = snapshot.capture(many);
+        var lateEntries = late.capture(draw(b));
+        for (int i = 0; i < 12; i++) {
+            assertEquals(SAME, snapshot.compare(many));
+            assertSame(earlyEntries, snapshot.capture(many));
+        }
+        snapshot.clear();
+        assertEquals(List.of(b), lateEntries);
+        assertEquals(SAME, late.compare(draw(b)));
+    }
+
+    @Test
+    void lateDirectRequiresOneFullyVerifiedDrawOrNoWrites() {
+        var pass = new DeferredTranslucentPass();
+        assertTrue(pass.permitsDirect());
+        assertTrue(pass.begin());
+        assertFalse(pass.permitsDirect());
+        pass.finish(true);
+        assertTrue(pass.permitsDirect());
+        assertFalse(pass.begin());
+        assertFalse(pass.permitsDirect());
+        pass.finish(true);
+        assertFalse(pass.permitsDirect());
+        pass.reset();
+        assertTrue(pass.begin());
+        pass.finish(false);
+        assertFalse(pass.permitsDirect());
+    }
+
+    @Test
+    void unknownOrNestedHostWorkCannotBeUndoneByALaterSuccess() {
+        var pass = new DeferredTranslucentPass();
+        pass.requireHost();
+        assertFalse(pass.begin());
+        assertFalse(pass.permitsDirect());
+        pass.reset();
+        assertTrue(pass.begin());
+        pass.requireHost();
+        assertFalse(pass.capturing());
+        pass.finish(true);
+        assertFalse(pass.permitsDirect());
+        pass.reset();
+        assertTrue(pass.untouched());
+        assertTrue(pass.permitsDirect());
+    }
+}

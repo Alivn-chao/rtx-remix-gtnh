@@ -47,7 +47,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 public final class RemixClient {
     static final Logger LOG = LogManager.getLogger("RTXRemixGTNH");
@@ -373,7 +372,7 @@ public final class RemixClient {
         return session.renderTranslucent(game, draw);
     }
 
-    public static void renderCapturedTranslucent(Supplier<List<TerrainSection.Build>> builds, Runnable draw) {
+    public static void renderCapturedTranslucent(TerrainSection.TranslucentDraw builds, Runnable draw) {
         if (wantsDeferredTranslucency() && wantsTerrainCapture() && worldRenderDepth == 1) {
             session.drawAngelicaTranslucency(Minecraft.getMinecraft(), draw, builds);
         } else {
@@ -444,7 +443,7 @@ public final class RemixClient {
     public static void renderAngelicaOpaqueTerrain(Predicate<TerrainSection.OpaqueCoverage> covered,
             Predicate<TerrainSection.OpaqueCoverage> collectCoverage, Predicate<TerrainSection> withinRange,
             BooleanSupplier blockEntityDraws, Consumer<Predicate<TileEntity>> blockEntities,
-            Supplier<List<TerrainSection.Build>> translucentDraws, Runnable draw) {
+            TerrainSection.TranslucentDraw translucentDraws, Runnable draw) {
         if (wantsTerrain() && worldRenderDepth == 1) {
             try {
                 var game = Minecraft.getMinecraft();

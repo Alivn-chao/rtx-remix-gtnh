@@ -548,6 +548,7 @@ final class RenderOwnershipProbe {
             // Pixel 4: late raster overlay after Pass 1 over stacked glasses.
             // Pixel 5: nearer RTX foreground hit (0.30) in front of stacked glasses.
             // Pixel 6: water (0.70) with deeper mismatched host depth (0.80) must still reject.
+            // Pixel 7: second draw changes only depth after a successful first capture.
             float[] after = before.clone();
             after[0] = 0.75f;
             after[1] = 0.75f;
@@ -556,14 +557,17 @@ final class RenderOwnershipProbe {
             after[4] = 0.75f;
             after[5] = 0.75f;
             after[6] = 0.80f;
+            after[7] = 0.75f;
             depths(hostDepth, after);
             int hostAfterPass = translucentDepthOnly ? HOST_BACKGROUND : HOST_BLEND;
             int[] mixed = opaque.clone();
-            for (int x = 0; x <= 6; x++) mixed[x] = hostAfterPass;
+            for (int x = 0; x <= 7; x++) mixed[x] = hostAfterPass;
             colors(hostColor, mixed);
             composite.captureDeferredTranslucency(target, true, translucentDepthOnly);
             mixed[4] = HOST_OVERLAY;
             colors(hostColor, mixed);
+            after[7] = 0.45f;
+            depths(hostDepth, after);
 
             int[] rtx = new int[WIDTH];
             Arrays.fill(rtx, RTX);
@@ -579,7 +583,7 @@ final class RenderOwnershipProbe {
             depths(fallback, fallbackDepth);
             var mask = stack.mallocFloat(WIDTH * 2);
             for (int x = 0; x < WIDTH; x++) {
-                if (x <= 5) mask.put(GLASS).put(1f);
+                if (x <= 5 || x == 7) mask.put(GLASS).put(1f);
                 else if (x == 6) mask.put(WATER).put(0f);
                 else mask.put(1f).put(0f);
             }
@@ -595,6 +599,8 @@ final class RenderOwnershipProbe {
             require(readColor(4) == HOST_OVERLAY, "late overlay over stacked Pass 1 glasses still preserves host");
             require(readColor(5) == hostAfterPass, "foreground RTX hit before stacked Pass 1 glasses still preserves host");
             require(readColor(6) == hostAfterPass, "water keeps strict host depth match");
+            require(readColor(7) == hostAfterPass && Math.abs(readDepth(7) - 0.45f) < 1e-6f,
+                    "a later depth-only draw wins over the first optical capture");
             require(glGetError() == GL_NO_ERROR, "stacked Pass 1 glass OpenGL error");
             System.out.println("PASS clear-center Pass 1 glass over stained glass (preview=" + preview
                     + ", depthOnly=" + translucentDepthOnly + ")");
