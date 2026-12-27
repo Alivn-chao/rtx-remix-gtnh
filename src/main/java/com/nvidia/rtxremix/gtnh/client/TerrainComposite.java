@@ -2273,37 +2273,37 @@ final class TerrainComposite implements AutoCloseable {
         try {
             int srcColor = needsRasterColor ? (lateRaster != null && lateRaster.target().equals(target)
                     ? lateRaster.colorAttachment() : rasterColorAttachment(target)) : 0;
-            // No later consumer may sample the live depth while the host FBO is bound for drawing.
-            boolean liveDepth = BORROW_DEPTH && allowLiveDepth && preserveRaster && ownedTerrain
-                    && !writeDepth && !keepTerrainDepth && !hand && handoff == null && srcColor != 0
+            // After the host clears depth for a held item, the live attachment is a
+            // hand mask. The proof and weather still need the pre-hand world snapshot.
+            boolean needHandDepth = hand && handDrawn;
+            boolean needCurrentDepth = !early && (needHandDepth || (!water && !hand));
+            boolean borrow = BORROW_DEPTH && allowLiveDepth && needCurrentDepth && preserveRaster && ownedTerrain
+                    && !writeDepth && !keepTerrainDepth && handoff == null && srcColor != 0
                     && glGetInteger(GL_DRAW_BUFFER1) == GL_NONE && hostDepth.begin(target, srcColor, depthCopyFormat);
-            int drawTarget = liveDepth ? hostDepth.framebuffer() : framebuffer;
+            boolean liveWorldDepth = borrow && !hand;
+            boolean liveHandDepth = borrow && needHandDepth;
+            int drawTarget = borrow ? hostDepth.framebuffer() : framebuffer;
+            boolean copyCurrentDepth = needCurrentDepth && !borrow;
             boolean needReadFbo = (needsRasterColor && srcColor == 0)
-                    || ((!liveDepth && !early && ((hand && handDrawn) || (!water && !hand))) && !canDirectCopyDepth(target, depthCopyFormat));
+                    || (copyCurrentDepth && !canDirectCopyDepth(target, depthCopyFormat));
             if (needReadFbo) {
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
                 if (preserveRaster && glGetInteger(GL_READ_BUFFER) != GL_COLOR_ATTACHMENT0) return false;
             }
-            int opaqueDepth = liveDepth ? target.depthName() : depthCopy;
+            int opaqueDepth = liveWorldDepth ? target.depthName() : depthCopy;
             if (keepTerrainDepth) {
                 if (terrainBeforeEntities == 0) terrainBeforeEntities = makeCopy(depthCopyFormat, width, height);
                 // Without a hand checkpoint or a foliage depth write, both stages need the same pre-entity depth.
                 if (leaves == 0 && !hand) opaqueDepth = terrainBeforeEntities;
             }
-            if (!early && hand && handDrawn) {
-                if (handDepth == 0) handDepth = makeCopy(depthCopyFormat, width, height);
+            if (copyCurrentDepth) {
+                if (needHandDepth && handDepth == 0) handDepth = makeCopy(depthCopyFormat, width, height);
+                int destination = needHandDepth ? handDepth : opaqueDepth;
                 if (canDirectCopyDepth(target, depthCopyFormat)) {
                     glCopyImageSubData(target.depthName(), GL_TEXTURE_2D, 0, 0, 0, 0,
-                            handDepth, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+                            destination, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
                 } else {
-                    glCopyTextureSubImage2D(handDepth, 0, 0, 0, 0, 0, width, height);
-                }
-            } else if (!liveDepth && !early && !water && !hand) {
-                if (canDirectCopyDepth(target, depthCopyFormat)) {
-                    glCopyImageSubData(target.depthName(), GL_TEXTURE_2D, 0, 0, 0, 0,
-                            opaqueDepth, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
-                } else {
-                    glCopyTextureSubImage2D(opaqueDepth, 0, 0, 0, 0, 0, width, height);
+                    glCopyTextureSubImage2D(destination, 0, 0, 0, 0, 0, width, height);
                 }
             }
             if (needsRasterColor) {
@@ -2394,7 +2394,7 @@ final class TerrainComposite implements AutoCloseable {
             }
             if (!early) {
                 glBindTextureUnit(2, water ? waterDepth : opaqueDepth);
-                if (liveDepth) glBindSampler(2, hostDepth.sampler());
+                if (liveWorldDepth) glBindSampler(2, hostDepth.sampler());
                 if (needsRasterColor) glBindTextureUnit(6, rasterColor);
             }
             if (ownedTerrain) {
@@ -2409,7 +2409,10 @@ final class TerrainComposite implements AutoCloseable {
             if (leaves != 0) glBindTextureUnit(9, leaves);
             if (hand) {
                 glBindTextureUnit(15, beforeHandColor);
-                if (handDrawn) glBindTextureUnit(9, handDepth);
+                if (needHandDepth) {
+                    glBindTextureUnit(9, liveHandDepth ? target.depthName() : handDepth);
+                    if (liveHandDepth) glBindSampler(9, hostDepth.sampler());
+                }
             }
             if (aerialSky != 0) glBindTextureUnit(8, aerialSky);
             if (water) {
@@ -2477,8 +2480,11 @@ final class TerrainComposite implements AutoCloseable {
                 copyHostDepth(target, terrainBeforeEntities, width, height);
             }
             if (needsRasterColor) {
-                if (frameStats != null) frameStats.finalDepth(liveDepth, !hand);
-                weatherDepth = liveDepth ? 0 : opaqueDepth;
+                if (frameStats != null) {
+                    frameStats.finalDepth(liveWorldDepth, !hand && copyCurrentDepth);
+                    if (needHandDepth) frameStats.handDepth(liveHandDepth);
+                }
+                weatherDepth = liveWorldDepth ? 0 : opaqueDepth;
                 weatherNativeSky = rtxSky;
                 weatherCompositeColor = srcColor;
             }

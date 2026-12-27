@@ -1016,3 +1016,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留宿主叠层。E 类仅对已分类为原版告示牌的后期场景允许未改动区域直出。
 - **Required Differences** 1.7.10 宿主绘制板面与文字。opt4 一块牌子就使整个画面混合。光学层之前的模型颜色或深度变化在严格模式下均拒绝该组，不能借用其他已提交模型的深度放行。原生深度播种、未知光学层、天气及未完成覆盖保持原限制。告示牌可完整提交时移除此特殊处理。
 - **Tests** RenderOwnershipProbe 与 [opt5 / opt6 同帧对照](BENCHMARKS.md)。
+
+## 2026-12-27 · 手物绘制后的只读深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** 1.21.1 minecraft/entity/RemixFirstPersonPass.submitPending、RemixRenderer.renderAndSubmitFrame 和 compositeHostOutput、gl/MinecraftOpenGlGraphicsIntegration.compositeOutput。公开 Runtime 的 src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_Present，Angelica CeleritasWorldRenderer.drawChunkLayer 和 renderBlockEntities。本地 RemixSession.afterForgeHand、afterFirstPersonItem、TerrainComposite.checkpointBeforeHand 和 draw。
+- **Porting Strategy** B 类保留上游提交与后续宿主绘制顺序，E 类沿用 ReadOnlyHostDepth 的纯颜色 FBO。只在当前深度已经代表手物时用纹理单元 9 读取它。原世界深度仍由单元 2 读取。
+- **Required Differences** Forge 手部在世界深度清除之后绘制。即使宿主 RGB 未变，手部也需要独立遮挡。此前保存了世界深度，又在颜色合成前复制整张手物深度。无需深度写入且附件可安全采样时只读当前附件。若完全由上游方式提交手物、无需恢复宿主遮挡，则移除此桥。
+- **Tests** FramePathStatsTest、RenderOwnershipProbe 第一人称与 DLSS 用例、NightCutoutProbe。

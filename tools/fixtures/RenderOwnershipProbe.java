@@ -32,6 +32,8 @@ final class RenderOwnershipProbe {
     private static final int HOST_BACKGROUND = 0xf4f4f4;
     private static final int HOST_BLEND = 0xe83692;
     private static final int HOST_OVERLAY = 0xffee0c;
+    private static final boolean BORROW_DEPTH = Boolean.parseBoolean(
+            System.getProperty("rtxremix.gtnh.borrowHostDepth", "true"));
     private static final int RTX = 0x17dc64;
     private static final int RTX_SHADOW = 0x14171a;
     private static final String[] CASES = {"unmatched opaque shore", "water over glass at shore", "water over glass",
@@ -657,7 +659,7 @@ final class RenderOwnershipProbe {
             int oldSampler = glGetIntegeri(GL_SAMPLER_BINDING, 2);
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, true, true, state, false, TerrainComposite.WorldOutput.HYBRID, true), "rg32f frame2 draw");
-            require(stats.status().contains("borrowedDepth=1"), "mixed glass uses current depth without a final copy");
+            require(stats.status().contains(BORROW_DEPTH ? "borrowedDepth=1" : "finalDepthCopies=1"), "mixed glass uses current depth without a final copy");
             require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer && glGetIntegeri(GL_SAMPLER_BINDING, 2) == oldSampler,
                     "read-only host depth restores draw and sampler state");
             require(readColor(0) == RTX, "reused RG32F clear glass follows updated live terrainPreviewDepth");
@@ -1417,8 +1419,32 @@ final class RenderOwnershipProbe {
             composite.markHandDrawn();
             reduced[10] = 1.0f; // Sky miss on reduced depth
             depths(reducedDepth, reduced);
-            require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
-                    true, true, null, false, direct), "DLSS direct output with held hand");
+            // Pixel 2 has the background color. Only the actual hand depth can protect it.
+            raster[2] = 0.2f;
+            depths(hostDepth, raster);
+            var handStats = new FramePathStats();
+            composite.frameStats(handStats);
+            int previousSampler = glGetIntegeri(GL_SAMPLER_BINDING, 9);
+            int hostSampler = glCreateSamplers();
+            try {
+                glSamplerParameteri(hostSampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+                glSamplerParameteri(hostSampler, GL_TEXTURE_COMPARE_FUNC, GL_NEVER);
+                glBindSampler(9, hostSampler);
+                require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
+                        true, true, null, false, direct, true), "DLSS direct output with held hand");
+                require(glGetIntegeri(GL_SAMPLER_BINDING, 9) == hostSampler
+                        && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == fbo, "restore original hand sampler and FBO");
+            } finally {
+                glBindSampler(9, previousSampler);
+                glDeleteSamplers(hostSampler);
+            }
+            require(handStats.status().contains(BORROW_DEPTH ? "handDepthCopies=0 borrowedHandDepth=1"
+                    : "handDepthCopies=1 borrowedHandDepth=0"), "hand depth source: " + handStats.status());
+            require(readColor(2) == HOST_BACKGROUND && Math.abs(readDepth(2) - 0.2f) < 1e-6f,
+                    "hand depth protects pixels with unchanged RGB");
+            require(composite.weatherWorldDepth() != hostDepth
+                    && Math.abs(readMaskDepth(composite.weatherWorldDepth()) - OPAQUE) < 1e-6f,
+                    "hand clear cannot replace the weather or proof world depth");
             require(readColor(0) == RTX && Math.abs(readDepth(0) - 1.0f) < 1e-6f,
                     "DLSS direct output writes full-res RTX color without overwriting host depth");
             require(readColor(1) == HOST_OVERLAY && Math.abs(readDepth(1) - 0.25f) < 1e-6f,
@@ -1434,6 +1460,9 @@ final class RenderOwnershipProbe {
                 depths(hostDepth, raster);
                 require(composite.drawTerrain(target, rayColor, reducedDepth, 0.05f, 256f, false, 0, 0, null,
                         true, true, null, false, direct), "native sky with DLSS and a late hand");
+                require(handStats.status().contains(BORROW_DEPTH ? "handDepthCopies=1 borrowedHandDepth=1"
+                        : "handDepthCopies=2 borrowedHandDepth=0"), "explicitly disabled hand borrowing falls back");
+                require(readColor(2) == HOST_BACKGROUND, "copied hand depth also protects unchanged RGB");
                 require(readColor(WIDTH - 1) == RTX && readDepth(WIDTH - 1) == 1f,
                         "native sky uses full-resolution color and far depth on a reduced-depth miss");
                 int nativeWeather = composite.weatherHostColor();
@@ -1444,6 +1473,7 @@ final class RenderOwnershipProbe {
                         "native sky preserves the first-person hand");
             } finally {
                 composite.setNativeRtxSky(false);
+                composite.frameStats(null);
             }
             composite.discardLateRasterCheckpoint();
 
@@ -1711,7 +1741,7 @@ final class RenderOwnershipProbe {
                     shapes, 0, null, true, true, null, false, direct, true, false), "direct chest depth-only draw");
             require(readColor(2) == RTX && Math.abs(readDepth(2) - 0.55f) < 1e-6f,
                     "direct output accepts submitted depth-only chest without overwriting host depth");
-            require(stats.status().contains("borrowedDepth=1"), "direct output with models borrows live host depth");
+            require(stats.status().contains(BORROW_DEPTH ? "borrowedDepth=1" : "finalDepthCopies=1"), "direct output with models borrows live host depth");
 
             // 2. Color-changing chest fails when allowShapeColor=false, succeeds when allowShapeColor=true.
             colors(hostColor, host);

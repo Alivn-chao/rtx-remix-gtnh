@@ -56,6 +56,14 @@ class FramePathStatsTest {
         assertTrue(status.contains("regionalSamples=2 directGroups=6 regionalGroups=9"));
     }
 
+    @Test void handMaskCountersDoNotCountAsFinalWorldCopies() {
+        var stats = new FramePathStats();
+        stats.handDepth(true);
+        stats.handDepth(false);
+        stats.handDepth(true);
+        assertTrue(stats.status().contains("finalDepthCopies=0 borrowedDepth=0 handDepthCopies=1 borrowedHandDepth=2"));
+    }
+
     @Test void handCheckpointIsNeitherBorrowedNorCopiedAgain() {
         var stats = new FramePathStats();
         stats.finalDepth(false, false);

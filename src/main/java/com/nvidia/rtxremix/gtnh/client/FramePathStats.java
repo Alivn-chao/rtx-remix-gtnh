@@ -20,6 +20,7 @@ final class FramePathStats {
     private long pass0Written, pass0Fallback;
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
+    private long borrowedHandDepth, handDepthCopies;
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -76,6 +77,10 @@ final class FramePathStats {
         if (!tiles.needsBackground()) backgroundReleased++;
     }
 
+    void handDepth(boolean borrowed) {
+        if (borrowed) borrowedHandDepth++; else handDepthCopies++;
+    }
+
     void finalDepth(boolean borrowed, boolean copied) {
         if (borrowed) borrowedDepth++;
         else if (copied) finalDepthCopies++;
@@ -127,6 +132,7 @@ final class FramePathStats {
         if (lastBlocker != null) result.append(" lastTileBlocker=").append(lastBlocker.getName());
         return result.append(", finalDepthCopies=").append(finalDepthCopies)
                 .append(" borrowedDepth=").append(borrowedDepth)
+                .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)
