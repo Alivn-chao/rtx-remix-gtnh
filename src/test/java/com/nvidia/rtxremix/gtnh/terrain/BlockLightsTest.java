@@ -24,6 +24,66 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void sharedEmissionCoordinatesKeepEveryTorchAndMultipartOffsetAcrossWorldOrigins() {
+        int x = -29_000_000, z = 29_000_000;
+        for (int side = 0; side <= 5; side++) {
+            var torch = BlockLights.describe(
+                    new BlockLights.Source(x, 64, z, 14, BlockLights.Emitter.TORCH, side, false), x, z).sphereExt.position;
+            assertEquals(side == 1 ? 0.23f : side == 2 ? 0.77f : 0.5f, torch.x, 0.00001f);
+            assertEquals(side >= 1 && side <= 4 ? 64.92f : 64.7f, torch.y, 0.00001f);
+            assertEquals(side == 3 ? 0.23f : side == 4 ? 0.77f : 0.5f, torch.z, 0.00001f);
+
+            var part = BlockLights.describe(
+                    new BlockLights.Source(x, 64, z, 15, BlockLights.Emitter.MULTIPART, side, true), x, z).sphereExt.position;
+            assertEquals(side == 4 ? 0.3f : side == 5 ? 0.7f : 0.5f, part.x, 0.00001f);
+            assertEquals(side == 0 ? 64.3f : side == 1 ? 64.7f : 64.5f, part.y, 0.00001f);
+            assertEquals(side == 2 ? 0.3f : side == 3 ? 0.7f : 0.5f, part.z, 0.00001f);
+        }
+    }
+
+    @Test
+    void reachThresholdUsesThePublishedFlamePositionOnBothSidesOfTheBlock() {
+        var torch = new BlockLights.Source(0, 64, 0, 14, BlockLights.Emitter.TORCH, 1, false);
+        for (double cameraX : new double[]{128.4, -127.6}) {
+            var lights = new BlockLights(null, true, 128);
+            assertTrue(lights.beginFrame(cameraX, 64.92, 0.5, 0, 0));
+            lights.gather(List.of(torch));
+            lights.draw();
+            assertEquals(cameraX < 0 ? 1 : 0, lights.activeCount());
+        }
+    }
+
+    @Test
+    void localBudgetTiesStayStableThroughSmallRebuildsButReleaseOnMovement() {
+        var sources = new ArrayList<BlockLights.Source>();
+        for (int i = 0; i < 127; i++) {
+            sources.add(new BlockLights.Source(10 + i % 11, 64, 10 + i / 11, 14, BlockLights.Emitter.TORCH, 0, false));
+        }
+        var left = new BlockLights.Source(1, 64, 15, 14, BlockLights.Emitter.TORCH, 0, false);
+        var right = new BlockLights.Source(29, 64, 15, 14, BlockLights.Emitter.TORCH, 0, false);
+        sources.add(left);
+        sources.add(right);
+        for (boolean filter : new boolean[]{false, true}) {
+            var lights = new BlockLights(null, filter, 128);
+            lights.setMaxLights(128);
+            for (int frame = 0; frame < 10; frame++) {
+                lights.invalidate(); // Simulate a section rebuild while the camera sways.
+                double x = 15.5 + ((frame & 1) == 0 ? -0.125 : 0.125);
+                assertTrue(lights.beginFrame(x, 64.5, 15.5, 0, 0));
+                lights.gather(sources);
+                lights.draw();
+                assertEquals(128, lights.activeCount());
+            }
+            assertEquals(filter ? 1 : 10, lights.reconcileCount());
+            assertTrue(lights.beginFrame(20.5, 64.5, 15.5, 0, 0));
+            lights.gather(sources);
+            lights.draw();
+            assertEquals(filter ? 2 : 10, lights.reconcileCount());
+            if (filter) assertTrue(lights.selectionStatus().contains("added=129 removed=1"));
+        }
+    }
+
+    @Test
     void retainedTorchUsesReachHysteresisAndLowPowerCannotHideNearColor() {
         var lights = new BlockLights(null, true, 128);
         var torch = new BlockLights.Source(0, 64, 0, 14, BlockLights.Emitter.TORCH, 0, false);

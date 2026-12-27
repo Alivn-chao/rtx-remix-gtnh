@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 final class BlockLights {
     private static final int LOCAL_RADIUS = 48;
     private static final int LOCAL_LIGHTS = 192;
+    private static final double RETAINED_DISTANCE_SCALE = 0.925;
     static final int MAX_LIGHTS = Math.max(128, Math.min(2048, Integer.getInteger("rtxremix.gtnh.maxBlockLights", 384)));
     private static final int MAX_INDICATORS = 20;
     private static final int MAX_LAMP_FACES = 128;
@@ -582,9 +583,21 @@ final class BlockLights {
         for (int i = 0; i < sources.size(); i++) {
             var light = sources.get(i);
             var lamp = light.lamp();
-            double dx = (lamp == null ? light.x() + 0.5 : lamp.x()) - cameraX;
-            double dy = (lamp == null ? light.y() + 0.5 : lamp.y()) - cameraY;
-            double dz = (lamp == null ? light.z() + 0.5 : lamp.z()) - cameraZ;
+            double dx, dy, dz;
+            if (lamp != null) {
+                dx = lamp.x() - cameraX;
+                dy = lamp.y() - cameraY;
+                dz = lamp.z() - cameraZ;
+            } else if (connectivity != null) {
+                // Measure the same scene-relative position we publish to the native light.
+                dx = sphereX(light, originX) - (cameraX - originX);
+                dy = sphereY(light) - cameraY;
+                dz = sphereZ(light, originZ) - (cameraZ - originZ);
+            } else {
+                dx = light.x() + 0.5 - cameraX;
+                dy = light.y() + 0.5 - cameraY;
+                dz = light.z() + 0.5 - cameraZ;
+            }
             if (lamp != null && (lamp.width() > 1f || lamp.height() > 1f)) {
                 var u = lamp.directionU();
                 var v = lamp.directionV();
@@ -621,7 +634,13 @@ final class BlockLights {
                         lowEnergy++;
                         continue;
                     }
-                    if (held) distance = LOCAL_RADIUS * LOCAL_RADIUS + (distance - LOCAL_RADIUS * LOCAL_RADIUS) * 0.925;
+                    if (held) distance = LOCAL_RADIUS * LOCAL_RADIUS
+                            + (distance - LOCAL_RADIUS * LOCAL_RADIUS) * RETAINED_DISTANCE_SCALE;
+                } else if (connectivity != null && distance < LOCAL_RADIUS * LOCAL_RADIUS
+                        && previousSelected.contains(light)) {
+                    // Budget ties only. Never move a light across the local quota boundary
+                    // or use this adjusted distance for power, visibility or native radiance.
+                    distance *= RETAINED_DISTANCE_SCALE;
                 }
             }
             selection.gather(light, distance);
@@ -661,6 +680,37 @@ final class BlockLights {
         var color = sphereColor(source);
         return LightPowerPolicy.of(LightShape.SPHERE, sphereRadius(source), 0f, 0f, 0f,
                 intensity * color.red(), intensity * color.green(), intensity * color.blue());
+    }
+
+    // Wall torches use the flame particle origin. Multipart lights sit inside their cover.
+    private static float sphereX(Source source, int originX) {
+        float x = source.x() - originX + 0.5f;
+        int side = source.orientation();
+        return switch (source.type()) {
+            case TORCH -> side == 1 ? x - 0.27f : side == 2 ? x + 0.27f : x;
+            case MULTIPART -> side == 4 ? x - 0.20f : side == 5 ? x + 0.20f : x;
+            default -> x;
+        };
+    }
+
+    private static float sphereY(Source source) {
+        int side = source.orientation();
+        if (source.type() == Emitter.MULTIPART) {
+            float y = source.y() + 0.5f;
+            return side == 0 ? y - 0.20f : side == 1 ? y + 0.20f : y;
+        }
+        float y = source.y() + (source.opaque() ? 1.06f : 0.7f);
+        return source.type() == Emitter.TORCH && side >= 1 && side <= 4 ? y + 0.22f : y;
+    }
+
+    private static float sphereZ(Source source, int originZ) {
+        float z = source.z() - originZ + 0.5f;
+        int side = source.orientation();
+        return switch (source.type()) {
+            case TORCH -> side == 3 ? z - 0.27f : side == 4 ? z + 0.27f : z;
+            case MULTIPART -> side == 2 ? z - 0.20f : side == 3 ? z + 0.20f : z;
+            default -> z;
+        };
     }
 
     private static float sphereRadius(Source source) {
@@ -853,37 +903,10 @@ final class BlockLights {
                     .direction(outward.x, outward.y, outward.z).volumetricRadianceScale(0f).build();
             return LightInfo.builder().radiance(lamp.red(), lamp.green(), lamp.blue()).rectExt(panel).build();
         }
-        // A Minecraft torch is a small, high-radiance source. Use the upstream authored
-        // radiance and radius and place it at the 1.7.10 flame particle's origin.
-        boolean torch = source.type() == Emitter.TORCH;
-        boolean wallTorch = torch && source.orientation() >= 1 && source.orientation() <= 4;
-        float x = source.x() - originX + 0.5f;
-        float y = source.y() + (source.opaque() ? 1.06f : 0.7f);
-        float z = source.z() - originZ + 0.5f;
-        if (wallTorch) {
-            y += 0.22f;
-            switch (source.orientation()) {
-                case 1 -> x -= 0.27f;
-                case 2 -> x += 0.27f;
-                case 3 -> z -= 0.27f;
-                case 4 -> z += 0.27f;
-            }
-        }
-        if (source.type() == Emitter.MULTIPART) {
-            y = source.y() + 0.5f;
-            switch (source.orientation()) {
-                case 0 -> y -= 0.20f;
-                case 1 -> y += 0.20f;
-                case 2 -> z -= 0.20f;
-                case 3 -> z += 0.20f;
-                case 4 -> x -= 0.20f;
-                case 5 -> x += 0.20f;
-            }
-        }
         float intensity = sphereIntensity(source);
         var color = sphereColor(source);
         var shape = LightInfoSphereEXT.builder()
-                .position(x, y, z)
+                .position(sphereX(source, originX), sphereY(source), sphereZ(source, originZ))
                 .radius(sphereRadius(source))
                 .build();
         return LightInfo.builder()

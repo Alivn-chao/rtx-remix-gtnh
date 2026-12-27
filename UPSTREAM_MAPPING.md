@@ -1032,3 +1032,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类沿用上游区分连通性变化与普通区段变化的策略。上游有列和六面连通掩码，当前按 GTNH 已发布网格的精确体素判断。原有 4096 位访问表同时记录空气和实际接触的实心边界。只有访问过且非实心的位置能复用相机种子。
 - **Required Differences** E 类记录闭合区域外查询过的发光位置。远处区段由未知变为空气时，灯的保守保留条件变化，但房间本身没有改变。此时只重新选灯。墙后其他改动不再触发临时全放行。边界变化、卸载和不确定连通性继续保守处理。后续有完整上游列数据时可替换。
 - **Tests** LightReachabilityTest 的两个旧版本失败用例、400 步独立洪泛对照、BlockLightsTest 对连续待上传场景的保留检查。
+
+## 2026-12-27 · 发光位置和近距离选灯稳定性
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `aca09afafe4e779d940c80fcac97d4b5daa51996`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。
+- **Reference Files** NVIDIA renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/TerrainLight.shouldDraw、thresholdFor 和 ChunkManager.draw，GTNH BlockLights.gather、describe 和 Selection.chooseOrdinary。
+- **Porting Strategy** B 类使用提交位置计算功率距离比，球形光的三个坐标函数与原生提交共用。E 类在可达性选项开启时把 GTNH 现有的远灯排序保留系数 0.925 也用于 48 格以内已选中灯的距离平方。只用于排序，不跨过本地配额边界，不修改上游功率阈值或照度。
+- **Required Differences** 1.7.10 火把和小方块发光点偏离方块中心。GTNH 另有近灯与区域配额，达到硬预算时仅用功率滞回无法稳定近处等距候选。无本地配额限制时可删除排序补偿。
+- **Tests** BlockLightsTest 校验火把两侧的阈值、六个方向及负坐标移位、128 名额下的机位微动和大幅移动。
