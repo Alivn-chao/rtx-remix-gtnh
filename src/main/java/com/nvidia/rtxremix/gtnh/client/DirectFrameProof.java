@@ -96,7 +96,9 @@ final class DirectFrameProof implements AutoCloseable {
                 vec3 c0 = texelFetch(terrainColor, pixel, 0).rgb;
                 // Compare visible RGB channels only: Minecraft's swapchain never displays framebuffer
                 // alpha, while DH Pass 1 transparent copies can clear alpha to 0 on untouched sky pixels.
-                if (!compareShapes && !compareOptics) {
+                // With regional output, check both sides of the late checkpoint. Even a host
+                // layer that disappeared before the last snapshot vetoes its own tile.
+                if (!regional && !compareShapes && !compareOptics) {
                     return dF != d0 || any(notEqual(cF, c0));
                 }
                 float d1 = texelFetch(beforeLateDepth, pixel, 0).r;
@@ -156,7 +158,7 @@ final class DirectFrameProof implements AutoCloseable {
                                 || any(notEqual(size, textureSize(terrainDepth, 0)))
                                 || any(notEqual(size, textureSize(terrainColor, 0)))
                                 || any(notEqual(size, hostColorSize));
-                        if (!invalid && (compareShapes || compareOptics)) {
+                        if (!invalid && (regional || compareShapes || compareOptics)) {
                             invalid = any(notEqual(size, textureSize(beforeLateDepth, 0)))
                                     || any(notEqual(size, textureSize(beforeLateColor, 0)));
                         }

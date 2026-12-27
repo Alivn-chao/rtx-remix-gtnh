@@ -800,3 +800,7 @@ opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、
 ### 2026-12-27 · P0-3 区段遮罩复核
 
 请核对 SectionDepthBuffers.Page.write 和模型缓存是否全部遵守对象身份不变期间顶点不变的前提，并检查切世界、刷新资源、机器退场和箱盖动画。对照 RenderOwnershipProbe.verifySectionMaskReuse，后续 Forge 实机只切 reuseSectionDepthMasks。未合并，未改实例。
+
+### 2026-12-27 · P0-3 普通地形区域实验
+
+优先复核 DirectFrameProof 中区域校验的中间快照绑定及完整性，关注临时对象、手部、原生与 DLSS 切换、无效深度。RenderOwnershipProbe 不带参数跑功能检查，`--time-opaque` 只计时。实验默认关闭。下一次实机宜对照树林与移动路线，分开记录同一帧确实没有模型和透明层的候选及区域通过率。

@@ -518,3 +518,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ### 2026-12-27 · Forge 叶片和机器深度
 
 默认复用静止区段深度，`-Drtxremix.gtnh.reuseSectionDepthMasks=false` 恢复逐帧重放。关闭 `reuseShapeDepthMasks` 也会禁止携带模型的混合遮罩复用。兼容上下文开启 GL_POLYGON_STIPPLE 时重画。不改变 Angelica 是否提供区段、宿主绘制权及 HUD。
+
+### 2026-12-27 · 普通地形区域实验
+
+`-Drtxremix.gtnh.opaqueTerrainRegions=true` 单独开启，`regionalDirect=false` 总开关优先。适用于已满足直出条件、保留完整宿主深度的普通地形。不会把未捕获透明层、未知 TESR 或天气改成已覆盖。干净画面和大面积遮挡的离屏 GPU 时间增加，默认关闭。

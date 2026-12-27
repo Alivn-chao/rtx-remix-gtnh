@@ -69,6 +69,10 @@ final class RenderOwnershipProbe {
                 glfwMakeContextCurrent(window);
                 GL.createCapabilities();
                 System.out.println(glGetString(GL_RENDERER) + " / " + glGetString(GL_VERSION));
+                if (args.length == 1 && "--time-opaque".equals(args[0])) {
+                    timeOpaqueRegions();
+                    return;
+                }
                 verifyDistantShaders();
                 var failures = new ArrayList<String>();
                 verify(false, false, false, failures);
@@ -93,6 +97,7 @@ final class RenderOwnershipProbe {
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
                 verifyDirectFrameModelsAndOptics();
+                verifyOpaqueRegions();
                 verifyMixedOpticsRegions();
                 verifyDirectRegionsAfterResize();
                 verifyLocalHostSignFallback();
@@ -1710,6 +1715,133 @@ final class RenderOwnershipProbe {
             glViewport(0, 0, WIDTH, 1);
         }
         System.out.println("PASS partial 16x16 groups across odd dimensions, growth and shrink");
+    }
+
+    /** Opt-in timing of the late draw only. Both snapshots are prepared outside each GL_TIME_ELAPSED query. */
+    private static void timeOpaqueRegions() {
+        int width = 2560, height = 1440, samples = 257;
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8, width, height), depth = texture(GL_DEPTH_COMPONENT32F, width, height);
+        int rays = texture(GL_RGBA8, width, height), traced = texture(GL_R32F, 1707, 960);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, width, height);
+        float[] base = {0.6f, 0.2f, 0.5f, 1}, overlay = {0.9f, 0.8f, 0.7f, 1};
+        glClearTexImage(rays, 0, GL_RGBA, GL_FLOAT, new float[]{0.1f, 0.95f, 0.5f, 1});
+        glClearTexImage(traced, 0, GL_RED, GL_FLOAT, new float[]{0.4f});
+        glClearTexImage(depth, 0, GL_DEPTH_COMPONENT, GL_FLOAT, new float[]{OPAQUE});
+        int[] queries = new int[samples];
+        glGenQueries(queries);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, width, height);
+            require(target != null, "opaque timing framebuffer");
+            for (int w : new int[]{0, 96, 512, 1280, 2304, width, 0, 96}) {
+                int h = w >= 1280 ? height : w;
+                glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, base);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                if (w > 0) glClearTexSubImage(host, 0, 0, 0, 0, w, h, 1, GL_RGBA, GL_FLOAT, overlay);
+                require(composite.checkpointLateRaster(target), "opaque timing checkpoint");
+                for (int i = -80; i < samples; i++) {
+                    glClearTexImage(host, 0, GL_RGBA, GL_FLOAT, base);
+                    if (w > 0) glClearTexSubImage(host, 0, 0, 0, 0, w, h, 1, GL_RGBA, GL_FLOAT, overlay);
+                    if (i >= 0) glBeginQuery(GL_TIME_ELAPSED, queries[i]);
+                    boolean drawn;
+                    try {
+                        drawn = composite.drawTerrain(target, rays, traced, 0.05f, 256f, false,
+                                0, 0, null, true, true, null, false,
+                                TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false);
+                    } finally {
+                        if (i >= 0) glEndQuery(GL_TIME_ELAPSED);
+                    }
+                    require(drawn, "opaque timing draw");
+                }
+                long[] ns = new long[samples];
+                for (int i = 0; i < samples; i++) ns[i] = glGetQueryObjectui64(queries[i], GL_QUERY_RESULT);
+                Arrays.sort(ns);
+                require(glGetError() == GL_NO_ERROR, "opaque timing GL state");
+                System.out.printf("opaqueRegions=%b overlay=%dx%d n=%d p50/p95/p99 ns=%d/%d/%d%n",
+                        TerrainComposite.OPAQUE_TERRAIN_REGIONS, w, h, samples, ns[128], ns[244], ns[254]);
+            }
+        } finally {
+            glDeleteQueries(queries);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{host, depth, rays, traced});
+        }
+    }
+
+    private static void verifyOpaqueRegions() {
+        enum Trial { OVERLAY, DEPTH, TEMPORARY, BOTH, INVALID_ALPHA, INVALID_DEPTH, NATIVE, COLOR_PREVIEW, CLEAN }
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8), depth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8), reduced = texture(GL_R32F, 11), full = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            int[] terrain = new int[WIDTH], rays = new int[WIDTH];
+            float[] base = new float[WIDTH], traced = new float[WIDTH];
+            Arrays.fill(terrain, HOST_BACKGROUND);
+            Arrays.fill(rays, RTX);
+            Arrays.fill(base, OPAQUE);
+            Arrays.fill(traced, 0.4f);
+            depths(full, traced);
+            int left = 2, right = WIDTH - 2;
+            for (var trial : Trial.values()) {
+                colors(host, terrain);
+                depths(depth, base);
+                colors(rayColor, rays);
+                float[] low = Arrays.copyOf(traced, 11);
+                if (trial == Trial.INVALID_ALPHA) {
+                    glTextureSubImage2D(rayColor, 0, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, new float[]{1, 0, 0, 0});
+                }
+                if (trial == Trial.INVALID_DEPTH) low[0] = Float.NaN;
+                depths(reduced, low);
+                composite.captureTerrainPreview(target, trial == Trial.COLOR_PREVIEW
+                        ? TerrainComposite.TerrainPreview.COVERED_WITH_COLOR : TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                int[] latest = terrain.clone();
+                float[] finalDepth = base.clone();
+                if (trial == Trial.DEPTH) finalDepth[left] = 0.66f;
+                else if (trial != Trial.CLEAN) latest[left] = HOST_OVERLAY;
+                colors(host, latest);
+                depths(depth, finalDepth);
+                require(composite.checkpointLateRaster(target), "opaque checkpoint " + trial);
+                if (trial == Trial.TEMPORARY) latest[left] = HOST_BACKGROUND;
+                if (trial == Trial.BOTH) latest[right] = HOST_BLEND;
+                var stats = new FramePathStats(1);
+                composite.frameStats(stats);
+                for (int pass = 0; pass < 2; pass++) {
+                    colors(host, latest);
+                    depths(depth, finalDepth);
+                    require(composite.drawTerrain(target, rayColor, trial == Trial.NATIVE ? full : reduced,
+                            0.05f, 256f, false, 0, 0, null, true, true, null, false,
+                            TerrainComposite.WorldOutput.DIRECT_IF_COVERED, true, false), "opaque draw " + trial);
+                    if (latest[left] == HOST_OVERLAY) require(readColor(left) == HOST_OVERLAY, "overlay " + trial);
+                    if (trial == Trial.BOTH) require(readColor(right) == HOST_BLEND, "second overlay");
+                    require(Math.abs(readDepth(left) - finalDepth[left]) < 1e-6f, "host depth " + trial);
+                    require(Math.abs(readDepth(right) - OPAQUE) < 1e-6f, "neighbor depth " + trial);
+                    if (trial == Trial.OVERLAY || trial == Trial.DEPTH || trial == Trial.CLEAN) {
+                        require(readColor(right) == RTX, "clean neighbor " + trial);
+                    }
+                }
+                boolean regions = TerrainComposite.OPAQUE_TERRAIN_REGIONS;
+                boolean partial = regions && (trial == Trial.OVERLAY || trial == Trial.DEPTH || trial == Trial.TEMPORARY);
+                boolean clean = trial == Trial.CLEAN || (!regions && trial == Trial.TEMPORARY);
+                String expected = partial ? "regionalSamples=1 directGroups=1 regionalGroups=2"
+                        : clean ? "gpuProofLatePass=1 lateReject=0 regionalSamples=0"
+                        : "gpuProofLatePass=0 lateReject=1 regionalSamples=0";
+                require(stats.status().contains(expected), "opaque " + trial + " " + stats.status());
+            }
+            require(glGetError() == GL_NO_ERROR, "opaque proof GL state");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{host, depth, rayColor, reduced, full});
+        }
+        System.out.println("PASS opaque DLSS regions, transient host changes and whole-frame invalidation");
     }
 
     private static void verifyMixedOpticsRegions() {

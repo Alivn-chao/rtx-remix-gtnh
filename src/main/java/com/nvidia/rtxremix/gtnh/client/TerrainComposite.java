@@ -15,6 +15,8 @@ import static org.lwjgl.opengl.GL45C.*;
 final class TerrainComposite implements AutoCloseable {
     static final boolean REGIONAL_DIRECT = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
+    static final boolean OPAQUE_TERRAIN_REGIONS = REGIONAL_DIRECT
+            && Boolean.getBoolean("rtxremix.gtnh.opaqueTerrainRegions");
     static final boolean MIXED_OPTICS_REGIONS = REGIONAL_DIRECT
             && Boolean.getBoolean("rtxremix.gtnh.mixedOpticsRegions");
     private static final String FRAGMENT = String.join("", """
@@ -2448,12 +2450,16 @@ final class TerrainComposite implements AutoCloseable {
             }
             boolean compareShapes = !early && !unchangedHost && shape != 0;
             boolean compareOptics = !early && lateTranslucency != null && lateTranslucency.hostDrawCaptured();
+            // Plain opaque DLSS also keeps full-resolution host depth. No model or optical
+            // mask can excuse a changed pixel in this case. Native depth writers stay atomic.
+            boolean regional = REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
+                    && (compareShapes || compareOptics || checkUnchanged
+                            || (OPAQUE_TERRAIN_REGIONS && lateTranslucency == null));
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
                     compareShapes, compareShapes && allowShapeColor, compareOptics, masked,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
                     lateTranslucency != null && lateTranslucency.hostDepthOnly(),
-                    REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
-                            && (compareShapes || compareOptics || checkUnchanged), near, far) : 0;
+                    regional, near, far) : 0;
             if (early && proof == 0) return false;
             if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
             int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
