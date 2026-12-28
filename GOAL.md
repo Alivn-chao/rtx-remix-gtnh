@@ -27,7 +27,8 @@
 
 ### 3. 扩大 RTX 整帧直出
 
-- [ ] 对照 [WorldRendererMixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/9ead8c2/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java) 与 `RemixRenderer` 的实体分派及提交顺序。在 `RemixSession.tryAngelicaPass0` 和后期合成入口统计提前直出、后期直出、只写深度与全彩回退的比例及原因，避免每帧同步读回 GPU。
+- [x] 对照 [WorldRendererMixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/106a11a/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java) 与 `RemixRenderer` 的实体分派及提交顺序。`RemixSession.tryAngelicaPass0`、后期合成及 FramePathStats 已区分提前、后期、深度和全彩回退，GPU 结果延迟抽样。另计只有宿主透明层时的区域直出，实际基地占比待实机核对。
+- [x] 沿用默认关闭的 `-Drtxremix.gtnh.mixedOpticsRegions=true`，在透明层全部为已验证的宿主材质时允许未受影响的不透明区域直出。保留完整宿主透明绘制。缺少物理遮罩、版本不一致、未知或额外绘制继续回退。
 - [ ] 从已覆盖的机器房开始，逐一加入箱子、实体、玻璃、水、未支持 TESR 和 DH。优先处理最常触发整层回退的组合。只有同帧几何、材质、颜色和深度都已确认覆盖时才跳过对应宿主绘制。保留 GPU 判断、异常回退及 HUD，不直接删除 `TerrainComposite` 或 `GeometryDepthMask`。
 - [ ] **验收**　对照原始 RTX 输出与最终画面，检查遮挡、透明重复混合、轮廓、反射和未支持对象。模拟提交失败及资源重载，确认宿主恢复、随后可重新接管。记录减少的颜色批次、深度重放、全屏复制和实际帧时间。
 

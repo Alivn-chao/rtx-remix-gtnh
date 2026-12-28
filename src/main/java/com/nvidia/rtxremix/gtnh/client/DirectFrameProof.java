@@ -8,6 +8,15 @@ import static org.lwjgl.opengl.GL45C.*;
 /** Checks that the host only drew the covered terrain and that Remix wrote the whole frame. */
 @Lwjgl3Aware
 final class DirectFrameProof implements AutoCloseable {
+    // A verified host-only pass has no physical surface texture. Its fallback geometry
+    // is still a veto even where alpha test, depth test or identical RGB hid the draw.
+    enum Optics {
+        NONE(0), OWNED(0), HOST_ONLY(1), MIXED(2);
+
+        final int vetoMasks;
+        Optics(int vetoMasks) { this.vetoMasks = vetoMasks; }
+    }
+
     static final int WORKGROUP_SIZE = 16;
     private static final int TEXEL_BYTES = 2 * Integer.BYTES;
     static final int HEADER_TEXELS = 2;
@@ -40,7 +49,7 @@ final class DirectFrameProof implements AutoCloseable {
             uniform bool compareShapes;
             uniform bool allowShapeColorChange;
             uniform bool compareOptics;
-            uniform bool opaqueRegionsOnly;
+            uniform int vetoMasks;
             uniform bool deferredWaterWritesDepth;
             uniform bool hostTranslucentDepthOnly;
             uniform vec2 clipPlanes;
@@ -122,11 +131,11 @@ final class DirectFrameProof implements AutoCloseable {
                 float dW1 = texelFetch(afterWaterDepth, pixel, 0).r;
                 vec3 cW1 = texelFetch(afterWaterColor, pixel, 0).rgb;
                 if (d1 != dW0 || any(notEqual(c1, cW0)) || dF != dW1 || any(notEqual(cF, cW1))) return true;
-                if (opaqueRegionsOnly) {
+                if (vetoMasks != 0) {
                     // A transparent texel can leave RGB and depth unchanged. Reject the entire
                     // workgroup for either mask, including hidden surfaces and nonfinite samples.
                     return dW1 != dW0 || any(notEqual(cW1, cW0))
-                            || texelFetch(waterMask, pixel, 0).r != 1.0
+                            || (vetoMasks == 2 && texelFetch(waterMask, pixel, 0).r != 1.0)
                             || texelFetch(fallbackDepth, pixel, 0).r != 1.0;
                 }
                 if (dW1 != dW0 || any(notEqual(cW1, cW0))) {
@@ -178,8 +187,8 @@ final class DirectFrameProof implements AutoCloseable {
                                     || any(notEqual(size, textureSize(afterWaterDepth, 0)))
                                     || any(notEqual(size, textureSize(beforeWaterColor, 0)))
                                     || any(notEqual(size, textureSize(afterWaterColor, 0)))
-                                    || any(notEqual(size, textureSize(waterMask, 0)))
-                                    || (opaqueRegionsOnly && any(notEqual(size, textureSize(fallbackDepth, 0))));
+                                    || (vetoMasks != 1 && any(notEqual(size, textureSize(waterMask, 0))))
+                                    || (vetoMasks != 0 && any(notEqual(size, textureSize(fallbackDepth, 0))));
                         }
                     }
                     groupInvalid = invalid ? 1u : 0u;
@@ -237,7 +246,7 @@ final class DirectFrameProof implements AutoCloseable {
     private final int compareShapes = glGetUniformLocation(program, "compareShapes");
     private final int allowShapeColorChange = glGetUniformLocation(program, "allowShapeColorChange");
     private final int compareOptics = glGetUniformLocation(program, "compareOptics");
-    private final int opaqueRegionsOnly = glGetUniformLocation(program, "opaqueRegionsOnly");
+    private final int vetoMasks = glGetUniformLocation(program, "vetoMasks");
     private final int deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
     private final int hostTranslucentDepthOnly = glGetUniformLocation(program, "hostTranslucentDepthOnly");
     private final int clipPlanes = glGetUniformLocation(program, "clipPlanes");
@@ -298,15 +307,15 @@ final class DirectFrameProof implements AutoCloseable {
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand) {
         return check(width, height, compareSnapshots, reducedDepthAllowed, beforeHand,
-                false, false, false, false, false, false, false, 0.05f, 256f, 0, 0, 0);
+                false, false, Optics.NONE, false, false, false, 0.05f, 256f, 0, 0, 0);
     }
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand,
-            boolean shapes, boolean allowShapeColor, boolean optics, boolean masked, boolean writesDepth, boolean translucentDepthOnly,
+            boolean shapes, boolean allowShapeColor, Optics optics, boolean writesDepth, boolean translucentDepthOnly,
             boolean allowRegions, float near, float far, int source, int destination, int referenceUnit) {
         int texels = HEADER_TEXELS + (groupCount(width, height) + 1) / 2;
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
-        if (masked && (!useRegions || !optics || shapes || !writesDepth || translucentDepthOnly)) return 0;
+        if (optics.vetoMasks != 0 && (!useRegions || shapes || !writesDepth || translucentDepthOnly)) return 0;
         boolean track = source != 0;
         if (track && (texels > maxResultTexels || !compareSnapshots || source == destination)) return 0;
         ensureResult(useRegions || track ? texels : HEADER_TEXELS);
@@ -328,8 +337,8 @@ final class DirectFrameProof implements AutoCloseable {
             glProgramUniform1i(program, compareBeforeHand, beforeHand ? 1 : 0);
             glProgramUniform1i(program, compareShapes, shapes ? 1 : 0);
             glProgramUniform1i(program, allowShapeColorChange, allowShapeColor ? 1 : 0);
-            glProgramUniform1i(program, compareOptics, optics ? 1 : 0);
-            glProgramUniform1i(program, opaqueRegionsOnly, masked ? 1 : 0);
+            glProgramUniform1i(program, compareOptics, optics != Optics.NONE ? 1 : 0);
+            glProgramUniform1i(program, vetoMasks, optics.vetoMasks);
             glProgramUniform1i(program, deferredWaterWritesDepth, writesDepth ? 1 : 0);
             glProgramUniform1i(program, hostTranslucentDepthOnly, translucentDepthOnly ? 1 : 0);
             glProgramUniform2f(program, clipPlanes, near, far);

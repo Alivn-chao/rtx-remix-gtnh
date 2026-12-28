@@ -638,6 +638,15 @@ class RendererSceneTest {
         assertFalse(manager.ownsTranslucentColor(List.of(masked), true, true));
         assertFalse(manager.ownsTranslucentSection(64, 64, 0, owner, 3, true, true));
         assertTrue(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), true, true));
+        // A host-only proof must work without a native water/volume texture, but never admit
+        // a native layer behind a host draw, regardless of which one came first.
+        assertTrue(manager.canMaskHostTranslucency(List.of(masked), false, false));
+        assertEquals(ChunkManager.SectionOwnership.MASKED_HOST_OPTICS,
+                manager.sectionOwnership(64, 64, 0, owner, 3, false, false, false));
+        assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), false, false));
+        assertFalse(manager.canMaskHostTranslucency(List.of(nativeLayer, masked), false, false));
+        assertFalse(manager.canMaskHostTranslucency(List.of(masked,
+                new TerrainSection.Build(64, 64, 0, owner, 4)), false, false));
         assertFalse(manager.canMaskHostTranslucency(List.of(nativeLayer), true, true));
         assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), false, true));
         assertFalse(manager.canMaskHostTranslucency(List.of(masked, nativeLayer), true, false));

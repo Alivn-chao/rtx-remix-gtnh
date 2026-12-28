@@ -129,6 +129,22 @@ class TranslucentDrawListTest {
     }
 
     @Test
+    void missingPhysicalMaskCannotMasqueradeAsAHostOnlyPass() {
+        var failed = new TerrainComposite.DeferredTranslucency(0, 7, true, false, true, null, 0, 0);
+        assertFalse(failed.hostMaskOnly());
+        var host = TerrainComposite.DeferredTranslucency.hostRegions(7);
+        assertTrue(host.hostMaskOnly());
+        assertTrue(host.writesDepth() && host.hostDrawCaptured() && !host.hostDepthOnly());
+        assertEquals(7, host.fallbackMask());
+        assertThrows(IllegalArgumentException.class, () -> TerrainComposite.DeferredTranslucency.hostRegions(0));
+        for (int flag = 0; flag < 5; flag++) {
+            int bit = flag;
+            assertThrows(IllegalArgumentException.class, () -> new TerrainComposite.DeferredTranslucency(
+                    bit == 0 ? 3 : 0, 7, bit != 1, bit == 2, bit != 3, null, 0, 0, bit == 4, true));
+        }
+    }
+
+    @Test
     void lateDirectRequiresOneFullyVerifiedDrawOrNoWrites() {
         var pass = new DeferredTranslucentPass();
         assertTrue(pass.permitsDirect());

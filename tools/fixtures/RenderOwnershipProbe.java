@@ -103,6 +103,7 @@ final class RenderOwnershipProbe {
                 verifyDirectFrameModelsAndOptics();
                 verifyOpaqueRegions();
                 verifyMixedOpticsRegions();
+                verifyHostOnlyForeground();
                 verifyDirectRegionsAfterResize();
                 verifyHostColorTiles();
                 verifyLocalHostSignFallback();
@@ -2131,8 +2132,12 @@ final class RenderOwnershipProbe {
             int right = WIDTH - 2;
             String[] trials = {"covered right", "silent fallback", "silent glass", "invalid RTX",
                     "wrong mask extent", "late color", "late depth", "temporary entity", "no capture",
-                    "legacy candidate", "unchanged host", "no fallback mask"};
-            for (int trial = 0; trial < trials.length; trial++) {
+                    "legacy candidate", "unchanged host", "no fallback mask", "failed physical mask"};
+            for (int step = 0; step < 2 * trials.length; step++) {
+                // Alternate on the same compositor so a previous glass texture or proof cannot leak.
+                int trial = step / 2;
+                boolean onlyHost = (step & 1) != 0;
+                if (onlyHost && (trial == 8 || trial >= 11)) continue;
                 colors(host, terrain);
                 depths(depth, baseDepth);
                 colors(rayColor, rays);
@@ -2165,8 +2170,10 @@ final class RenderOwnershipProbe {
                     physicalMask.put(x == 4 || (trial == 2 && x == right) ? GLASS : 1f).put(1f);
                 }
                 glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, physicalMask.flip());
-                var state = new TerrainComposite.DeferredTranslucency(physical,
-                        trial == 4 ? wider : trial == 11 ? 0 : fallback, true, true, trial != 8,
+                int fallbackMask = trial == 4 ? wider : trial == 11 ? 0 : fallback;
+                var state = onlyHost ? TerrainComposite.DeferredTranslucency.hostRegions(fallbackMask)
+                        : new TerrainComposite.DeferredTranslucency(trial == 12 ? 0 : physical,
+                        fallbackMask, true, true, trial != 8,
                         new CameraInfoParameterizedEXT(), 0f, 0f, false);
                 var mode = trial == 9 ? TerrainComposite.WorldOutput.DIRECT_IF_COVERED
                         : trial == 10 ? TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST
@@ -2185,17 +2192,19 @@ final class RenderOwnershipProbe {
                     if (trial == 6) require(Math.abs(readDepth(right) - 0.42f) < 1e-6f, "late right depth survives");
                 }
                 boolean checked = TerrainComposite.MIXED_OPTICS_REGIONS && trial < 8;
+                boolean rightDirect = trial == 0 || (onlyHost && trial == 2);
                 String expected = !checked ? "gpuProofLatePass=0 lateReject=0 regionalSamples=0"
-                        : trial == 0 ? "regionalSamples=1 directGroups=1 regionalGroups=2"
+                        : rightDirect ? "regionalSamples=1 directGroups=1 regionalGroups=2"
                         : "gpuProofLatePass=0 lateReject=1 regionalSamples=0";
                 require(stats.status().contains(expected), "mixed optics " + trials[trial] + " " + stats.status());
-                String checks = checked ? "mixedChecks=2 mixedSamples=1" : "mixedChecks=0 mixedSamples=0";
+                String key = onlyHost ? "hostOnly" : "mixed";
+                String checks = key + "Checks=" + (checked ? 2 : 0) + " " + key + "Samples=" + (checked ? 1 : 0);
                 require(stats.status().contains(checks), "mixed checks " + trials[trial] + " " + stats.status());
                 if (checked) {
                     String groups = trial == 3 || trial == 4 ? "mixedInvalid=1 mixedDirectGroups=0 mixedTotalGroups=0"
-                            : trial == 0 ? "mixedInvalid=0 mixedDirectGroups=1 mixedTotalGroups=2"
+                            : rightDirect ? "mixedInvalid=0 mixedDirectGroups=1 mixedTotalGroups=2"
                             : "mixedInvalid=0 mixedDirectGroups=0 mixedTotalGroups=2";
-                    require(stats.status().contains(groups), "mixed groups " + trials[trial] + " " + stats.status());
+                    require(stats.status().contains(groups.replace("mixed", key)), "mixed groups " + trials[trial] + " " + stats.status());
                 }
             }
             require(glGetError() == GL_NO_ERROR, "mixed optics regions GL state");
@@ -2204,7 +2213,80 @@ final class RenderOwnershipProbe {
             glDeleteFramebuffers(fbo);
             glDeleteTextures(new int[]{host, depth, rayColor, rayDepth, physical, fallback, wider});
         }
-        System.out.println("PASS mixed optics protected regions (" + TerrainComposite.MIXED_OPTICS_REGIONS + ")");
+        System.out.println("PASS mixed and host-only optics protected regions (" + TerrainComposite.MIXED_OPTICS_REGIONS + ")");
+    }
+
+    private static void verifyHostOnlyForeground() {
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8), depth = texture(GL_DEPTH_COMPONENT32F);
+        int rayColor = texture(GL_RGBA8), rayDepth = texture(GL_R32F), fallback = texture(GL_R32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            int[] terrain = new int[WIDTH], rays = new int[WIDTH];
+            float[] opaque = new float[WIDTH], mask = new float[WIDTH];
+            Arrays.fill(terrain, HOST_BACKGROUND);
+            Arrays.fill(rays, RTX);
+            Arrays.fill(opaque, OPAQUE);
+            Arrays.fill(mask, 1f);
+            mask[2] = 0.54f;
+            colors(rayColor, rays);
+            depths(rayDepth, opaque);
+            depths(fallback, mask);
+            var state = TerrainComposite.DeferredTranslucency.hostRegions(fallback);
+            var stats = new FramePathStats(1);
+            composite.frameStats(stats);
+            for (int frame = 0; frame < 3; frame++) {
+                colors(host, terrain);
+                depths(depth, opaque);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                int[] current = terrain.clone();
+                float[] z = opaque.clone();
+                current[3] = 0x3b2a14; // Opaque board and host glyph in front of the terrain.
+                z[3] = 0.51f;
+                colors(host, current);
+                depths(depth, z);
+                require(composite.checkpointLateRaster(target), "host-only sign checkpoint");
+                composite.captureDeferredTranslucency(target, false, false);
+                current[2] = HOST_BLEND;
+                z[2] = mask[2];
+                colors(host, current);
+                depths(depth, z);
+                composite.captureDeferredTranslucency(target, true, false);
+                boolean hand = frame != 1;
+                if (hand) {
+                    require(composite.checkpointBeforeHand(target), "host-only hand checkpoint");
+                    Arrays.fill(z, 1f);
+                    z[18] = 0.2f;               // Same RGB, depth only.
+                    current[19] = HOST_OVERLAY; // Color only, no depth write.
+                    colors(host, current);
+                    depths(depth, z);
+                    composite.markHandDrawn();
+                }
+                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
+                        0, 0, null, true, true, state, false,
+                        TerrainComposite.WorldOutput.DIRECT_OPAQUE_REGIONS, LIVE, false), "host-only foreground");
+                require(readColor(2) == HOST_BLEND && readColor(3) == 0x3b2a14, "host optics and sign preserved");
+                require(readColor(17) == RTX, "unaffected opaque neighbor");
+                require(readColor(18) == (hand ? HOST_BACKGROUND : RTX), "same-color hand survives and clears");
+                require(readColor(19) == (hand ? HOST_OVERLAY : RTX), "color-only hand survives and clears");
+                require(Math.abs(readDepth(18) - z[18]) < 1e-6f, "host depth attachment stays authoritative");
+                composite.discardLateRasterCheckpoint();
+            }
+            if (TerrainComposite.MIXED_OPTICS_REGIONS) {
+                require(stats.status().contains("hostOnlyChecks=3 hostOnlySamples=2 hostOnlyInvalid=0 hostOnlyDirectGroups=2 hostOnlyTotalGroups=4"),
+                        "unaffected regions can still pass with foreground draws " + stats.status());
+            }
+            require(glGetError() == GL_NO_ERROR, "host-only foreground GL state");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[]{host, depth, rayColor, rayDepth, fallback});
+        }
+        System.out.println("PASS host-only optics, sign and entering/leaving hand preserve host depth and color");
     }
 
     private static void verifyDirectFrameModelsAndOptics() {

@@ -5,7 +5,7 @@ import com.nvidia.rtxremix.core.ChunkManager;
 /** Optional diagnostics. Delayed proof samples never decide visibility. */
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
-    enum Proof { EARLY, LATE, MIXED, OPAQUE_TERRAIN }
+    enum Proof { EARLY, LATE, MIXED, HOST_OPTICS, OPAQUE_TERRAIN }
     enum Early { OPTICS, COVERAGE, VIEW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
     enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
     private final long[] early = new long[Early.values().length];
@@ -21,7 +21,7 @@ final class FramePathStats {
     private long pass0Written, pass0Fallback;
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
-    private long mixedChecks, mixedSamples, mixedInvalid, mixedDirectGroups, mixedTotalGroups;
+    private final MaskStats mixed = new MaskStats(), hostOnly = new MaskStats();
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
     private long borrowedHandDepth, handDepthCopies;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
@@ -52,7 +52,8 @@ final class FramePathStats {
     }
 
     void check(Proof path) {
-        if (path == Proof.MIXED) mixedChecks++;
+        if (path == Proof.MIXED) mixed.checks++;
+        if (path == Proof.HOST_OPTICS) hostOnly.checks++;
         if (path == Proof.OPAQUE_TERRAIN) terrainChecks++;
     }
 
@@ -60,7 +61,8 @@ final class FramePathStats {
         boolean early = path == Proof.EARLY;
         boolean accepted = expected > 0 && rejected == 0 && completed == expected;
         boolean partial = !early && rejected > 0 && rejected < expected && completed == expected;
-        if (path == Proof.MIXED) mixedProof(rejected, completed, expected);
+        if (path == Proof.MIXED) mixed.sample(rejected, completed, expected);
+        if (path == Proof.HOST_OPTICS) hostOnly.sample(rejected, completed, expected);
         if (path == Proof.OPAQUE_TERRAIN) {
             if (accepted) terrainFull++;
             else if (partial) terrainPartial++;
@@ -80,14 +82,24 @@ final class FramePathStats {
         }
     }
 
-    private void mixedProof(int rejected, int completed, int expected) {
-        mixedSamples++;
-        if (expected <= 0 || completed != expected || rejected < 0 || rejected > expected) {
-            mixedInvalid++;
-            return;
+    private static final class MaskStats {
+        long checks, samples, invalid, directGroups, totalGroups;
+
+        void sample(int rejected, int completed, int expected) {
+            samples++;
+            if (expected <= 0 || completed != expected || rejected < 0 || rejected > expected) {
+                invalid++;
+                return;
+            }
+            directGroups += expected - rejected;
+            totalGroups += expected;
         }
-        mixedDirectGroups += expected - rejected;
-        mixedTotalGroups += expected;
+
+        String status(String prefix) {
+            return " " + prefix + "Checks=" + checks + " " + prefix + "Samples=" + samples
+                    + " " + prefix + "Invalid=" + invalid + " " + prefix + "DirectGroups=" + directGroups
+                    + " " + prefix + "TotalGroups=" + totalGroups;
+        }
     }
 
     void finalColor(boolean tiled) {
@@ -187,9 +199,7 @@ final class FramePathStats {
                 .append(" directGroups=").append(directGroups).append(" regionalGroups=").append(totalGroups)
                 .append(" lateOwnedOptics=").append(ownedOpticsLate)
                 .append(" lateHostOptics=").append(hostOpticsLate)
-                .append(" mixedChecks=").append(mixedChecks).append(" mixedSamples=").append(mixedSamples)
-                .append(" mixedInvalid=").append(mixedInvalid).append(" mixedDirectGroups=").append(mixedDirectGroups)
-                .append(" mixedTotalGroups=").append(mixedTotalGroups)
+                .append(mixed.status("mixed")).append(hostOnly.status("hostOnly"))
                 .append(" terrainChecks=").append(terrainChecks)
                 .append(" terrainFull=").append(terrainFull).append(" terrainPartial=").append(terrainPartial)
                 .append(" terrainReject=").append(terrainReject).append(" terrainDirectGroups=").append(terrainDirectGroups)

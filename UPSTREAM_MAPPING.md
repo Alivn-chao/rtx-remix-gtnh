@@ -1160,3 +1160,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B，`src/main/java/com/nvidia/rtxremix/gtnh/client/` 中 ResolvedUpscaler 复用调用方两字节缓冲约定。RuntimeSampling 与 SparseSamplingReference 在 RemixSession.graphicsStatus 按需最小移植上游自适应公式、限幅和严格大于阈值的判断，保留 NVIDIA 许可。
 - **Required Differences** 1.7.10 合成器需要识别同尺寸的原生与 DLAA。Interop 取得图像后按节奏检查，稳定阶段不逐帧查询。C API 仅提供逐键解析值，不能观察驱动能力、压缩存储容量或实际着色器，推算只写日志，缺值不套用公开版本默认值。未改变 Angelica、预设、推送顺序或 DLL。
 - **Tests** 旧实现同尺寸延迟切换失败，修复后 451 项 JVM、重混淆包、49 项 GL 与 224 项夜间离屏通过。待 5070 实测。
+
+## 2026-12-28 · P0-3 宿主透明层周围的不透明区域直出
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API `0.19.0`），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`，GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / `dc59b57c7d7c4754f143da9f02713de65c066972`。 另核对上游 `9fc4800` 对未写入输出的保护。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer`、`mixin/BlockEntityRenderDispatcherMixin.java#rtxremix$captureBlockEntityInPlace`、`entity/RemixBlockEntityPass.java#capture`、`entity/RemixFirstPersonPass.java#submitPending`、`RemixRenderer.java#submitFrame/compositeHostOutput`、`MinecraftClientRuntime.java` 的合成调用和 `gl/MinecraftOpenGlGraphicsIntegration.java#compositeOutput`、`gl/TextureOverlay.java#renderTextureOverlay`。另读 renderer-core 的 RemixEntitySubmitter.surfaceDepth 及 RemixEntitySubmitterTextDepthTest，公开 Runtime 的 `src/dxvk/rtx_render/rtx_remix_api.cpp` FinalColor / Present，Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer` 与 TESR 分派。
+- **Porting Strategy** C，沿用官方有效颜色覆盖顺序与现有 1.7.10 兼容桥。`src/main/java/com/nvidia/rtxremix/gtnh/client/` 中 RemixSession.prepareHostOnlyRegions、TerrainComposite.DeferredTranslucency、DirectFrameProof.Optics 复用 ChunkManager 的同版本核验、GeometryDepthMask 的宿主遮罩和同一份 GPU 分组结果。FramePathStats 独立记录延迟样本。
+- **Required Differences** 原版 1.7.10 TESR 和自定义透明批次未必经过可捕获的顶点提供者。宿主透明层仍完整绘制，区域只用宿主遮罩与实际绘制前后快照。已提交水或玻璃却没有物理遮罩时不切入此模式。未知区段、材质禁用、DH、水下、雨雪绘制或额外透明绘制继续保留原路径。待完整捕获后可删除该分支。没有新增同步读回。
+- **Tests** 453 项 JVM、重混淆构建通过。默认及启用 mixedOpticsRegions 的隐藏 GL 4.5 各 50 项通过。关闭深度借用后旧版与本版都会在独立的 33×33 扩容场景失败，单独跟进。

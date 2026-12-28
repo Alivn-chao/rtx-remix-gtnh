@@ -548,3 +548,7 @@ DLSS 地形轮廓处理兼容同帧实体形状附件和延后水面，保留形
 ## 2026-12-28 · P0-2 延迟超分切换与稀疏采样条件
 
 保留配对 Runtime 2555bbc3。公开 Runtime 已移除 enableRtxdiReuseForInactivePixels，Minecraft 配置仍声明开启。声明、n/a 和实际执行分别看待。固定采样率不受质量滑块调节，自适应路径按主深度尺寸估计。check-device-and-capacity 仍需核实 RR 硬件支持、存储及执行。
+
+## 2026-12-28 · P0-3 宿主透明层周围的不透明区域直出
+
+实验仍需 mixedOpticsRegions=true 及区域直出可用，不改变 Forge、Angelica Pass 1、排序或画质默认值。仅宿主透明的遮罩失败只停用该项，地形重载后可重试。文字仍由宿主绘制。未确认的物理层、未解析区段和异常帧继续回退。

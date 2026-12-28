@@ -1629,7 +1629,22 @@ final class TerrainComposite implements AutoCloseable {
     private record RasterCheckpoint(CompositeDepthFrame.Target target, int colorAttachment) {}
     record DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
                                CameraInfoParameterizedEXT camera,
-                               float daylight, float scattering, boolean hostDepthOnly) {
+                               float daylight, float scattering, boolean hostDepthOnly, boolean hostMaskOnly) {
+        DeferredTranslucency {
+            if (hostMaskOnly && (mask != 0 || fallbackMask == 0 || !writesDepth || glass || !hostDrawCaptured || hostDepthOnly)) {
+                throw new IllegalArgumentException("Host-only proof requires one complete full-color draw and a fallback mask");
+            }
+        }
+
+        static DeferredTranslucency hostRegions(int fallbackMask) {
+            return new DeferredTranslucency(0, fallbackMask, true, false, true, null, 0f, 0f, false, true);
+        }
+
+        DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
+                CameraInfoParameterizedEXT camera, float daylight, float scattering, boolean hostDepthOnly) {
+            this(mask, fallbackMask, writesDepth, glass, hostDrawCaptured, camera, daylight, scattering, hostDepthOnly, false);
+        }
+
         DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
                 CameraInfoParameterizedEXT camera, float daylight, float scattering) {
             this(mask, fallbackMask, writesDepth, glass, hostDrawCaptured, camera, daylight, scattering, false);
@@ -2261,6 +2276,7 @@ final class TerrainComposite implements AutoCloseable {
         boolean early = output == WorldOutput.EARLY_PASS0;
         boolean water = mask != 0;
         boolean hand = preserveRaster && handBackground;
+        boolean physicalMask = lateTranslucency != null && lateTranslucency.mask() != 0;
         boolean ownedTerrain = !early && !special && !water && terrainPreviewDepth(target) != 0;
         boolean useSections = ownedTerrain && partialTerrainReady && terrainPreview != TerrainPreview.DEPTH_ONLY;
         int background = early && (nightSky != null || distantTerrain != null) ? rasterColorAttachment(target)
@@ -2290,7 +2306,7 @@ final class TerrainComposite implements AutoCloseable {
         if (aerialSky != 0) usedUnits |= (1 << 8);
         if (water) usedUnits |= (1 << 3) | (1 << 4) | (1 << 5);
         if (lateTranslucency != null) {
-            usedUnits |= (1 << 4);
+            if (physicalMask) usedUnits |= (1 << 4);
             if (lateTranslucency.hostDrawCaptured()) {
                 usedUnits |= (1 << 3) | (1 << 5) | (1 << 12) | (1 << 13);
                 if (lateTranslucency.fallbackMask() != 0) usedUnits |= (1 << 14);
@@ -2303,12 +2319,12 @@ final class TerrainComposite implements AutoCloseable {
         boolean strictDepth = DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugLegacyComposite");
         // Whole-frame proof covers verified terrain, submitted models, and owned optics
         // (including DLSS, DH, and held first-person items) while keeping ReadOnlyHostDepth active.
-        boolean directOptics = lateTranslucency != null && lateTranslucency.fallbackMask() == 0;
+        boolean directOptics = physicalMask && lateTranslucency.fallbackMask() == 0;
         // A host-only tile can share a pixel with a submitted model. Reject all
         // changes there, even if the depth is within the model matching tolerance.
         boolean mixed = output == WorldOutput.DIRECT_OPAQUE_REGIONS;
         boolean masked = mixed && MIXED_OPTICS_REGIONS && lateTranslucency != null
-                && lateTranslucency.mask() != 0 && lateTranslucency.fallbackMask() != 0
+                && (physicalMask || lateTranslucency.hostMaskOnly()) && lateTranslucency.fallbackMask() != 0
                 && lateTranslucency.hostDrawCaptured() && !lateTranslucency.hostDepthOnly() && lateTranslucency.writesDepth();
         boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST || masked;
         boolean checkUnchanged = unchangedHost && REGIONAL_DIRECT && !seedNativeDepth
@@ -2459,10 +2475,10 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, partialTerrain, useSections ? 1 : 0);
             glProgramUniform1i(program, this.requireTerrainCoverage, requireTerrainCoverage ? 1 : 0);
             glProgramUniform1i(program, deferredWater,
-                    lateTranslucency != null && lateTranslucency.hostDrawCaptured() ? 1 : 0);
+                    physicalMask && lateTranslucency.hostDrawCaptured() ? 1 : 0);
             glProgramUniform1i(program, hostTranslucentDepthOnly,
                     lateTranslucency != null && lateTranslucency.hostDepthOnly() ? 1 : 0);
-            glProgramUniform1i(program, hasGlass, lateTranslucency != null && lateTranslucency.glass() ? 1 : 0);
+            glProgramUniform1i(program, hasGlass, physicalMask && lateTranslucency.glass() ? 1 : 0);
             glProgramUniform1i(program, repairEdges,
                     DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);
             glBindVertexArray(vao);
@@ -2505,10 +2521,12 @@ final class TerrainComposite implements AutoCloseable {
                 glBindTextureUnit(5, terrainBeforeEntities);
             }
             if (lateTranslucency != null) {
-                setWaterView(lateTranslucency.camera(), lateTranslucency.daylight(), lateTranslucency.scattering());
+                if (physicalMask) {
+                    setWaterView(lateTranslucency.camera(), lateTranslucency.daylight(), lateTranslucency.scattering());
+                    glBindTextureUnit(4, lateTranslucency.mask());
+                }
                 glProgramUniform1i(program, deferredWaterWritesDepth, lateTranslucency.writesDepth() ? 1 : 0);
                 glProgramUniform1i(program, hasTranslucentFallback, lateTranslucency.fallbackMask() != 0 ? 1 : 0);
-                glBindTextureUnit(4, lateTranslucency.mask());
                 if (lateTranslucency.hostDrawCaptured()) {
                     glBindTextureUnit(3, beforeWaterDepth);
                     glBindTextureUnit(5, afterWaterDepth);
@@ -2526,6 +2544,9 @@ final class TerrainComposite implements AutoCloseable {
             }
             boolean compareShapes = !early && !unchangedHost && shape != 0;
             boolean compareOptics = !early && lateTranslucency != null && lateTranslucency.hostDrawCaptured();
+            var optics = !compareOptics ? DirectFrameProof.Optics.NONE
+                    : !masked ? DirectFrameProof.Optics.OWNED
+                    : lateTranslucency.hostMaskOnly() ? DirectFrameProof.Optics.HOST_ONLY : DirectFrameProof.Optics.MIXED;
             // Plain opaque DLSS also keeps full-resolution host depth. No model or optical
             // mask can excuse a changed pixel in this case. Native depth writers stay atomic.
             boolean regional = REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
@@ -2539,7 +2560,7 @@ final class TerrainComposite implements AutoCloseable {
                 glBindSampler(6, hostDepth.sampler());
             }
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
-                    compareShapes, compareShapes && allowShapeColor, compareOptics, masked,
+                    compareShapes, compareShapes && allowShapeColor, optics,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
                     lateTranslucency != null && lateTranslucency.hostDepthOnly(),
                     regional, near, far, sparseColor ? srcColor : 0, reference) : 0;
@@ -2560,7 +2581,9 @@ final class TerrainComposite implements AutoCloseable {
                 // Classify the same eligible subset with the experiment on or off.
                 boolean plainTerrain = output == WorldOutput.DIRECT_IF_COVERED && !writeDepth
                         && terrainPreview == TerrainPreview.DEPTH_ONLY && shape == 0 && lateTranslucency == null;
-                var path = early ? FramePathStats.Proof.EARLY : masked ? FramePathStats.Proof.MIXED
+                var path = early ? FramePathStats.Proof.EARLY
+                        : optics == DirectFrameProof.Optics.HOST_ONLY ? FramePathStats.Proof.HOST_OPTICS
+                        : masked ? FramePathStats.Proof.MIXED
                         : plainTerrain ? FramePathStats.Proof.OPAQUE_TERRAIN : FramePathStats.Proof.LATE;
                 directProof.sample(frameStats, path, proofGroups, sparseColor);
             }
@@ -2670,13 +2693,13 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     private int checkDirectFrame(int width, int height, boolean compareSnapshots, boolean allowReducedDepth,
-            boolean beforeHand, boolean compareShapes, boolean allowShapeColor, boolean compareOptics, boolean masked,
+            boolean beforeHand, boolean compareShapes, boolean allowShapeColor, DirectFrameProof.Optics optics,
             boolean writesDepth, boolean translucentDepthOnly, boolean allowRegions, float near, float far,
             int source, int reference) {
         try {
             if (directProof == null) directProof = new DirectFrameProof();
             return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand,
-                    compareShapes, allowShapeColor, compareOptics, masked, writesDepth, translucentDepthOnly, allowRegions, near, far,
+                    compareShapes, allowShapeColor, optics, writesDepth, translucentDepthOnly, allowRegions, near, far,
                     source, rasterColor, reference);
         } catch (RuntimeException | LinkageError failure) {
             directProofFailed = true;

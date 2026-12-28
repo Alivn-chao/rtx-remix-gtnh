@@ -62,6 +62,17 @@ class FramePathStatsTest {
                 + "terrainDirectGroups=7 terrainGroups=28"), stats.status());
     }
 
+    @Test void hostOnlyRejectionsDoNotCountAsMixedOrAsFullFrameApprovals() {
+        var stats = new FramePathStats(1);
+        stats.check(FramePathStats.Proof.HOST_OPTICS);
+        stats.check(FramePathStats.Proof.HOST_OPTICS);
+        stats.proof(FramePathStats.Proof.HOST_OPTICS, 1, 4, 4);
+        stats.proof(FramePathStats.Proof.HOST_OPTICS, Integer.MIN_VALUE, 4, 4);
+        assertTrue(stats.status().contains("hostOnlyChecks=2 hostOnlySamples=2 hostOnlyInvalid=1 hostOnlyDirectGroups=3 hostOnlyTotalGroups=4"));
+        assertTrue(stats.status().contains("mixedChecks=0 mixedSamples=0"));
+        assertTrue(stats.status().contains("gpuProofLatePass=0 lateReject=1 regionalSamples=1"));
+    }
+
     @Test void mixedCountersSeparateIssuedChecksFromValidSamples() {
         var stats = new FramePathStats();
         for (int i = 0; i < 100; i++) stats.check(FramePathStats.Proof.MIXED);
