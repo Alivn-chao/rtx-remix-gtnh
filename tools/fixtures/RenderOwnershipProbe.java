@@ -1952,10 +1952,36 @@ final class RenderOwnershipProbe {
                     require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
                             shape, 0, null, true, true, null, false,
                             TerrainComposite.WorldOutput.DIRECT_IF_COVERED, LIVE, false), "resized region draw");
+                    require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == fbo
+                            && glGetInteger(GL_READ_FRAMEBUFFER_BINDING) == fbo, "resized host FBO bindings " + width);
+                    require(glGetNamedFramebufferAttachmentParameteri(fbo, GL_COLOR_ATTACHMENT0,
+                            GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) == host
+                            && glGetNamedFramebufferAttachmentParameteri(fbo, GL_DEPTH_ATTACHMENT,
+                            GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) == depth, "resized host attachments " + width);
                     require(readColor(width - 1, height - 1) == 0xff0000, "last partial group is unowned");
                     int verified = regional ? 0x00ff00 : 0xff0000;
-                    require(readColor(width - 1, 0) == verified && readColor(0, height - 1) == verified
-                            && readColor(width - 2, height - 2) == verified, "group stride after resize " + width);
+                    require(readColor(0, 0) == verified, "first group after resize " + width);
+                    int right = readColor(width - 1, 0), top = readColor(0, height - 1);
+                    int interior = readColor(width - 2, height - 2);
+                    require(right == verified && top == verified && interior == verified,
+                            "group stride after resize " + width + " expected=" + Integer.toHexString(verified)
+                            + " right=" + Integer.toHexString(right) + " top=" + Integer.toHexString(top)
+                            + " interior=" + Integer.toHexString(interior));
+                    // This fixture always has a 1x1 final group. Catch a stale viewport anywhere
+                    // inside the previous extent too, not just at the three diagnostic pixels.
+                    try (var stack = stackPush()) {
+                        var rgba = stack.malloc(width * height * 4);
+                        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                        for (int i = 0; i < width * height; i++) {
+                            int expected = i == width * height - 1 ? 0xff0000 : verified;
+                            int rgb = Byte.toUnsignedInt(rgba.get(i * 4)) << 16
+                                    | Byte.toUnsignedInt(rgba.get(i * 4 + 1)) << 8
+                                    | Byte.toUnsignedInt(rgba.get(i * 4 + 2));
+                            if (rgb != expected) throw new AssertionError("resize " + width + " at ("
+                                    + (i % width) + "," + (i / width) + ") expected=" + Integer.toHexString(expected)
+                                    + " actual=" + Integer.toHexString(rgb));
+                        }
+                    }
                 } finally {
                     composite.discardTerrainPreview();
                     composite.discardLateRasterCheckpoint();

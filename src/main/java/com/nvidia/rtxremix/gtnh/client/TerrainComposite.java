@@ -1574,6 +1574,7 @@ final class TerrainComposite implements AutoCloseable {
     private int depthWidth;
     private int depthHeight;
     private int depthCopyFormat;
+    private int lastDrawWidth, lastDrawHeight;
     private int waterDepth;
     private int waterFramebuffer;
     private int terrainBeforeEntities;
@@ -2425,8 +2426,16 @@ final class TerrainComposite implements AutoCloseable {
                 logDepth(opaqueDepth, depth, width, height, near, far);
                 loggedDepth = true;
             }
+            // A host can replace both attachments on the still-bound FBO. On resize
+            // force a real draw-target transition, as the borrowed-depth path does
+            // through its separate FBO. Keep the read target and attachments intact.
+            boolean resized = lastDrawWidth != 0 && (width != lastDrawWidth || height != lastDrawHeight);
+            if (resized && previousDraw == drawTarget) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawTarget);
+            if (resized && glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
             glViewport(0, 0, width, height);
+            lastDrawWidth = width;
+            lastDrawHeight = height;
             for (int capability : CAPABILITIES) glDisable(capability);
             if (compatibilityProfile) glDisable(GL_ALPHA_TEST);
             if (writeDepth) {

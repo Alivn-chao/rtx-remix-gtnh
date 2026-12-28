@@ -1168,3 +1168,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C，沿用官方有效颜色覆盖顺序与现有 1.7.10 兼容桥。`src/main/java/com/nvidia/rtxremix/gtnh/client/` 中 RemixSession.prepareHostOnlyRegions、TerrainComposite.DeferredTranslucency、DirectFrameProof.Optics 复用 ChunkManager 的同版本核验、GeometryDepthMask 的宿主遮罩和同一份 GPU 分组结果。FramePathStats 独立记录延迟样本。
 - **Required Differences** 原版 1.7.10 TESR 和自定义透明批次未必经过可捕获的顶点提供者。宿主透明层仍完整绘制，区域只用宿主遮罩与实际绘制前后快照。已提交水或玻璃却没有物理遮罩时不切入此模式。未知区段、材质禁用、DH、水下、雨雪绘制或额外透明绘制继续保留原路径。待完整捕获后可删除该分支。没有新增同步读回。
 - **Tests** 453 项 JVM、重混淆构建通过。默认及启用 mixedOpticsRegions 的隐藏 GL 4.5 各 50 项通过。关闭深度借用后旧版与本版都会在独立的 33×33 扩容场景失败，单独跟进。
+
+## 2026-12-28 · P0-3 同一绘制目标变更尺寸后重新绑定（待复测）
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API `0.19.0`），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`，GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / `dc59b57c7d7c4754f143da9f02713de65c066972`。 沿用 `9fc4800` 未写入颜色时的保护。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/GlInterop.java#recreateImagesIf` 与内部 recreate，`TextureOverlay.java#renderTextureOverlay` 在覆盖前 bindWrite(true)，`MinecraftOpenGlGraphicsIntegration.java#compositeOutput`。GTNH 对应 `src/main/java/com/nvidia/rtxremix/gtnh/client/TerrainComposite.java#draw`、`ReadOnlyHostDepth.java#begin/release`、`tools/fixtures/RenderOwnershipProbe.java#verifyDirectRegionsAfterResize`。
+- **Porting Strategy** C。保留上游重新建立目标、设置视口及使用已有颜色的顺序。宿主沿用已绑定的同名 FBO 更换尺寸时，先解除绘制绑定再重新绑定，并在尺寸变化时核验可绘制性。正常尺寸不新增 GL 状态查询。
+- **Required Differences** GTNH 同时使用原 FBO 和独立的只挂颜色附件的 FBO。关闭深度借用时，重复绑定同一个名称后输出可能仅覆盖旧范围。只在尺寸切换时处理，不替换宿主附件、不调整 GPU 判定也不增加渲染期读回。若复测仍失败，需继续隔离缩放时的宿主状态与驱动行为。
+- **Tests** 修正前的基线及分支均复现。最终 reobfJar、RenderOwnershipProbe 和 NightCutoutProbe 仅编译通过，按用户安排未在此版本执行测试。

@@ -988,3 +988,11 @@ GTNH 2.9.0 依赖离线构建，根模块 330、renderer-core 121 项通过，�
 ## 2026-12-28 · P0-3 宿主透明层周围的不透明区域直出
 
 根模块 332 项与 renderer-core 121 项通过，无失败或跳过。AMD Radeon(TM) Graphics 隐藏 OpenGL 4.5 默认、mixedOpticsRegions=true 各 50 项通过。新增切换同一合成器的混合与纯宿主透明、无颜色变化的透明表面、无效输出、缺失物理遮罩、告示牌、手部仅改色或仅写深度与移出画面等合成输入。开启区域直出时，受控前景三帧发出 3 次检查，2 个已返回样本共 4 组，其中 2 组直出。记录 hostOnlyChecks / hostOnlySamples / hostOnlyInvalid / hostOnlyDirectGroups / hostOnlyTotalGroups。不得用申请次数代替成功帧数。关闭 borrowHostDepth 后，同组前景通过，独立扩容用例在宽 33 处失败，整组未通过。留待独立复验。
+
+## 2026-12-28 · P0-3 同一绘制目标变更尺寸后重新绑定（待复测）
+
+修正前在 AMD Radeon(TM) Graphics、OpenGL 4.5 上用 `-Drtxremix.gtnh.mixedOpticsRegions=true -Drtxremix.gtnh.borrowHostDepth=false` 复现。独立工作区 `f98533a` 及 `64f5d2f` 的合成代码都在 33×33 失败。探针记录 GPU 完成 9 组、否决 1 组，地形深度 0.9，晚期与即时深度 0.55，但 1089 个像素里只有左下旧范围的 289 个写入 RTX 颜色。诊断读回只在外部探针执行。
+
+晚间先用上述参数重跑 RenderOwnershipProbe.verifyDirectRegionsAfterResize。固定使用同一 FBO，17×17、33×33、49×17、17×17 四次绘制分别应有 288、1088、832、288 个绿色像素，最末一个像素保持红色。regionalDirect=false 时每帧全红。检查附着的颜色和深度纹理、读写绑定，确认扩容和缩容均无残留。再复跑默认、只开 mixedOpticsRegions、叠加 sparseHostColor 与 opaqueTerrainRegions、关闭 regionalDirect、NightCutoutProbe 及全套 JVM 检查。最后进行 5070 实机窗口变更、手部/告示牌遮挡、透明层切换及资源重载对照。
+
+最终版本执行 reobfJar（排除测试任务）及探针 javac 编译，均通过。JAR SHA-256 `0193D439956B65536365E27DDF85536965AB38D0D8F15E7423DB3B929AB9220F`。本次修正尚未运行任何测试。
