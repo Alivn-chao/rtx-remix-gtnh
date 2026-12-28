@@ -1926,10 +1926,39 @@ final class RenderOwnershipProbe {
     private static void verifyDirectRegionsAfterResize() {
         int fbo = glCreateFramebuffers();
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        int read = glCreateFramebuffers(), sentinel = texture(GL_RGBA8, 2, 2);
+        int[] scissor = new int[4];
+        glGetIntegerv(GL_SCISSOR_BOX, scissor);
+        boolean scissorTest = glIsEnabled(GL_SCISSOR_TEST);
+        try {
+            glNamedFramebufferTexture(read, GL_COLOR_ATTACHMENT0, sentinel, 0);
+            glClearTexImage(sentinel, 0, GL_RGBA, GL_FLOAT, new float[]{0f, 0f, 1f, 1f});
+            verifyResizeSequence(fbo, fbo, new int[][]{{17, 17}, {33, 33}, {49, 17}, {17, 17}});
+            // Recreate the compositor on the same host FBO, then resize only one axis
+            // at a time with another mod's read FBO and a non-default viewport.
+            verifyResizeSequence(fbo, read, new int[][]{{17, 17}, {17, 38}, {52, 38}, {52, 17}, {17, 17}});
+            require(readColor(1, 1) == 0x0000ff, "foreign read framebuffer untouched");
+            require(glGetError() == GL_NO_ERROR, "regional proof resize state");
+        } finally {
+            glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+            if (scissorTest) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteFramebuffers(read);
+            glDeleteTextures(sentinel);
+            glViewport(0, 0, WIDTH, 1);
+        }
+        System.out.println("PASS partial 16x16 groups across odd dimensions, growth and shrink");
+        System.out.println("PASS compositor reload, single-axis resize, split read/draw FBO, scissor and viewport");
+    }
+
+    private static void verifyResizeSequence(int fbo, int read, int[][] sizes) {
         boolean regional = Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
         try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
-            for (int width : new int[]{17, 33, 49, 17}) {
-                int height = width == 33 ? 33 : 17;
+            for (int[] size : sizes) {
+                int width = size[0], height = size[1];
+                glDisable(GL_SCISSOR_TEST);
                 int host = texture(GL_RGBA8, width, height);
                 int depth = texture(GL_DEPTH_COMPONENT32F, width, height);
                 int rayColor = texture(GL_RGBA8, width, height);
@@ -1949,35 +1978,41 @@ final class RenderOwnershipProbe {
                     glClearTexImage(shape, 0, GL_RED, GL_FLOAT, new float[]{0.55f});
                     glTextureSubImage2D(shape, 0, width - 1, height - 1, 1, 1, GL_RED, GL_FLOAT, new float[]{1f});
                     require(composite.checkpointLateRaster(target), "resized regional checkpoint");
+                    if (read != fbo) {
+                        glViewport(2, 1, 11, 13);
+                        glScissor(3, 4, 8, 9);
+                        glEnable(GL_SCISSOR_TEST);
+                    }
                     require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
                             shape, 0, null, true, true, null, false,
                             TerrainComposite.WorldOutput.DIRECT_IF_COVERED, LIVE, false), "resized region draw");
                     require(glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == fbo
-                            && glGetInteger(GL_READ_FRAMEBUFFER_BINDING) == fbo, "resized host FBO bindings " + width);
+                            && glGetInteger(GL_READ_FRAMEBUFFER_BINDING) == read, "resized host FBO bindings " + width);
+                    if (read != fbo) {
+                        int[] box = new int[4];
+                        glGetIntegerv(GL_VIEWPORT, box);
+                        require(Arrays.equals(box, new int[]{2, 1, 11, 13}), "restored host viewport");
+                        glGetIntegerv(GL_SCISSOR_BOX, box);
+                        require(glIsEnabled(GL_SCISSOR_TEST) && Arrays.equals(box, new int[]{3, 4, 8, 9}),
+                                "restored host scissor");
+                    }
                     require(glGetNamedFramebufferAttachmentParameteri(fbo, GL_COLOR_ATTACHMENT0,
                             GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) == host
                             && glGetNamedFramebufferAttachmentParameteri(fbo, GL_DEPTH_ATTACHMENT,
                             GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) == depth, "resized host attachments " + width);
-                    require(readColor(width - 1, height - 1) == 0xff0000, "last partial group is unowned");
-                    int verified = regional ? 0x00ff00 : 0xff0000;
-                    require(readColor(0, 0) == verified, "first group after resize " + width);
-                    int right = readColor(width - 1, 0), top = readColor(0, height - 1);
-                    int interior = readColor(width - 2, height - 2);
-                    require(right == verified && top == verified && interior == verified,
-                            "group stride after resize " + width + " expected=" + Integer.toHexString(verified)
-                            + " right=" + Integer.toHexString(right) + " top=" + Integer.toHexString(top)
-                            + " interior=" + Integer.toHexString(interior));
-                    // This fixture always has a 1x1 final group. Catch a stale viewport anywhere
-                    // inside the previous extent too, not just at the three diagnostic pixels.
+                    // One uncovered pixel invalidates its entire final (possibly partial) group.
+                    int lastX = (width - 1) & ~15, lastY = (height - 1) & ~15;
                     try (var stack = stackPush()) {
                         var rgba = stack.malloc(width * height * 4);
-                        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                        if (read == fbo) glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                        else glGetTextureImage(host, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
                         for (int i = 0; i < width * height; i++) {
-                            int expected = i == width * height - 1 ? 0xff0000 : verified;
+                            boolean unowned = i % width >= lastX && i / width >= lastY;
+                            int expected = !regional || unowned ? 0xff0000 : 0x00ff00;
                             int rgb = Byte.toUnsignedInt(rgba.get(i * 4)) << 16
                                     | Byte.toUnsignedInt(rgba.get(i * 4 + 1)) << 8
                                     | Byte.toUnsignedInt(rgba.get(i * 4 + 2));
-                            if (rgb != expected) throw new AssertionError("resize " + width + " at ("
+                            if (rgb != expected) throw new AssertionError("resize " + width + "x" + height + " at ("
                                     + (i % width) + "," + (i / width) + ") expected=" + Integer.toHexString(expected)
                                     + " actual=" + Integer.toHexString(rgb));
                         }
@@ -1988,13 +2023,7 @@ final class RenderOwnershipProbe {
                     glDeleteTextures(new int[]{host, depth, rayColor, rayDepth, shape});
                 }
             }
-            require(glGetError() == GL_NO_ERROR, "regional proof resize state");
-        } finally {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glDeleteFramebuffers(fbo);
-            glViewport(0, 0, WIDTH, 1);
         }
-        System.out.println("PASS partial 16x16 groups across odd dimensions, growth and shrink");
     }
 
     /** Opt-in timing of the late draw only. Both snapshots are prepared outside each GL_TIME_ELAPSED query. */

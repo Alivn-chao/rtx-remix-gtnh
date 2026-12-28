@@ -996,3 +996,10 @@ GTNH 2.9.0 依赖离线构建，根模块 330、renderer-core 121 项通过，�
 晚间先用上述参数重跑 RenderOwnershipProbe.verifyDirectRegionsAfterResize。固定使用同一 FBO，17×17、33×33、49×17、17×17 四次绘制分别应有 288、1088、832、288 个绿色像素，最末一个像素保持红色。regionalDirect=false 时每帧全红。检查附着的颜色和深度纹理、读写绑定，确认扩容和缩容均无残留。再复跑默认、只开 mixedOpticsRegions、叠加 sparseHostColor 与 opaqueTerrainRegions、关闭 regionalDirect、NightCutoutProbe 及全套 JVM 检查。最后进行 5070 实机窗口变更、手部/告示牌遮挡、透明层切换及资源重载对照。
 
 最终版本执行 reobfJar（排除测试任务）及探针 javac 编译，均通过。JAR SHA-256 `0193D439956B65536365E27DDF85536965AB38D0D8F15E7423DB3B929AB9220F`。本次修正尚未运行任何测试。
+
+## 2026-12-28 晚 · 下午四提交的独立复测
+
+- 复建 `b4adb2b4ac47cd76e584ec1a666e96fa6e0ee53b`，JAR SHA256 `0193D439956B65536365E27DDF85536965AB38D0D8F15E7423DB3B929AB9220F`。独立分支 453 项 JVM 通过。基于上次 27d 合并副本单独应用下午源码和探针，2.9.3 集成副本 549 项通过。未替换游戏 JAR。
+- 桌面 NVIDIA RTX 5070，驱动 621.24。首跑 `mixedOpticsRegions=true borrowHostDepth=false`，再测默认、仅 mixed、mixed + sparseHostColor + opaqueTerrainRegions、mixed + regionalDirect=false、borrowHostDepth=false + regionalDirect=false、仅 reachableLights。以上均省略 `-Drtxremix.gtnh.`。两份 JAR 各通过原始 7×50 项，扩展 `RenderOwnershipProbe` 后各通过 7×51 项，夜间镂空各 224 项。集成版另测原生/宿主手部、低分辨率深度与无效 alpha，在借深度、分区颜色开关的四种组合下各过 16 项。
+- 先复现原用例的附件替换顺序。开启区域直出时 17×17、33×33、49×17、17×17 应有 288、1088、832、288 个 RTX 像素，其余为宿主。重建合成器，另绑带蓝色哨兵的读 FBO，依次测试 17×17、17×38、52×38、52×17、17×17。逐像素核对右上不完整工作组全部留给宿主，关闭区域直出时整幅留给宿主。另查附件、读写绑定、非默认视口与裁剪恢复。
+- 这些是隐藏窗口的 OpenGL 真机回归，仅证明该显卡上的输出与状态。未在原 AMD 驱动复测，未走游戏窗口事件、资源包重载和配对 Runtime。
