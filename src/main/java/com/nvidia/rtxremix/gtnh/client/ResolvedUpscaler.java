@@ -5,7 +5,7 @@ import java.util.function.ToIntBiFunction;
 /** Tracks deferred Runtime preset changes using acquired images, never a pending UI value. */
 final class ResolvedUpscaler {
     private static final int LAST_BURST_CHECK = 32;
-    private static final int STABLE_INTERVAL = 60;
+    private static final int POLL_INTERVAL = 60;
     private final ToIntBiFunction<String, byte[]> read;
     private final byte[] buffer = new byte[2];
     private int acquired;
@@ -31,8 +31,9 @@ final class ResolvedUpscaler {
         // Writes and preset callbacks can resolve on different frames. Check 1, 2, 4, 8, 16, 32.
         if (acquired < LAST_BURST_CHECK) {
             if (Integer.bitCount(++acquired) == 1) refresh();
-        } else if (resizeCooldown == 0 && ++acquired == LAST_BURST_CHECK + STABLE_INTERVAL) {
-            // Runtime-side changes (including native <-> DLAA) need not resize either image.
+        } else if (++acquired == LAST_BURST_CHECK + POLL_INTERVAL) {
+            // Debounce only the extra resize burst. Continuously changing depth dimensions
+            // must not starve normal polling of Runtime-side changes (including native <-> DLAA).
             acquired = LAST_BURST_CHECK;
             refresh();
         }
@@ -40,6 +41,9 @@ final class ResolvedUpscaler {
     }
 
     private void refresh() {
+        // A partial response cannot inherit a digit or terminator from the previous sample.
+        buffer[0] = 0;
+        buffer[1] = -1;
         int size;
         try {
             size = read.applyAsInt(GraphicsSettings.Option.UPSCALER.key, buffer);

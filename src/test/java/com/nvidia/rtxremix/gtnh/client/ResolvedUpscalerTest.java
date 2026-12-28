@@ -68,13 +68,61 @@ class ResolvedUpscalerTest {
 
     @Test void movingResolutionIsDebouncedAndStableResizeRearmsOnce() {
         var calls = new AtomicInteger();
-        var tracker = tracker(key -> calls.getAndIncrement() < 7 ? "1" : "2");
+        var mode = new AtomicReference<>("1");
+        var tracker = tracker(key -> {
+            calls.incrementAndGet();
+            return mode.get();
+        });
         for (int frame = 0; frame < 1000; frame++) assertTrue(tracker.onImage(true));
-        assertEquals(7, calls.get());
+        int movingCalls = 7 + (1000 - 32) / 60;
+        assertEquals(movingCalls, calls.get());
+        mode.set("2");
         assertTrue(tracker.onImage(false));
         assertFalse(tracker.onImage(false));
         for (int frame = 0; frame < 1000; frame++) assertFalse(tracker.onImage(false));
-        assertEquals(13 + (1001 - 32) / 60, calls.get());
+        assertEquals(movingCalls + 6 + (1001 - 32) / 60, calls.get());
+    }
+
+    @Test void continuousOrAlternatingImageSizesCannotStarveLateRuntimeChanges() {
+        for (boolean alternating : new boolean[]{false, true}) {
+            var mode = new AtomicReference<>("0");
+            var calls = new AtomicInteger();
+            var tracker = tracker(key -> {
+                calls.incrementAndGet();
+                return mode.get();
+            });
+            for (int frame = 0; frame < 32; frame++) assertFalse(tracker.onImage(true));
+            for (String next : new String[]{"1", "0", "3", "4"}) {
+                mode.set(next);
+                int before = calls.get();
+                for (int frame = 0; frame < 60; frame++) tracker.onImage(!alternating || frame % 2 == 0);
+                assertEquals(next, tracker.mode());
+                assertEquals(before + 1, calls.get());
+            }
+        }
+    }
+
+    @Test void settlingOnAPeriodicCheckReadsTheModeOnlyOnce() {
+        var calls = new AtomicInteger();
+        var tracker = tracker(key -> calls.incrementAndGet() < 8 ? "1" : "0");
+        for (int frame = 0; frame < 90; frame++) assertTrue(tracker.onImage(true));
+        assertTrue(tracker.onImage(false));
+        assertFalse(tracker.onImage(false));
+        assertEquals(8, calls.get());
+    }
+
+    @Test void partialSuccessfulReadCannotCombineAChangedDigitWithAnOldTerminator() {
+        var calls = new AtomicInteger();
+        var tracker = new ResolvedUpscaler((key, buffer) -> {
+            int n = calls.incrementAndGet();
+            if (n != 3) buffer[0] = (byte) (n == 1 ? '1' : '0');
+            if (n != 2) buffer[1] = 0;
+            return 2;
+        });
+        assertTrue(tracker.onImage(false)); // digit only
+        assertTrue(tracker.onImage(false)); // terminator only
+        assertTrue(tracker.onImage(false));
+        assertFalse(tracker.onImage(false)); // full read on image 4
     }
 
     @Test void unavailableAndUnknownReadsPreserveLastKnownModeAndRecover() {
