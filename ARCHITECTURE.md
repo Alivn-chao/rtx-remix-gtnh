@@ -413,3 +413,7 @@ RemixSession.acquireInterop 等待图像后调用 ResolvedUpscaler，读取 rtx.
 ## 2026-12-28 · P0-3 同一绘制目标变更尺寸后重新绑定（待复测）
 
 TerrainComposite.draw 以实际输出宽高判断变化。深度副本尺寸在早先的检查点已更新，无法代表上一次合成时的尺寸，因此单独保留上一次绘制尺寸。目标切换只作用于 GL_DRAW_FRAMEBUFFER，沿用 finally 恢复读写绑定及视口。尺寸变化时目标不完整即返回失败，保留既有回退。
+
+## 2026-12-28 晚 · P0-1 面灯距离与跨区段检查
+
+BlockLights 在 reachableLights 路径把普通预算面灯距相机的向量投影到实际发光矩形。LightReachability 在同一局部遍历记录只有一个出口面的分量。选灯查询命中这些分量后才调度相应的双区段遍历。外部多出口分量、未加载邻区和未完成检查继续可见。

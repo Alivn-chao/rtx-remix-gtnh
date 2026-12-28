@@ -599,7 +599,11 @@ final class BlockLights {
                 dy = light.y() + 0.5 - cameraY;
                 dz = light.z() + 0.5 - cameraZ;
             }
-            if (lamp != null && (lamp.width() > 1f || lamp.height() > 1f)) {
+            // Use the same closest point before and after coplanar merging. A small
+            // face can cross the local or power boundary while its center is still outside.
+            // Keep legacy budget ordering and the separate accent ranges unchanged.
+            boolean budgeted = light.usesBlockLightBudget();
+            if (lamp != null && ((connectivity != null && budgeted) || lamp.width() > 1f || lamp.height() > 1f)) {
                 var u = lamp.directionU();
                 var v = lamp.directionV();
                 double halfU = lamp.width() * 0.5;
@@ -613,7 +617,7 @@ final class BlockLights {
                 dz += clampU * u.z + clampV * v.z;
             }
             double distance = dx * dx + dy * dy + dz * dz;
-            if (!light.usesBlockLightBudget()) {
+            if (!budgeted) {
                 // A camera move can bring even the last culled accent back into range.
                 hasRangedAccents = true;
                 int range = light.type() == Emitter.LAMP_FACE ? LAMP_FACE_RANGE : INDICATOR_RANGE;

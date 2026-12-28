@@ -19,6 +19,14 @@ public final class LightReachability {
     private static final int X = 1, Z = 16, Y = 256;
     private static final int[] STEP = {-X, X, -Z, Z, -Y, Y};
     private static final int[] SHIFT = {0, 0, 4, 4, 8, 8};
+    private static final byte[] FACES = new byte[4096];
+    static {
+        for (int i = 0; i < FACES.length; i++) {
+            for (int d = 0; d < STEP.length; d++) {
+                if (((i ^ (i + STEP[d])) & ~(15 << SHIFT[d])) != 0) FACES[i] |= (byte) (1 << d);
+            }
+        }
+    }
     private static final int SLICE = 8192;
     private static final int MAX_CELLS = 1 << 17;
 
@@ -31,6 +39,9 @@ public final class LightReachability {
         private final Section[] edges = new Section[6];
         // Built lazily for queried sections. Each cleared bit has a complete proof of enclosure.
         private long[] exterior;
+        // Only components touching exactly one boundary face can be closed by a pair.
+        // Allocate a bitmap only for faces with at least one such component.
+        private long[][] soleExit;
         // A component sealed by a pair can touch only their shared face. Keep that face's
         // delta so editing a different neighbor cannot temporarily bring sealed lamps back.
         private long[][] sealedByEdge;
@@ -49,6 +60,7 @@ public final class LightReachability {
             solid[i >>> 6] |= 1L << i;
             hasSolid = true;
             exterior = null;
+            soleExit = null;
             sealedByEdge = null;
             testedEdges = 0;
         }
@@ -72,13 +84,29 @@ public final class LightReachability {
             return (exterior[i >>> 6] & (1L << i)) != 0;
         }
 
+        private void buildExterior(int[] work) {
+            exterior = solid.clone();
+            for (int i = 0; i < FACES.length; i++) {
+                int faces = FACES[i];
+                if (faces == 0 || exits(i)) continue;
+                exterior[i >>> 6] |= 1L << i;
+                work[0] = i;
+                int end = flood(work, 1, -1, exterior, null);
+                // The queue still holds this entire component, including its other exits.
+                for (int j = 1; j < end && Integer.bitCount(faces) == 1; j++) faces |= FACES[work[j]];
+                if (Integer.bitCount(faces) != 1) continue;
+                int edge = Integer.numberOfTrailingZeros(faces);
+                if (soleExit == null) soleExit = new long[6][];
+                if (soleExit[edge] == null) soleExit[edge] = new long[64];
+                long[] cells = soleExit[edge];
+                for (int j = 0; j < end; j++) cells[work[j] >>> 6] |= 1L << work[j];
+            }
+        }
+
         private int seedFaces(int[] work, int end, long[] visited, int half, int shared) {
             System.arraycopy(solid, 0, visited, 0, solid.length);
-            for (int i = 0; i < 4096; i++) {
-                int lx = i & 15, ly = i >>> 8, lz = (i >>> 4) & 15;
-                if (!blocked(i) && ((lx == 0 && shared != 0) || (lx == 15 && shared != 1)
-                        || (lz == 0 && shared != 2) || (lz == 15 && shared != 3)
-                        || (ly == 0 && shared != 4) || (ly == 15 && shared != 5))) {
+            for (int i = 0; i < FACES.length; i++) {
+                if ((FACES[i] & ~(1 << shared)) != 0 && !blocked(i)) {
                     visited[i >>> 6] |= 1L << i;
                     work[end++] = half | i;
                 }
@@ -86,11 +114,15 @@ public final class LightReachability {
             return end;
         }
 
+        private void floodPair(int[] work, int shared, long[] first, long[] second) {
+            int end = seedFaces(work, 0, first, 0, shared);
+            end = edges[shared].seedFaces(work, end, second, 4096, shared ^ 1);
+            flood(work, end, shared, first, second);
+        }
+
         // Bit 12 selects the other section. The shared face is traversable only where the
         // exact two touching cells are open. Never use an earlier pair's result as a wall.
-        private void floodFromFaces(int[] work, int shared, long[] first, long[] second) {
-            int end = seedFaces(work, 0, first, 0, shared);
-            if (shared >= 0) end = edges[shared].seedFaces(work, end, second, 4096, shared ^ 1);
+        private static int flood(int[] work, int end, int shared, long[] first, long[] second) {
             for (int pos = 0; pos < end; pos++) {
                 int i = work[pos] & 4095, half = work[pos] & 4096;
                 for (int d = 0; d < STEP.length; d++) {
@@ -106,21 +138,29 @@ public final class LightReachability {
                     work[end++] = target | next;
                 }
             }
+            return end;
         }
 
-        private int untestedEdge() {
+        private boolean canTest(int d) {
+            return (testedEdges & (1 << d)) == 0 && soleExit[d] != null
+                    && edges[d] != null && edges[d].hasSolid;
+        }
+
+        private boolean needsPair(int i) {
+            if (soleExit == null) return false;
             for (int d = 0; d < edges.length; d++) {
-                if ((testedEdges & (1 << d)) == 0 && edges[d] != null && edges[d].hasSolid) return d;
+                if (canTest(d) && (soleExit[d][i >>> 6] & (1L << i)) != 0) return true;
             }
-            return -1;
+            return false;
         }
 
         private int nextEdge(long[] queried) {
-            if (queried == null || exterior == null) return -1;
-            int edge = untestedEdge();
-            if (edge < 0) return -1;
-            for (int j = 0; j < queried.length; j++) {
-                if ((queried[j] & exterior[j] & ~solid[j]) != 0) return edge;
+            if (queried == null || soleExit == null) return -1;
+            for (int d = 0; d < edges.length; d++) {
+                if (!canTest(d)) continue;
+                for (int j = 0; j < queried.length; j++) {
+                    if ((queried[j] & soleExit[d][j]) != 0) return d;
+                }
             }
             return -1;
         }
@@ -270,8 +310,7 @@ public final class LightReachability {
                 long[] queried = emissionChecks.get(key);
                 if (section == null || queried == null) continue;
                 if (section.exterior == null) {
-                    section.exterior = new long[64];
-                    section.floodFromFaces(indices, -1, section.exterior, null);
+                    section.buildExterior(indices);
                     localFloods++;
                 }
                 if (section.nextEdge(queried) >= 0) pendingPairs.add(key);
@@ -291,7 +330,7 @@ public final class LightReachability {
             long[] queried = emissionChecks.get(key);
             int edge = section == null ? -1 : section.nextEdge(queried);
             if (edge >= 0) {
-                section.floodFromFaces(indices, edge, first, second);
+                section.floodPair(indices, edge, first, second);
                 pairFloods++;
                 refresh |= section.applyPair(edge, first, queried);
                 refresh |= section.edges[edge].applyPair(edge ^ 1, second, emissionChecks.get(section.neighborKey(edge)));
@@ -418,7 +457,7 @@ public final class LightReachability {
         if (visited || !s.hasSolid) return true;
         if (s.exterior != null) {
             if (!s.exits(i)) return false;
-            if (s.untestedEdge() >= 0) pendingPairs.add(key);
+            if (s.needsPair(i)) pendingPairs.add(key);
             return true;
         }
         pendingLocal.add(key);

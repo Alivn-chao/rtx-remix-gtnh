@@ -1003,3 +1003,7 @@ GTNH 2.9.0 依赖离线构建，根模块 330、renderer-core 121 项通过，�
 - 桌面 NVIDIA RTX 5070，驱动 621.24。首跑 `mixedOpticsRegions=true borrowHostDepth=false`，再测默认、仅 mixed、mixed + sparseHostColor + opaqueTerrainRegions、mixed + regionalDirect=false、borrowHostDepth=false + regionalDirect=false、仅 reachableLights。以上均省略 `-Drtxremix.gtnh.`。两份 JAR 各通过原始 7×50 项，扩展 `RenderOwnershipProbe` 后各通过 7×51 项，夜间镂空各 224 项。集成版另测原生/宿主手部、低分辨率深度与无效 alpha，在借深度、分区颜色开关的四种组合下各过 16 项。
 - 先复现原用例的附件替换顺序。开启区域直出时 17×17、33×33、49×17、17×17 应有 288、1088、832、288 个 RTX 像素，其余为宿主。重建合成器，另绑带蓝色哨兵的读 FBO，依次测试 17×17、17×38、52×38、52×17、17×17。逐像素核对右上不完整工作组全部留给宿主，关闭区域直出时整幅留给宿主。另查附件、读写绑定、非默认视口与裁剪恢复。
 - 这些是隐藏窗口的 OpenGL 真机回归，仅证明该显卡上的输出与状态。未在原 AMD 驱动复测，未走游戏窗口事件、资源包重载和配对 Runtime。
+
+## 2026-12-28 晚 · P0-1 面灯距离与跨区段检查
+
+BlockLightsTest 校验小面到合并板、负世界坐标、48 格近灯与等功率 128 格远灯边界。LightReachabilityTest 在 16×16 和 32×16 平面分别修改墙体 100 次，与独立逐点搜索共对照 76,800 次。六邻区均有实体的开放灯用例无需双区段搜索，随后同一区段换成单出口室内灯只需一次。三段通道的双区段遍历从 2 次降为 1 次，仍保留通道内灯。独立 457 项和集成 553 项 JVM 通过，重混淆成功。尚无游戏帧时间结论。

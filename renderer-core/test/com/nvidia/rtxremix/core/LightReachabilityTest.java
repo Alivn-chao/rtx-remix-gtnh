@@ -257,46 +257,66 @@ class LightReachabilityTest {
     }
 
     @Test void exteriorCacheMatchesIndependentEmitterFloodAfterRepeatedWallEdits() {
+        compareExteriorToFlood(16);
+    }
+
+    @Test void pairCacheMatchesIndependentEmitterFloodAfterRepeatedWallEdits() {
+        compareExteriorToFlood(32);
+    }
+
+    private static void compareExteriorToFlood(int width) {
         var reach = new LightReachability();
         reach.replace(null, new LightReachability.Section(0, 0, 0));
         var random = new java.util.Random(270323);
-        LightReachability.Section previous = null;
-        boolean[] solid = new boolean[256];
+        var previous = new LightReachability.Section[width / 16];
+        boolean[] solid = new boolean[width * 16];
         for (int i = 0; i < solid.length; i++) solid[i] = random.nextBoolean();
         for (int step = 0; step < 100; step++) {
-            int edit = random.nextInt(256);
+            int edit = random.nextInt(solid.length);
             solid[edit] = !solid[edit];
-            var section = new LightReachability.Section(-32, 48, -16);
-            for (int i = 0; i < 256; i++) {
-                section.markSolid(i % 16, 5, i / 16);
-                section.markSolid(i % 16, 7, i / 16);
-                if (solid[i]) section.markSolid(i % 16, 6, i / 16);
+            int changed = edit % width / 16;
+            for (int side = 0; side < previous.length; side++) {
+                if (step > 0 && changed != side) continue;
+                var section = new LightReachability.Section(-32 + side * 16, 48, -16);
+                for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+                    section.markSolid(x, 5, z);
+                    section.markSolid(x, 7, z);
+                    if (solid[z * width + side * 16 + x]) section.markSolid(x, 6, z);
+                }
+                reach.replace(previous[side], section);
+                previous[side] = section;
             }
-            reach.replace(previous, section);
-            previous = section;
             assertTrue(reach.ensureReachabilityOnce(0, 0, 0, false));
             reach.beginSelection();
-            for (int i = 0; i < 256; i++) assertTrue(reach.reachable(i % 16 - 32, 54, i / 16 - 16));
+            for (int i = 0; i < solid.length; i++) {
+                boolean open = reach.reachable(i % width - 32, 54, i / width - 16);
+                if (step == 0 || i % width / 16 == changed) assertTrue(open);
+            }
             reach.ensureReachabilityOnce(0, 0, 0, false);
-            for (int i = 0; i < 256; i++) {
+            if (width == 32) {
+                // Drain both scheduling orders, including the reciprocal entry.
+                for (int frame = 0; frame < 2; frame++) reach.ensureReachabilityOnce(0, 0, 0, false);
+            }
+            for (int i = 0; i < solid.length; i++) {
                 boolean escapes = solid[i];
-                var seen = new boolean[256];
+                var seen = new boolean[solid.length];
                 var queue = new java.util.ArrayDeque<Integer>();
                 queue.add(i);
                 while (!escapes && !queue.isEmpty()) {
                     int j = queue.removeFirst();
                     if (solid[j] || seen[j]) continue;
                     seen[j] = true;
-                    if (j < 16 || j >= 240 || j % 16 == 0 || j % 16 == 15) {
+                    if (j < width || j >= solid.length - width || j % width == 0 || j % width == width - 1) {
                         escapes = true;
                         break;
                     }
                     queue.add(j - 1);
                     queue.add(j + 1);
-                    queue.add(j - 16);
-                    queue.add(j + 16);
+                    queue.add(j - width);
+                    queue.add(j + width);
                 }
-                assertEquals(escapes, reach.reachable(i % 16 - 32, 54, i / 16 - 16), "edit " + step + " cell " + i);
+                assertEquals(escapes, reach.reachable(i % width - 32, 54, i / width - 16),
+                        "edit " + step + " cell " + i);
             }
         }
     }
@@ -397,6 +417,33 @@ class LightReachabilityTest {
         }
     }
 
+    @Test void onlyTheQueriedComponentsSoleExitCanNeedAPairFlood() {
+        var reach = new LightReachability();
+        reach.replace(null, new LightReachability.Section(-64, 64, 0)); // open camera
+        reach.replace(null, half(0, false, false));
+        reach.replace(null, half(0, true, false));
+        for (int[] offset : new int[][]{{-16, 0, 0}, {0, -16, 0}, {0, 16, 0}, {0, 0, -16}, {0, 0, 16}}) {
+            var neighbor = new LightReachability.Section(-16 + offset[0], 64 + offset[1], offset[2]);
+            neighbor.markSolid(8, 8, 8);
+            reach.replace(null, neighbor);
+        }
+        reach.ensureReachabilityOnce(-64, 64, 0, false);
+        // The outdoor light can exit on multiple faces. No pair could enclose it.
+        for (int frame = 0; frame < 10; frame++) {
+            assertTrue(reach.reachable(-10, 66, 2));
+            assertFalse(reach.ensureReachabilityOnce(-64, 64, 0, false));
+        }
+        assertTrue(reach.status().contains("pairFloods=0 pairPending=0"), reach.status());
+
+        // Change the queried lights without rebuilding the section. Only +X can seal this one.
+        reach.beginSelection();
+        assertTrue(reach.reachable(-2, 70, 6));
+        assertTrue(reach.ensureReachabilityOnce(-64, 64, 0, false));
+        assertFalse(reach.reachable(-2, 70, 6));
+        assertTrue(reach.reachable(-10, 66, 2));
+        assertTrue(reach.status().contains("pairFloods=1 pairPending=0"), reach.status());
+    }
+
     @Test void pairProofIsBoundedAndNeverComposedAcrossAThirdSection() {
         var reach = new LightReachability();
         // A tunnel carries light to an unknown neighbor through two section boundaries.
@@ -413,7 +460,8 @@ class LightReachabilityTest {
             assertFalse(reach.ensureReachabilityOnce(0, 64, 0, false));
             for (int k = -1; k <= 1; k++) assertTrue(reach.reachable(k * 16 + 8, 70, 6));
         }
-        assertTrue(reach.status().contains("pairFloods=2 pairPending=0"), reach.status());
+        // Only the capped left segment can possibly be sealed by a single neighbor.
+        assertTrue(reach.status().contains("pairFloods=1 pairPending=0"), reach.status());
         reach.clear();
         assertTrue(reach.reachable(8, 70, 6));
     }

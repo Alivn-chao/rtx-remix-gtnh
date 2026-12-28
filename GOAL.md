@@ -15,7 +15,8 @@
 ### 1. 光源可达性与能量筛选
 
 - [x] 已接入灯源总数、合并后数量、预算淘汰和切换次数统计。复用 NVIDIA [ChunkManager.draw](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/9ead8c2/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java)、同目录 `TerrainState.ensureReachabilityOnce` 与 `TerrainLight.shouldDraw/thresholdFor`。区段连通性、有效距离和迟滞通过 `-Drtxremix.gtnh.reachableLights=true` 启用。新增跨单个区段接缝的密室判定，超过两个区段且无法证明封闭时保留灯光。
-- [ ] 保留共面灯合并和区域配额。按实际功率与距离筛选，校准矩形面光源。区段更新、开门、拆墙和跨区块时刷新可达性。遇到玻璃、水、未加载邻区或不确定的连接时保守保留。仅筛选灯光，不按相机视锥删除反射或阴影几何。
+- [x] 在可达性实验中，普通预算面灯按发光矩形最近点校准远近筛选，共面合并保持总功率。仅连通一个区段面的候选才检查相应邻区。
+- [ ] 保留共面灯合并和区域配额。实测区段更新、开门、拆墙和跨区块时刷新可达性。遇到玻璃、水、未加载邻区或不确定的连接时保守保留。仅筛选灯光，不按相机视锥删除反射或阴影几何。
 - [ ] **验收**　同为 128 灯预算，对照多层封闭机房、连通走廊、玻璃隔墙、彩灯和工作线圈。往返移动检查近灯丢失、开关跳变、漏光与墙面色彩，比较候选数及帧时间。若筛选未生效或画质退化，保留旧选择策略。
 
 ### 2. Runtime 光追采样与执行模式

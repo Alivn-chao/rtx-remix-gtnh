@@ -7,6 +7,7 @@ import net.minecraft.block.material.Material;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.util.ForgeDirection;
+import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
@@ -52,6 +53,57 @@ class BlockLightsTest {
             lights.draw();
             assertEquals(cameraX < 0 ? 1 : 0, lights.activeCount());
         }
+    }
+
+    @Test
+    void reachUsesTheClosestEmittingPointForSingleAndMergedPanels() {
+        // An unmerged blue face is too weak for distant selection. Its near edge still
+        // enters the protected 48-block radius before its center, as does a merged edge.
+        int x = -29_000_000, z = 29_000_000;
+        for (float width : new float[]{0.25f, 0.98f, 1f, 3.98f}) {
+            var lamp = new BlockLights.Lamp(x + 0.5, 65.008, z + 0.5, width, 0.75f,
+                    new Vector3f(0, 0, 1), new Vector3f(-1, 0, 0), new Vector3f(0, -1, 0), 0, 0, 1);
+            var source = new BlockLights.Source(x, 65, z, 1, BlockLights.Emitter.MICROBLOCK_FACE,
+                    ForgeDirection.DOWN.ordinal(), true, lamp, null, 0);
+            for (int sign : new int[]{-1, 1}) {
+                double edge = lamp.z() + sign * width * 0.5;
+                assertEquals(1, panelCount(source, lamp.x(), lamp.y(), edge + sign * 47.99, true));
+                assertEquals(0, panelCount(source, lamp.x(), lamp.y(), edge + sign * 48.01, true));
+                assertEquals(1, panelCount(source, lamp.x(), lamp.y(), edge + sign * 48.01, false));
+                assertEquals(0, panelCount(source, lamp.x(), lamp.y() + sign * 48.01, lamp.z(), true));
+            }
+        }
+    }
+
+    @Test
+    void panelPowerRangeIsMeasuredFromThePublishedEdgesWithoutExtendingAccents() {
+        float size = 0.5f, radiance = (float) (BlockLights.TORCH_POWER / (Math.PI * size * size));
+        var lamp = new BlockLights.Lamp(1.008, 65.5, 0.5, size, size,
+                new Vector3f(0, 1, 0), new Vector3f(0, 0, 1), new Vector3f(1, 0, 0), radiance, radiance, radiance);
+        var panel = new BlockLights.Source(0, 65, 0, 15, BlockLights.Emitter.DECORATIVE_FACE,
+                ForgeDirection.EAST.ordinal(), true, lamp, null, 0);
+        var info = BlockLights.describe(panel, 0, 0);
+        assertEquals(info.rectExt.xSize * info.rectExt.ySize * Math.PI * info.radiance.x,
+                BlockLights.power(panel), 0.001);
+        assertEquals(BlockLights.TORCH_POWER, BlockLights.power(panel), 0.001);
+        assertEquals(1, panelCount(panel, lamp.x(), lamp.y() - 128.24, lamp.z(), true));
+        assertEquals(0, panelCount(panel, lamp.x(), lamp.y() - 128.26, lamp.z(), true));
+        assertEquals(1, panelCount(panel, lamp.x(), lamp.y(), lamp.z() + 128.24, true));
+        assertEquals(0, panelCount(panel, lamp.x() + 128.01, lamp.y(), lamp.z(), true));
+        var accent = new BlockLights.Source(0, 65, 0, 15, BlockLights.Emitter.LAMP_FACE,
+                ForgeDirection.EAST.ordinal(), true, lamp, null, 0);
+        for (boolean filter : new boolean[]{false, true}) {
+            assertEquals(1, panelCount(accent, lamp.x(), lamp.y(), lamp.z() + 63.99, filter));
+            assertEquals(0, panelCount(accent, lamp.x(), lamp.y(), lamp.z() + 64.01, filter));
+        }
+    }
+
+    private static int panelCount(BlockLights.Source source, double x, double y, double z, boolean filter) {
+        var lights = new BlockLights(null, filter, 128);
+        assertTrue(lights.beginFrame(x, y, z, source.x(), source.z()));
+        lights.gather(List.of(source));
+        lights.draw();
+        return lights.activeCount();
     }
 
     @Test

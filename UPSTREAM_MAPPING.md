@@ -1176,3 +1176,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C。保留上游重新建立目标、设置视口及使用已有颜色的顺序。宿主沿用已绑定的同名 FBO 更换尺寸时，先解除绘制绑定再重新绑定，并在尺寸变化时核验可绘制性。正常尺寸不新增 GL 状态查询。
 - **Required Differences** GTNH 同时使用原 FBO 和独立的只挂颜色附件的 FBO。关闭深度借用时，重复绑定同一个名称后输出可能仅覆盖旧范围。只在尺寸切换时处理，不替换宿主附件、不调整 GPU 判定也不增加渲染期读回。若复测仍失败，需继续隔离缩放时的宿主状态与驱动行为。
 - **Tests** 修正前的基线及分支均复现。最终 reobfJar、RenderOwnershipProbe 和 NightCutoutProbe 仅编译通过，按用户安排未在此版本执行测试。
+
+## 2026-12-28 晚 · P0-1 面灯距离与跨区段检查
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/` 的 ChunkManager.draw、TerrainState.ensureReachabilityOnce/localFloodFill、TerrainLight.shouldDraw/thresholdFor，同级 `light/LightPowerPolicy.java#of`。本地 BlockLights.gather/describe/mergeCoplanarFaces、LightReachability.Section 及其调用者。
+- **Porting Strategy** B，沿用功率、距离平方与迟滞。E，1.7.10 单面矩形沿现有合并板的切向轴投影。沿用上游每连通分量记录出口、复用队列的做法，按本地位序记录唯一出口面和候选体素，跨面仍查相接体素。
+- **Required Differences** 上游中心点无法表达 GTNH 矩形的近边。宽度变化会使同一近边跨过局部预算和能量门槛。旧版不完整区段只能保守判定，连到两个及以上外面的分量无法由一个邻区封闭，故不做无效双区段搜索。单向出口每面按需分配 512 字节。缺失、未知、正在构建仍保留灯。移植完整权威场景和等价面灯筛选后可移除此桥接。
+- **Tests** 原实现两个矩形边界用例和两个搜索次数用例失败。修复后独立 457 项、合并副本 553 项 JVM 均过，含单区段及跨面独立参考搜索。
