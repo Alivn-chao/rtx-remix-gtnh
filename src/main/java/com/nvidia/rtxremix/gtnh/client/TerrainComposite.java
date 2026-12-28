@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.util.Arrays;
+import java.util.function.ToIntFunction;
 
 import static org.lwjgl.opengl.GL11.GL_ALPHA_TEST;
 import static org.lwjgl.opengl.GL45C.*;
@@ -1501,6 +1502,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int[] samplerBindings = new int[SKY_MISS_UNIT + 1];
     private final int[] viewport = new int[4];
     private final CompositeDepthFrame<CompositeDepthFrame.Target> frameDepth;
+    private ToIntFunction<CompositeDepthFrame.Target> hostRegionMask;
     private final int program;
     private final int vao;
     private final int clipPlanes;
@@ -1543,6 +1545,8 @@ final class TerrainComposite implements AutoCloseable {
     private FramePathStats frameStats;
 
     void frameStats(FramePathStats stats) { frameStats = stats; }
+
+    void hostRegionMask(ToIntFunction<CompositeDepthFrame.Target> render) { hostRegionMask = render; }
 
     private DirectFrameProof directProof;
     private boolean directProofFailed;
@@ -2125,7 +2129,7 @@ final class TerrainComposite implements AutoCloseable {
         return terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewDepth(target) != 0;
     }
 
-    enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, DIRECT_UNCHANGED_HOST, DIRECT_OPAQUE_REGIONS, EARLY_PASS0 }
+    enum WorldOutput { HYBRID, CHECK_ALPHA, DIRECT_IF_COVERED, DIRECT_UNCHANGED_HOST, DIRECT_OPAQUE_REGIONS, DIRECT_HOST_REGIONS, EARLY_PASS0 }
 
     boolean canTryPass0() { return !directProofFailed; }
 
@@ -2306,13 +2310,6 @@ final class TerrainComposite implements AutoCloseable {
         if (hand) usedUnits |= (1 << 15);
         if (aerialSky != 0) usedUnits |= (1 << 8);
         if (water) usedUnits |= (1 << 3) | (1 << 4) | (1 << 5);
-        if (lateTranslucency != null) {
-            if (physicalMask) usedUnits |= (1 << 4);
-            if (lateTranslucency.hostDrawCaptured()) {
-                usedUnits |= (1 << 3) | (1 << 5) | (1 << 12) | (1 << 13);
-                if (lateTranslucency.fallbackMask() != 0) usedUnits |= (1 << 14);
-            }
-        }
         if (handoff != null) usedUnits |= (1 << 4);
         if (special) usedUnits |= (1 << 5);
         if (shape != 0) usedUnits |= (1 << 7);
@@ -2327,7 +2324,9 @@ final class TerrainComposite implements AutoCloseable {
         boolean masked = mixed && MIXED_OPTICS_REGIONS && lateTranslucency != null
                 && (physicalMask || lateTranslucency.hostMaskOnly()) && lateTranslucency.fallbackMask() != 0
                 && lateTranslucency.hostDrawCaptured() && !lateTranslucency.hostDepthOnly() && lateTranslucency.writesDepth();
-        boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST || masked;
+        boolean hostRegions = output == WorldOutput.DIRECT_HOST_REGIONS && MIXED_OPTICS_REGIONS
+                && hostRegionMask != null && lateTranslucency == null;
+        boolean unchangedHost = output == WorldOutput.DIRECT_UNCHANGED_HOST || masked || hostRegions;
         boolean checkUnchanged = unchangedHost && REGIONAL_DIRECT && !seedNativeDepth
                 && terrainPreview == TerrainPreview.DEPTH_ONLY;
         boolean candidateDirect = (output == WorldOutput.DIRECT_IF_COVERED || checkUnchanged)
@@ -2339,6 +2338,24 @@ final class TerrainComposite implements AutoCloseable {
                 || (glGetInteger(GL_CLIP_ORIGIN) == GL_LOWER_LEFT
                         && glGetInteger(GL_CLIP_DEPTH_MODE) == GL_NEGATIVE_ONE_TO_ONE);
         boolean direct = early || (candidateDirect && standardClip);
+        // No hybrid shader samples a host-only mask. Replay its geometry only after
+        // ownership, final attachments, active layers and clip space all permit proof.
+        if (direct && hostRegions) {
+            int fallback = hostRegionMask.applyAsInt(target);
+            if (fallback == 0) {
+                direct = false;
+            } else {
+                lateTranslucency = DeferredTranslucency.hostRegions(fallback);
+                masked = true;
+            }
+        }
+        if (lateTranslucency != null) {
+            if (physicalMask) usedUnits |= (1 << 4);
+            if (lateTranslucency.hostDrawCaptured()) {
+                usedUnits |= (1 << 3) | (1 << 5) | (1 << 12) | (1 << 13);
+                if (lateTranslucency.fallbackMask() != 0) usedUnits |= (1 << 14);
+            }
+        }
         boolean nativeDirectDepth = direct && (early
                 || (glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_WIDTH) == width
                         && glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_HEIGHT) == height));

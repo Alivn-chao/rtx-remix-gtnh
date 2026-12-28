@@ -458,6 +458,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 System.getProperty("rtxremix.gtnh.rayQueryRayGen"), System::getenv);
         this.interop = interop;
         this.composite = composite;
+        if (TerrainComposite.MIXED_OPTICS_REGIONS && DIRECT_OWNED_OPTICS) composite.hostRegionMask(this::renderHostRegionMask);
         upscaler = new ResolvedUpscaler(api::getConfigVariableResolved);
         composite.reconstruction(upscaler.reconstructed());
         underwaterLook = new UnderwaterLook(api, gameDirectory);
@@ -1223,7 +1224,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         updateMachineBloom(frame.minecraft());
 
         // These masks use only host geometry and the camera already published for this frame.
-        // Record them before the GL wait on Vulkan. Only the final composite needs the RTX images.
+        // Record all masks needed for hybrid output before the GL wait on Vulkan.
+        // A host-only region check is optional and waits for the final ownership decision.
         if (submittingLateScene && !submittingPass0) {
             preparedShapeDepth = prepareShapeDepth(target, PRIMARY_SCENE && RemixClient.angelicaLoaded());
             preparedDeferred = prepareDeferredTranslucentComposite(target, composite.terrainPreviewDepth(target));
@@ -1357,8 +1359,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     && (!hasHostOptics || mixed) && (DIRECT_OWNED_OPTICS || (!hasOwnedOptics && shapeDepth == 0));
             if (directEligible && imagesColorMatchesTarget(images, target) && supportsAtmosphere(Minecraft.getMinecraft())
                     && directTerrainCoverage.test(!mixed ? terrain::coversOpaque
-                            : deferred.hostMaskOnly() ? this::coversHostMaskedTerrain : this::coversMixedTerrain)) {
-                output = mixed ? TerrainComposite.WorldOutput.DIRECT_OPAQUE_REGIONS
+                            : deferred == null ? this::coversHostMaskedTerrain : this::coversMixedTerrain)) {
+                output = mixed && deferred == null ? TerrainComposite.WorldOutput.DIRECT_HOST_REGIONS
+                        : mixed ? TerrainComposite.WorldOutput.DIRECT_OPAQUE_REGIONS
                         : protectHost ? TerrainComposite.WorldOutput.DIRECT_UNCHANGED_HOST
                         : TerrainComposite.WorldOutput.DIRECT_IF_COVERED;
                 var game = Minecraft.getMinecraft();
@@ -1459,17 +1462,22 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean canCheckMixedOptics(TerrainComposite.DeferredTranslucency deferred) {
-        // The mask must describe exactly one complete host draw, after any pending section uploads.
-        return deferredPass.capturedMixed() && !deferredTranslucencyFailed && !distantTerrain && !cameraUnderwater
-                && primaryTerrainCovered && coveredHostTranslucency && deferred != null && deferred.hostDrawCaptured()
-                && deferred.writesDepth() && !deferred.hostDepthOnly() && deferred.fallbackMask() != 0
-                && (deferred.mask() != 0 || (deferred.hostMaskOnly() && deferredWaterGeometry.isEmpty()
-                        && deferredGlassGeometry.isEmpty() && terrain.visibleClearGlass().isEmpty()))
-                && !deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()
-                && assessWaterAllowed == waterAllowed(Minecraft.getMinecraft())
+        // Only a verified host-only draw can defer its mask. A missing physical mask
+        // after a failed or empty draw must never be reclassified as host-only.
+        if (!deferredPass.capturedMixed() || deferredTranslucencyFailed || distantTerrain || cameraUnderwater
+                || !primaryTerrainCovered || !coveredHostTranslucency || deferredFallbackGeometry.isEmpty()
+                || !unresolvedTranslucency.isEmpty()) return false;
+        boolean physical = deferred != null;
+        if (physical) {
+            if (!deferred.hostDrawCaptured() || !deferred.writesDepth() || deferred.hostDepthOnly()
+                    || deferred.fallbackMask() == 0 || deferred.mask() == 0) return false;
+        } else if (hostRegionsFailed || translucentDepthOnly || !RemixClient.angelicaLoaded()
+                || !deferredWaterGeometry.isEmpty() || !deferredGlassGeometry.isEmpty()
+                || !terrain.visibleClearGlass().isEmpty()) return false;
+        return assessWaterAllowed == waterAllowed(Minecraft.getMinecraft())
                 && assessGlassAllowed == glassAllowed(Minecraft.getMinecraft())
                 && terrain.canMaskHostTranslucency(deferredTranslucentBuilds,
-                        !deferred.hostMaskOnly() && assessWaterAllowed, !deferred.hostMaskOnly() && assessGlassAllowed);
+                        physical && assessWaterAllowed, physical && assessGlassAllowed);
     }
 
     private boolean coversHostMaskedTerrain(int x, int y, int z, Object owner, int version) {
@@ -1491,7 +1499,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             int previewDepth) {
         boolean clearGlass = previewDepth != 0 && !terrain.visibleClearGlass().isEmpty();
         boolean glass = clearGlass || !deferredGlassGeometry.isEmpty();
-        if (!glass && deferredWaterGeometry.isEmpty()) return prepareHostOnlyRegions(target);
+        if (!glass && deferredWaterGeometry.isEmpty()) return null;
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
             if (specialMask == null) specialMask = new GeometryDepthMask();
@@ -1512,24 +1520,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    private TerrainComposite.DeferredTranslucency prepareHostOnlyRegions(CompositeDepthFrame.Target target) {
-        // A missing physical texture after a failed draw is never a host-only proof. This branch
-        // is reached only before attempting that draw, with no submitted physical geometry.
-        if (!TerrainComposite.MIXED_OPTICS_REGIONS || !DIRECT_OWNED_OPTICS || hostRegionsFailed
-                || !directOutputExperiment || directOutputFailed || directTerrainCoverage == null
-                || !deferredPass.capturedMixed() || !coveredHostTranslucency || deferredTranslucencyFailed
-                || translucentDepthOnly || !RemixClient.angelicaLoaded() || distantTerrain || cameraUnderwater
-                || weather.hasPendingDraws() || !composite.hasDepthOnlyTerrainPreview(target)
-                || deferredFallbackGeometry.isEmpty() || !unresolvedTranslucency.isEmpty()
-                || !terrain.visibleClearGlass().isEmpty()) return null;
+    private int renderHostRegionMask(CompositeDepthFrame.Target target) {
         try {
-            int fallback = renderFallbackMask(target, false);
-            return fallback == 0 ? null : TerrainComposite.DeferredTranslucency.hostRegions(fallback);
+            return renderFallbackMask(target, false);
         } catch (RuntimeException | LinkageError error) {
             hostRegionsFailed = true;
             if (fallbackTranslucencyMask != null) fallbackTranslucencyMask.invalidateCache();
             RemixClient.LOG.warn("RTX host-only region check unavailable. Keeping the full host draw.", error);
-            return null;
+            return 0;
         }
     }
 

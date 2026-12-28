@@ -421,3 +421,7 @@ BlockLights 在 reachableLights 路径把普通预算面灯距相机的向量投
 ## 2026-12-28 晚 · P0-2 持续变更主深度尺寸时的模式同步
 
 ResolvedUpscaler 将正常周期和尺寸稳定后的短期采样分开。二者同帧到期时只执行一次读取。每次复用同一缓冲，先将两字节置为无效组合。
+
+## 2026-12-28 晚 · P0-3 按需重放宿主透明遮罩
+
+DIRECT_HOST_REGIONS 只传递经过完整复核的请求。最终需要证明未变化区域时才调用 GeometryDepthMask。有效纹理沿用 HOST_ONLY 检查，返回零则走同帧 CHECK_ALPHA 等价路径。普通物理水、玻璃仍在 Vulkan 等待前准备。

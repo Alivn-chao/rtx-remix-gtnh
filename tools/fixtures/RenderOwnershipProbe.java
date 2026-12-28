@@ -2291,10 +2291,19 @@ final class RenderOwnershipProbe {
             colors(rayColor, rays);
             depths(rayDepth, opaque);
             depths(fallback, mask);
-            var state = TerrainComposite.DeferredTranslucency.hostRegions(fallback);
+            int[] calls = {0};
+            boolean[] maskReady = {true};
+            composite.hostRegionMask(request -> {
+                require(target.equals(request), "host-only mask received the wrong target");
+                calls[0]++;
+                return maskReady[0] ? fallback : 0;
+            });
             var stats = new FramePathStats(1);
             composite.frameStats(stats);
-            for (int frame = 0; frame < 3; frame++) {
+            String[] cases = {"hand", "no hand", "hand again", "no mask", "keep depth", "seed depth",
+                    "clip control", "alpha only", "missing physical", "retry"};
+            for (int frame = 0; frame < cases.length; frame++) {
+                if (frame == 3) composite.frameStats(null);
                 colors(host, terrain);
                 depths(depth, opaque);
                 composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
@@ -2311,7 +2320,7 @@ final class RenderOwnershipProbe {
                 colors(host, current);
                 depths(depth, z);
                 composite.captureDeferredTranslucency(target, true, false);
-                boolean hand = frame != 1;
+                boolean hand = frame == 0 || frame == 2;
                 if (hand) {
                     require(composite.checkpointBeforeHand(target), "host-only hand checkpoint");
                     Arrays.fill(z, 1f);
@@ -2321,9 +2330,22 @@ final class RenderOwnershipProbe {
                     depths(depth, z);
                     composite.markHandDrawn();
                 }
-                require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, state, false,
-                        TerrainComposite.WorldOutput.DIRECT_OPAQUE_REGIONS, LIVE, false), "host-only foreground");
+                int before = calls[0];
+                maskReady[0] = frame != 3;
+                var output = frame == 7 ? TerrainComposite.WorldOutput.CHECK_ALPHA
+                        : TerrainComposite.WorldOutput.DIRECT_HOST_REGIONS;
+                var state = frame == 8 ? new TerrainComposite.DeferredTranslucency(
+                        0, fallback, true, false, true, null, 0, 0) : null;
+                if (frame == 6) glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+                try {
+                    require(composite.drawTerrain(target, rayColor, rayDepth, 0.05f, 256f, frame == 4,
+                            0, 0, null, true, true, state, frame == 5, output, LIVE, false),
+                            "host-only foreground " + cases[frame]);
+                } finally {
+                    if (frame == 6) glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+                }
+                boolean requested = TerrainComposite.MIXED_OPTICS_REGIONS && (frame < 4 || frame == 9);
+                require(calls[0] - before == (requested ? 1 : 0), "host mask replay count " + cases[frame]);
                 require(readColor(2) == HOST_BLEND && readColor(3) == 0x3b2a14, "host optics and sign preserved");
                 require(readColor(17) == RTX, "unaffected opaque neighbor");
                 require(readColor(18) == (hand ? HOST_BACKGROUND : RTX), "same-color hand survives and clears");
@@ -2342,6 +2364,7 @@ final class RenderOwnershipProbe {
             glDeleteTextures(new int[]{host, depth, rayColor, rayDepth, fallback});
         }
         System.out.println("PASS host-only optics, sign and entering/leaving hand preserve host depth and color");
+        System.out.println("PASS host-only replay skipped on veto, zero mask falls back, next valid frame retries");
     }
 
     private static void verifyDirectFrameModelsAndOptics() {
