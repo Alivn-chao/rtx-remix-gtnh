@@ -1152,3 +1152,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类沿用六邻域、局部索引、遮挡位图和分帧预算。E 类扩展已有反向洪泛，仅用相邻两个已发布区段的原始实心位图，从十个外侧面开始，在共享面按同一格对齐。双向缓存，按被替换的邻居恢复对应位。
 - **Required Differences** 缺失区段无法区分空气与待上传几何。Angelica 的光栅可见性编码不能判定同段灯位，官方按列筛选也不能区分同段多个机房。只在相机走到未知边界时补充，完整场景连通数据可用后可移除。跨多重接缝的开放路径不会串接旧结论。绝不裁掉反射和阴影网格。
 - **Tests** 先在旧实现复现跨面用例失败，修复后 444 项 JVM 通过。见 BENCHMARKS。
+
+## 2026-12-28 · P0-2 延迟超分切换与稀疏采样条件
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API `0.19.0`），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`，GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / `dc59b57c7d7c4754f143da9f02713de65c066972`。 公开 Runtime 的 `e048263db38ebda50c234352007166510c5bb05a` 删除未激活像素复用选项，`0ae9e35a` 增加重要性模式。不能由此推断未公开的配对 DLL 逐项行为。
+- **Reference Files** Minecraft 两版的 `packaging/rtx.conf`，`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/MinecraftClientRuntime.java#configReader`，`renderer-core/src/com/nvidia/rtxremix/minecraft/input/RemixInputGate.java#followVisibility` 与 RemixInputGateTest，配对 `rtxremix-java/src/com/nvidia/rtxremix/RemixAPI.java#getConfigVariableResolved`、`rtxremix-java/native/remixbridge.cpp`、`remix_c.h`。dxvk-remix 的 `src/dxvk/rtx_render/` 下 `rtx_options.{h,cpp}` 的 isRayReconstructionEnabled、updateGraphicsPresets、applySparseRenderingPreset，`rtx_ray_reconstruction.cpp#useRayReconstruction`、`rtx_sparse_rendering.{h,cpp}` 的 Options、SparseRendering::isEnabled 与 calculateSamplingRate，`rtx_remix_api.cpp#remixapi_GetConfigVariableResolved`。
+- **Porting Strategy** B，`src/main/java/com/nvidia/rtxremix/gtnh/client/` 中 ResolvedUpscaler 复用调用方两字节缓冲约定。RuntimeSampling 与 SparseSamplingReference 在 RemixSession.graphicsStatus 按需最小移植上游自适应公式、限幅和严格大于阈值的判断，保留 NVIDIA 许可。
+- **Required Differences** 1.7.10 合成器需要识别同尺寸的原生与 DLAA。Interop 取得图像后按节奏检查，稳定阶段不逐帧查询。C API 仅提供逐键解析值，不能观察驱动能力、压缩存储容量或实际着色器，推算只写日志，缺值不套用公开版本默认值。未改变 Angelica、预设、推送顺序或 DLL。
+- **Tests** 旧实现同尺寸延迟切换失败，修复后 451 项 JVM、重混淆包、49 项 GL 与 224 项夜间离屏通过。待 5070 实测。

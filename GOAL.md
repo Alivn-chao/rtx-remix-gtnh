@@ -20,7 +20,8 @@
 
 ### 2. Runtime 光追采样与执行模式
 
-- [ ] 核对 [官方配置](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/9ead8c2/packaging/rtx.conf)、配对 Runtime `2555bbc3`、C API `0.19.0`、JNI 和 Java facade。记录运行时解析值、实际内部分辨率和显式覆盖项。确认 GPU 常驻场景、稀疏采样和 RTXDI 复用是否生效。
+- [x] 核对 [官方配置](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/106a11a/packaging/rtx.conf)、配对 Runtime `2555bbc3`、C API `0.19.0`、JNI 和 Java facade。状态命令区分运行时解析值、实际主深度尺寸、显式覆盖项与公开上游的稀疏采样率推算。补充延迟配置与同分辨率的超分切换处理。
+- [ ] 用实机证据确认 GPU 常驻场景、稀疏采样和 RTXDI 复用是否生效。旧配置的未激活像素复用项在公开 Runtime 已删除，配对 DLL 的缺失读值保留为未知。
 - [ ] 以当前桌面 5070 G-buffer RGS 选择为起点，逐项比较稀疏采样质量、直接光复用、间接光缓存和反弹策略。只测配对版本支持的选项，需要重启的选项分进程对照。保留用户手动配置及其他显卡默认策略。
 - [ ] **验收**　机器房、森林转头、夜间树叶、玻璃与水面分别检查噪点、拖影、边缘闪烁、彩色透射和暗部细节。先比较同画质方案，降低分辨率、反弹数或灯数的结果另列。仅在重复测量有收益且画质通过时调整默认值。
 

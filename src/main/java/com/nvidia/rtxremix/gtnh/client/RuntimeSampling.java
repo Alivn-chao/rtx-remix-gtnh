@@ -17,6 +17,11 @@ final class RuntimeSampling {
             "renderPassIntegrateDirectRaytraceMode", "renderPassIntegrateIndirectRaytraceMode",
             "gpuResidentScene", "sparseRendering.enableSparseRendering", "sparseRendering.quality",
             "sparseRendering.mode", "sparseRendering.enableRtxdiReuseForInactivePixels",
+            "sparseRendering.samplingRate", "sparseRendering.enableAdaptiveSamplingRate",
+            "sparseRendering.samplingRateResolutionExponent", "sparseRendering.maxSamplingRate",
+            "sparseRendering.perPixelRateNoiseSource", "sparseRendering.enableSparseAwareAlphaBlendSearch",
+            "sparseRendering.enableSparsePrimaryRayMissComposition",
+            "sparseRendering.enableSparseVolumetricsPrimaryHit", "sparseRendering.enableSparseVolumetricsPrimaryMiss",
             "useRTXDI", "di.enableTemporalReuse", "di.enableSpatialReuse",
             "di.spatialSamples", "di.initialSampleCount", "di.enableSampleStealing",
             "di.enableRayTracedBiasCorrection", "di.enableTemporalBiasCorrection", "di.enableInitialVisibility",
@@ -29,7 +34,10 @@ final class RuntimeSampling {
     private static final List<String> ENVIRONMENT = List.of(
             "DXVK_UPSCALER_TYPE", "DXVK_GRAPHICS_PRESET_TYPE", "DXVK_RAY_RECONSTRUCTION", "RTX_QUALITY_DLSS",
             "DXVK_PATH_TRACING_MIN_BOUNCES", "DXVK_PATH_TRACING_MAX_BOUNCES", "DXVK_USE_RTXDI",
-            "RTX_SPARSE_RENDERING_MODE", "RTX_INTEGRATE_INDIRECT_MODE");
+            "RTX_SPARSE_RENDERING_MODE", "RTX_INTEGRATE_INDIRECT_MODE", "RTX_SPARSE_RENDERING_ENABLE",
+            "RTX_SPARSE_RENDERING_PER_PIXEL_RATE_NOISE_SOURCE", "RTX_SPARSE_RENDERING_SAMPLING_RATE",
+            "RTX_SPARSE_RENDERING_QUALITY", "RTX_SPARSE_RENDERING_DIRECT_LIGHTING_SAMPLING_RATE",
+            "RTX_SPARSE_RENDERING_INDIRECT_LIGHTING_SAMPLING_RATE");
     private static final Pattern SCALAR = Pattern.compile("(?i)true|false|[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:e[+-]?[0-9]+)?");
     private final Map<String, String> values = new LinkedHashMap<>();
 
@@ -47,6 +55,17 @@ final class RuntimeSampling {
     }
 
     String value(String key) { return values.getOrDefault(key, "n/a"); }
+
+    float sparseNumber(String option, float minimum) {
+        String number = value("rtx.sparseRendering." + option);
+        if (number.length() > 32 || !SCALAR.matcher(number).matches()) return Float.NaN;
+        try {
+            float result = Float.parseFloat(number);
+            return result >= minimum && result <= 1f ? result : Float.NaN;
+        } catch (NumberFormatException invalid) {
+            return Float.NaN;
+        }
+    }
 
     String resolved() {
         var result = new StringJoiner(" ");

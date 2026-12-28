@@ -7,12 +7,98 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class RuntimeSamplingTest {
+    private static Map<String, String> sparse() {
+        return new HashMap<>(Map.of(
+                "rtx.sparseRendering.enableSparseRendering", "True",
+                "rtx.upscalerType", "1",
+                "rtx.enableRayReconstruction", "True",
+                "rtx.integrateIndirectMode", "3",
+                "rtx.sparseRendering.enableAdaptiveSamplingRate", "True",
+                "rtx.sparseRendering.samplingRate", "0.25",
+                "rtx.sparseRendering.samplingRateResolutionExponent", "1",
+                "rtx.sparseRendering.maxSamplingRate", "0.75",
+                "rtx.sparseRendering.quality", "0.5"));
+    }
+
+    @Test void sparseReferenceUsesTraceExtentAndLogQualityRatherThanOutputSize() {
+        var options = sparse();
+        var config = new RuntimeSampling(options::get);
+        assertEquals(0.25f, SparseSamplingReference.calculateSamplingRate(config, 2227, 1238));
+        assertEquals(0.5f, SparseSamplingReference.calculateSamplingRate(config, 2227, 619));
+        assertTrue(SparseSamplingReference.describe(config, 960, 540).contains("above-maxSamplingRate"));
+        assertTrue(SparseSamplingReference.describe(config, 2560, 1440).contains("check-device-and-capacity"));
+        for (int i = 0; i <= 4; i++) {
+            options.put("rtx.sparseRendering.quality", Float.toString(i / 4f));
+            float actual = SparseSamplingReference.calculateSamplingRate(new RuntimeSampling(options::get), 2227, 1238);
+            assertEquals((1 << i) / 16f, actual, 1e-6);
+        }
+        options.put("rtx.sparseRendering.samplingRateResolutionExponent", "0");
+        options.put("rtx.sparseRendering.quality", "0.5");
+        assertEquals(0.25f, SparseSamplingReference.calculateSamplingRate(new RuntimeSampling(options::get), 960, 540));
+    }
+
+    @Test void fixedRateIgnoresAdaptiveKnobsAndOnlyStrictlyHigherRateIsExcluded() {
+        var options = sparse();
+        options.put("rtx.sparseRendering.enableAdaptiveSamplingRate", "false");
+        options.remove("rtx.sparseRendering.quality");
+        options.remove("rtx.sparseRendering.samplingRateResolutionExponent");
+        options.put("rtx.sparseRendering.samplingRate", "0.75");
+        assertEquals("preGateRate=0.75 configGate=check-device-and-capacity",
+                SparseSamplingReference.describe(new RuntimeSampling(options::get), 640, 360));
+        options.put("rtx.sparseRendering.samplingRate", "0.751");
+        assertTrue(SparseSamplingReference.describe(new RuntimeSampling(options::get), 640, 360)
+                .endsWith("above-maxSamplingRate"));
+    }
+
+    @Test void sparseReferenceNeverFillsMissingSettingsWithOtherRuntimeDefaults() {
+        var options = sparse();
+        for (String key : options.keySet()) {
+            var partial = new RuntimeSampling(k -> k.equals(key) ? null : options.get(k));
+            assertTrue(SparseSamplingReference.describe(partial, 2227, 1238).endsWith("configGate=n/a"), key);
+        }
+        var config = new RuntimeSampling(options::get);
+        assertTrue(SparseSamplingReference.describe(config, 0, 1238).startsWith("preGateRate=n/a"));
+        for (String invalid : new String[]{"NaN", "1e999", "1.2", "-1", "true", "0x1.0p0", ""}) {
+            options.put("rtx.sparseRendering.quality", invalid);
+            var partial = new RuntimeSampling(options::get);
+            assertTrue(Float.isNaN(SparseSamplingReference.calculateSamplingRate(partial, 2227, 1238)));
+        }
+    }
+
+    @Test void sparseEarlyExitsAndExplicitOverridesStayIndependentOfResolvedData(@TempDir Path dir) {
+        var options = sparse();
+        var reads = new HashSet<String>();
+        var config = new RuntimeSampling(key -> {
+            assertTrue(reads.add(key));
+            return options.get(key);
+        });
+        assertTrue(reads.contains("rtx.sparseRendering.enableSparseAwareAlphaBlendSearch"));
+        assertTrue(reads.contains("rtx.sparseRendering.perPixelRateNoiseSource"));
+        String report = config.declarations(dir, Map.of(), key -> key.startsWith("RTX_SPARSE_RENDERING_") ? "secret" : null);
+        assertTrue(report.contains("RTX_SPARSE_RENDERING_ENABLE"));
+        assertTrue(report.contains("RTX_SPARSE_RENDERING_SAMPLING_RATE"));
+        assertTrue(report.contains("RTX_SPARSE_RENDERING_QUALITY"));
+        assertFalse(report.contains("secret"));
+        assertTrue(SparseSamplingReference.describe(config, 2227, 1238).endsWith("check-device-and-capacity"));
+        for (var entry : Map.of("rtx.sparseRendering.enableSparseRendering", "disabled",
+                "rtx.enableRayReconstruction", "requires-DLSS-RR", "rtx.upscalerType", "requires-DLSS-RR",
+                "rtx.integrateIndirectMode", "ReSTIR-GI").entrySet()) {
+            var changed = new RuntimeSampling(k -> !k.equals(entry.getKey()) ? options.get(k) : switch (k) {
+                case "rtx.upscalerType" -> "3";
+                case "rtx.integrateIndirectMode" -> "1";
+                default -> "False";
+            });
+            assertTrue(SparseSamplingReference.describe(changed, 2227, 1238).endsWith(entry.getValue()));
+        }
+    }
+
     @Test void recordedRuntimeSampleKeepsUnavailableOptionsSeparateFromDisabledOptions() {
         var reads = new HashSet<String>();
         var report = new RuntimeSampling(key -> {

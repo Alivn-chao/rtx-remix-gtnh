@@ -2982,6 +2982,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var sampling = new RuntimeSampling(api::getConfigVariableResolved);
         RemixClient.LOG.info("RTX resolved settings (output {}x{}, primary depth {}x{}): {}",
                 outputWidth, outputHeight, traceWidth, traceHeight, sampling.resolved());
+        RemixClient.LOG.info("RTX sparse reference (dxvk-remix 98b84ec8, dispatch unknown): {}",
+                SparseSamplingReference.describe(sampling, traceWidth, traceHeight));
         RemixClient.LOG.info("RTX configuration declarations (queued={}, compositorUpscaler={}): {}",
                 !pendingGraphics.isEmpty(), upscaler.mode(),
                 sampling.declarations(gameDirectory, RemixClient.graphicsSettings().values(), System::getenv));
