@@ -1144,3 +1144,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类保留 RTX 场景与反射、阴影的提交范围。E 类只优化旧宿主的深度附件。相机不变时，沿用实际绘制的包围盒、外扩、相机偏移和裁剪条件。按原顺序核对可见网格身份与待解析框坐标，遇到不同项才做裁剪。
 - **Required Differences** 过去把输出外的区段变化也当作整层失效，造成重放。无界网格、可见增删、移动、重载、尺寸变化和不兼容深度状态仍回退。DH 远水不走本地视锥裁剪，保留严格输入比较。若宿主改为直接提供权威逐层深度，移除该层缓存。
 - **Tests** 旧集成前的独立构建，新增视野外待解析框会重新提交 1536 图元。新版本同场景 0，缓存深度逐项一致。覆盖水、染色玻璃、叶、机器、无界网格、同名缓冲替换和相机变换。详见 BENCHMARKS。
+
+## 2026-12-28 · P0-1 跨区段密室灯光
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API `0.19.0`），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`，GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` / `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/{ChunkManager.draw,TerrainState.ensureReachabilityOnce/localFloodFill/bfsFlood,TerrainLight.shouldDraw}`，`LightCullReachabilityTest.aSealedRingCullsEverythingBeyondIt`，历史 `f45bac3`。Angelica `AngelicaChunkBuilderMeshingTask` 的 markOpaque 和 computeVisibilityEncoding，公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 DrawLightInstance。本地 `LightReachability.ensureReachabilityOnce/replace` 和 `BlockLights.gather`。
+- **Porting Strategy** B 类沿用六邻域、局部索引、遮挡位图和分帧预算。E 类扩展已有反向洪泛，仅用相邻两个已发布区段的原始实心位图，从十个外侧面开始，在共享面按同一格对齐。双向缓存，按被替换的邻居恢复对应位。
+- **Required Differences** 缺失区段无法区分空气与待上传几何。Angelica 的光栅可见性编码不能判定同段灯位，官方按列筛选也不能区分同段多个机房。只在相机走到未知边界时补充，完整场景连通数据可用后可移除。跨多重接缝的开放路径不会串接旧结论。绝不裁掉反射和阴影网格。
+- **Tests** 先在旧实现复现跨面用例失败，修复后 444 项 JVM 通过。见 BENCHMARKS。

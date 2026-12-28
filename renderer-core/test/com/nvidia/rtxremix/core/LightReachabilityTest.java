@@ -310,6 +310,114 @@ class LightReachabilityTest {
         return section;
     }
 
+    // Corridor crosses the shared plane at 0. The door is on the far wall,
+    // not in the same section as the only emitting cell.
+    private static LightReachability.Section half(int axis, boolean positive, boolean door) {
+        int origin = positive ? 0 : -16;
+        var section = new LightReachability.Section(axis == 0 ? origin : 0,
+                axis == 1 ? origin + 64 : 64, axis == 2 ? origin : 0);
+        for (int a = positive ? 0 : -5; a <= (positive ? 4 : -1); a++) {
+            for (int b = 3; b <= 9; b++) for (int c = 3; c <= 9; c++) {
+                if (a != -5 && a != 4 && b != 3 && b != 9 && c != 3 && c != 9) continue;
+                if (door && a == 4 && b == 6 && c == 6) continue;
+                section.markSolid(axis == 0 ? a : b, axis == 1 ? a : c, axis == 2 ? a : axis == 0 ? b : c);
+            }
+        }
+        return section;
+    }
+
+    @Test void outdoorCameraCanRejectASealedRoomAcrossAnySectionFaceAndReopenItsFarWall() {
+        for (int axis = 0; axis < 3; axis++) {
+            var reach = new LightReachability();
+            var left = half(axis, false, false);
+            var right = half(axis, true, false);
+            reach.replace(null, left);
+            reach.replace(null, right);
+            int x = axis == 0 ? -2 : 6, y = axis == 1 ? 62 : 70, z = axis == 2 ? -2 : 6;
+            reach.ensureReachabilityOnce(0, 64, 0, false);
+            assertTrue(reach.reachable(x, y, z));
+            boolean refreshed = false;
+            for (int i = 0; i < 3; i++) refreshed |= reach.ensureReachabilityOnce(0, 64, 0, false);
+            assertTrue(refreshed, "new sealed proof must trigger selection on axis " + axis);
+            assertFalse(reach.reachable(x, y, z));
+            assertTrue(reach.reachable(0, 64, 0));
+            assertFalse(reach.ensureReachabilityOnce(0, 64, 0, false));
+            var open = half(axis, true, true);
+            reach.replace(right, open);
+            assertTrue(reach.reachable(x, y, z));
+            assertTrue(reach.ensureReachabilityOnce(0, 64, 0, false));
+            for (int i = 0; i < 4; i++) {
+                assertTrue(reach.reachable(x, y, z), "opening in a different section");
+                reach.ensureReachabilityOnce(0, 64, 0, false);
+            }
+            reach.replace(open, right);
+            for (int i = 0; i < 4; i++) {
+                reach.ensureReachabilityOnce(0, 64, 0, false);
+                reach.reachable(x, y, z);
+            }
+            assertFalse(reach.reachable(x, y, z));
+            reach.replace(right, null);
+            assertTrue(reach.ensureReachabilityOnce(axis == 0 ? -1 : 0, axis == 1 ? 63 : 64,
+                    axis == 2 ? -1 : 0, false));
+            assertTrue(reach.reachable(x, y, z), "removed section cannot close a wall");
+        }
+    }
+
+    @Test void exactSharedAirCellsHandleOffsetHolesAndIgnoreUnrelatedNeighborChanges() {
+        var reach = new LightReachability();
+        var left = half(0, false, false);
+        var offset = half(0, true, true);
+        var aligned = half(0, true, true);
+        for (int y = 4; y <= 8; y++) for (int z = 4; z <= 8; z++) {
+            if (y != 6 || z != 6) {
+                left.markSolid(15, y, z);
+                aligned.markSolid(0, y, z);
+            }
+            if (y != 6 || z != 7) offset.markSolid(0, y, z);
+        }
+        reach.replace(null, left);
+        reach.replace(null, offset);
+        var unrelated = new LightReachability.Section(-16, 64, -16);
+        unrelated.markSolid(3, 3, 3);
+        reach.replace(null, unrelated);
+        reach.ensureReachabilityOnce(-10, 64, 0, false);
+        assertTrue(reach.reachable(-2, 70, 6));
+        assertTrue(reach.reachable(2, 70, 6));
+        for (int i = 0; i < 6; i++) reach.ensureReachabilityOnce(-10, 64, 0, false);
+        assertFalse(reach.reachable(-2, 70, 6));
+        assertTrue(reach.reachable(2, 70, 6), "door on opposite side is open");
+        reach.replace(unrelated, null);
+        assertFalse(reach.ensureReachabilityOnce(-10, 64, 0, false));
+        assertFalse(reach.reachable(-2, 70, 6));
+        reach.replace(offset, aligned);
+        assertTrue(reach.ensureReachabilityOnce(-10, 64, 0, false));
+        for (int i = 0; i < 4; i++) {
+            assertTrue(reach.reachable(-2, 70, 6));
+            reach.ensureReachabilityOnce(-10, 64, 0, false);
+        }
+    }
+
+    @Test void pairProofIsBoundedAndNeverComposedAcrossAThirdSection() {
+        var reach = new LightReachability();
+        // A tunnel carries light to an unknown neighbor through two section boundaries.
+        for (int k = -1; k <= 1; k++) {
+            var s = new LightReachability.Section(k * 16, 64, 0);
+            for (int x = 0; x < 16; x++) for (int y = 3; y <= 9; y++) for (int z = 3; z <= 9; z++) {
+                if (k == -1 && x == 0 || y == 3 || y == 9 || z == 3 || z == 9) s.markSolid(x, y, z);
+            }
+            reach.replace(null, s);
+        }
+        reach.ensureReachabilityOnce(0, 64, 0, false);
+        for (int k = -1; k <= 1; k++) assertTrue(reach.reachable(k * 16 + 8, 70, 6));
+        for (int frame = 0; frame < 9; frame++) {
+            assertFalse(reach.ensureReachabilityOnce(0, 64, 0, false));
+            for (int k = -1; k <= 1; k++) assertTrue(reach.reachable(k * 16 + 8, 70, 6));
+        }
+        assertTrue(reach.status().contains("pairFloods=2 pairPending=0"), reach.status());
+        reach.clear();
+        assertTrue(reach.reachable(8, 70, 6));
+    }
+
     @Test void powerThresholdScalesWithAreaAndPreviousSelection() {
         float threshold = TerrainLightReach.thresholdFor(128, 10);
         assertTrue(TerrainLightReach.shouldDraw(10, 127 * 127, threshold, false));

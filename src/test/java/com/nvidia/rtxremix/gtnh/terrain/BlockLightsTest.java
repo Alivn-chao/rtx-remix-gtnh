@@ -145,6 +145,40 @@ class BlockLightsTest {
     }
 
     @Test
+    void outdoorBudgetRestoresTheOtherHalfOfAFactoryWhenAnUnlitWallIsRemoved() {
+        var left = new LightReachability.Section(-16, 0, 0);
+        var right = new LightReachability.Section(0, 0, 0);
+        var candidates = new java.util.ArrayList<BlockLights.Source>();
+        for (int y = 1; y <= 14; y++) for (int z = 1; z <= 14; z++) for (int x = -10; x <= 10; x++) {
+            if (y == 1 || z == 1 || y == 14 || z == 14 || x == -10 || x == 10) {
+                (x < 0 ? left : right).markSolid(x, y, z);
+            } else if (x < 0 && candidates.size() < 606) {
+                candidates.add(new BlockLights.Source(x, y, z, 14, BlockLights.Emitter.TORCH, 0, false));
+            }
+        }
+        for (int i = 0; i < 128; i++) {
+            candidates.add(new BlockLights.Source(32 + (i & 15), 3, i >> 4, 14, BlockLights.Emitter.TORCH, 0, false));
+        }
+        var lights = new BlockLights(null, true, 128);
+        lights.setMaxLights(128);
+        lights.replaceMask(null, left);
+        lights.replaceMask(null, right);
+        for (int frame = 0; frame < 30; frame++) {
+            if (lights.beginFrame(-0.5, 0.5, 0.5, 0, 0)) lights.gather(candidates);
+            lights.draw();
+        }
+        assertTrue(lights.selectionStatus().contains("sealed=606"), lights.selectionStatus());
+        assertTrue(lights.selectionStatus().contains("eligible=128 budgetDropped=0 active=128"));
+        assertTrue(lights.selectionStatus().contains("pairFloods=1 pairPending=0"));
+        assertEquals(2, lights.reconcileCount());
+        lights.replaceMask(right, null);
+        assertTrue(lights.beginFrame(-0.5, 0.5, 0.5, 0, 0));
+        lights.gather(candidates);
+        lights.draw();
+        assertTrue(lights.selectionStatus().contains("eligible=734 budgetDropped=606 active=128"));
+    }
+
+    @Test
     void exteriorCameraKeepsMixedPanelAndRestoresTheEnclosedTorchOnAnOpening() {
         var lights = new BlockLights(null, true, 128);
         var sealed = new LightReachability.Section(0, 0, 0);

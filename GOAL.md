@@ -8,13 +8,13 @@
 
 ## 当前第一优先级（P0）｜画质与帧时间
 
-**晚间从 `codex/frame-pacing` 继续。** 同步后核对本机未提交改动与实际安装的 JAR。以 `0211d10` 为本轮代码基线，先录基线，再按 1 → 2 → 3 逐项实施、独立提交和对照。三项同属 P0，自动化测量服务于三项，不单独占用一个开发阶段。
+**当前从 `codex/p0-optics-review` 继续。** 原始对照基线为 `0211d10`，本轮开发起点为 `f284b9a`。按 1 → 2 → 3 逐项实施、独立提交和对照。保留各项实机验收，只有离线结果时不更改默认质量或接管条件。
 
 **目标**　在桌面 RTX 5070、2560×1440、DLSS 质量、RR 开启、关闭帧生成时，争取大型基地 50–60 FPS，向稳定 16.67 ms 靠近。优先降低 P95/P99 卡顿，同时保留彩色照明、透明折射、反射、阴影和动态机器细节。目标尚未验收。
 
 ### 1. 光源可达性与能量筛选
 
-- [ ] 先统计灯源总数、合并后数量、预算淘汰和切换次数。复用 NVIDIA [ChunkManager.draw](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/9ead8c2/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java)、同目录 `TerrainState.ensureReachabilityOnce` 与 `TerrainLight.shouldDraw/thresholdFor`。将区段连通性、光源有效距离和迟滞接入 GTNH `TerrainScene`、`BlockLights`。
+- [x] 已接入灯源总数、合并后数量、预算淘汰和切换次数统计。复用 NVIDIA [ChunkManager.draw](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/9ead8c2/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java)、同目录 `TerrainState.ensureReachabilityOnce` 与 `TerrainLight.shouldDraw/thresholdFor`。区段连通性、有效距离和迟滞通过 `-Drtxremix.gtnh.reachableLights=true` 启用。新增跨单个区段接缝的密室判定，超过两个区段且无法证明封闭时保留灯光。
 - [ ] 保留共面灯合并和区域配额。按实际功率与距离筛选，校准矩形面光源。区段更新、开门、拆墙和跨区块时刷新可达性。遇到玻璃、水、未加载邻区或不确定的连接时保守保留。仅筛选灯光，不按相机视锥删除反射或阴影几何。
 - [ ] **验收**　同为 128 灯预算，对照多层封闭机房、连通走廊、玻璃隔墙、彩灯和工作线圈。往返移动检查近灯丢失、开关跳变、漏光与墙面色彩，比较候选数及帧时间。若筛选未生效或画质退化，保留旧选择策略。
 

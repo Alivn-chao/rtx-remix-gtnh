@@ -12,8 +12,8 @@ import java.util.LinkedHashSet;
  * Render-thread adaptation of TerrainState.ensureReachabilityOnce and localFloodFill.
  * A missing section can be air or an unpublished build in 1.7.10. Only a completed,
  * closed flood is allowed to exclude lights. When the camera reached an open
- * boundary we can still prove a light trapped inside one section by flooding
- * inwards from every face of that section. This never gates geometry.
+ * boundary we can still prove a light trapped inside a section or a pair of
+ * adjacent sections by flooding inwards from their outer faces. This never gates geometry.
  */
 public final class LightReachability {
     private static final int X = 1, Z = 16, Y = 256;
@@ -29,8 +29,12 @@ public final class LightReachability {
         // Includes both air reached by the flood and the blocking faces that stopped it.
         private final long[] examined = new long[64];
         private final Section[] edges = new Section[6];
-        // Built lazily for queried sections. Set bits include solids and all air with a route to any face.
+        // Built lazily for queried sections. Each cleared bit has a complete proof of enclosure.
         private long[] exterior;
+        // A component sealed by a pair can touch only their shared face. Keep that face's
+        // delta so editing a different neighbor cannot temporarily bring sealed lamps back.
+        private long[][] sealedByEdge;
+        private int testedEdges;
         private boolean hasSolid;
         private long epoch;
 
@@ -45,6 +49,8 @@ public final class LightReachability {
             solid[i >>> 6] |= 1L << i;
             hasSolid = true;
             exterior = null;
+            sealedByEdge = null;
+            testedEdges = 0;
         }
 
         private boolean blocked(int i) { return (solid[i >>> 6] & (1L << i)) != 0; }
@@ -66,25 +72,86 @@ public final class LightReachability {
             return (exterior[i >>> 6] & (1L << i)) != 0;
         }
 
-        private void floodFromFaces(int[] work) {
-            exterior = solid.clone();
-            int end = 0;
+        private int seedFaces(int[] work, int end, long[] visited, int half, int shared) {
+            System.arraycopy(solid, 0, visited, 0, solid.length);
             for (int i = 0; i < 4096; i++) {
                 int lx = i & 15, ly = i >>> 8, lz = (i >>> 4) & 15;
-                if ((lx == 0 || lx == 15 || ly == 0 || ly == 15 || lz == 0 || lz == 15) && !blocked(i)) {
-                    exterior[i >>> 6] |= 1L << i;
-                    work[end++] = i;
+                if (!blocked(i) && ((lx == 0 && shared != 0) || (lx == 15 && shared != 1)
+                        || (lz == 0 && shared != 2) || (lz == 15 && shared != 3)
+                        || (ly == 0 && shared != 4) || (ly == 15 && shared != 5))) {
+                    visited[i >>> 6] |= 1L << i;
+                    work[end++] = half | i;
                 }
             }
+            return end;
+        }
+
+        // Bit 12 selects the other section. The shared face is traversable only where the
+        // exact two touching cells are open. Never use an earlier pair's result as a wall.
+        private void floodFromFaces(int[] work, int shared, long[] first, long[] second) {
+            int end = seedFaces(work, 0, first, 0, shared);
+            if (shared >= 0) end = edges[shared].seedFaces(work, end, second, 4096, shared ^ 1);
             for (int pos = 0; pos < end; pos++) {
-                int i = work[pos];
+                int i = work[pos] & 4095, half = work[pos] & 4096;
                 for (int d = 0; d < STEP.length; d++) {
-                    int next = i + STEP[d];
-                    if (((i ^ next) & ~(15 << SHIFT[d])) != 0 || exits(next)) continue;
-                    exterior[next >>> 6] |= 1L << next;
-                    work[end++] = next;
+                    int next = i + STEP[d], target = half;
+                    if (((i ^ next) & ~(15 << SHIFT[d])) != 0) {
+                        if (d != (shared ^ (half >>> 12))) continue;
+                        next = i ^ (15 << SHIFT[d]);
+                        target ^= 4096;
+                    }
+                    long[] visited = target == 0 ? first : second;
+                    if ((visited[next >>> 6] & (1L << next)) != 0) continue;
+                    visited[next >>> 6] |= 1L << next;
+                    work[end++] = target | next;
                 }
             }
+        }
+
+        private int untestedEdge() {
+            for (int d = 0; d < edges.length; d++) {
+                if ((testedEdges & (1 << d)) == 0 && edges[d] != null && edges[d].hasSolid) return d;
+            }
+            return -1;
+        }
+
+        private int nextEdge(long[] queried) {
+            if (queried == null || exterior == null) return -1;
+            int edge = untestedEdge();
+            if (edge < 0) return -1;
+            for (int j = 0; j < queried.length; j++) {
+                if ((queried[j] & exterior[j] & ~solid[j]) != 0) return edge;
+            }
+            return -1;
+        }
+
+        private boolean applyPair(int edge, long[] open, long[] queried) {
+            if (exterior == null || (testedEdges & (1 << edge)) != 0) return false;
+            testedEdges |= 1 << edge;
+            boolean changed = false;
+            for (int j = 0; j < exterior.length; j++) {
+                long sealed = exterior[j] & ~open[j];
+                if (sealed == 0) continue;
+                if (sealedByEdge == null) sealedByEdge = new long[6][];
+                if (sealedByEdge[edge] == null) sealedByEdge[edge] = new long[64];
+                sealedByEdge[edge][j] = sealed;
+                if (queried != null && (queried[j] & sealed) != 0) changed = true;
+                exterior[j] &= open[j];
+            }
+            return changed;
+        }
+
+        private boolean forgetPair(int edge, long[] queried) {
+            testedEdges &= ~(1 << edge);
+            if (sealedByEdge == null || sealedByEdge[edge] == null) return false;
+            long[] released = sealedByEdge[edge];
+            sealedByEdge[edge] = null;
+            boolean changed = false;
+            for (int j = 0; j < exterior.length; j++) {
+                if (queried != null && (queried[j] & released[j]) != 0) changed = true;
+                exterior[j] |= released[j];
+            }
+            return changed;
         }
 
         private long neighborKey(int d) {
@@ -100,8 +167,10 @@ public final class LightReachability {
     private final HashMap<Long, long[]> emissionChecks = new HashMap<>();
     // Queue keys, not section references. A replacement before its turn must use the new mask.
     private final LinkedHashSet<Long> pendingLocal = new LinkedHashSet<>();
+    private final LinkedHashSet<Long> pendingPairs = new LinkedHashSet<>();
+    private final long[] first = new long[64], second = new long[64];
     private boolean boundary, selectionDirty;
-    private long localFloods;
+    private long localFloods, pairFloods;
     private final Section[] queue = new Section[SLICE];
     private final int[] indices = new int[SLICE];
     private int head, tail;
@@ -119,7 +188,10 @@ public final class LightReachability {
         long key = TerrainSection.key(location.x, location.y, location.z);
         Section old = sections.get(key);
         if (old == next || old != null && next != null && Arrays.equals(old.solid, next.solid)) return;
-        if (next != null) next.epoch = 0;
+        if (next != null) {
+            next.epoch = 0;
+            for (int d = 0; d < 6; d++) next.forgetPair(d, null);
+        }
         if (!complete()) {
             if (boundary && emissionChecks.containsKey(key)) selectionDirty = true;
             dirty = true;
@@ -139,8 +211,17 @@ public final class LightReachability {
         if (next == null) sections.remove(key);
         else sections.put(key, next);
         for (int d = 0; d < 6; d++) {
-            Section neighbor = sections.get(location.neighborKey(d));
-            if (neighbor != null) neighbor.edges[d ^ 1] = next;
+            long neighborKey = location.neighborKey(d);
+            Section neighbor = sections.get(neighborKey);
+            if (neighbor != null) {
+                int side = d ^ 1;
+                neighbor.edges[side] = next;
+                // A wall can change on the half with no emitter. A newly published neighbor
+                // can also complete a proof that was impossible with a missing section.
+                long[] queried = boundary ? emissionChecks.get(neighborKey) : null;
+                selectionDirty |= neighbor.forgetPair(side, queried);
+                if (next != null && neighbor.nextEdge(queried) >= 0) pendingPairs.add(neighborKey);
+            }
             if (next != null) next.edges[d] = neighbor;
         }
     }
@@ -149,8 +230,9 @@ public final class LightReachability {
         sections.clear();
         emissionChecks.clear();
         pendingLocal.clear();
+        pendingPairs.clear();
         boundary = selectionDirty = false;
-        localFloods = 0;
+        localFloods = pairFloods = 0;
         fallback = "empty";
         clearQueue();
         dirty = true;
@@ -174,6 +256,7 @@ public final class LightReachability {
         if (previousBoundary != boundary) {
             emissionChecks.clear();
             pendingLocal.clear();
+            pendingPairs.clear();
             refresh = true;
         }
         // The camera flood released its queue on reaching the boundary. Spend at most
@@ -187,15 +270,32 @@ public final class LightReachability {
                 long[] queried = emissionChecks.get(key);
                 if (section == null || queried == null) continue;
                 if (section.exterior == null) {
-                    section.floodFromFaces(indices);
+                    section.exterior = new long[64];
+                    section.floodFromFaces(indices, -1, section.exterior, null);
                     localFloods++;
                 }
+                if (section.nextEdge(queried) >= 0) pendingPairs.add(key);
                 for (int i = 0; i < queried.length; i++) {
                     if ((queried[i] & ~section.exterior[i]) != 0) {
                         refresh = true;
                         break;
                     }
                 }
+            }
+        } else if (boundary && !pendingPairs.isEmpty()) {
+            // A pair costs the entire 8192-cell slice. Give single-section proofs priority.
+            var keys = pendingPairs.iterator();
+            Long key = keys.next();
+            keys.remove();
+            Section section = sections.get(key);
+            long[] queried = emissionChecks.get(key);
+            int edge = section == null ? -1 : section.nextEdge(queried);
+            if (edge >= 0) {
+                section.floodFromFaces(indices, edge, first, second);
+                pairFloods++;
+                refresh |= section.applyPair(edge, first, queried);
+                refresh |= section.edges[edge].applyPair(edge ^ 1, second, emissionChecks.get(section.neighborKey(edge)));
+                if (section.nextEdge(queried) >= 0) pendingPairs.add(key);
             }
         }
         return refresh;
@@ -297,6 +397,7 @@ public final class LightReachability {
         if (complete()) return "closed:" + tail;
         if (complete) return "dirty";
         return boundary ? fallback + ":" + lastX + "/" + lastY + "/" + lastZ
+                + " pairFloods=" + pairFloods + " pairPending=" + pendingPairs.size()
                 + " localFloods=" + localFloods + " localPending=" + pendingLocal.size() : fallback;
     }
 
@@ -315,7 +416,11 @@ public final class LightReachability {
         if (s == null || s.blocked(i)) return true;
         if (!boundary) return false;
         if (visited || !s.hasSolid) return true;
-        if (s.exterior != null) return s.exits(i);
+        if (s.exterior != null) {
+            if (!s.exits(i)) return false;
+            if (s.untestedEdge() >= 0) pendingPairs.add(key);
+            return true;
+        }
         pendingLocal.add(key);
         return true;
     }
