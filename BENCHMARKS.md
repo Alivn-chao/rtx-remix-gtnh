@@ -1015,3 +1015,8 @@ BlockLightsTest 校验小面到合并板、负世界坐标、48 格近灯与等�
 ## 2026-12-28 晚 · P0-3 按需重放宿主透明遮罩
 
 RTX 5070，独立 460 项、集成 556 项 JVM 通过。沿用本日晚间七组配置，各 52 项 GL 加 224 项夜间通过。verifyHostOnlyForeground 统计十帧的真实遮罩请求，保留宿主深度、写入 RTX 深度、非标准裁剪、仅检查 alpha、物理遮罩缺失时为零。允许直出的前三帧各一次，遮罩返回零时保留宿主，下次有效请求可重试。区域功能关闭时十帧均为零。计数针对回调，原缓存命中时本就没有 GPU 几何绘制，不能把请求数直接换算成 GPU 时间。
+
+## 2026-12-28 晚 · P0-3 机器区段上方的动态模型深度
+
+RTX 5070 隐藏 OpenGL 窗口，321×137，32 个静态区段各 2 个三角形，其中一个边界未知。verifyMovingShapeOverSections 用 GL_PRIMITIVES_GENERATED 和每帧完整重画逐像素深度对照。移动单个前景三角形时由 65 降至 7，移除时 64 降至 4，重新加入时 65 降至 5。四次更新共跳过 118 个区段绘制。网格换代、相机移动按原规则完整绘制。同一测试在展开及未展开、核心与兼容上下文均通过。
+独立 461 项 JVM 和三组各 56 项离屏（默认、partialShapeDepth=false、reuseSectionDepthMasks=false），集成 557 项和两组各 56 项（默认、mixedOpticsRegions=true 加 borrowHostDepth=false），两份夜间各 224 项。均无失败。数据针对局部深度层，未推算游戏 FPS。

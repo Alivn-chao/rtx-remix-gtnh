@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 
@@ -51,6 +52,26 @@ class ShapeDepthRegionTest {
             }
         }
         assertTrue(checked > 24000);
+    }
+
+    @Test void sectionOffsetAndForgeExpansionStayInsideTheRepairBounds() {
+        var region = new ShapeDepthRegion();
+        var projection = new Matrix4f().perspective(1.1f, 1.5f, 0.05f, 256f);
+        var offset = new Vector3f(-65536, -8, -16);
+        var bounds = new DepthBounds(65535, 7, 5, 65537, 9, 7);
+        assertTrue(region.project(2560, 1440, projection, bounds, offset));
+        for (float x : new float[]{65535, 65537}) for (float y : new float[]{7, 9}) for (float z : new float[]{5, 7}) {
+            for (boolean forge : new boolean[]{false, true}) {
+                var p = new Vector3f(x, y, z);
+                if (forge) p.add(8, 8, 8).mul(1.000001f).sub(8, 8, 8);
+                var clip = projection.transform(new Vector4f(p.add(offset), 1));
+                float px = (clip.x / clip.w + 1) * 1280;
+                float py = (clip.y / clip.w + 1) * 720;
+                assertTrue(px >= region.left && px < region.right && py >= region.bottom && py < region.top);
+            }
+        }
+        assertFalse(region.project(2560, 1440, projection, bounds, offset.set(-65536, -8, -6)));
+        assertFalse(region.project(2560, 1440, projection, bounds, offset.set(0, Float.NaN, -16)));
     }
 
     @Test void halfOpenBoundsAndConservativeUnion() {

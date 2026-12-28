@@ -115,6 +115,8 @@ final class RenderOwnershipProbe {
                 verifySectionMaskReuse();
                 verifyMovingShapeDepth(false);
                 verifyMovingShapeDepth(true);
+                verifyMovingShapeOverSections(false);
+                verifyMovingShapeOverSections(true);
                 verifyPendingBoundsReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
@@ -157,6 +159,8 @@ final class RenderOwnershipProbe {
             verifySectionMaskReuse();
             verifyMovingShapeDepth(false);
             verifyMovingShapeDepth(true);
+            verifyMovingShapeOverSections(false);
+            verifyMovingShapeOverSections(true);
             verifyPendingBoundsReuse();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
@@ -2791,6 +2795,75 @@ final class RenderOwnershipProbe {
             glDeleteBuffers(buffer);
         }
         System.out.println("PASS partial depth for moving, departing and overlapping parts, partial=" + partial + " Forge=" + forgeExpansion);
+    }
+
+    private static void verifyMovingShapeOverSections(boolean forgeExpansion) {
+        boolean reuse = REUSE_SHAPES && Boolean.parseBoolean(
+                System.getProperty("rtxremix.gtnh.reuseSectionDepthMasks", "true"));
+        boolean partial = reuse && Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
+        int width = 321, height = 137;
+        int section = glCreateBuffers(), part = glCreateBuffers();
+        glNamedBufferStorage(section, new float[]{3, 3, 6, 13, 3, 6, 13, 13, 6,
+                3, 3, 6, 13, 13, 6, 3, 13, 6}, 0);
+        glNamedBufferStorage(part, new float[]{-1, -1, 0, 1, -1, 0, 0, 1, 0}, 0);
+        var sections = new ArrayList<TerrainScene.DepthGeometry>();
+        var bounds = new DepthBounds(3, 3, 6, 13, 13, 6);
+        for (int i = 0; i < 32; i++) {
+            // One section with unknown bounds must always replay under the scissor.
+            sections.add(new TerrainScene.DepthGeometry(section, 6, 16 * (i % 8), 16 * (i / 8),
+                    -16, 0, null, i == 31 ? DepthBounds.UNBOUNDED : bounds));
+        }
+        var models = new GeometryDepthMask.ShapeBatch();
+        var mesh = new Object();
+        var camera = new SceneCamera();
+        var view = new Matrix4f();
+        var projection = new Matrix4f().ortho(-64, 64, -32, 32, 1, 32);
+        camera.update(view, projection, 64, 32, 0);
+        float[] actual = new float[width * height], expected = new float[actual.length];
+        try (var mask = new GeometryDepthMask(); var reference = new GeometryDepthMask()) {
+            int[] cells = {0, 1, 1, -1, 2, 3, 4, 5, 6};
+            for (int frame = 0; frame < cells.length; frame++) {
+                models.clear();
+                if (cells[frame] >= 0) {
+                    var pose = new Matrix4f().translation(-0.875f + 0.25f * cells[frame], -0.75f, -0.8f)
+                            .scale(0.055f, 0.12f, 1);
+                    models.add(mesh, part, 3, pose, new DepthBounds(-1, -1, 0, 1, 1, 0));
+                }
+                if (frame == 5) { // Identity changes must veto a repair, even with the same GL name.
+                    sections.set(0, new TerrainScene.DepthGeometry(section, 6, 0, 0, -16, 0, null, bounds));
+                }
+                if (frame == 7) camera.update(view, projection, 64.25, 32, 0);
+                reference.invalidateCache();
+                int full = cells[frame] < 0 ? 64 : 65;
+                int control = countPrimitives(() -> reference.renderShapes(width, height, camera, sections,
+                        forgeExpansion, models), full, "complete machine and model mask");
+                glGetTextureImage(control, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+                int count = switch (frame) {
+                    case 1, 6 -> partial ? 7 : full;
+                    case 2 -> reuse ? 0 : full;
+                    case 3 -> partial ? 4 : full;
+                    case 4 -> partial ? 5 : full;
+                    default -> full;
+                };
+                int result = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                        forgeExpansion, models), count, "moving model over sections " + frame);
+                glGetTextureImage(result, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "mixed depth differs at " + frame);
+                if (frame == 1) {
+                    require(actual[17 * width + 20] > 0.2f && actual[17 * width + 20] < 1f,
+                            "moving part exposes machine depth");
+                    require(actual[17 * width + 60] < 0.2f, "moving part occludes next machine");
+                }
+            }
+            require(mask.partialShapeMasks() == (partial ? 4 : 0), "mixed partial update count");
+            require(mask.skippedMachineSections() == (partial ? 118 : 0), "skipped machine section count");
+            require(glGetError() == GL_NO_ERROR, "mixed shape depth GL state");
+        } finally {
+            glDeleteBuffers(section);
+            glDeleteBuffers(part);
+        }
+        System.out.println("PASS moving, removed and returning model over 32 sections, partial=" + partial
+                + " Forge=" + forgeExpansion);
     }
 
     private static void verifySectionMaskReuse() {

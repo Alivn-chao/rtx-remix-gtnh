@@ -1200,3 +1200,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C，按上游场景覆盖决定是否接管。E，1.7.10 宿主透明层的额外深度遮罩只供区域判定。改由 TerrainComposite 在通过颜色、目标、覆盖、深度、裁剪及活动图层检查后请求，沿用原绘制及缓存。
 - **Required Differences** 保留所有物理透明层的提前准备，原本需要混合输出时仍有同帧深度。只有确认未提交物理水、玻璃和透明玻璃时才能请求宿主遮罩，物理遮罩绘制失败、无纹理及多次绘制均不放行。获得完整的原生场景覆盖后可撤掉此回调。成功路径的工作转移至获取互操作图像之后，需游戏计时确认影响。
 - **Tests** 独立 460 项与集成 556 项 JVM，两份重混淆包分别通过七组 52 项 GL 和 224 项夜间检查。新增覆盖五类否决、无有效遮罩、前景进出和下一帧重试。
+
+## 2026-12-28 晚 · P0-3 机器区段上方的动态模型深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3 / C API 0.19.0），公开 NVIDIAGameWorks/dxvk-remix `98b84ec85ecafc8a75d63e85e855987f5b078c0c`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，GT5-Unofficial `bb00f3f1023e20d3cce84cf09abb442d22a3a5a5`。 GTNH 2.9.3 的集成副本另核对 Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`、GT5 5.09.54.279 `ce34dd2936a93ef72e6e333b15e5cbf5508215d8`、LWJGL3ify 3.1.0。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 中 RemixRenderer.renderEntityInPlace、mixin/BlockEntityRenderDispatcherMixin.rtxremix$captureBlockEntityInPlace 和 entity/RemixBlockEntityPass.capture。对照本地 SceneCamera.rasterProjection/rasterOffset、RemixSession.prepareShapeDepth、TerrainScene.DepthGeometry、GeometryDepthMask.renderShapes/ShapeBatch.collectPartial。
+- **Porting Strategy** C，保留上游同帧实体和区块提交。E，旧宿主仍有独立深度遮罩，复用原模型变更区域、原几何顺序和同一个深度目标，把相交的静态区段纳入修复。
+- **Required Differences** 同时有区段和模型时，旧代码对单个模型运动也完整重放。仅相机、投影、目标大小、展开模式和可见区段身份匹配时使用。边界未知时保守重画，变化过大或视点变更则完整重放。不改颜色、材质、宿主所有权及提交列表。支持完全由原生场景提供这层深度后可去除。
+- **Tests** 旧代码在新探针的首次移动提交 65 个图元，修复后 7 个。关闭局部更新或区段缓存时保留全量对照。独立 461 项、2.9.3 本地合并版 557 项 JVM 通过，离屏结果见 BENCHMARKS。

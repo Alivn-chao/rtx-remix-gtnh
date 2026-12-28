@@ -2,6 +2,7 @@ package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
 import org.joml.Matrix4fc;
+import org.joml.Vector3fc;
 
 /** Conservative, half-open pixel bounds in the depth mask's lower-left viewport. */
 final class ShapeDepthRegion {
@@ -34,11 +35,26 @@ final class ShapeDepthRegion {
     // Bound the homogeneous coordinates independently. This also covers intersections produced
     // by clipping triangles. A box crossing the eye plane cannot safely narrow the replay.
     boolean project(int width, int height, Matrix4fc m, DepthBounds b) {
+        return project(width, height, m, b, null);
+    }
+
+    boolean project(int width, int height, Matrix4fc m, DepthBounds b, Vector3fc sectionOffset) {
         if (b == null || !b.valid() || !m.isFinite()) return false;
         double x = ((double) b.minX() + b.maxX()) * 0.5;
         double y = ((double) b.minY() + b.maxY()) * 0.5;
         double z = ((double) b.minZ() + b.maxZ()) * 0.5;
         double dx = b.maxX() - x, dy = b.maxY() - y, dz = b.maxZ() - z;
+        if (sectionOffset != null) {
+            if (!sectionOffset.isFinite()) return false;
+            // Include Forge's (position + 8) * 1.000001 - 8 before the camera offset.
+            // Account for cancellation in local coordinates before adding that offset.
+            dx += (Math.abs(x) + dx + 16) * 4e-6;
+            dy += (Math.abs(y) + dy + 16) * 4e-6;
+            dz += (Math.abs(z) + dz + 16) * 4e-6;
+            x += sectionOffset.x();
+            y += sectionOffset.y();
+            z += sectionOffset.z();
+        }
         double w = m.m03() * x + m.m13() * y + m.m23() * z + m.m33();
         double rx = m.m00() * x + m.m10() * y + m.m20() * z + m.m30();
         double ry = m.m01() * x + m.m11() * y + m.m21() * z + m.m31();

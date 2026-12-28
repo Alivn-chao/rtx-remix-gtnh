@@ -3106,7 +3106,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + machineMask.savedShapeDraws() + " batched depth draws avoided, "
                         + machineMask.reusedSectionMasks() + " machine section mask reuses, "
                         + machineMask.partialShapeMasks() + " partial depth updates, "
-                        + machineMask.skippedShapeParts() + " unchanged depth parts skipped")
+                        + machineMask.skippedShapeParts() + " unchanged depth parts skipped, "
+                        + machineMask.skippedMachineSections() + " unaffected machine sections skipped")
                 + (leafMask == null ? "" : ", " + leafMask.reusedSectionMasks() + " leaf section mask reuses")
                 + (specialMask == null ? "" : ", " + specialMask.reusedTranslucentMasks() + " translucent terrain mask reuses")
                 + (fallbackTranslucencyMask == null ? "" : ", " + fallbackTranslucencyMask.reusedTranslucentMasks()
