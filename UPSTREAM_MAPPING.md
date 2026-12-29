@@ -1240,3 +1240,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类。保留材质身份与已上传网格一致的约束。贴图变更时按已解析材质撤出匹配的常驻网格，在下一次实例登记结束或清空世界后，按网格、深度、材质、贴图顺序释放。
 - **Required Differences**　E 类。旧版同时有数字纹理 ID 和延后解析的资源名，两个键可能对应同一材质。原实现丢掉贴图映射后仍复用旧网格，且提前销毁贴图会被引用计数拒绝。沿用 TextureUtil 的上传与删除通知，不访问地形、物品图集或未登记的纹理。宿主能提供与原生材质一致的版本化键并自动处理依赖释放后，可移除此适配。
 - **Tests**　`RemixEntitySubmitterTest.changingThePixelsOfAReusedTextureIdInvalidatesOnlyItsMeshes` 复现旧网格命中与深度残留，覆盖重新可见和未重绘就清理。结果见 [BENCHMARKS.md](BENCHMARKS.md)。
+
+## 2026-12-29 · P0-3 复用本帧纯水深度
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e`。GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 与 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files**　`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$isVanillaTerrainLayer`、同目录上层 `gl/TextureOverlay.java#renderTextureOverlay`，Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer`。
+- **Porting Strategy**　C，复用上游透明地形提交与最终输出。旧宿主需要 Pass 1 保持深度，取其现成结果代替再次画相同的水。
+- **Required Differences**　只接受同一目标、同一晚期检查点的完整纯水深度绘制。以 after < before 区分水与未写入像素，遮挡物后的水不作为前景。没有纯水证明继续重画实体遮罩。将来移除宿主 Pass 1 后一并移除此桥。
+- **Tests**　561 项 JVM，三套各 61 组离屏，夜间 224 项。隔离 2.9.0 + 2555bbc3 在 5070 验证复用和回退计数，未据此认定画质及性能已验收。

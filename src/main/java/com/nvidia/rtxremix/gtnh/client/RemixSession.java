@@ -344,6 +344,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean PRIMARY_SCENE = RemixClient.primarySceneEnabled();
     private static final boolean ANGELICA_CHESTS = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.angelicaChests", PRIMARY_SCENE ? "true" : "false"));
+    private static final boolean REUSE_WATER_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseWaterPassDepth");
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
     private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
@@ -1736,10 +1737,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!glass && deferredWaterGeometry.isEmpty()) return null;
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
-            if (specialMask == null) specialMask = new GeometryDepthMask();
-            int mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
-                    deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
-                    : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+            int mask = 0;
+            if (REUSE_WATER_DEPTH && celeritas && !cameraUnderwater && !distantTerrain
+                    && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0
+                    && deferredPass.canReuseWaterDepth(translucentDepthOnly, coveredHostTranslucency,
+                            !deferredWaterGeometry.isEmpty(), glass, !deferredFallbackGeometry.isEmpty(),
+                            !unresolvedTranslucency.isEmpty())) {
+                mask = composite.waterPassDepth(target);
+                if (mask != 0 && pathStats != null) pathStats.waterDepthReused();
+            }
+            if (mask == 0) {
+                if (specialMask == null) specialMask = new GeometryDepthMask();
+                mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
+                        deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
+                        : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+            }
             if (mask == 0) return null;
             int fallback = 0;
             if (!deferredFallbackGeometry.isEmpty() || !unresolvedTranslucency.isEmpty()) {

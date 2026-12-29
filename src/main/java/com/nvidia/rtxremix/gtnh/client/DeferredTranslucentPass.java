@@ -11,6 +11,13 @@ final class DeferredTranslucentPass {
     boolean untouched() { return state == State.EMPTY; }
     boolean permitsDirect() { return untouched() || state == State.OWNED; }
     boolean capturedMixed() { return state == State.MIXED; }
+
+    // The final resident lists are collected after the second terrain preparation. A
+    // changed or missing build must veto the reuse even if the original draw was owned.
+    boolean canReuseWaterDepth(boolean depthOnly, boolean complete, boolean water, boolean glass,
+            boolean fallback, boolean unresolved) {
+        return state == State.OWNED && depthOnly && complete && water && !glass && !fallback && !unresolved;
+    }
     void requireHost() { state = State.HOST; }
 
     boolean begin() {

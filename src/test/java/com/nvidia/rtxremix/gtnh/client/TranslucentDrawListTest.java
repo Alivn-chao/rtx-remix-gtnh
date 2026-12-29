@@ -163,6 +163,24 @@ class TranslucentDrawListTest {
     }
 
     @Test
+    void onlySingleCompleteWaterDrawCanReuseHostDepth() {
+        var pass = new DeferredTranslucentPass();
+        assertFalse(pass.canReuseWaterDepth(true, true, true, false, false, false));
+        for (var coverage : com.nvidia.rtxremix.core.ChunkManager.TranslucentCoverage.values()) {
+            pass.reset();
+            assertTrue(pass.begin());
+            assertFalse(pass.canReuseWaterDepth(true, true, true, false, false, false));
+            pass.finish(coverage);
+            for (int mask = 0; mask < 64; mask++) {
+                assertEquals(coverage == OWNED && mask == 7, pass.canReuseWaterDepth((mask & 1) != 0,
+                        (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0, (mask & 16) != 0, (mask & 32) != 0));
+            }
+            assertFalse(pass.begin());
+            assertFalse(pass.canReuseWaterDepth(true, true, true, false, false, false));
+        }
+    }
+
+    @Test
     void mixedPassNeedsItsOwnProofAndASecondDrawRevokesIt() {
         var pass = new DeferredTranslucentPass();
         assertTrue(pass.begin());

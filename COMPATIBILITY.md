@@ -584,3 +584,7 @@ GTNH 2.9.3 与 Angelica 2.2.53 依赖下已完成构建和离屏检查。自定�
 ## 2026-12-29 · P0-3 独立贴图重用与实体深度失效
 
 本次覆盖 TextureUtil 通知的独立贴图替换与删除。任意模组绕过 TextureUtil 的直接 GL 原地修改、半透明外层逐像素深度和资源包实机画质仍需单独区分。
+
+## 2026-12-29 · P0-3 复用本帧纯水深度
+
+实验项 `-Drtxremix.gtnh.reuseWaterPassDepth=true` 默认关闭。仅 Angelica 的完整纯水 Pass 1 深度绘制有资格，水下、DH、普通或透明中心玻璃、未知透明、未完成构建和目标异常均保留重放。用 `waterPassDepthFrames` 检查实际命中。没有更改 NVIDIA Runtime、材质和折射参数。

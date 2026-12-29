@@ -23,7 +23,7 @@ final class FramePathStats {
     private long regionalSamples, directGroups, totalGroups;
     private final MaskStats mixed = new MaskStats(), hostOnly = new MaskStats();
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
-    private long borrowedHandDepth, handDepthCopies;
+    private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
 
     FramePathStats() { this(32); }
@@ -115,6 +115,7 @@ final class FramePathStats {
 
     void early(Early reason) { early[reason.ordinal()]++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+    void waterDepthReused() { waterPassDepthFrames++; }
     void pass0Optics() { pass0OpticsCandidates++; }
     void pass0Translucent() { pass0TranslucentConditional++; }
     void lateOwnedOptics(boolean owned, boolean host) {
@@ -190,6 +191,7 @@ final class FramePathStats {
                 .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
                 .append(" finalColorCopies=").append(finalColorCopies).append(" tiledColorFrames=").append(tiledColorFrames)
                 .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
+                .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

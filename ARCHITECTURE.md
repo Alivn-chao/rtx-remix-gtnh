@@ -443,3 +443,7 @@ GeometryDepthMask 只在可见区段及视角一致时复用上次深度。Shape
 ## 2026-12-29 · P0-3 独立贴图重用与实体深度失效
 
 动态独立贴图上传或删除后，按解析出的材质同时撤出数字 ID 和资源名对应的网格。先停止新的命中，待旧实例与深度提交结束后再释放依赖。无变更帧不遍历替换列表。
+
+## 2026-12-29 · P0-3 复用本帧纯水深度
+
+`DeferredTranslucentPass` 在最后一次准备后重新核对已提交透明类型。`TerrainComposite` 只在成对快照与目标仍有效时借出 `afterWaterDepth`，同一片元和邻域采样都与 `beforeWaterDepth` 比较。完整水面可跳过一次 `GeometryDepthMask.renderWater`，保留原深度绘制、前后快照和 GUI。检查点失效、重配或非深度绘制都使借用失效。
