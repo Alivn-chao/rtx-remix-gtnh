@@ -16,14 +16,14 @@
 
 - [x] 已接入灯源总数、合并后数量、预算淘汰和切换次数统计。复用 NVIDIA [ChunkManager.draw](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/9ead8c2/renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java)、同目录 `TerrainState.ensureReachabilityOnce` 与 `TerrainLight.shouldDraw/thresholdFor`。区段连通性、有效距离和迟滞通过 `-Drtxremix.gtnh.reachableLights=true` 启用。新增跨单个区段接缝的密室判定，超过两个区段且无法证明封闭时保留灯光。
 - [x] 在可达性实验中，普通预算面灯按发光矩形最近点校准远近筛选，共面合并保持总功率。仅连通一个区段面的候选才检查相应邻区。
-- [ ] 保留共面灯合并和区域配额。实测区段更新、开门、拆墙和跨区块时刷新可达性。遇到玻璃、水、未加载邻区或不确定的连接时保守保留。仅筛选灯光，不按相机视锥删除反射或阴影几何。
+- [x] 保留共面灯合并和区域配额。实测区段更新、开门、拆墙和跨区块时刷新可达性。遇到玻璃、水、未加载邻区或不确定的连接时保守保留。仅筛选灯光，不按相机视锥删除反射或阴影几何。 已在隔离机房测试木门两种状态、拆墙、重新封墙、跨区块往返、玻璃天窗和水隔断。缺失或实心起点的镜头返回已做 JVM 回归。 见 [实测记录](BENCHMARKS.md)。
 - [ ] **验收**　同为 128 灯预算，对照多层封闭机房、连通走廊、玻璃隔墙、彩灯和工作线圈。往返移动检查近灯丢失、开关跳变、漏光与墙面色彩，比较候选数及帧时间。若筛选未生效或画质退化，保留旧选择策略。
 
 ### 2. Runtime 光追采样与执行模式
 
 - [x] 核对 [官方配置](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/106a11a/packaging/rtx.conf)、配对 Runtime `2555bbc3`、C API `0.19.0`、JNI 和 Java facade。状态命令区分运行时解析值、实际主深度尺寸、显式覆盖项与公开上游的稀疏采样率推算。补充延迟配置与同分辨率的超分切换处理。
 - [ ] 用实机证据确认 GPU 常驻场景、稀疏采样和 RTXDI 复用是否生效。旧配置的未激活像素复用项在公开 Runtime 已删除，配对 DLL 的缺失读值保留为未知。
-- [ ] 以当前桌面 5070 G-buffer RGS 选择为起点，逐项比较稀疏采样质量、直接光复用、间接光缓存和反弹策略。只测配对版本支持的选项，需要重启的选项分进程对照。保留用户手动配置及其他显卡默认策略。
+- [x] 以当前桌面 5070 G-buffer RGS 选择为起点，逐项比较稀疏采样质量、直接光复用、间接光缓存和反弹策略。只测配对版本支持的选项，需要重启的选项分进程对照。保留用户手动配置及其他显卡默认策略。 在 RGS/CS/Trace Ray 下完成稀疏质量、RTXDI 空间样本、SHaRC 薄物体查询和最少反弹的单项 A/B/B/A，32 段共 5,888 个间隔，维持原默认值。 见 [实测记录](BENCHMARKS.md)。
 - [ ] **验收**　机器房、森林转头、夜间树叶、玻璃与水面分别检查噪点、拖影、边缘闪烁、彩色透射和暗部细节。先比较同画质方案，降低分辨率、反弹数或灯数的结果另列。仅在重复测量有收益且画质通过时调整默认值。
 
 ### 3. 扩大 RTX 整帧直出
@@ -31,6 +31,7 @@
 - [x] 对照 [WorldRendererMixin](https://github.com/NVIDIAGameWorks/rtx-remix-minecraft/blob/106a11a/versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java) 与 `RemixRenderer` 的实体分派及提交顺序。`RemixSession.tryAngelicaPass0`、后期合成及 FramePathStats 已区分提前、后期、深度和全彩回退，GPU 结果延迟抽样。另计只有宿主透明层时的区域直出，实际基地占比待实机核对。
 - [x] 沿用默认关闭的 `-Drtxremix.gtnh.mixedOpticsRegions=true`，在透明层全部为已验证的宿主材质时允许未受影响的不透明区域直出。保留完整宿主透明绘制。缺少物理遮罩、版本不一致、未知或额外绘制继续回退。
 - [x] 静止视角中机器区段不变，仅模型局部运动时，按新旧覆盖区域更新深度并重画潜在遮挡物。已离屏核对逐像素深度与实际图元数，实机占比待测。
+- [x] 纯水深度复用和第一人称手部检查点复用已在独立分支完成。前者保留玻璃和未知材质回退，后者只复用通过检查的区域，10 张同帧对照 RGB 一致。两项默认关闭，尚不能据此判定全帧目标已达成。
 - [ ] 从已覆盖的机器房开始，逐一加入箱子、实体、玻璃、水、未支持 TESR 和 DH。优先处理最常触发整层回退的组合。只有同帧几何、材质、颜色和深度都已确认覆盖时才跳过对应宿主绘制。保留 GPU 判断、异常回退及 HUD，不直接删除 `TerrainComposite` 或 `GeometryDepthMask`。
 - [x] **RTX 5070 离屏复测**　同一 FBO 在 17×17 → 33×33 → 49×17 → 17×17 间切换，重建合成器后单轴变化至 52×38。检查整幅输出、独立读写绑定、附件、视口与裁剪恢复。含 mixedOpticsRegions=true、borrowHostDepth=false 及另六组配置，详见 [BENCHMARKS.md](BENCHMARKS.md)。
 - [ ] 在原先失效的 AMD 驱动复跑同一探针，并对游戏内窗口缩放、资源重载及重新接管做独立验收。
