@@ -588,3 +588,7 @@ GTNH 2.9.3 与 Angelica 2.2.53 依赖下已完成构建和离屏检查。自定�
 ## 2026-12-29 · P0-3 复用本帧纯水深度
 
 实验项 `-Drtxremix.gtnh.reuseWaterPassDepth=true` 默认关闭。仅 Angelica 的完整纯水 Pass 1 深度绘制有资格，水下、DH、普通或透明中心玻璃、未知透明、未完成构建和目标异常均保留重放。用 `waterPassDepthFrames` 检查实际命中。没有更改 NVIDIA Runtime、材质和折射参数。
+
+## 2026-12-30 · P0-1 相机从无效位置返回后的灯光恢复
+
+`reachableLights` 保持默认关闭。镜头在墙内、缺少区段或有未完成的遍历时延用保守策略。恢复时遵守原分帧预算，不强制同步完成大型空间遍历。

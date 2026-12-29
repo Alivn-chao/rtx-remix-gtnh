@@ -447,3 +447,7 @@ GeometryDepthMask 只在可见区段及视角一致时复用上次深度。Shape
 ## 2026-12-29 · P0-3 复用本帧纯水深度
 
 `DeferredTranslucentPass` 在最后一次准备后重新核对已提交透明类型。`TerrainComposite` 只在成对快照与目标仍有效时借出 `afterWaterDepth`，同一片元和邻域采样都与 `beforeWaterDepth` 比较。完整水面可跳过一次 `GeometryDepthMask.renderWater`，保留原深度绘制、前后快照和 GUI。检查点失效、重配或非深度绘制都使借用失效。
+
+## 2026-12-30 · P0-1 相机从无效位置返回后的灯光恢复
+
+`LightReachability.advanceCamera` 放弃旧遍历队列时立即递增代次，随后验证新起点。无效起点保持保守照明，返回已访问空间时重新从当前位置遍历。保持同一连通区中的移动和未变化墙体的复用。

@@ -1248,3 +1248,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　C，复用上游透明地形提交与最终输出。旧宿主需要 Pass 1 保持深度，取其现成结果代替再次画相同的水。
 - **Required Differences**　只接受同一目标、同一晚期检查点的完整纯水深度绘制。以 after < before 区分水与未写入像素，遮挡物后的水不作为前景。没有纯水证明继续重画实体遮罩。将来移除宿主 Pass 1 后一并移除此桥。
 - **Tests**　561 项 JVM，三套各 61 组离屏，夜间 224 项。隔离 2.9.0 + 2555bbc3 在 5070 验证复用和回退计数，未据此认定画质及性能已验收。
+
+## 2026-12-30 · P0-1 相机从无效位置返回后的灯光恢复
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e`。
+- **Reference Files**　`renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/TerrainState.java#ensureReachabilityOnce`、`ensureReachability`、`startFloodBuild`，同目录 `ChunkManager.java#draw`。
+- **Porting Strategy**　B，沿用上游由当前相机位置启动连通性遍历、未完成时保留灯光的策略。
+- **Required Differences**　1.7.10 允许镜头暂时进入实心格或缺失区段。清空队列时同步使上一轮标记失效，防止返回旧连通区时空队列误用旧标记。没有改变发光能量、灯数上限和反射几何。
+- **Tests**　先用旧类复现实心格与未知区段两种滞留，再以相同输入复核恢复。`LightReachabilityTest` 增加跨区段返回与稳定帧检查。
