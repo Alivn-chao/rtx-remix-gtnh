@@ -1020,3 +1020,5 @@ RTX 5070，独立 460 项、集成 556 项 JVM 通过。沿用本日晚间七组
 
 RTX 5070 隐藏 OpenGL 窗口，321×137，32 个静态区段各 2 个三角形，其中一个边界未知。verifyMovingShapeOverSections 用 GL_PRIMITIVES_GENERATED 和每帧完整重画逐像素深度对照。移动单个前景三角形时由 65 降至 7，移除时 64 降至 4，重新加入时 65 降至 5。四次更新共跳过 118 个区段绘制。网格换代、相机移动按原规则完整绘制。同一测试在展开及未展开、核心与兼容上下文均通过。
 独立 461 项 JVM 和三组各 56 项离屏（默认、partialShapeDepth=false、reuseSectionDepthMasks=false），集成 557 项和两组各 56 项（默认、mixedOpticsRegions=true 加 borrowHostDepth=false），两份夜间各 224 项。均无失败。数据针对局部深度层，未推算游戏 FPS。
+
+叶缝水面离屏回归（AMD Radeon Graphics）。JVM 338 + 123 通过，reobfJar 成功。发布包 RenderOwnershipProbe 默认和 mixedOpticsRegions=true / borrowHostDepth=false 各 57 条 PASS，NightCutoutProbe 224 项通过。无 Runtime、游戏或帧耗时结论。

@@ -1208,3 +1208,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C，保留上游同帧实体和区块提交。E，旧宿主仍有独立深度遮罩，复用原模型变更区域、原几何顺序和同一个深度目标，把相交的静态区段纳入修复。
 - **Required Differences** 同时有区段和模型时，旧代码对单个模型运动也完整重放。仅相机、投影、目标大小、展开模式和可见区段身份匹配时使用。边界未知时保守重画，变化过大或视点变更则完整重放。不改颜色、材质、宿主所有权及提交列表。支持完全由原生场景提供这层深度后可去除。
 - **Tests** 旧代码在新探针的首次移动提交 65 个图元，修复后 7 个。关闭局部更新或区段缓存时保留全量对照。独立 461 项、2.9.3 本地合并版 557 项 JVM 通过，离屏结果见 BENCHMARKS。
+
+## 叶缝后的同帧水面
+
+- Upstream Reference — NVIDIAGameWorks/rtx-remix-minecraft 106a11a1be95714b9321a28eec35bbcdff5f9abe，配对 bf4d8711020e01953bed13fa0eb13122ae79190e，历史 #111 9fc4800b14898bbd926cceb323b0901eb3df15e0。GTNewHorizons/Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6、2.2.53 dc59b57c7d7c4754f143da9f02713de65c066972。
+- Reference Files — versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/gl/TextureOverlay.java renderTextureOverlay，test/java 同包 TextureOverlayShaderTest.positionTexDiscardsTexelsWithZeroAlpha。Angelica src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java drawChunkLayer。
+- Porting Strategy — C，兼容桥接。src/main/java/com/nvidia/rtxremix/gtnh/client/TerrainComposite.java waterColor 复用 recoverGlassEdge 的 enclosedCutoutForeground 和区段归属检查，保留已写入的原位 RTX 输出。
+- Required Differences — 上游关闭深度测试与混合，整帧输出。旧版分层仍可能有宿主独占内容，所以只在同帧水面可见性已通过、常规水面恢复失败、近处命中与两侧地形深度一致且归属成立时使用。全帧直出后无需此分支。未更改深度容差、Runtime 或新增遮罩。
+- Tests — tools/fixtures/RenderOwnershipProbe.java verifyCutoutFrameOverOptics 在 ec6e9d0 的深度路径复现失败，修改后两种路径通过，含异深度与后绘制保护。见 BENCHMARKS.md，未运行游戏。

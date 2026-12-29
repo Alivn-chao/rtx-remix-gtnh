@@ -765,6 +765,11 @@ final class TerrainComposite implements AutoCloseable {
                 }
                 return down && up;
             }
+            bool ownsEnclosedCutout(ivec2 pixel, ivec2 size, float traced) {
+                return (fullyCoveredTerrain || partialTerrain)
+                        && enclosedCutoutForeground(pixel, size, traced)
+                        && (fullyCoveredTerrain || sectionOwnsColor(traced, uv, true));
+            }
             bool recoverGlassEdge(ivec2 pixel, vec2 physical, float traced, inout vec2 tracedUv) {
                 if ((!fullyCoveredTerrain && !(partialTerrain && physical.g > 0.5))
                         || !repairEdges || !surface(traced) || traced >= physical.r) return false;
@@ -803,8 +808,7 @@ final class TerrainComposite implements AutoCloseable {
                 // Sub-ray-pixel cutout holes enclosed on opposite sides by a covered foreground frame
                 // cannot find a clean neighbor glass ray; keep the reconstructed RTX frame+glass pixel
                 // instead of discarding to raw sky or un-raytraced host glass on alternating jitter frames.
-                if (enclosedCutoutForeground(pixel, size, traced)) {
-                    if (partialTerrain && !fullyCoveredTerrain && !sectionOwnsColor(traced, uv, true)) return false;
+                if (ownsEnclosedCutout(pixel, size, traced)) {
                     if (physical.g > 1.5) {
                         return visibleClearGlass(pixel, physical.r,
                                 texelFetch(terrainPreviewDepth, pixel, 0).r, physical.r,
@@ -875,7 +879,11 @@ final class TerrainComposite implements AutoCloseable {
                         break;
                     }
                 }
-                if (!centerValid) discard;
+                // The host bracket proved water in this hole, but every primary ray
+                // can hit the surrounding leaves. Keep the written display pixel
+                // just as for glass, never borrow a leaf color or expose host water.
+                if (!centerValid && !(deferredWater && traced < water
+                        && ownsEnclosedCutout(ivec2(gl_FragCoord.xy), textureSize(terrainDepth, 0), traced))) discard;
                 return readRemixColor(remixUv(samplePoint));
             }
             // Only the outer ring of a verified host water surface can transition

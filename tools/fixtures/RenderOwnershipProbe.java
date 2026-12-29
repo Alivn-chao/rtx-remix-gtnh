@@ -96,7 +96,8 @@ final class RenderOwnershipProbe {
                 verifyGrazingWater(40, 20, false);
                 verifyGrazingWater(41, 24, true);
                 verifyGrazingWater(40, 40, false);
-                verifyCutoutFrameOverGlass();
+                verifyCutoutFrameOverOptics(true);
+                verifyCutoutFrameOverOptics(false);
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
                 verifyDirectFrameOutput();
@@ -1281,7 +1282,7 @@ final class RenderOwnershipProbe {
         }
     }
 
-    private static void verifyCutoutFrameOverGlass() {
+    private static void verifyCutoutFrameOverOptics(boolean depthOnly) {
         int fbo = glCreateFramebuffers();
         int hostColor = texture(GL_RGBA8);
         int hostDepth = texture(GL_DEPTH_COMPONENT32F);
@@ -1300,32 +1301,36 @@ final class RenderOwnershipProbe {
             int[] traceColor = new int[WIDTH];
             Arrays.fill(traceColor, RTX);
             colors(rtxColor, traceColor);
-            float frameBar = 0.40f;
             float[] before = new float[WIDTH];
             Arrays.fill(before, OPAQUE);
-            // Cutout frame bars on both sides of pixel 10 (hole in front of glass) and a bar at pixel 4 over sky+glass.
-            before[9] = before[11] = frameBar;
-            before[3] = before[4] = frameBar;
+            // Leaves enclose a one-pixel hole at 10. At 4 the leaf itself is visible.
             before[5] = 1f;
             float[] fallbackDepth = new float[WIDTH];
             Arrays.fill(fallbackDepth, 1f);
             depths(fallback, fallbackDepth);
             var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
             var state = new TerrainComposite.DeferredTranslucency(physical, fallback, true, true, true,
-                    new CameraInfoParameterizedEXT(), 0, 0, true);
-            for (int material = 1; material <= 2; material++) {
-                float depth = material == 1 ? GLASS : CLEAR;
+                    new CameraInfoParameterizedEXT(), 0, 0, depthOnly);
+            for (int material = 0; material <= (depthOnly ? 2 : 0); material++) {
+                // Water case at ~10 blocks, leaves at ~2.5, bed at ~42.
+                float depth = material == 0 ? 0.995f : material == 1 ? GLASS : CLEAR;
+                float frameBar = material == 0 ? 0.98f : 0.40f;
+                before[9] = before[11] = before[3] = before[4] = frameBar;
+                before[10] = material == 0 ? 0.999f : OPAQUE;
                 float[] after = before.clone();
-                if (material == 1) after[10] = depth;
+                if (material != 2) after[10] = depth;
                 colors(hostColor, opaque);
                 depths(hostDepth, before);
                 composite.captureTerrainPreview(target, true);
-                require(composite.checkpointLateRaster(target), "cutout over glass checkpoint");
+                require(composite.checkpointLateRaster(target), "cutout over optics checkpoint");
                 composite.captureDeferredTranslucency(target, false, false);
+                int[] host = opaque.clone();
+                if (!depthOnly) host[10] = HOST_BLEND;
+                colors(hostColor, host);
                 depths(hostDepth, after);
-                glNamedFramebufferReadBuffer(fbo, GL_NONE);
+                if (depthOnly) glNamedFramebufferReadBuffer(fbo, GL_NONE);
                 try {
-                    composite.captureDeferredTranslucency(target, true, true);
+                    composite.captureDeferredTranslucency(target, true, depthOnly);
                 } finally {
                     glNamedFramebufferReadBuffer(fbo, GL_COLOR_ATTACHMENT0);
                 }
@@ -1337,28 +1342,40 @@ final class RenderOwnershipProbe {
                 glTextureSubImage2D(physical, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, mask.flip());
                 float[] rays = new float[rayWidth];
                 Arrays.fill(rays, frameBar);
-                // Pixel 4 (ray 2) misses into sky over rear glass while adjacent frame bar ray 1 hits the frame.
+                // Pixel 4 (ray 2) misses into sky while adjacent ray 1 hits the frame.
                 rays[2] = 1f;
                 rays[1] = frameBar;
                 depths(rtxDepth, rays);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
-                        0, 0, null, true, true, state, false), "cutout frame over glass draw");
+                        0, 0, null, true, true, state, false), "cutout frame over optics draw");
                 require(readColor(10) == RTX,
-                        "enclosed cutout hole over glass keeps RTX instead of flashing host/sky (material=" + material + ")");
+                        "enclosed cutout hole keeps RTX (material=" + material + ", depthOnly=" + depthOnly + ")");
                 require(readColor(4) == RTX,
-                        "foreground cutout bar over rear glass recovers neighbor bar ray (material=" + material + ")");
+                        "foreground cutout bar recovers neighbor bar ray (material=" + material + ")");
+
+                if (material == 0) {
+                    // An unrelated closer hit does not match the surrounding leaves.
+                    Arrays.fill(rays, 0.20f);
+                    depths(rtxDepth, rays);
+                    colors(hostColor, host);
+                    require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                            0, 0, null, true, true, state, false), "unmatched foreground draw");
+                    require(readColor(10) == host[10], "unmatched foreground must not claim water");
+                    Arrays.fill(rays, frameBar);
+                    depths(rtxDepth, rays);
+                }
 
                 // A late host overlay over the enclosed cutout hole must still stay visible.
-                int[] withOverlay = opaque.clone();
+                int[] withOverlay = host.clone();
                 withOverlay[10] = HOST_OVERLAY;
                 colors(hostColor, withOverlay);
                 require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                         0, 0, null, true, true, state, false), "cutout hole late overlay draw");
                 require(readColor(10) == HOST_OVERLAY,
-                        "late overlay over enclosed cutout glass hole stays preserved (material=" + material + ")");
+                        "late overlay over enclosed cutout stays preserved (material=" + material + ")");
             }
             require(glGetError() == GL_NO_ERROR, "cutout frame over glass OpenGL error");
-            System.out.println("PASS cutout frame over stained/clear glass avoids host/sky flicker while preserving overlays");
+            System.out.println("PASS enclosed cutout over " + (depthOnly ? "depth-only water and glass" : "host-blended water"));
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
