@@ -1256,3 +1256,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B，沿用上游由当前相机位置启动连通性遍历、未完成时保留灯光的策略。
 - **Required Differences**　1.7.10 允许镜头暂时进入实心格或缺失区段。清空队列时同步使上一轮标记失效，防止返回旧连通区时空队列误用旧标记。没有改变发光能量、灯数上限和反射几何。
 - **Tests**　先用旧类复现实心格与未知区段两种滞留，再以相同输入复核恢复。`LightReachabilityTest` 增加跨区段返回与稳定帧检查。
+
+## 2026-12-30 · P0-2 补齐稀疏模式的关闭条件
+
+- **Upstream Reference**　NVIDIAGameWorks/dxvk-remix `c38014682721be5af10b04164a74ade4deacd60f`，本机配对 Runtime 为 `2555bbc3`。
+- **Reference Files**　`src/dxvk/rtx_render/rtx_sparse_rendering.cpp#SparseRendering::isEnabledByOptions`、同目录 `rtx_sparse_rendering.h`，`src/dxvk/shaders/rtx/pass/sparse_rendering/sparse_rendering.h#SparseRenderingMode`。
+- **Porting Strategy**　B，按公开源码核对启用项、模式、DLSS RR、间接光及采样上限。
+- **Required Differences**　配对 DLL 没有公开每帧调度统计，缺失或未知模式保留 n/a。只修正状态报告，不自动写入配置。
+- **Tests**　`RuntimeSamplingTest` 覆盖开关打开但模式为 0、模式 1 和 2、未知模式与显式关闭。
