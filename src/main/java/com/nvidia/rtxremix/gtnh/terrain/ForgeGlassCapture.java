@@ -108,6 +108,12 @@ public final class ForgeGlassCapture {
         return frame != null && matchesSprite(raw, quadStart, frame);
     }
 
+    public static boolean isSpriteQuad(int[] raw, int quadStart, IIcon icon) {
+        if (icon == null || raw == null || quadStart < 0 || quadStart + INTS_PER_QUAD > raw.length) return false;
+        var bounds = SpriteBounds.of(icon);
+        return bounds != null && matchesSprite(raw, quadStart, bounds);
+    }
+
     private static List<SpriteBounds> blockSprites(Block block, int meta) {
         var icons = new ArrayList<IIcon>(6);
         for (int side = 0; side < 6; side++) {

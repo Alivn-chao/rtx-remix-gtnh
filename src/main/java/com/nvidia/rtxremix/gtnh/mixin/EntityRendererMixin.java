@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.renderer.EntityRenderer;
 import net.minecraft.client.renderer.ItemRenderer;
 import net.minecraft.client.renderer.RenderGlobal;
@@ -20,6 +21,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class EntityRendererMixin {
     @Shadow private double cameraZoom;
     @Shadow private int debugViewDirection;
+
+    @WrapOperation(method = "updateCameraAndRender", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/entity/EntityClientPlayerMP;setAngles(FF)V"), require = 0)
+    private void remixGtnh$suppressMouseDuringCameraPath(EntityClientPlayerMP player, float yaw, float pitch,
+            Operation<Void> original) {
+        if (!RemixClient.isCameraControllingView()) {
+            original.call(player, yaw, pitch);
+        }
+    }
 
     @WrapMethod(method = "renderRainSnow")
     private void remixGtnh$captureWeather(float partialTicks, Operation<Void> original) {
@@ -72,7 +82,7 @@ public abstract class EntityRendererMixin {
             require = 0)
     private void remixGtnh$renderOpaqueEntities(RenderGlobal renderer, EntityLivingBase viewer, ICamera camera,
             float partialTicks, Operation<Void> original) {
-        RemixClient.renderOpaqueEntities(() -> original.call(renderer, viewer, camera, partialTicks));
+        RemixClient.renderOpaqueEntities(partialTicks, () -> original.call(renderer, viewer, camera, partialTicks));
     }
 
     @Inject(method = "renderWorld", at = @At(value = "INVOKE", remap = false,

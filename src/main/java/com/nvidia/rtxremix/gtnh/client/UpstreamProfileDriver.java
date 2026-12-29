@@ -1,22 +1,28 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.core.ZoneDefinition;
+import com.nvidia.rtxremix.core.ZoneRegistry;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Port of NVIDIA upstream {@code ConfLayerDriver}: drives native C API 0.19.0 config
  * option-layers for time-of-day (dawn/day/dusk/night), weather (rain/thunder),
  * underwater volumetrics, volumetric settling, view-distance fade, underground caves,
- * and discovered biome profiles.
+ * discovered biome/dimension profiles, and player-defined spatial atmosphere zones
+ * across both mod-global and per-world conf roots with hot-reload support.
  */
 final class UpstreamProfileDriver implements AutoCloseable {
     interface Backend {
@@ -53,7 +59,8 @@ final class UpstreamProfileDriver implements AutoCloseable {
     static final float SNAP_EPSILON = 0.001f;
     static final float SEND_EPSILON = 1.0e-4f;
     private static final float MAX_FRAME_DT = 0.25f;
-    private static final float SETTLING_HOLD_SECONDS = 0.5f;
+    private static final float SETTLING_HOLD_SECONDS = 0.75f;
+    private static final Pattern ACTIVE_KEY_PATTERN = Pattern.compile("^\\s*[A-Za-z0-9._]+\\s*=.*");
     private static final String RESOURCE_ROOT = "/assets/rtxremixgtnh/confs/";
     private static final List<String> BUNDLED_CONFS = List.of(
             "water.conf",
@@ -66,31 +73,45 @@ final class UpstreamProfileDriver implements AutoCloseable {
             "time/dusk.conf",
             "time/night.conf",
             "zones/cave.conf",
+            "zones/reactor.conf",
+            "zones/warm_hall.conf",
             "biomes/plains.conf");
 
     private static final class LiveLayer {
         final String key;
+        final String channel;
         final Path file;
         final float priority;
         final float threshold;
         final boolean smoothed;
+        final boolean inert;
         long handle;
         float current;
         float lastSent = Float.NaN;
 
-        LiveLayer(String key, Path file, float priority, float threshold, boolean smoothed) {
+        LiveLayer(String key, String channel, Path file, float priority, float threshold,
+                boolean smoothed, boolean inert) {
             this.key = key;
+            this.channel = channel;
             this.file = file;
             this.priority = priority;
             this.threshold = threshold;
             this.smoothed = smoothed;
+            this.inert = inert;
         }
     }
 
     private final Backend backend;
-    private final Path confRoot;
+    private final Path modConfRoot;
+    private final Path globalZonesFile;
+    private final ZoneRegistry zoneRegistry = new ZoneRegistry();
     private final Map<String, LiveLayer> layers = new LinkedHashMap<>();
-    private final List<String> biomeKeys = new ArrayList<>();
+    private final List<LiveLayer> biomeLayers = new ArrayList<>();
+    private final List<LiveLayer> zoneLayers = new ArrayList<>();
+    private final List<LiveLayer> dimensionLayers = new ArrayList<>();
+    private Path worldConfRoot;
+    private Path activeZonesFile;
+    private boolean zonesLoaded;
     private boolean acquired;
     private boolean failed;
     private long lastUpdateNanos;
@@ -103,9 +124,12 @@ final class UpstreamProfileDriver implements AutoCloseable {
                 gameDirectory.resolve("rtx-remix/mods/minecraft-logic/confs"));
     }
 
-    UpstreamProfileDriver(Backend backend, Path confRoot) {
+    UpstreamProfileDriver(Backend backend, Path modConfRoot) {
         this.backend = backend;
-        this.confRoot = confRoot;
+        this.modConfRoot = modConfRoot;
+        this.globalZonesFile = modConfRoot.getParent() != null
+                ? modConfRoot.getParent().resolve("zones.cfg") : modConfRoot.resolve("zones.cfg");
+        this.activeZonesFile = globalZonesFile;
         if (backend == null) this.failed = true;
     }
 
@@ -113,41 +137,96 @@ final class UpstreamProfileDriver implements AutoCloseable {
         return acquired && !failed;
     }
 
+    ZoneRegistry zoneRegistry() {
+        return zoneRegistry;
+    }
+
+    /**
+     * Switches world-scoped profile root ({@code <worldDir>/rtx-remix/confs}) and zone
+     * persistence file. Passing {@code null} falls back to global mod-root zones.
+     */
+    void setWorldRoot(Path worldDirectory) {
+        Path nextWorldConf = worldDirectory == null ? null : worldDirectory.resolve("rtx-remix/confs");
+        Path nextZonesFile = worldDirectory == null ? globalZonesFile : worldDirectory.resolve("rtx-remix/zones.cfg");
+        boolean rootChanged = (worldConfRoot == null ? nextWorldConf != null : !worldConfRoot.equals(nextWorldConf));
+        boolean zonesChanged = !nextZonesFile.equals(activeZonesFile);
+        if (!rootChanged && !zonesChanged && zonesLoaded) return;
+        worldConfRoot = nextWorldConf;
+        activeZonesFile = nextZonesFile;
+        loadZonesQuietly();
+        if (rootChanged && acquired && !failed) {
+            reload();
+        }
+    }
+
+    private void loadZonesQuietly() {
+        zonesLoaded = true;
+        try {
+            int loaded = zoneRegistry.loadFromFile(activeZonesFile);
+            if (loaded > 0) {
+                RemixClient.LOG.info("RTX Remix loaded {} custom atmosphere zones from {}.", loaded, activeZonesFile);
+            }
+        } catch (IOException error) {
+            RemixClient.LOG.warn("Unable to load custom atmosphere zones from {}.", activeZonesFile, error);
+        }
+    }
+
     boolean ensureAcquired() {
         if (acquired) return true;
         if (failed) return false;
-        try {
-            extractMissingBundledConfs(confRoot);
-            // UnderwaterLook owns water.conf + setCameraMediumMaterial at priority 20000.
-            addLayer("zone.cave", confRoot.resolve("zones/cave.conf"), 11000f, 0.01f, true);
-            addLayer("weather.thunder", confRoot.resolve("weather/thunder.conf"), 5500f, 0.01f, false);
-            addLayer("weather.rain", confRoot.resolve("weather/rain.conf"), 5000f, 0.01f, false);
-            addLayer("time.night", confRoot.resolve("time/night.conf"), 4003f, 0.5f, false);
-            addLayer("time.dusk", confRoot.resolve("time/dusk.conf"), 4002f, 0.5f, false);
-            addLayer("time.day", confRoot.resolve("time/day.conf"), 4001f, 0.5f, false);
-            addLayer("time.dawn", confRoot.resolve("time/dawn.conf"), 4000f, 0.5f, false);
-            addLayer("volumetrics.settling", confRoot.resolve("volumetrics/settling.conf"), 3100f, 0.01f, false);
-            addLayer("view_distance", confRoot.resolve("view_distance.conf"), 3000f, 0.01f, false);
+        if (!zonesLoaded) loadZonesQuietly();
+        return acquireAll(Map.of());
+    }
 
-            Path biomesDir = confRoot.resolve("biomes");
-            if (Files.isDirectory(biomesDir)) {
-                try (var stream = Files.list(biomesDir)) {
-                    stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".conf"))
-                            .sorted()
-                            .forEach(p -> {
-                                String fileName = p.getFileName().toString();
-                                String stem = fileName.substring(0, fileName.length() - 5).toLowerCase(Locale.ROOT);
-                                String key = "biome." + stem;
-                                addLayer(key, p, 6000f, 0.01f, true);
-                                biomeKeys.add(key);
-                            });
-                }
+    /**
+     * Releases all active handles first (forcing dxvk-remix to re-parse edited {@code .conf}
+     * files on disk), re-discovers mod and world profiles, and preserves smooth strengths.
+     */
+    boolean reload() {
+        if (backend == null) return false;
+        Map<String, Float> preserved = new HashMap<>(layers.size());
+        for (LiveLayer layer : layers.values()) {
+            if (layer.current > 0f) preserved.put(layer.key, layer.current);
+        }
+        releaseAll();
+        failed = false;
+        loadZonesQuietly();
+        return acquireAll(preserved);
+    }
+
+    private boolean acquireAll(Map<String, Float> preservedCurrent) {
+        try {
+            extractMissingBundledConfs(modConfRoot);
+            // UnderwaterLook owns water.conf + setCameraMediumMaterial at priority 20000.
+            addLayer("weather.thunder", "mc.weather.thunder", modConfRoot.resolve("weather/thunder.conf"), 5500f, 0.01f, false);
+            addLayer("weather.rain", "mc.weather.rain", modConfRoot.resolve("weather/rain.conf"), 5000f, 0.01f, false);
+            addLayer("time.night", "mc.time.night", modConfRoot.resolve("time/night.conf"), 4003f, 0.5f, false);
+            addLayer("time.dusk", "mc.time.dusk", modConfRoot.resolve("time/dusk.conf"), 4002f, 0.5f, false);
+            addLayer("time.day", "mc.time.day", modConfRoot.resolve("time/day.conf"), 4001f, 0.5f, false);
+            addLayer("time.dawn", "mc.time.dawn", modConfRoot.resolve("time/dawn.conf"), 4000f, 0.5f, false);
+            addLayer("volumetrics.settling", "mc.volumetrics.settling", modConfRoot.resolve("volumetrics/settling.conf"), 3100f, 0.01f, false);
+            addLayer("view_distance", "mc.view_distance", modConfRoot.resolve("view_distance.conf"), 3000f, 0.01f, false);
+
+            discoverSubdir(modConfRoot.resolve("zones"), "zone.", ZoneDefinition.ZONE_CHANNEL_PREFIX, 11000f, zoneLayers);
+            discoverSubdir(modConfRoot.resolve("biomes"), "biome.", "mc.biome.", 6000f, biomeLayers);
+            discoverSubdir(modConfRoot.resolve("dimensions"), "dim.", "mc.dim.", 7000f, dimensionLayers);
+
+            if (worldConfRoot != null) {
+                discoverSubdir(worldConfRoot.resolve("zones"), "world.zone.", ZoneDefinition.ZONE_CHANNEL_PREFIX, 11500f, zoneLayers);
+                discoverSubdir(worldConfRoot.resolve("biomes"), "world.biome.", "mc.biome.", 6500f, biomeLayers);
+                discoverSubdir(worldConfRoot.resolve("dimensions"), "world.dim.", "mc.dim.", 7500f, dimensionLayers);
             }
 
             for (LiveLayer layer : layers.values()) {
                 if (!Files.isRegularFile(layer.file)) continue;
                 try {
                     layer.handle = backend.acquire(layer.file.toAbsolutePath().toString(), layer.priority, layer.threshold);
+                    Float prev = preservedCurrent.get(layer.key);
+                    if (prev != null && prev > 0f) {
+                        layer.current = prev;
+                        backend.blend(layer.handle, prev, layer.threshold);
+                        layer.lastSent = prev;
+                    }
                 } catch (RuntimeException | LinkageError error) {
                     RemixClient.LOG.warn("Skipping optional RTX config layer {}: {}", layer.key, error.getMessage());
                 }
@@ -156,8 +235,8 @@ final class UpstreamProfileDriver implements AutoCloseable {
                 throw new IllegalStateException("No RTX config option-layers acquired");
             }
             acquired = true;
-            RemixClient.LOG.info("RTX Remix acquired {} upstream config option-layers (time/weather/cave/biomes).",
-                    acquiredCount());
+            RemixClient.LOG.info("RTX Remix acquired {} config option-layers ({} zones, {} biomes, {} dimensions).",
+                    acquiredCount(), zoneLayers.size(), biomeLayers.size(), dimensionLayers.size());
             return true;
         } catch (IOException | RuntimeException | LinkageError error) {
             failed = true;
@@ -167,8 +246,40 @@ final class UpstreamProfileDriver implements AutoCloseable {
         }
     }
 
-    private void addLayer(String key, Path file, float priority, float threshold, boolean smoothed) {
-        layers.put(key, new LiveLayer(key, file, priority, threshold, smoothed));
+    private void discoverSubdir(Path dir, String keyPrefix, String channelPrefix, float priority,
+            List<LiveLayer> targetList) throws IOException {
+        if (!Files.isDirectory(dir)) return;
+        try (var stream = Files.list(dir)) {
+            stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".conf"))
+                    .sorted()
+                    .forEach(p -> {
+                        String fileName = p.getFileName().toString();
+                        String stem = fileName.substring(0, fileName.length() - 5).toLowerCase(Locale.ROOT);
+                        if (!ZoneDefinition.isValidStem(stem)) return;
+                        String key = keyPrefix + stem;
+                        LiveLayer layer = addLayer(key, channelPrefix + stem, p, priority, 0.01f, true);
+                        targetList.add(layer);
+                    });
+        }
+    }
+
+    private LiveLayer addLayer(String key, String channel, Path file, float priority, float threshold, boolean smoothed) {
+        boolean inert = isInertConfFile(file);
+        var layer = new LiveLayer(key, channel, file, priority, threshold, smoothed, inert);
+        layers.put(key, layer);
+        return layer;
+    }
+
+    static boolean isInertConfFile(Path file) {
+        if (file == null || !Files.isRegularFile(file)) return true;
+        try {
+            for (String line : Files.readAllLines(file, StandardCharsets.ISO_8859_1)) {
+                if (ACTIVE_KEY_PATTERN.matcher(line).matches()) return false;
+            }
+        } catch (IOException ignored) {
+            return true;
+        }
+        return true;
     }
 
     int acquiredCount() {
@@ -182,6 +293,14 @@ final class UpstreamProfileDriver implements AutoCloseable {
     void update(boolean atmospheric, long worldTime, float rainStrength, float thunderStrength,
             boolean underwater, boolean inCave, String biomeKey, int renderDistanceChunks,
             boolean distantHorizonsActive, long nowNanos) {
+        update(atmospheric, 0, 0.0, 64.0, 0.0, worldTime, rainStrength, thunderStrength,
+                underwater, inCave, biomeKey, renderDistanceChunks, distantHorizonsActive, nowNanos);
+    }
+
+    void update(boolean atmospheric, int dimensionId, double eyeX, double eyeY, double eyeZ,
+            long worldTime, float rainStrength, float thunderStrength,
+            boolean underwater, boolean inCave, String biomeKey, int renderDistanceChunks,
+            boolean distantHorizonsActive, long nowNanos) {
         if (!ensureAcquired()) return;
         float dt = lastUpdateNanos == 0L ? 0.016f
                 : Math.max(0f, Math.min(MAX_FRAME_DT, (nowNanos - lastUpdateNanos) * 1.0e-9f));
@@ -191,8 +310,12 @@ final class UpstreamProfileDriver implements AutoCloseable {
         float thunder = atmospheric ? UpstreamSkyLights.clamp01(thunderStrength) : 0f;
         TimeStrengths time = atmospheric ? timeLayerStrengths(worldTime) : TimeStrengths.ZERO;
         float viewDistStrength = distantHorizonsActive ? 0f : viewDistanceStrength(renderDistanceChunks);
-        float caveTarget = atmospheric && !underwater && inCave ? 1.0f : 0.0f;
-        String activeBiome = atmospheric && biomeKey != null ? "biome." + biomeKey.toLowerCase(Locale.ROOT) : "";
+        float autoCaveTarget = atmospheric && !underwater && inCave ? 1.0f : 0.0f;
+        String activeBiomeChannel = atmospheric && biomeKey != null
+                ? "mc.biome." + biomeKey.toLowerCase(Locale.ROOT) : "";
+        String activeDimChannel = "mc.dim." + dimensionId;
+        Map<String, Float> customZoneWeights = underwater
+                ? Map.of() : zoneRegistry.channelWeights(dimensionId, eyeX, eyeY, eyeZ);
 
         boolean moving = Math.abs(rain - lastRainTarget) > SEND_EPSILON
                 || Math.abs(thunder - lastThunderTarget) > SEND_EPSILON;
@@ -207,9 +330,21 @@ final class UpstreamProfileDriver implements AutoCloseable {
             apply("time.dusk", time.dusk(), dt);
             apply("time.night", time.night(), dt);
             apply("view_distance", viewDistStrength, dt);
-            if (apply("zone.cave", caveTarget, dt)) moving = true;
-            for (String key : biomeKeys) {
-                if (apply(key, key.equals(activeBiome) ? 1.0f : 0.0f, dt)) moving = true;
+
+            for (LiveLayer zoneLayer : zoneLayers) {
+                float target = customZoneWeights.getOrDefault(zoneLayer.channel, 0f);
+                if ("mc.zone.cave".equals(zoneLayer.channel)) {
+                    target = Math.max(target, autoCaveTarget);
+                }
+                if (apply(zoneLayer, target, dt) && !zoneLayer.inert) moving = true;
+            }
+            for (LiveLayer dimLayer : dimensionLayers) {
+                float target = dimLayer.channel.equals(activeDimChannel) ? 1.0f : 0.0f;
+                if (apply(dimLayer, target, dt) && !dimLayer.inert) moving = true;
+            }
+            for (LiveLayer biomeLayer : biomeLayers) {
+                float target = biomeLayer.channel.equals(activeBiomeChannel) ? 1.0f : 0.0f;
+                if (apply(biomeLayer, target, dt) && !biomeLayer.inert) moving = true;
             }
             if (moving) {
                 settlingHoldRemaining = SETTLING_HOLD_SECONDS;
@@ -222,6 +357,69 @@ final class UpstreamProfileDriver implements AutoCloseable {
             releaseAll();
             RemixClient.LOG.warn("RTX Remix upstream config option-layers failed during update.", error);
         }
+    }
+
+    String defineZone(String[] args, int offset, double x, double y, double z, int dimId) {
+        try {
+            if (!zonesLoaded) loadZonesQuietly();
+            ZoneDefinition def = ZoneDefinition.parseArgs(args, offset, x, y, z, dimId);
+            zoneRegistry.define(def);
+            zoneRegistry.saveToFile(activeZonesFile);
+            boolean hasConf = hasAcquiredChannel(def.channel());
+            return "RTX Remix zone '" + def.name() + "' saved (" + def.channel()
+                    + (hasConf ? ", profile active)." : ", no conf file yet — drop zones/"
+                            + def.channelStem() + ".conf and run /rtxremix conf reload).");
+        } catch (IllegalArgumentException | IOException error) {
+            return "RTX Remix zone error: " + error.getMessage();
+        }
+    }
+
+    String removeZone(String name) {
+        try {
+            if (!zonesLoaded) loadZonesQuietly();
+            ZoneDefinition removed = zoneRegistry.remove(name);
+            if (removed == null) return "RTX Remix: zone '" + name + "' not found.";
+            zoneRegistry.saveToFile(activeZonesFile);
+            return "RTX Remix removed zone '" + removed.name() + "'.";
+        } catch (IOException error) {
+            return "RTX Remix zone error: " + error.getMessage();
+        }
+    }
+
+    String listZones() {
+        if (!zonesLoaded) loadZonesQuietly();
+        List<ZoneDefinition> list = zoneRegistry.list();
+        if (list.isEmpty()) {
+            return "RTX Remix: 0 custom zones defined (bundled confs: cave, reactor, warm_hall).";
+        }
+        var sb = new StringBuilder("RTX Remix zones (").append(list.size()).append("): ");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(" | ");
+            sb.append(list.get(i).toCanonicalLine());
+        }
+        return sb.toString();
+    }
+
+    String statusSummary() {
+        if (!active()) return "RTX Remix config layers inactive.";
+        var sb = new StringBuilder("RTX Remix conf layers: ").append(acquiredCount())
+                .append(" acquired (").append(zoneRegistry.size()).append(" custom zones). Active: ");
+        boolean any = false;
+        for (LiveLayer layer : layers.values()) {
+            if (layer.handle == 0 || layer.current <= 0.001f) continue;
+            if (any) sb.append(", ");
+            sb.append(layer.key).append('=').append(String.format(Locale.ROOT, "%.2f", layer.current));
+            any = true;
+        }
+        if (!any) sb.append("none");
+        return sb.toString();
+    }
+
+    private boolean hasAcquiredChannel(String channel) {
+        for (LiveLayer layer : zoneLayers) {
+            if (layer.handle != 0 && layer.channel.equals(channel)) return true;
+        }
+        return false;
     }
 
     /** Zeroes all dynamic layers when leaving a world (keeps handles acquired for fast re-entry). */
@@ -243,7 +441,10 @@ final class UpstreamProfileDriver implements AutoCloseable {
     }
 
     private boolean apply(String key, float target, float dt) {
-        LiveLayer layer = layers.get(key);
+        return apply(layers.get(key), target, dt);
+    }
+
+    private boolean apply(LiveLayer layer, float target, float dt) {
         if (layer == null || layer.handle == 0) return false;
         float next = layer.smoothed ? smoothStep(layer.current, target, dt) : target;
         boolean stillMoving = layer.smoothed && Math.abs(target - next) > SNAP_EPSILON;
@@ -325,7 +526,9 @@ final class UpstreamProfileDriver implements AutoCloseable {
             layer.lastSent = Float.NaN;
         }
         layers.clear();
-        biomeKeys.clear();
+        biomeLayers.clear();
+        zoneLayers.clear();
+        dimensionLayers.clear();
         acquired = false;
         lastUpdateNanos = 0L;
         settlingHoldRemaining = 0f;

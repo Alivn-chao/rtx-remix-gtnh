@@ -39,6 +39,10 @@ public abstract class AngelicaModelPartMixin {
             require = 0)
     private boolean remixGtnh$captureTemplate(TemplateBuffer template, TesrMaterial material,
             Operation<Boolean> original) {
+        if (RemixClient.isCaptureOnlyActive()) {
+            RemixClient.captureInstancedTemplate(template, lastBoundLocation, material, false);
+            return true;
+        }
         var effective = (TesrMaterial) RemixClient.prepareInstancedTemplateMaterial(template, lastBoundLocation,
                 material);
         boolean queued = original.call(template, effective != null ? effective : material);
@@ -52,6 +56,10 @@ public abstract class AngelicaModelPartMixin {
             require = 0)
     private boolean remixGtnh$captureTemplateWithOrdering(TemplateBuffer template, TesrMaterial material,
             boolean flushBefore, Operation<Boolean> original) {
+        if (RemixClient.isCaptureOnlyActive()) {
+            RemixClient.captureInstancedTemplate(template, lastBoundLocation, material, false);
+            return true;
+        }
         var effective = (TesrMaterial) RemixClient.prepareInstancedTemplateMaterial(template, lastBoundLocation,
                 material);
         boolean queued = original.call(template, effective != null ? effective : material, flushBefore);

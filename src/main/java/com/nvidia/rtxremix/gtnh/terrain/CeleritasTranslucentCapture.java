@@ -24,9 +24,10 @@ public final class CeleritasTranslucentCapture {
     private static final float INWARD = 1f / 256;
     private static final TerrainScene.Layer[] PROFILES = {
             TerrainScene.Layer.WATER, TerrainScene.Layer.WATER_COLD, TerrainScene.Layer.WATER_SWAMP,
+            TerrainScene.Layer.WATER_STILL,
             TerrainScene.Layer.STAINED_GLASS, TerrainScene.Layer.STAINED_GLASS_PANE,
             TerrainScene.Layer.CLEAR_GLASS, TerrainScene.Layer.CLEAR_GLASS_PANE,
-            TerrainScene.Layer.ICE,
+            TerrainScene.Layer.ICE, TerrainScene.Layer.NETHER_PORTAL,
             TerrainScene.Layer.BUILDCRAFT_OIL,
             TerrainScene.Layer.IC2_REINFORCED_GLASS,
             TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
@@ -94,13 +95,19 @@ public final class CeleritasTranslucentCapture {
         var ae2Lamp = optics.ae2QuartzLampBlock();
         var machines = optics.gtMachineBlock();
         var grass = Blocks.grass;
+        var cauldron = Blocks.cauldron;
         int present = 0;
         Block previous = Blocks.air;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     var block = storage.getBlockByExtId(x, y, z);
-                    if (block == previous || block == Blocks.air) continue;
+                    if (block == Blocks.air) continue;
+                    if (block == cauldron) {
+                        if (storage.getExtBlockMetadata(x, y, z) > 0) present |= 256;
+                        continue;
+                    }
+                    if (block == previous) continue;
                     previous = block;
                     if (clearGlass && block == glass) present |= 1;
                     else if (clearGlass && block == glassPane) present |= 2;
@@ -135,15 +142,21 @@ public final class CeleritasTranslucentCapture {
     static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
             boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines) {
         return captureOpaque(opaque, optics, clearGlass, blockAt, metaAt, machines,
-                clearGlass ? 255 : (4 | 8 | 16 | 32 | 64 | 128));
+                clearGlass ? 511 : (4 | 8 | 16 | 32 | 64 | 128 | 256));
     }
 
     private static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
             boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines, int present) {
         boolean hasGlass = (present & (1 | 2 | 4 | 32 | 64 | 128)) != 0;
         boolean hasOpaque = (present & (8 | 16)) != 0;
-        if (!hasGlass && !hasOpaque) return List.of(opaque);
+        boolean hasCauldron = (present & 256) != 0 && Blocks.water != null;
+        if (!hasGlass && !hasOpaque && !hasCauldron) return List.of(opaque);
         if (hasGlass) optics.sprites.beginCapture();
+        SpriteBounds cauldronWaterSprite = hasCauldron ? SpriteBounds.of(Blocks.water.getIcon(1, 0)) : null;
+        WaterAt cauldronWaterAt = cauldronWaterSprite == null ? (x, y, z) -> null : (x, y, z) -> {
+            var block = blockAt.at(x, y, z);
+            return block == Blocks.cauldron && (metaAt.at(x, y, z) & 15) > 0 ? TerrainScene.Layer.WATER_STILL : null;
+        };
         GlassAt glassAt = !hasGlass ? null : (x, y, z) -> {
             var block = blockAt.at(x, y, z);
             if (block == null) return null;
@@ -167,8 +180,8 @@ public final class CeleritasTranslucentCapture {
             if (machines != null && block == machines) return TerrainScene.Layer.MACHINE;
             return Blocks.grass != null && block == Blocks.grass ? TerrainScene.Layer.GRASS_BLOCK : null;
         };
-        var surfaces = classify(new Input(opaque.format(), opaque.vertices()), null, null,
-                (x, y, z) -> null, glassAt, opaque.layer(), opaqueAt);
+        var surfaces = classify(new Input(opaque.format(), opaque.vertices()), cauldronWaterSprite, null,
+                cauldronWaterAt, glassAt, opaque.layer(), opaqueAt);
         return surfaces.isEmpty() ? List.of(opaque) : surfaces;
     }
 
@@ -263,7 +276,7 @@ public final class CeleritasTranslucentCapture {
             if (layer == null || !layer.isGlass()) return null;
             // These renderers use metadata zero for their texture even if the block stores state.
             int variant = switch (layer) {
-                case ICE, BLOOD_STAINED_GLASS, BOTANIA_MANA_GLASS, BOTANIA_ELF_GLASS, BOTANIA_BIFROST_GLASS,
+                case ICE, NETHER_PORTAL, BLOOD_STAINED_GLASS, BOTANIA_MANA_GLASS, BOTANIA_ELF_GLASS, BOTANIA_BIFROST_GLASS,
                         TECTECH_QUANTUM_GLASS, TECTECH_GODFORGE_GLASS -> 0;
                 default -> meta;
             };

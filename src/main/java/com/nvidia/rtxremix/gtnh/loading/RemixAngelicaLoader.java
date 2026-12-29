@@ -48,6 +48,15 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         if (hasDynamicLightsClass()) {
             mixins.add("AngelicaDynamicLightsMixin");
         }
+        if (hasClass("com/gtnewhorizons/angelica/rendering/items/BlockRenderListManager.class")) {
+            mixins.add("AngelicaBlockItemCacheMixin");
+        }
+        if (hasClass("com/gtnewhorizons/angelica/rendering/items/ItemRenderListManager.class")) {
+            mixins.add("AngelicaItem2DCacheMixin");
+        }
+        if (hasClass("com/gtnewhorizons/angelica/rendering/tesr/TranslucentPeel.class")) {
+            mixins.add("AngelicaTranslucentPeelMixin");
+        }
         if (Boolean.getBoolean("rtxremix.gtnh.captureAe2") && loadedMods.contains("appliedenergistics2")) {
             mixins.addAll(List.of("CeleritasAe2BuildMixin", "CeleritasAe2MeshingMixin", "CeleritasAe2ThreadingMixin"));
         }

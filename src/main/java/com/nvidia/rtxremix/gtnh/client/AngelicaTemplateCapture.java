@@ -16,10 +16,10 @@ import java.util.WeakHashMap;
 
 import static com.nvidia.rtxremix.gtnh.client.WorldEntityCapture.colorByte;
 import static org.lwjgl.opengl.GL11.GL_POLYGON_OFFSET_FILL;
-import static org.lwjgl.opengl.GL11.GL_STENCIL_TEST;
 
 /** Imports Angelica's queued geometry while the owner and the original draw state are active. */
 final class AngelicaTemplateCapture {
+    static final Object SKIP_HOST_DRAW = new Object();
     private static final int MAX_TEMPLATE_COPIES = 128;
     private static final int MAX_DEPTH_ONLY_MATERIALS = 256;
     private static final IdentityHashMap<TesrMaterial, TesrMaterial> DEPTH_ONLY_MATERIALS = new IdentityHashMap<>();
@@ -37,13 +37,15 @@ final class AngelicaTemplateCapture {
     Object capture(Object owner, Object hostTemplate, ResourceLocation texture, Object hostMaterial,
             boolean usesTextureMatrix, boolean tesr, boolean allowDepthOnly) {
         if (!(hostTemplate instanceof TemplateBuffer template) || !(hostMaterial instanceof TesrMaterial material)
-                || texture == null || material.special() != TesrMaterial.SpecialRender.NONE || material.shader() != null
+                || texture == null || material.shader() != null
                 || material.isDepthEqual() || material.isDepthOnly()) return hostMaterial;
+        boolean beaconBeam = material.special() == TesrMaterial.SpecialRender.BEACON_BEAM;
+        if (!beaconBeam && material.special() != TesrMaterial.SpecialRender.NONE) return hostMaterial;
         boolean blended = material.transparency() == TesrMaterial.Transparency.TRANSLUCENT;
         if (!blended && (material.transparency() != TesrMaterial.Transparency.OPAQUE || material.isNoDepthWrite())) {
             return hostMaterial;
         }
-        if (!entities.acceptsTemplate(blended) || GLSMEnable.glIsEnabled(GL_STENCIL_TEST)
+        if (!entities.acceptsTemplate(blended) || !WorldEntityCapture.unrestrictiveStencil(true)
                 || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return hostMaterial;
         var topology = Primitive.of(template.drawMode);
         if (topology == null || !Float.isFinite(material.cutoutAlpha())) return hostMaterial;
@@ -52,20 +54,26 @@ final class AngelicaTemplateCapture {
                 ? colorByte(material.colorAlpha()) << 24 | colorByte(material.colorBlue()) << 16
                         | colorByte(material.colorGreen()) << 8 | colorByte(material.colorRed())
                 : WorldEntityCapture.currentColorAbgr(true);
-        Matrix4fc matrix = usesTextureMatrix ? GLSMTextures.getTextures().getTextureUnitMatrix(0) : null;
+        Matrix4fc matrix = (usesTextureMatrix || beaconBeam) ? GLSMTextures.getTextures().getTextureUnitMatrix(0) : null;
         if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) != 0) matrix = null;
         var geometry = geometry(template, topology, tint, matrix);
         if (geometry == null) return hostMaterial;
-        var surface = new EntitySurface(material.cutoutAlpha() > 0f ? colorByte(material.cutoutAlpha()) : -1, blended);
-        boolean depthOnly = entities.captureTemplate(owner, texture, surface, geometry, source, camera, tesr,
-                allowDepthOnly && !blended && matrix == null && canUseDepthOnly(material));
-        return depthOnly ? toDepthOnlyMaterial(material) : hostMaterial;
+        EntitySurface.Mode mode = beaconBeam
+                ? (blended ? EntitySurface.Mode.EMISSIVE : EntitySurface.Mode.EMISSIVE_CUTOUT)
+                : WorldEntityCapture.classifySurfaceMode(owner, blended, false);
+        var surface = new EntitySurface(material.cutoutAlpha() > 0f ? colorByte(material.cutoutAlpha()) : -1, blended, mode);
+        boolean captured = entities.captureTemplate(owner, texture, surface, geometry, source, camera, tesr,
+                allowDepthOnly && !blended && !beaconBeam && matrix == null && canUseDepthOnly(material));
+        if (beaconBeam && blended && entities.lastTemplateCaptured()) {
+            return SKIP_HOST_DRAW;
+        }
+        return captured ? toDepthOnlyMaterial(material) : hostMaterial;
     }
 
     Object prepareDepthOnlyMaterial(Object owner, Object hostTemplate, ResourceLocation texture, Object hostMaterial) {
         if (!(hostTemplate instanceof TemplateBuffer template) || !(hostMaterial instanceof TesrMaterial material)
                 || texture == null || !canUseDepthOnly(material)) return hostMaterial;
-        if (!entities.acceptsTemplate(false) || GLSMEnable.glIsEnabled(GL_STENCIL_TEST)
+        if (!entities.acceptsTemplate(false) || !WorldEntityCapture.unrestrictiveStencil(true)
                 || GLSMEnable.glIsEnabled(GL_POLYGON_OFFSET_FILL)) return hostMaterial;
         var topology = Primitive.of(template.drawMode);
         if (topology == null) return hostMaterial;

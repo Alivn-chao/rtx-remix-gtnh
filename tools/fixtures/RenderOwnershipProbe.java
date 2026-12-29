@@ -100,6 +100,7 @@ final class RenderOwnershipProbe {
                 verifyCutoutFrameOverOptics(false);
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
+                verifyHandOwnership();
                 verifyDirectFrameOutput();
                 verifyDirectFrameModelsAndOptics();
                 verifyOpaqueRegions();
@@ -1472,6 +1473,69 @@ final class RenderOwnershipProbe {
             var depth = stack.mallocFloat(1);
             glReadPixels(pixel, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
             return depth.get(0);
+        }
+    }
+
+    private static void verifyHandOwnership() {
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8), depth = texture(GL_DEPTH_COMPONENT32F);
+        int rays = texture(GL_RGBA8), reduced = texture(GL_R32F, 11);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            require(target != null, "hand framebuffer");
+            int[] background = new int[WIDTH], ray = new int[WIDTH];
+            float[] worldDepth = new float[WIDTH], handDepth = new float[WIDTH], low = new float[11];
+            Arrays.fill(ray, RTX);
+            Arrays.fill(worldDepth, OPAQUE);
+            Arrays.fill(handDepth, 1f);
+            handDepth[2] = 0.25f;
+            Arrays.fill(low, 0.4f);
+            depths(reduced, low);
+            for (int trial = 0; trial < 16; trial++) {
+                boolean invalid = (trial & 1) != 0;
+                boolean nativeHand = (trial & 2) != 0;
+                boolean live = (trial & 4) != 0;
+                boolean direct = (trial & 8) != 0;
+                var output = direct ? TerrainComposite.WorldOutput.DIRECT_IF_COVERED : TerrainComposite.WorldOutput.CHECK_ALPHA;
+                var access = live ? LIVE : TerrainComposite.RasterAccess.COPIES;
+                String label = output + " " + access + " native=" + nativeHand + " invalid=" + invalid;
+                // Prime the second tile with a different color in the preceding full copy.
+                // Sparse frames must compare this unchanged tile against the current reference.
+                Arrays.fill(background, HOST_BACKGROUND);
+                if (!live) background[WIDTH - 1] = HOST_BLEND;
+                colors(host, background);
+                depths(depth, worldDepth);
+                colors(rays, ray);
+                if (invalid) glTextureSubImage2D(rays, 0, 1, 0, 1, 1, GL_RGBA, GL_FLOAT, new float[] {1, 0, 0, 0});
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                require(composite.checkpointLateRaster(target), "late checkpoint " + label);
+                require(!composite.isNativeHandOwned(), "stale hand ownership " + label);
+                require(composite.checkpointBeforeHand(target), "hand checkpoint " + label);
+                background[1] = HOST_OVERLAY;
+                colors(host, background);
+                depths(depth, handDepth);
+                composite.markHandDrawn();
+                composite.setNativeHandOwned(nativeHand);
+                var stats = new FramePathStats(1);
+                composite.frameStats(stats);
+                require(composite.drawTerrain(target, rays, reduced, 0.05f, 256f, false, 0, 0, null,
+                        true, true, null, false, output, access, false), "draw " + label);
+                require(readColor(1) == (nativeHand && !invalid ? RTX : HOST_OVERLAY), "color-only hand " + label);
+                require(readColor(2) == (nativeHand ? RTX : HOST_BACKGROUND), "depth-only hand " + label);
+                require(Math.abs(readDepth(2) - 0.25f) < 1e-5f, "hand depth " + label);
+                require(readColor(WIDTH - 1) == RTX, "unchanged world mistaken for hand " + label);
+                require(stats.status().contains("borrowedHandDepth=" + (live && BORROW_DEPTH ? 1 : 0)), stats.status());
+                require(glGetError() == GL_NO_ERROR, "hand GL error " + label);
+            }
+            System.out.println("PASS hand ownership, stale tiles, reduced depth and invalid alpha (16 cases)");
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {host, depth, rays, reduced});
         }
     }
 

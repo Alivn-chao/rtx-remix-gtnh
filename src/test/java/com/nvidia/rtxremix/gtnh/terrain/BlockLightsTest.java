@@ -1,5 +1,6 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.core.BlockLightRuleSpec;
 import com.nvidia.rtxremix.core.LightReachability;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockGlowstone;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +27,80 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
+    @Test
+    void disabledLightsDoNotConsumeSlotsWhenTheRoomIsFull() {
+        var controls = BlockLightIntensityControls.snapshot();
+        try {
+            BlockLightIntensityControls.resetDefaults();
+            var torch = BlockLightIntensityControls.Category.TORCH;
+            var all = new ArrayList<BlockLights.Source>();
+            for (int i = 0; i < 256; ++i) {
+                all.add(new BlockLights.Source(i % 16, 64, i / 16, 14, BlockLights.Emitter.TORCH, 5, false));
+            }
+            for (int i = 0; i < 128; ++i) {
+                all.add(new BlockLights.Source(24 + i % 16, 64, i / 16, 15, BlockLights.Emitter.GENERIC, 0, true));
+            }
+            var lights = new BlockLights(null, false, 0);
+            lights.setMaxLights(128);
+            for (float scale : new float[]{1f, 0f, 1f, 0f}) {
+                BlockLightIntensityControls.set(torch, scale);
+                assertTrue(lights.beginFrame(8, 64, 8, 0, 0));
+                lights.gather(all);
+                lights.draw();
+                assertEquals(128, lights.activeCount(), lights.selectionStatus());
+                if (scale == 0) assertTrue(lights.selectionStatus().contains("eligible=128 budgetDropped=0"));
+            }
+        } finally {
+            BlockLightIntensityControls.applyAll(controls);
+        }
+    }
+
+    @Test
+    void userRuleUsesItsOwnCategoryBeforeBudgetSelection() {
+        var controls = BlockLightIntensityControls.snapshot();
+        try {
+            var entry = BlockLightRuleSpec.parseRuleJson("sample", """
+                    {"blocks":["minecraft:torch"],"light":{"type":"sphere","category":"torch","radius":0.2}}
+                    """).lights().get(0);
+            var category = BlockLightIntensityControls.Category.TORCH;
+            var rule = new BlockLightRuleManager.ResolvedLight(entry, 4, 64, 0, ForgeDirection.UP,
+                    BlockLightColor.NEUTRAL, 14, category);
+            var source = new BlockLights.Source(4, 64, 0, 14, BlockLights.Emitter.RULE, 0, false,
+                    null, rule.color(), 1, rule);
+            BlockLightIntensityControls.set(BlockLightIntensityControls.Category.GENERIC, 0f);
+            var lights = new BlockLights(null, true, 64);
+            for (float scale : new float[]{1f, 0f, 1f}) {
+                BlockLightIntensityControls.set(category, scale);
+                assertTrue(lights.beginFrame(0, 64, 0, 0, 0));
+                lights.gather(List.of(source));
+                lights.draw();
+                int expected = scale == 0 ? 0 : 1;
+                assertEquals(expected, lights.activeCount());
+                assertTrue(lights.selectionStatus().contains("eligible=" + expected + " budgetDropped=0"));
+            }
+        } finally {
+            BlockLightIntensityControls.applyAll(controls);
+        }
+    }
+
+    @Test
+    void powerFilteringFollowsIntensityChangesAtFixedCamera() {
+        var controls = BlockLightIntensityControls.snapshot();
+        try {
+            var all = List.of(new BlockLights.Source(96, 64, 0, 14, BlockLights.Emitter.TORCH, 5, false));
+            var lights = new BlockLights(null, true, 64);
+            for (float scale : new float[]{1f, 4f, 0.25f}) {
+                BlockLightIntensityControls.set(BlockLightIntensityControls.Category.TORCH, scale);
+                assertTrue(lights.beginFrame(0, 64, 0, 0, 0));
+                lights.gather(all);
+                lights.draw();
+                assertEquals(scale == 4f ? 1 : 0, lights.activeCount(), lights.selectionStatus());
+            }
+        } finally {
+            BlockLightIntensityControls.applyAll(controls);
+        }
+    }
+
     @Test
     void sharedEmissionCoordinatesKeepEveryTorchAndMultipartOffsetAcrossWorldOrigins() {
         int x = -29_000_000, z = 29_000_000;
@@ -803,6 +879,181 @@ class BlockLightsTest {
                 new BlockLights.Candidate(widePanel, 15.94))), chosen, 1);
         assertTrue(chosen.contains(widePanel));
         assertFalse(chosen.contains(all.get(1)));
+    }
+
+    @Test
+    void furnaceEmitsWarmRectOnFrontFaceInsteadOfOverheadSphere() {
+        assertEquals(ForgeDirection.NORTH, BlockLights.furnaceFacing(2));
+        assertEquals(ForgeDirection.SOUTH, BlockLights.furnaceFacing(3));
+        assertEquals(ForgeDirection.WEST, BlockLights.furnaceFacing(4));
+        assertEquals(ForgeDirection.EAST, BlockLights.furnaceFacing(5));
+        assertEquals(ForgeDirection.SOUTH, BlockLights.furnaceFacing(0));
+
+        var stone = new Block(Material.rock) {};
+        var air = new Block(Material.air) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        var neighbors = new EnumMap<ForgeDirection, Block>(ForgeDirection.class);
+        var world = mockNeighbors(10, 64, 20, neighbors, air);
+
+        var sources = new ArrayList<BlockLights.Source>();
+        BlockLights.addFurnaceFace(sources, world, 10, 64, 20, 3, 13); // SOUTH (+Z)
+        assertEquals(1, sources.size());
+        var south = sources.get(0);
+        assertEquals(BlockLights.Emitter.FURNACE_FACE, south.type());
+        assertTrue(south.usesBlockLightBudget());
+        var southInfo = BlockLights.describe(south, 0, 0);
+        assertNull(southInfo.sphereExt);
+        assertNotNull(southInfo.rectExt);
+        assertEquals(10.5f, southInfo.rectExt.position.x, 1e-4f);
+        assertEquals(64.375f, southInfo.rectExt.position.y, 1e-4f); // Front firebox, not 65.06 overhead
+        assertEquals(21.008f, southInfo.rectExt.position.z, 1e-4f);
+        assertEquals(1f, southInfo.rectExt.direction.z, 1e-4f);
+        assertEquals(0.75f, southInfo.rectExt.xSize, 1e-4f);
+        assertEquals(0.50f, southInfo.rectExt.ySize, 1e-4f);
+        assertTrue(southInfo.radiance.x > southInfo.radiance.y && southInfo.radiance.y > southInfo.radiance.z);
+
+        // EAST (+X) swaps u (vertical) and v (horizontal) so width stays horizontal and height stays vertical.
+        sources.clear();
+        BlockLights.addFurnaceFace(sources, world, 10, 64, 20, 5, 13);
+        var eastInfo = BlockLights.describe(sources.get(0), 0, 0);
+        assertEquals(11.008f, eastInfo.rectExt.position.x, 1e-4f);
+        assertEquals(64.375f, eastInfo.rectExt.position.y, 1e-4f);
+        assertEquals(0.50f, eastInfo.rectExt.xSize, 1e-4f);
+        assertEquals(0.75f, eastInfo.rectExt.ySize, 1e-4f);
+        assertEquals(1f, eastInfo.rectExt.direction.x, 1e-4f);
+
+        // Solid block directly blocking the furnace front suppresses the face light.
+        neighbors.put(ForgeDirection.EAST, stone);
+        sources.clear();
+        BlockLights.addFurnaceFace(sources, world, 10, 64, 20, 5, 13);
+        assertTrue(sources.isEmpty());
+    }
+
+    @Test
+    void activeBrickedBlastFurnaceEmitsFrontRectAndInteriorLavaEmitsUpwardRect() {
+        assertTrue(BlockLights.isBrickedBlastFurnaceClassName(
+                "gregtech.common.tileentities.machines.multi.MTEBrickedBlastFurnace"));
+        assertFalse(BlockLights.isBrickedBlastFurnaceClassName(
+                "gregtech.api.metatileentity.implementations.MTEBasicMachine"));
+        assertNull(BlockLights.activeBrickedBlastFurnaceFacing(new FakeGtTile(new Object(), true, ForgeDirection.NORTH)));
+
+        var brick = new Block(Material.rock) {};
+        var lava = new Block(Material.lava) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        var air = new Block(Material.air) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+
+        // Controller front grate faces NORTH (-Z) into air.
+        var frontNeighbors = new EnumMap<ForgeDirection, Block>(ForgeDirection.class);
+        var frontWorld = mockNeighbors(10, 64, 20, frontNeighbors, air);
+        var controllerLights = new ArrayList<BlockLights.Source>();
+        BlockLights.addBrickedBlastFurnaceFace(controllerLights, frontWorld, 10, 64, 20, ForgeDirection.NORTH);
+        assertEquals(1, controllerLights.size());
+        var bbfFront = controllerLights.get(0);
+        assertEquals(BlockLights.Emitter.FURNACE_FACE, bbfFront.type());
+        assertTrue(bbfFront.usesBlockLightBudget());
+        var bbfInfo = BlockLights.describe(bbfFront, 0, 0);
+        assertNull(bbfInfo.sphereExt);
+        assertNotNull(bbfInfo.rectExt);
+        assertEquals(10.5f, bbfInfo.rectExt.position.x, 1e-4f);
+        assertEquals(64.5f, bbfInfo.rectExt.position.y, 1e-4f);
+        assertEquals(19.992f, bbfInfo.rectExt.position.z, 1e-4f);
+        assertEquals(-1f, bbfInfo.rectExt.direction.z, 1e-4f);
+        assertEquals(0.50f, bbfInfo.rectExt.xSize, 1e-4f);
+        assertEquals(0.375f, bbfInfo.rectExt.ySize, 1e-4f);
+
+        // Lower interior lava block (meta=1): 4 brick walls, brick floor, upper lava above -> 0 exposed faces.
+        var lowerNeighbors = new EnumMap<ForgeDirection, Block>(ForgeDirection.class);
+        for (var side : ForgeDirection.VALID_DIRECTIONS) lowerNeighbors.put(side, brick);
+        lowerNeighbors.put(ForgeDirection.UP, lava);
+        var lowerLights = new ArrayList<BlockLights.Source>();
+        BlockLights.addLavaFaces(lowerLights, mockNeighbors(10, 64, 21, lowerNeighbors, air), 10, 64, 21, 1, 15);
+        assertTrue(lowerLights.isEmpty());
+
+        // Upper interior lava block (meta=1): 4 brick walls, lower lava below, open chimney air above -> 1 UP rect.
+        var upperNeighbors = new EnumMap<ForgeDirection, Block>(ForgeDirection.class);
+        for (var side : ForgeDirection.VALID_DIRECTIONS) upperNeighbors.put(side, brick);
+        upperNeighbors.put(ForgeDirection.DOWN, lava);
+        upperNeighbors.put(ForgeDirection.UP, air);
+        var upperLights = new ArrayList<BlockLights.Source>();
+        BlockLights.addLavaFaces(upperLights, mockNeighbors(10, 65, 21, upperNeighbors, air), 10, 65, 21, 1, 15);
+        assertEquals(1, upperLights.size());
+        var lavaTop = upperLights.get(0);
+        assertEquals(BlockLights.Emitter.LAVA_FACE, lavaTop.type());
+        assertTrue(lavaTop.usesBlockLightBudget());
+        var lavaInfo = BlockLights.describe(lavaTop, 0, 0);
+        assertNull(lavaInfo.sphereExt);
+        assertNotNull(lavaInfo.rectExt);
+        assertEquals(65.0f + 7f / 9f + 0.008f, lavaInfo.rectExt.position.y, 1e-4f);
+        assertEquals(1f, lavaInfo.rectExt.direction.y, 1e-4f);
+        assertEquals(0.98f, lavaInfo.rectExt.xSize, 1e-4f);
+        assertEquals(0.98f, lavaInfo.rectExt.ySize, 1e-4f);
+    }
+
+    @Test
+    void lavaPoolFacesMergeCoplanarSameHeightWithoutMergingDifferentLiquidSteps() {
+        var lava = new Block(Material.lava) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        var stone = new Block(Material.rock) {};
+        var air = new Block(Material.air) {
+            @Override public boolean isOpaqueCube() { return false; }
+        };
+        // 3x2 still lava (meta=0) at x=0..2, z=0..1 and 1x2 flowing lava (meta=1) at x=3, z=0..1.
+        IBlockAccess poolWorld = (IBlockAccess) Proxy.newProxyInstance(IBlockAccess.class.getClassLoader(),
+                new Class<?>[]{IBlockAccess.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("getBlock")) throw new AssertionError(method);
+                    int x = (int) args[0], y = (int) args[1], z = (int) args[2];
+                    if (y == 65) return air;
+                    if (y == 64 && x >= 0 && x <= 3 && z >= 0 && z <= 1) return lava;
+                    return stone;
+                });
+        var raw = new ArrayList<BlockLights.Source>();
+        for (int x = 0; x <= 3; x++) {
+            int meta = x <= 2 ? 0 : 1;
+            for (int z = 0; z <= 1; z++) {
+                BlockLights.addLavaFaces(raw, poolWorld, x, 64, z, meta, 15);
+            }
+        }
+        assertEquals(8, raw.size());
+        double fluxBefore = totalRedFlux(raw);
+        var merged = BlockLights.mergeCoplanarFaces(raw);
+        // 3x2 meta=0 merges to 1 rect; 1x2 meta=1 stays separate at its lower surface height -> 2 rects total.
+        assertEquals(2, merged.size());
+        assertEquals(fluxBefore, totalRedFlux(merged), 0.01);
+    }
+
+    public static final class FakeGtTile extends TileEntity {
+        private final Object mte;
+        private final boolean active;
+        private final ForgeDirection front;
+
+        FakeGtTile(Object mte, boolean active, ForgeDirection front) {
+            this.mte = mte;
+            this.active = active;
+            this.front = front;
+        }
+
+        public Object getMetaTileEntity() { return mte; }
+        public boolean isActive() { return active; }
+        public ForgeDirection getFrontFacing() { return front; }
+    }
+
+    private static IBlockAccess mockNeighbors(int cx, int cy, int cz, Map<ForgeDirection, Block> neighbors, Block fallback) {
+        return (IBlockAccess) Proxy.newProxyInstance(IBlockAccess.class.getClassLoader(),
+                new Class<?>[]{IBlockAccess.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("getBlock")) throw new AssertionError(method);
+                    int x = (int) args[0], y = (int) args[1], z = (int) args[2];
+                    for (var side : ForgeDirection.VALID_DIRECTIONS) {
+                        if (x == cx + side.offsetX && y == cy + side.offsetY && z == cz + side.offsetZ) {
+                            return neighbors.getOrDefault(side, fallback);
+                        }
+                    }
+                    throw new AssertionError("Unexpected neighbor query: " + x + "," + y + "," + z);
+                });
     }
 
     private static double totalRedFlux(List<BlockLights.Source> sources) {

@@ -1022,3 +1022,9 @@ RTX 5070 隐藏 OpenGL 窗口，321×137，32 个静态区段各 2 个三角形�
 独立 461 项 JVM 和三组各 56 项离屏（默认、partialShapeDepth=false、reuseSectionDepthMasks=false），集成 557 项和两组各 56 项（默认、mixedOpticsRegions=true 加 borrowHostDepth=false），两份夜间各 224 项。均无失败。数据针对局部深度层，未推算游戏 FPS。
 
 叶缝水面离屏回归（AMD Radeon Graphics）。JVM 338 + 123 通过，reobfJar 成功。发布包 RenderOwnershipProbe 默认和 mixedOpticsRegions=true / borrowHostDepth=false 各 57 条 PASS，NightCutoutProbe 224 项通过。无 Runtime、游戏或帧耗时结论。
+
+## 2026-12-29 · 主线合并与灯光、手部回归
+
+- GTNH 2.9.3 依赖、Java 25，离线运行 `:test :renderer-core:test :reobfJar`。宿主 380 项、核心 177 项全部通过，无跳过。JAR SHA-256 为 `3B1F6445DE835956C80C6618063DB1BD6379A58E682922B84EE544A40F09EC51`。
+- 灯光对照使用 256 支近处火把、128 盏其他灯和 128 个名额。关闭火把时，旧版本只激活 8 盏，修正后激活 128 盏。三项新增回归在 `9ffcc02` 均失败，合并结果全部通过。
+- RTX 5070 隐藏窗口运行 `RenderOwnershipProbe`，默认、混合光学区域并禁用深度借用、稀疏颜色并启用不透明区域、上述两组开关组合，各通过 58 组检查，每组配置包含 16 种手部组合。仅还原旧手部读色时，稀疏颜色加深度借用在 `DIRECT_IF_COVERED` 下误判未变化的地形。另有 `NightCutoutProbe` 224 项夜间比较通过。未测游戏帧时间或实机画质。

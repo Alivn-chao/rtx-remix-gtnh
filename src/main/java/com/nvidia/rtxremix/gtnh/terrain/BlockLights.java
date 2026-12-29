@@ -11,6 +11,7 @@ import com.nvidia.rtxremix.LightInfoSphereEXT;
 import com.nvidia.rtxremix.core.RemixLightStore;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockFurnace;
 import net.minecraft.block.BlockTorch;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
@@ -20,6 +21,7 @@ import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.joml.Vector3f;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -49,6 +51,14 @@ final class BlockLights {
     private static final float TORCH_RADIUS = 0.08f;
     static final float TORCH_POWER = power(new Source(0, 0, 0, 14, Emitter.TORCH, 0, false));
     private static final float GLOWSTONE_FACE_SIZE = 0.98f;
+    private static final float FURNACE_FACE_WIDTH = 12f / 16f;
+    private static final float FURNACE_FACE_HEIGHT = 8f / 16f;
+    private static final double FURNACE_FACE_CENTER_Y = 0.375;
+    private static final float BRICKED_BLAST_FURNACE_FACE_WIDTH = 8f / 16f;
+    private static final float BRICKED_BLAST_FURNACE_FACE_HEIGHT = 6f / 16f;
+    private static final double BRICKED_BLAST_FURNACE_CENTER_Y = 0.5;
+    private static final int BRICKED_BLAST_FURNACE_LEVEL = 14;
+    private static final float BRICKED_BLAST_FURNACE_RADIANCE = 252f;
     private static final float LANTERN_FACE_WIDTH = 4.5f / 16f;
     private static final float LANTERN_FACE_HEIGHT = 5.0f / 16f;
     private static final double LANTERN_HALF_WIDTH = 3.0 / 16.0;
@@ -59,6 +69,13 @@ final class BlockLights {
     private static final float GLOWSTONE_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
             * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
             / (6 * GLOWSTONE_FACE_SIZE * GLOWSTONE_FACE_SIZE);
+    // Match one hemisphere of the former sphere's flux on a single front furnace opening or exposed lava face.
+    private static final float FURNACE_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
+            * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
+            / (2 * FURNACE_FACE_WIDTH * FURNACE_FACE_HEIGHT);
+    private static final float LAVA_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
+            * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
+            / (2 * GLOWSTONE_FACE_SIZE * GLOWSTONE_FACE_SIZE);
     private static final float LANTERN_RADIANCE_PER_LEVEL = GENERIC_RADIANCE_PER_LEVEL
             * (float) (4 * Math.PI * GENERIC_LIGHT_RADIUS * GENERIC_LIGHT_RADIUS)
             / (4 * LANTERN_FACE_WIDTH * LANTERN_FACE_HEIGHT);
@@ -71,7 +88,13 @@ final class BlockLights {
     };
     private static final int FLAG_LANTERN = 1;
     private static final int FLAG_FULL_AREA_LAMP = 2;
+    private static final int FLAG_GT_MACHINE = 4;
     private static final ConcurrentHashMap<Block, Byte> BLOCK_FLAGS = new ConcurrentHashMap<>();
+    private static final ClassValue<GtMachineAccess> GT_MACHINE_ACCESS = new ClassValue<>() {
+        @Override protected GtMachineAccess computeValue(Class<?> type) {
+            return GtMachineAccess.inspect(type);
+        }
+    };
     private final RetainedLightRegistry<EmitterKey, Placement> active;
     private final LightReachability connectivity;
     private final float threshold;
@@ -84,6 +107,7 @@ final class BlockLights {
     private double cameraX, cameraY, cameraZ;
     private int originX, originZ;
     private int reconciledOriginX, reconciledOriginZ;
+    private long reconciledIntensityGeneration = -1L;
     private boolean reconciled;
     private boolean dirty = true;
     private boolean selectionDependsOnCamera = true;
@@ -91,7 +115,7 @@ final class BlockLights {
     private int indicatorCount;
     private int reconcileCount;
     private int maxLights = MAX_LIGHTS;
-    private int sources, mergedAway, outOfRange, occluded, lowEnergy, eligible, budgetDropped;
+    private int sources, mergedAway, outOfRange, occluded, lowEnergy, muted, eligible, budgetDropped;
     private long selectedIn, selectedOut;
 
     BlockLights(RemixLightStore lights) {
@@ -124,6 +148,10 @@ final class BlockLights {
         Block previous = null;
         boolean solid = false;
         ModLampColors.Kind lampKind = ModLampColors.Kind.OTHER;
+        boolean gtMachine = false;
+        boolean furnaceBlock = false;
+        boolean hasCustomRules = false;
+        boolean alwaysInspect = false;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
@@ -132,6 +160,11 @@ final class BlockLights {
                     if (previous != block) {
                         previous = block;
                         lampKind = ModLampColors.kind(block);
+                        gtMachine = isGtMachineBlock(block);
+                        furnaceBlock = block instanceof BlockFurnace;
+                        hasCustomRules = BlockLightRuleManager.hasMatchingRules(block);
+                        alwaysInspect = lampKind != ModLampColors.Kind.OTHER || block == Blocks.glowstone
+                                || gtMachine || furnaceBlock || hasCustomRules;
                         // Only vanilla full opaque cubes can prove a wall. Modded shapes, doors,
                         // leaves, water and glass stay traversable even if they obscure skylight.
                         if (mask != null) {
@@ -141,9 +174,17 @@ final class BlockLights {
                         }
                     }
                     if (solid) mask.markSolid(x, y, z);
-                    if (lampKind == ModLampColors.Kind.OTHER && block != Blocks.glowstone
-                            && sectionStorage.getExtBlocklightValue(x, y, z) == 0) continue;
+                    if (!alwaysInspect && sectionStorage.getExtBlocklightValue(x, y, z) == 0) continue;
                     int wx = section.x() + x, wy = section.y() + y, wz = section.z() + z;
+                    if (hasCustomRules) {
+                        int meta = sectionStorage.getExtBlockMetadata(x, y, z);
+                        var custom = BlockLightRuleManager.resolve(block, meta, world, wx, wy, wz, atlas);
+                        if (!custom.isEmpty()) {
+                            if (lights == null) lights = new ArrayList<>();
+                            lights.addAll(custom);
+                            continue;
+                        }
+                    }
                     if (lampKind == ModLampColors.Kind.ANTI_BLOCK) {
                         int meta = sectionStorage.getExtBlockMetadata(x, y, z);
                         var fixture = ModLampColors.antiBlockPanel(meta, meta == 0 ? null : atlas.lightColor(block, world, wx, wy, wz));
@@ -187,9 +228,27 @@ final class BlockLights {
                             continue;
                         }
                     }
+                    if (gtMachine) {
+                        var front = activeBrickedBlastFurnaceFacing(world.getTileEntity(wx, wy, wz));
+                        if (front != null) {
+                            if (lights == null) lights = new ArrayList<>();
+                            addBrickedBlastFurnaceFace(lights, world, wx, wy, wz, front);
+                            continue;
+                        }
+                    }
                     int level = Math.min(15, block.getLightValue(world, wx, wy, wz));
                     if (level <= 0) continue;
                     if (lights == null) lights = new ArrayList<>();
+                    if (furnaceBlock) {
+                        int meta = sectionStorage.getExtBlockMetadata(x, y, z);
+                        addFurnaceFace(lights, world, wx, wy, wz, meta, level);
+                        continue;
+                    }
+                    if (block.getMaterial() == Material.lava) {
+                        int meta = sectionStorage.getExtBlockMetadata(x, y, z);
+                        addLavaFaces(lights, world, wx, wy, wz, meta, level);
+                        continue;
+                    }
                     if (isLanternBlock(block)) {
                         int meta = sectionStorage.getExtBlockMetadata(x, y, z);
                         addLanternFaces(lights, wx, wy, wz, meta, level, atlas.lightColor(block, world, wx, wy, wz));
@@ -199,12 +258,10 @@ final class BlockLights {
                         addGlowstoneFaces(lights, world, block, wx, wy, wz, level, atlas.lightColor(block, world, wx, wy, wz));
                         continue;
                     }
-                    var type = block instanceof BlockTorch ? Emitter.TORCH
-                            : block.getMaterial() == Material.lava ? Emitter.LAVA : Emitter.GENERIC;
-                    if (type == Emitter.LAVA && world.getBlock(wx, wy + 1, wz).getMaterial() == Material.lava) continue;
+                    var type = block instanceof BlockTorch ? Emitter.TORCH : Emitter.GENERIC;
                     int orientation = type == Emitter.TORCH ? world.getBlockMetadata(wx, wy, wz) : 0;
                     var color = block == Blocks.redstone_torch ? BlockLightColor.REDSTONE
-                            : block == Blocks.torch || type == Emitter.LAVA ? null : atlas.lightColor(block, world, wx, wy, wz);
+                            : block == Blocks.torch ? null : atlas.lightColor(block, world, wx, wy, wz);
                     lights.add(new Source(wx, wy, wz, level, type, orientation, block.isOpaqueCube(), null, color, 0));
                 }
             }
@@ -232,7 +289,9 @@ final class BlockLights {
             }
             var side = ForgeDirection.VALID_DIRECTIONS[source.orientation()];
             int plane = side.offsetX != 0 ? source.x() : side.offsetY != 0 ? source.y() : source.z();
-            var groupKey = new PlaneGroup(source.type(), source.orientation(), plane, source.level(),
+            int planePosBits = Float.floatToIntBits((float) (side.offsetX != 0 ? lamp.x()
+                    : side.offsetY != 0 ? lamp.y() : lamp.z()));
+            var groupKey = new PlaneGroup(source.type(), source.orientation(), plane, planePosBits, source.level(),
                     Float.floatToIntBits(lamp.width()), Float.floatToIntBits(lamp.red()),
                     Float.floatToIntBits(lamp.green()), Float.floatToIntBits(lamp.blue()));
             if (groups == null) groups = new HashMap<>();
@@ -253,7 +312,8 @@ final class BlockLights {
     private static boolean isMergeableBlockFace(Source source, Lamp lamp) {
         if (lamp == null) return false;
         var type = source.type();
-        if (type != Emitter.GLOWSTONE_FACE && type != Emitter.DECORATIVE_FACE && type != Emitter.LAMP_FACE) return false;
+        if (type != Emitter.GLOWSTONE_FACE && type != Emitter.DECORATIVE_FACE
+                && type != Emitter.LAMP_FACE && type != Emitter.LAVA_FACE) return false;
         int orientation = source.orientation();
         return orientation >= 0 && orientation < ForgeDirection.VALID_DIRECTIONS.length
                 && source.slot() == orientation
@@ -401,6 +461,10 @@ final class BlockLights {
         return (blockFlags(block) & FLAG_FULL_AREA_LAMP) != 0;
     }
 
+    static boolean isGtMachineBlock(Block block) {
+        return (blockFlags(block) & FLAG_GT_MACHINE) != 0;
+    }
+
     private static byte blockFlags(Block block) {
         Byte cached = BLOCK_FLAGS.get(block);
         if (cached != null) return cached;
@@ -409,6 +473,7 @@ final class BlockLights {
             String name = type.getName();
             if ("ganymedes01.etfuturum.blocks.BlockLantern".equals(name)) flags |= FLAG_LANTERN;
             else if ("ganymedes01.etfuturum.blocks.BlockSeaLantern".equals(name)) flags |= FLAG_FULL_AREA_LAMP;
+            else if ("gregtech.common.blocks.BlockMachines".equals(name)) flags |= FLAG_GT_MACHINE;
         }
         if (flags == 0) {
             String id = Block.blockRegistry.getNameForObject(block);
@@ -416,11 +481,129 @@ final class BlockLights {
                 flags |= FLAG_LANTERN;
             } else if ("etfuturum:sea_lantern".equalsIgnoreCase(id)) {
                 flags |= FLAG_FULL_AREA_LAMP;
+            } else if ("gregtech:gt.blockmachines".equalsIgnoreCase(id)) {
+                flags |= FLAG_GT_MACHINE;
             }
         }
         byte result = (byte) flags;
         BLOCK_FLAGS.putIfAbsent(block, result);
         return result;
+    }
+
+    static ForgeDirection furnaceFacing(int meta) {
+        return switch (meta & 7) {
+            case 2 -> ForgeDirection.NORTH;
+            case 4 -> ForgeDirection.WEST;
+            case 5 -> ForgeDirection.EAST;
+            default -> ForgeDirection.SOUTH;
+        };
+    }
+
+    static void addFurnaceFace(List<Source> lights, IBlockAccess world, int x, int y, int z, int meta, int level) {
+        var front = furnaceFacing(meta);
+        int nx = x + front.offsetX, ny = y, nz = z + front.offsetZ;
+        if (world.getBlock(nx, ny, nz).isNormalCube(world, nx, ny, nz)) return;
+        float sizeA = front.offsetX != 0 ? FURNACE_FACE_HEIGHT : FURNACE_FACE_WIDTH;
+        float sizeB = front.offsetX != 0 ? FURNACE_FACE_WIDTH : FURNACE_FACE_HEIGHT;
+        lights.add(rectangle(x, y, z, level, Emitter.FURNACE_FACE, front, front.ordinal(),
+                x + 0.5 + 0.5 * front.offsetX, y + FURNACE_FACE_CENTER_Y, z + 0.5 + 0.5 * front.offsetZ,
+                sizeA, sizeB, BlockLightColor.WARM, level * FURNACE_RADIANCE_PER_LEVEL));
+    }
+
+    static void addBrickedBlastFurnaceFace(List<Source> lights, IBlockAccess world,
+            int x, int y, int z, ForgeDirection front) {
+        if (front == null || front == ForgeDirection.UNKNOWN || front.offsetY != 0) return;
+        int nx = x + front.offsetX, ny = y, nz = z + front.offsetZ;
+        if (world.getBlock(nx, ny, nz).isNormalCube(world, nx, ny, nz)) return;
+        float sizeA = front.offsetX != 0 ? BRICKED_BLAST_FURNACE_FACE_HEIGHT : BRICKED_BLAST_FURNACE_FACE_WIDTH;
+        float sizeB = front.offsetX != 0 ? BRICKED_BLAST_FURNACE_FACE_WIDTH : BRICKED_BLAST_FURNACE_FACE_HEIGHT;
+        lights.add(rectangle(x, y, z, BRICKED_BLAST_FURNACE_LEVEL, Emitter.FURNACE_FACE, front, front.ordinal(),
+                x + 0.5 + 0.5 * front.offsetX, y + BRICKED_BLAST_FURNACE_CENTER_Y, z + 0.5 + 0.5 * front.offsetZ,
+                sizeA, sizeB, BlockLightColor.WARM, BRICKED_BLAST_FURNACE_RADIANCE));
+    }
+
+    static float lavaSurfaceHeight(int meta, boolean lavaAbove) {
+        if (lavaAbove || (meta & 8) != 0) return 1.0f;
+        return 1.0f - ((meta & 7) + 1) / 9.0f;
+    }
+
+    static void addLavaFaces(List<Source> lights, IBlockAccess world, int x, int y, int z, int meta, int level) {
+        var above = world.getBlock(x, y + 1, z);
+        boolean lavaAbove = above.getMaterial() == Material.lava;
+        float topHeight = lavaSurfaceHeight(meta, lavaAbove);
+        float radiance = level * LAVA_RADIANCE_PER_LEVEL;
+        for (var side : ForgeDirection.VALID_DIRECTIONS) {
+            int nx = x + side.offsetX, ny = y + side.offsetY, nz = z + side.offsetZ;
+            var neighbor = side == ForgeDirection.UP ? above : world.getBlock(nx, ny, nz);
+            if (neighbor.getMaterial() == Material.lava || neighbor.isNormalCube(world, nx, ny, nz)) continue;
+            if (side == ForgeDirection.UP) {
+                lights.add(rectangle(x, y, z, level, Emitter.LAVA_FACE, side, side.ordinal(),
+                        x + 0.5, y + topHeight, z + 0.5,
+                        GLOWSTONE_FACE_SIZE, GLOWSTONE_FACE_SIZE, BlockLightColor.WARM, radiance));
+            } else if (side == ForgeDirection.DOWN) {
+                lights.add(rectangle(x, y, z, level, Emitter.LAVA_FACE, side, side.ordinal(),
+                        x + 0.5, y, z + 0.5,
+                        GLOWSTONE_FACE_SIZE, GLOWSTONE_FACE_SIZE, BlockLightColor.WARM, radiance));
+            } else {
+                float sideHeight = Math.max(0.1f, topHeight * GLOWSTONE_FACE_SIZE);
+                float sizeA = side.offsetX != 0 ? sideHeight : GLOWSTONE_FACE_SIZE;
+                float sizeB = side.offsetX != 0 ? GLOWSTONE_FACE_SIZE : sideHeight;
+                lights.add(rectangle(x, y, z, level, Emitter.LAVA_FACE, side, side.ordinal(),
+                        x + 0.5 + 0.5 * side.offsetX, y + topHeight * 0.5, z + 0.5 + 0.5 * side.offsetZ,
+                        sizeA, sizeB, BlockLightColor.WARM, radiance));
+            }
+        }
+    }
+
+    static ForgeDirection activeBrickedBlastFurnaceFacing(Object tile) {
+        if (tile == null) return null;
+        if (tile instanceof TileEntity te && te.isInvalid()) return null;
+        var access = GT_MACHINE_ACCESS.get(tile.getClass());
+        if (!access.supported()) return null;
+        try {
+            Object machine = access.getMetaTileEntity().invoke(tile);
+            if (machine == null || !isBrickedBlastFurnaceMeta(machine)) return null;
+            if (!Boolean.TRUE.equals(access.isActive().invoke(tile))) return null;
+            Object facing = access.getFrontFacing().invoke(tile);
+            if (facing instanceof ForgeDirection direction
+                    && direction != ForgeDirection.UNKNOWN && direction.offsetY == 0) {
+                return direction;
+            }
+            return null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    static boolean isBrickedBlastFurnaceMeta(Object machine) {
+        for (Class<?> type = machine.getClass(); type != null; type = type.getSuperclass()) {
+            if (isBrickedBlastFurnaceClassName(type.getName())) return true;
+        }
+        return false;
+    }
+
+    static boolean isBrickedBlastFurnaceClassName(String name) {
+        return "gregtech.common.tileentities.machines.multi.MTEBrickedBlastFurnace".equals(name)
+                || "gregtech.common.tileentities.machines.multi.MTEBronzeBlastFurnace".equals(name);
+    }
+
+    private record GtMachineAccess(Method getMetaTileEntity, Method isActive, Method getFrontFacing) {
+        private static final GtMachineAccess NONE = new GtMachineAccess(null, null, null);
+
+        boolean supported() {
+            return getMetaTileEntity != null && isActive != null && getFrontFacing != null;
+        }
+
+        private static GtMachineAccess inspect(Class<?> type) {
+            try {
+                Method mte = type.getMethod("getMetaTileEntity");
+                Method active = type.getMethod("isActive");
+                Method facing = type.getMethod("getFrontFacing");
+                return new GtMachineAccess(mte, active, facing);
+            } catch (NoSuchMethodException unavailable) {
+                return NONE;
+            }
+        }
     }
 
     static void addLanternFaces(List<Source> lights, int x, int y, int z, int meta, int level, BlockLightColor color) {
@@ -552,7 +735,8 @@ final class BlockLights {
     boolean beginFrame(double x, double y, double z, int sceneOriginX, int sceneOriginZ, boolean pending) {
         if (connectivity != null && connectivity.ensureReachabilityOnce(
                 (int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), pending)) invalidate();
-        if (originX != sceneOriginX || originZ != sceneOriginZ) {
+        if (originX != sceneOriginX || originZ != sceneOriginZ
+                || reconciledIntensityGeneration != BlockLightIntensityControls.generation()) {
             originX = sceneOriginX;
             originZ = sceneOriginZ;
             invalidate();
@@ -569,7 +753,7 @@ final class BlockLights {
             cameraZ = z;
             selection.clear();
             hasRangedAccents = false;
-            sources = mergedAway = outOfRange = occluded = lowEnergy = 0;
+            sources = mergedAway = outOfRange = occluded = lowEnergy = muted = 0;
         }
         return dirty;
     }
@@ -583,12 +767,23 @@ final class BlockLights {
         mergedAway += merged;
         for (int i = 0; i < sources.size(); i++) {
             var light = sources.get(i);
+            // A muted category must not occupy the local, cell or accent budget.
+            float intensityScale = intensityScale(light);
+            if (intensityScale <= 0f) {
+                muted++;
+                continue;
+            }
             var lamp = light.lamp();
+            var ruleLight = light.ruleLight();
             double dx, dy, dz;
             if (lamp != null) {
                 dx = lamp.x() - cameraX;
                 dy = lamp.y() - cameraY;
                 dz = lamp.z() - cameraZ;
+            } else if (ruleLight != null) {
+                dx = ruleLight.worldX() - cameraX;
+                dy = ruleLight.worldY() - cameraY;
+                dz = ruleLight.worldZ() - cameraZ;
             } else if (connectivity != null) {
                 // Measure the same scene-relative position we publish to the native light.
                 dx = sphereX(light, originX) - (cameraX - originX);
@@ -635,7 +830,7 @@ final class BlockLights {
                     boolean held = threshold > 0f ? previousSelected.contains(light) : retained.containsKey(light);
                     // Keep weak local lamps for the same 1.5x squared-distance band on exit.
                     if (threshold > 0f && (!held || distance > LOCAL_RADIUS * LOCAL_RADIUS * 1.5)
-                            && !TerrainLightReach.shouldDraw(power(light), distance, threshold, held)) {
+                            && !TerrainLightReach.shouldDraw(power(light) * intensityScale, distance, threshold, held)) {
                         lowEnergy++;
                         continue;
                     }
@@ -653,6 +848,11 @@ final class BlockLights {
     }
 
     private boolean canReach(Source source) {
+        var ruleLight = source.ruleLight();
+        if (ruleLight != null) {
+            return connectivity.reachable((int) Math.floor(ruleLight.worldX()),
+                    (int) Math.floor(ruleLight.worldY()), (int) Math.floor(ruleLight.worldZ()));
+        }
         var lamp = source.lamp();
         if (lamp == null) {
             // Wall torches and multipart offsets stay in their source voxel.
@@ -675,7 +875,15 @@ final class BlockLights {
         return false;
     }
 
+    private static float intensityScale(Source source) {
+        var rule = source.ruleLight();
+        return rule == null ? BlockLightIntensityControls.multiplierFor(source.type())
+                : BlockLightIntensityControls.get(rule.category());
+    }
+
+    // Unscaled reference for the reach threshold. Apply the user's scale to candidates only.
     static float power(Source source) {
+        if (source.ruleLight() != null) return source.ruleLight().power();
         var lamp = source.lamp();
         if (lamp != null) {
             return LightPowerPolicy.of(LightShape.RECT, 0f, 0f, lamp.width(), lamp.height(),
@@ -741,15 +949,18 @@ final class BlockLights {
             selectionDependsOnCamera = selection.ordinary.size() > maxLights || hasRangedAccents
                     || threshold > 0f && (lowEnergy > 0 || !selection.ordinary.isEmpty());
             selection.clear();
-            boolean sameOrigin = reconciled && originX == reconciledOriginX && originZ == reconciledOriginZ;
+            long intensityGen = BlockLightIntensityControls.generation();
+            boolean sameOrigin = reconciled && originX == reconciledOriginX && originZ == reconciledOriginZ
+                    && intensityGen == reconciledIntensityGeneration;
             if (!sameOrigin || !selected.equals(previousSelected)) {
                 placements.clear();
                 int added = 0;
                 int indicators = 0;
                 for (var source : selected) {
                     if (!previousSelected.contains(source)) added++;
+                    if (intensityScale(source) <= 0f) continue;
                     var next = sameOrigin ? retained.get(source) : null;
-                    if (next == null) next = new Placement(source, originX, originZ, source.key());
+                    if (next == null) next = new Placement(source, originX, originZ, intensityGen, source.key());
                     var key = next.key();
                     nextRetained.put(source, next);
                     var prior = placements.putIfAbsent(key, next);
@@ -771,6 +982,7 @@ final class BlockLights {
                 indicatorCount = indicators;
                 reconciledOriginX = originX;
                 reconciledOriginZ = originZ;
+                reconciledIntensityGeneration = intensityGen;
                 reconciled = true;
             }
             dirty = false;
@@ -896,6 +1108,8 @@ final class BlockLights {
     }
 
     static LightInfo describe(Source source, int originX, int originZ) {
+        if (source.ruleLight() != null) return source.ruleLight().describe(originX, originZ);
+        float userScale = BlockLightIntensityControls.multiplierFor(source.type());
         var lamp = source.lamp();
         if (lamp != null) {
             var u = lamp.directionU();
@@ -906,9 +1120,11 @@ final class BlockLights {
                     .xAxis(u.x, u.y, u.z).xSize(lamp.width())
                     .yAxis(v.x, v.y, v.z).ySize(lamp.height())
                     .direction(outward.x, outward.y, outward.z).volumetricRadianceScale(0f).build();
-            return LightInfo.builder().radiance(lamp.red(), lamp.green(), lamp.blue()).rectExt(panel).build();
+            return LightInfo.builder()
+                    .radiance(lamp.red() * userScale, lamp.green() * userScale, lamp.blue() * userScale)
+                    .rectExt(panel).build();
         }
-        float intensity = sphereIntensity(source);
+        float intensity = sphereIntensity(source) * userScale;
         var color = sphereColor(source);
         var shape = LightInfoSphereEXT.builder()
                 .position(sphereX(source, originX), sphereY(source), sphereZ(source, originZ))
@@ -928,7 +1144,7 @@ final class BlockLights {
                 + " sealed=" + occluded + " power=" + lowEnergy + " flood="
                 + (connectivity == null ? "off" : connectivity.status())
                 + " eligible=" + eligible + " budgetDropped=" + budgetDropped + " active=" + activeCount()
-                + " added=" + selectedIn + " removed=" + selectedOut + " reconciles=" + reconcileCount;
+                + " added=" + selectedIn + " removed=" + selectedOut + " reconciles=" + reconcileCount + " muted=" + muted;
     }
 
     void reset() {
@@ -939,26 +1155,34 @@ final class BlockLights {
         placements.clear();
         selection.clear();
         reconciled = false;
+        reconciledIntensityGeneration = -1L;
         selectionDependsOnCamera = true;
         hasRangedAccents = false;
         indicatorCount = 0;
         selectedIn = selectedOut = 0;
-        sources = mergedAway = outOfRange = occluded = lowEnergy = eligible = budgetDropped = reconcileCount = 0;
+        sources = mergedAway = outOfRange = occluded = lowEnergy = muted = eligible = budgetDropped = reconcileCount = 0;
         if (connectivity != null) connectivity.clear();
         invalidate();
     }
 
     enum Emitter {
-        TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE, GLOWSTONE_FACE, DECORATIVE_FACE, MICROBLOCK_FACE;
+        TORCH, LAVA, GENERIC, MULTIPART, LAMP_FACE, GLOWSTONE_FACE, DECORATIVE_FACE, MICROBLOCK_FACE,
+        FURNACE_FACE, LAVA_FACE, RULE;
 
         boolean isBlockFace() {
-            return this == LAMP_FACE || this == GLOWSTONE_FACE || this == DECORATIVE_FACE || this == MICROBLOCK_FACE;
+            return this == LAMP_FACE || this == GLOWSTONE_FACE || this == DECORATIVE_FACE
+                    || this == MICROBLOCK_FACE || this == FURNACE_FACE || this == LAVA_FACE;
         }
     }
     record Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
-                  BlockLightColor color, int slot) {
+                  BlockLightColor color, int slot, BlockLightRuleManager.ResolvedLight ruleLight) {
         Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque) {
-            this(x, y, z, level, type, orientation, opaque, null, null, 0);
+            this(x, y, z, level, type, orientation, opaque, null, null, 0, null);
+        }
+
+        Source(int x, int y, int z, int level, Emitter type, int orientation, boolean opaque, Lamp lamp,
+               BlockLightColor color, int slot) {
+            this(x, y, z, level, type, orientation, opaque, lamp, color, slot, null);
         }
 
         boolean usesBlockLightBudget() { return lamp == null || type.isBlockFace() && type != Emitter.LAMP_FACE; }
@@ -986,8 +1210,8 @@ final class BlockLights {
         double distance() { return distance; }
     }
     record EmitterKey(int x, int y, int z, Emitter type, Lamp lamp, int slot) {}
-    private record Placement(Source source, int originX, int originZ, EmitterKey key) {}
-    private record PlaneGroup(Emitter type, int orientation, int plane, int level, int sizeBits,
+    private record Placement(Source source, int originX, int originZ, long intensityGeneration, EmitterKey key) {}
+    private record PlaneGroup(Emitter type, int orientation, int plane, int planePosBits, int level, int sizeBits,
                               int redBits, int greenBits, int blueBits) {}
 
     /** Stable indices let later quota passes reuse the first cell lookup, even after rehashing. */

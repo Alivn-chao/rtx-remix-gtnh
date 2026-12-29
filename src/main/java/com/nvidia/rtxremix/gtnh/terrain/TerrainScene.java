@@ -16,7 +16,9 @@ import com.nvidia.rtxremix.core.TerrainSection;
 import com.nvidia.rtxremix.core.TerrainSectionMeshes;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockGrass;
+import net.minecraft.block.BlockLeaves;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
@@ -25,6 +27,8 @@ import net.minecraftforge.common.BiomeDictionary;
 import org.apache.logging.log4j.LogManager;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
+
+import java.lang.reflect.Field;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -51,6 +55,7 @@ public final class TerrainScene {
     private final BlockLights lights;
     private final SectionDepthBuffers depthBuffers = new SectionDepthBuffers();
     private final EntityLights entityLights;
+    private final GtnhModTileLights modTileLights;
     private final WaterMaterial waterMaterial;
     private final Path gameDirectory;
     private final boolean physicalGlassEnabled;
@@ -98,7 +103,8 @@ public final class TerrainScene {
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(rendererScene.terrainLights());
         entityLights = new EntityLights(rendererScene.terrainLights());
-        waterMaterial = new WaterMaterial(rendererScene);
+        modTileLights = new GtnhModTileLights(rendererScene.terrainLights(), rendererScene, meshUploader);
+        waterMaterial = new WaterMaterial(api, rendererScene);
         distantLeafBlend.textureAlphaArg1Source = InstanceInfoBlendEXT.RT_TEXTURE_ARG_VERTEX_COLOR;
         distantLeafBlend.textureAlphaOperation = InstanceInfoBlendEXT.RT_TEX_OP_SELECT_ARG1;
         if (terrainBlend.allocNative(0) == 0 || distantLeafBlend.allocNative(0) == 0 || decalBlend.allocNative(0) == 0) {
@@ -181,18 +187,108 @@ public final class TerrainScene {
 
     public void beginFrame() { chunks.beginFrame(); }
 
+    private static volatile int lastSyncedFastLeaves = -1;
+    private static boolean notFineLeavesChecked;
+    private static Field notFineLeavesOpaqueField;
+
+    /**
+     * Returns whether Minecraft / Angelica NotFine is currently rendering leaves in Fast (opaque) mode,
+     * where interior faces between adjacent leaf blocks are culled.
+     */
+    public static boolean isFastLeavesOpaque(Minecraft game) {
+        if (!notFineLeavesChecked) {
+            notFineLeavesChecked = true;
+            try {
+                Class<?> settingsManager = Class.forName("jss.notfine.core.SettingsManager");
+                Field field = settingsManager.getField("leavesOpaque");
+                notFineLeavesOpaqueField = field;
+            } catch (Throwable ignored) {
+                notFineLeavesOpaqueField = null;
+            }
+        }
+        if (notFineLeavesOpaqueField != null) {
+            try {
+                return notFineLeavesOpaqueField.getBoolean(null);
+            } catch (Throwable ignored) {
+                notFineLeavesOpaqueField = null;
+            }
+        }
+        return game != null && game.gameSettings != null && !game.gameSettings.fancyGraphics;
+    }
+
+    /**
+     * Synchronizes {@link BlockLeaves#setGraphicsLevel(boolean)} across modded {@link BlockLeaves} subclasses
+     * (such as GT++ {@code LeavesBase} rainforest oak / pine leaves). Vanilla and NotFine only update
+     * {@code Blocks.leaves} and {@code Blocks.leaves2}, leaving modded leaves stuck on transparent fancy
+     * icons even while Fast Leaves culls their interior faces.
+     */
+    public static void syncModdedLeafGraphics(Minecraft game) {
+        if (game == null || game.gameSettings == null) return;
+        boolean fastOpaque = isFastLeavesOpaque(game);
+        int state = fastOpaque ? 1 : 0;
+        if (lastSyncedFastLeaves == state) return;
+        boolean fancy = !fastOpaque;
+        int synced = 0;
+        for (Object obj : Block.blockRegistry) {
+            if (obj instanceof BlockLeaves leaves && leaves != Blocks.leaves && leaves != Blocks.leaves2) {
+                try {
+                    leaves.setGraphicsLevel(fancy);
+                    synced++;
+                } catch (RuntimeException | LinkageError ignored) {
+                    // Ignore modded subclasses that disallow runtime graphics-level updates.
+                }
+            }
+        }
+        lastSyncedFastLeaves = state;
+        if (synced > 0) {
+            LogManager.getLogger("RTXRemixGTNH").debug(
+                    "Synced graphics level (fancy={}) across {} modded BlockLeaves subclasses.", fancy, synced);
+        }
+    }
+
     public boolean prepare(Minecraft game, double x, double y, double z) {
+        syncModdedLeafGraphics(game);
         return chunks.update(game, x, y, z);
     }
 
     public void drawEntityLights(Minecraft game, SceneCamera camera, float partialTicks) {
         entityLights.draw(game, camera, partialTicks, atlas == null ? null : atlas.pbr);
+        modTileLights.draw(game, camera, partialTicks);
+    }
+
+    public boolean ownsEntityLight(int entityId) {
+        return entityLights.ownsEntityLight(entityId);
+    }
+
+    public List<com.nvidia.rtxremix.core.FirstPersonShadowModelPlacement.LightConstraint> firstPersonLightConstraints() {
+        return entityLights.firstPersonLightConstraints();
+    }
+
+    public static net.minecraft.item.ItemStack readPlayerOffhand(net.minecraft.entity.player.EntityPlayer player) {
+        return EntityLights.readPlayerOffhand(player);
+    }
+
+    public static boolean isOpenFlame(net.minecraft.item.ItemStack stack) {
+        return EntityLights.isOpenFlame(stack);
+    }
+
+    public static boolean isHeldItemLit(net.minecraft.entity.EntityLivingBase living, boolean localPlayer,
+            net.minecraft.item.ItemStack stack) {
+        return EntityLights.isHeldItemLit(living, localPlayer, stack);
+    }
+
+    public static boolean isDousedHeldItem(net.minecraft.entity.EntityLivingBase living, boolean localPlayer,
+            net.minecraft.item.ItemStack stack) {
+        return EntityLights.isDousedHeldItem(living, localPlayer, stack);
     }
 
     public void setMaxBlockLights(int maxLights) { lights.setMaxLights(maxLights); }
     public int maxBlockLights() { return lights.maxLights(); }
+    public void invalidateBlockLights() { lights.invalidate(); }
 
     public long waterCameraMedium() { return waterMaterial.cameraMedium(); }
+
+    public String waterNormalsSource() { return waterMaterial.normalSource(); }
 
     public void recordExplosion(World world, double x, double y, double z, float strength) {
         entityLights.explosion(world, x, y, z, strength);
@@ -245,6 +341,11 @@ public final class TerrainScene {
 
     public RemixMaterialStore.Material createBlockAtlasEntityMaterial(RemixMaterialStore store) {
         return atlas == null ? null : atlas.createEntityCutoutMaterial(store);
+    }
+
+    public com.nvidia.rtxremix.MaterialInfo blockAtlasEntityMaterialInfo(int hostTexture, long hash,
+            com.nvidia.rtxremix.core.EntitySurface surface) {
+        return atlas != null && atlas.albedoFor(hostTexture) != 0 ? atlas.describeEntityMaterial(hash, surface) : null;
     }
 
     public boolean collectTranslucentGeometry(List<TerrainSection.Build> builds, List<DepthGeometry> water,
@@ -709,6 +810,10 @@ public final class TerrainScene {
             applyWaterTexcoords(vertices, count, section.x(), section.y(), section.z());
             return new MeshUploader.WrittenSurface(count, waterMaterial.get(game.mcDataDir.toPath(), layer));
         }
+        if (layer == Layer.WATER_STILL) {
+            applyWaterTexcoords(vertices, count, section.x(), section.y(), section.z());
+            return new MeshUploader.WrittenSurface(count, waterMaterial.still(game.mcDataDir.toPath(), Layer.WATER));
+        }
         if (layer == Layer.STAINED_GLASS_PANE || layer == Layer.CHISEL_STAINED_GLASS_PANE
                 || (layer == Layer.CLEAR_GLASS_PANE && group == DrawGroup.CLEAR_VOLUME)) {
             count = StainedGlassPaneFaces.removeOverlappingCaps(vertices,
@@ -743,9 +848,16 @@ public final class TerrainScene {
         }
         atlas.animations.collectCells(vertices, count, atlasCells,
                 (source.meshFlags() & MeshInfoSurfaceTriangles.TEXCOORD_BOUNDS) != 0);
+        // When Fast Leaves is active, NotFine/vanilla culls all interior leaf faces. Any modded leaf
+        // sprite that still has transparent holes (no _opaque texture) must draw opaque instead of a
+        // hollow single-sided shell leaking sky through backface-culled rear faces.
+        var effectiveLayer = (layer == Layer.LEAVES && isFastLeavesOpaque(game))
+                ? Layer.SOLID
+                : (group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer);
         return new MeshUploader.WrittenSurface(count,
-                atlas.material(group == DrawGroup.CLEAR_CUTOUT ? Layer.CUTOUT : layer, source.emission(), dye,
-                        group != DrawGroup.CLEAR_CUTOUT && source.subsurface()), source.meshFlags());
+                atlas.material(effectiveLayer, source.emission(), dye,
+                        group != DrawGroup.CLEAR_CUTOUT && effectiveLayer != Layer.SOLID && source.subsurface()),
+                source.meshFlags());
     }
 
     private DepthGeometry createDepthGeometry(TerrainSection section, FloatBuffer positions) {
@@ -797,11 +909,12 @@ public final class TerrainScene {
         distantLeaves.clear();
         lights.reset();
         entityLights.reset();
+        modTileLights.reset();
     }
 
     public void closeHostResources() {
-        SceneCleanup.runAll(this::resetHostState, terrainBlend::freeNative, distantLeafBlend::freeNative,
-                decalBlend::freeNative);
+        SceneCleanup.runAll(this::resetHostState, modTileLights::close, terrainBlend::freeNative,
+                distantLeafBlend::freeNative, decalBlend::freeNative);
     }
 
     public String status() {
@@ -815,7 +928,10 @@ public final class TerrainScene {
                 + (terrainMeshes.retained() ? terrainMeshes.retirementCount() + " retiring meshes, " : "")
                 + chunks.submittedDistance() + " blocks to farthest submitted section, "
                 + rejectedSections + " skipped buffers, " + lights.activeCount() + " block lights, "
-                + lights.indicatorCount() + " machine lamps, " + entityLights.activeCount() + " dynamic lights, "
+                + lights.indicatorCount() + " machine lamps, " + entityLights.activeCount() + " dynamic lights"
+                + (modTileLights.activeCount() == 0 ? "" : ", " + modTileLights.activeCount() + " mod tile lights"
+                        + (modTileLights.lastSubmittedOrbs() == 0 ? "" : " (" + modTileLights.lastSubmittedOrbs() + " glow orbs)"))
+                + ", "
                 + (atlas == null ? 0 : atlas.animations.updatedRegions()) + " animated atlas updates, "
                 + (atlas != null && atlas.pbr.staticTiles() != null
                         ? atlas.pbr.staticTiles().savedQuads() + " static quads merged, " : "")
@@ -861,8 +977,10 @@ public final class TerrainScene {
 
     public enum Layer {
         SOLID, CUTOUT, MACHINE, GRASS_BLOCK, FOLIAGE, TALL_GRASS, LEAVES, WATER("vanilla:water"), WATER_COLD, WATER_SWAMP,
+        WATER_STILL,
         TRANSLUCENT_FALLBACK, HOST_CUTOUT, STAINED_GLASS("vanilla:stained_glass"), STAINED_GLASS_PANE("vanilla:stained_glass_pane"),
         CLEAR_GLASS("vanilla:clear_glass"), CLEAR_GLASS_PANE("vanilla:clear_glass_pane"), ICE("vanilla:ice"),
+        NETHER_PORTAL("vanilla:nether_portal"),
         IC2_REINFORCED_GLASS("gtnh:ic2_reinforced_glass"),
         BW_BOROSILICATE_GLASS("gtnh:bw_borosilicate_glass"),
         BW_HIGH_TIER_BOROSILICATE_GLASS("gtnh:bw_high_tier_borosilicate_glass"),
@@ -911,9 +1029,10 @@ public final class TerrainScene {
         String profileId() { return profileId; }
 
         public boolean isWater() { return this == WATER || this == WATER_COLD || this == WATER_SWAMP; }
+        public boolean isStillWater() { return this == WATER_STILL; }
         public boolean isGlass() {
             return switch (this) {
-                case STAINED_GLASS, STAINED_GLASS_PANE, ICE,
+                case STAINED_GLASS, STAINED_GLASS_PANE, ICE, NETHER_PORTAL,
                         BW_BOROSILICATE_GLASS, BW_HIGH_TIER_BOROSILICATE_GLASS,
                         BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS,
                         GT_CHEMICAL_GLASS, GT_UV_GLASS, GT_INFINITY_GLASS, GT_QUARK_GLASS,

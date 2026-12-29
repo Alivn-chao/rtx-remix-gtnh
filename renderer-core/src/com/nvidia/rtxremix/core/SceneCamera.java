@@ -26,6 +26,7 @@ public final class SceneCamera {
     private double eyeZ;
     private int originX;
     private int originZ;
+    private boolean lockedOrigin;
     private float projectionX;
     private float projectionY;
 
@@ -49,8 +50,10 @@ public final class SceneCamera {
         eyeY = renderY + inverseView.m31();
         eyeZ = renderZ + inverseView.m32();
         // Rebase the native float coordinates and leave room past the midpoint so the origin is stable.
-        if (Math.abs(eyeX - originX) > ORIGIN_RADIUS) originX = nearestOrigin(eyeX);
-        if (Math.abs(eyeZ - originZ) > ORIGIN_RADIUS) originZ = nearestOrigin(eyeZ);
+        if (!lockedOrigin) {
+            if (Math.abs(eyeX - originX) > ORIGIN_RADIUS) originX = nearestOrigin(eyeX);
+            if (Math.abs(eyeZ - originZ) > ORIGIN_RADIUS) originZ = nearestOrigin(eyeZ);
+        }
         parameters.position.x = (float) (eyeX - originX);
         parameters.position.y = (float) eyeY;
         parameters.position.z = (float) (eyeZ - originZ);
@@ -82,9 +85,16 @@ public final class SceneCamera {
     public int originZ() { return originZ; }
     public Matrix4fc rasterProjection() { return rasterProjection; }
 
+    public void bindOrigin(int originX, int originZ) {
+        this.originX = originX;
+        this.originZ = originZ;
+        this.lockedOrigin = true;
+    }
+
     public void resetOrigin() {
         originX = 0;
         originZ = 0;
+        lockedOrigin = false;
     }
 
     public void rasterOffset(int x, int y, int z, Vector3f target) {

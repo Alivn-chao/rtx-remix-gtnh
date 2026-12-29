@@ -11,4 +11,10 @@ import java.util.Map;
 public interface TextureMapAccessor {
     @Accessor("mapUploadedSprites")
     Map<String, TextureAtlasSprite> remixGtnh$sprites();
+
+    @Accessor("mapRegisteredSprites")
+    Map<String, TextureAtlasSprite> remixGtnh$registeredSprites();
+
+    @Accessor("basePath")
+    String remixGtnh$basePath();
 }

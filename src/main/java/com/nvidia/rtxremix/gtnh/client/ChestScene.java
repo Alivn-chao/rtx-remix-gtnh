@@ -53,6 +53,10 @@ final class ChestScene {
     private final Map<Integer, ChestTexture> textures = new HashMap<>();
     private final ArrayList<Part> captured = new ArrayList<>();
     private final ArrayList<Part> submitted = new ArrayList<>();
+    private final java.util.Set<TileEntity> seenInFrustum = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    private final ModelChest offFrustumSingleModel = new ModelChest();
+    private final net.minecraft.client.model.ModelLargeChest offFrustumDoubleModel = new net.minecraft.client.model.ModelLargeChest();
+    private final Matrix4f offFrustumPose = new Matrix4f();
     private final Matrix4f partToClip = new Matrix4f();
     private final Transform nativeTransform = new Transform();
     private long nextHash = 1L << 55;
@@ -66,26 +70,135 @@ final class ChestScene {
     }
 
     boolean capture(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene, int originX, int originZ) {
+        return captureInternal(chest, model, textureId, modelToScene, originX, originZ, true);
+    }
+
+    private boolean captureInternal(TileEntity chest, ModelChest model, int textureId, Matrix4f modelToScene,
+            int originX, int originZ, boolean inFrustum) {
         if (chest.isInvalid() || captured.size() > MAX_PARTS - 3) return false;
+        if (inFrustum) seenInFrustum.add(chest);
         var texture = textures.computeIfAbsent(textureId,
                 id -> uploadTexture(id, RemixClient.angelicaLoaded() ? null : relief(chest)));
         if (texture == null) return false;
         int before = captured.size();
-        boolean lid = addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
-        boolean knob = addPart(chest, 1, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ);
-        boolean below = addPart(chest, 2, model.chestBelow, texture, modelToScene, model.chestBelow.rotateAngleX, originX, originZ);
+        boolean lid = addPart(chest, 0, model.chestLid, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ, inFrustum);
+        boolean knob = addPart(chest, 1, model.chestKnob, texture, modelToScene, model.chestLid.rotateAngleX, originX, originZ, inFrustum);
+        boolean below = addPart(chest, 2, model.chestBelow, texture, modelToScene, model.chestBelow.rotateAngleX, originX, originZ, inFrustum);
         return lid && knob && below && captured.size() > before;
     }
 
+    int captureOffFrustumChests(World world, SceneCamera camera, float partialTicks, double maxDistanceBlocks, int budget) {
+        if (world == null || budget <= 0 || captured.size() > MAX_PARTS - 3) return 0;
+        double maxDistSq = maxDistanceBlocks * maxDistanceBlocks;
+        int added = 0;
+        var texManager = net.minecraft.client.Minecraft.getMinecraft().getTextureManager();
+        for (Object entry : world.loadedTileEntityList) {
+            if (added >= budget || captured.size() > MAX_PARTS - 3) break;
+            if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) continue;
+            if (seenInFrustum.contains(tile)) continue;
+            double dx = tile.xCoord + 0.5 - camera.eyeX();
+            double dy = tile.yCoord + 0.5 - camera.eyeY();
+            double dz = tile.zCoord + 0.5 - camera.eyeZ();
+            if (dx * dx + dy * dy + dz * dz > maxDistSq) continue;
+
+            net.minecraft.util.ResourceLocation texLoc;
+            ModelChest model;
+            float lid;
+            boolean large = false;
+            if (tile.getClass() == TileEntityChest.class) {
+                TileEntityChest c = (TileEntityChest) tile;
+                if (!c.adjacentChestChecked) {
+                    c.checkForAdjacentChests();
+                }
+                if (c.adjacentChestXNeg != null || c.adjacentChestZNeg != null) continue;
+                large = c.adjacentChestXPos != null || c.adjacentChestZPos != null;
+                boolean trapped = c.func_145980_j() == 1;
+                if (large) {
+                    texLoc = trapped ? CHEST_TRAPPED_DOUBLE : CHEST_NORMAL_DOUBLE;
+                    model = offFrustumDoubleModel;
+                } else {
+                    texLoc = trapped ? CHEST_TRAPPED : CHEST_NORMAL;
+                    model = offFrustumSingleModel;
+                }
+                float f1 = c.prevLidAngle + (c.lidAngle - c.prevLidAngle) * partialTicks;
+                if (c.adjacentChestZNeg != null) {
+                    float f2 = c.adjacentChestZNeg.prevLidAngle + (c.adjacentChestZNeg.lidAngle - c.adjacentChestZNeg.prevLidAngle) * partialTicks;
+                    if (f2 > f1) f1 = f2;
+                }
+                if (c.adjacentChestXNeg != null) {
+                    float f2 = c.adjacentChestXNeg.prevLidAngle + (c.adjacentChestXNeg.lidAngle - c.adjacentChestXNeg.prevLidAngle) * partialTicks;
+                    if (f2 > f1) f1 = f2;
+                }
+                f1 = 1.0f - f1;
+                lid = -((1.0f - f1 * f1 * f1) * (float) Math.PI * 0.5f);
+            } else if (tile.getClass() == TileEntityEnderChest.class) {
+                TileEntityEnderChest c = (TileEntityEnderChest) tile;
+                texLoc = CHEST_ENDER;
+                model = offFrustumSingleModel;
+                float f1 = c.field_145975_i + (c.field_145972_a - c.field_145975_i) * partialTicks;
+                f1 = 1.0f - f1;
+                lid = -((1.0f - f1 * f1 * f1) * (float) Math.PI * 0.5f);
+            } else {
+                continue;
+            }
+
+            var texObj = texManager.getTexture(texLoc);
+            if (texObj == null) {
+                int prevTex = RemixClient.angelicaLoaded()
+                        ? com.gtnewhorizons.angelica.glsm.GLSMTextures.getBoundTextureForServerState(0)
+                        : glGetInteger(GL_TEXTURE_BINDING_2D);
+                try {
+                    texManager.bindTexture(texLoc);
+                    texObj = texManager.getTexture(texLoc);
+                } finally {
+                    org.lwjgl.opengl.GL11.glBindTexture(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, prevTex);
+                }
+            }
+            if (texObj == null) continue;
+            int glTex = texObj.getGlTextureId();
+            if (glTex <= 0) continue;
+
+            int meta = tile.getBlockMetadata();
+            if (meta < 2 || meta > 5) meta = 3;
+            int angle = switch (meta) { case 2 -> 180; case 3 -> 0; case 4 -> 90; default -> -90; };
+            offFrustumPose.translation(
+                    tile.xCoord - camera.originX() + 0.5f,
+                    tile.yCoord + 0.5f,
+                    tile.zCoord - camera.originZ() + 0.5f)
+                    .scale(1f, -1f, -1f);
+            if (large && meta == 2) offFrustumPose.translate(1f, 0f, 0f);
+            if (large && meta == 5) offFrustumPose.translate(0f, 0f, -1f);
+            offFrustumPose.rotateY((float) Math.toRadians(angle)).translate(-0.5f, -0.5f, -0.5f);
+            model.chestLid.rotateAngleX = lid;
+            model.chestKnob.rotateAngleX = lid;
+            model.chestBelow.rotateAngleX = 0f;
+            if (captureInternal(tile, model, glTex, offFrustumPose, camera.originX(), camera.originZ(), false)) {
+                added++;
+            }
+        }
+        return added;
+    }
+
+    private static final net.minecraft.util.ResourceLocation CHEST_NORMAL =
+            new net.minecraft.util.ResourceLocation("textures/entity/chest/normal.png");
+    private static final net.minecraft.util.ResourceLocation CHEST_NORMAL_DOUBLE =
+            new net.minecraft.util.ResourceLocation("textures/entity/chest/normal_double.png");
+    private static final net.minecraft.util.ResourceLocation CHEST_TRAPPED =
+            new net.minecraft.util.ResourceLocation("textures/entity/chest/trapped.png");
+    private static final net.minecraft.util.ResourceLocation CHEST_TRAPPED_DOUBLE =
+            new net.minecraft.util.ResourceLocation("textures/entity/chest/trapped_double.png");
+    private static final net.minecraft.util.ResourceLocation CHEST_ENDER =
+            new net.minecraft.util.ResourceLocation("textures/entity/chest/ender.png");
+
     private boolean addPart(TileEntity chest, int slot, ModelRenderer model, ChestTexture texture,
-            Matrix4f modelToScene, float rotationX, int originX, int originZ) {
+            Matrix4f modelToScene, float rotationX, int originX, int originZ, boolean inFrustum) {
         if (model.isHidden || !model.showModel || model.cubeList.isEmpty()) return true;
         var mesh = texture.meshes.computeIfAbsent(model, part -> uploadMesh(part, texture.material));
         if (mesh == null) return false;
         var transform = new Matrix4f(modelToScene).translate(model.offsetX + model.rotationPointX * SCALE,
                 model.offsetY + model.rotationPointY * SCALE, model.offsetZ + model.rotationPointZ * SCALE)
                 .rotateZ(model.rotateAngleZ).rotateY(model.rotateAngleY).rotateX(rotationX);
-        captured.add(new Part(chest, slot, mesh, transform, originX, originZ));
+        captured.add(new Part(chest, slot, mesh, transform, originX, originZ, inFrustum));
         return true;
     }
 
@@ -133,7 +246,10 @@ final class ChestScene {
         matrix[11] = pose.m32() + (part.originZ() - originZ);
     }
 
-    void discardCapture() { captured.clear(); }
+    void discardCapture() {
+        captured.clear();
+        seenInFrustum.clear();
+    }
 
     void clearWorld() {
         discardCapture();
@@ -143,13 +259,15 @@ final class ChestScene {
 
     void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
         if (submitted.size() <= 3) {
-            for (var part : submitted) collectPartDepth(shapes, camera, part);
+            for (var part : submitted) {
+                if (part.inFrustum()) collectPartDepth(shapes, camera, part);
+            }
             return;
         }
         // Group lid/knob/base across chests so identical VBOs stay bound across consecutive draws.
         for (int slot = 0; slot < 3; slot++) {
             for (var part : submitted) {
-                if (part.slot() == slot) collectPartDepth(shapes, camera, part);
+                if (part.inFrustum() && part.slot() == slot) collectPartDepth(shapes, camera, part);
             }
         }
     }
@@ -341,5 +459,6 @@ final class ChestScene {
     private record DepthGeometry(int buffer, DepthBounds bounds) {}
     private record ChestMesh(RemixMeshStore.Mesh nativeMesh, int depthBuffer, int depthVertices,
                              DepthBounds bounds) {}
-    private record Part(TileEntity chest, int slot, ChestMesh mesh, Matrix4f transform, int originX, int originZ) {}
+    private record Part(TileEntity chest, int slot, ChestMesh mesh, Matrix4f transform, int originX, int originZ,
+                        boolean inFrustum) {}
 }

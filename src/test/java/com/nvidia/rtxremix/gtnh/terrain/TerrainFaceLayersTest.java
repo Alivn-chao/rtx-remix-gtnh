@@ -689,9 +689,24 @@ class TerrainFaceLayersTest {
         assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("biomesoplenty", "leaves_pinkcherry_fancy"));
         assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("natura", "eucalyptus_leaves_fancy"));
         assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("forestry", "leaves/conifers.fancy"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("miscutils", "trees/leaves/leaves_rainforest"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("miscutils", "trees/leaves/leaves_pine"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("ic2", "blockRubLeaves"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("thaumcraft", "greatwoodleaves"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("twilightforest", "sort_leaves"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("witchery", "leaves_alder"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("chisel", "leaves/fancy"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("tinker", "slimeleaves_blue_fancy"));
+        assertEquals(TerrainScene.Layer.LEAVES, AtlasMaterials.foliageLayer("minecraft", "cherry_leaves"));
         assertNull(AtlasMaterials.foliageLayer("forestry", "leaves/fruits.berries"));
         assertNull(AtlasMaterials.foliageLayer("minecraft", "grass_side_overlay"));
         assertNull(AtlasMaterials.foliageLayer("minecraft", "tallgrass_overlay"));
+        assertNull(AtlasMaterials.foliageLayer("minecraft", "bamboo_large_leaves"));
+        assertNull(AtlasMaterials.foliageLayer("gregtech", "iconsets/BLOCK_STEELEAF"));
+        assertNull(AtlasMaterials.foliageLayer("twilightforest", "steeleaf_block"));
+        assertNull(AtlasMaterials.foliageLayer("thaumcraft", "shimmerleaf"));
+        assertNull(AtlasMaterials.foliageLayer("cropsnh", "crops/shimmerleaf/1"));
+        assertNull(AtlasMaterials.foliageLayer("extratrees", "saplings/default.leaves"));
     }
 
     @Test

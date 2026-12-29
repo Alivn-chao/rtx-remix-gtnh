@@ -12,7 +12,7 @@ import java.util.EnumMap;
 import java.util.Locale;
 
 final class GuiRemixGraphics extends GuiScreen {
-    private static final int SAVE = 100, CANCEL = 101, PREVIOUS = 102, NEXT = 103, RESET = 104;
+    private static final int SAVE = 100, CANCEL = 101, PREVIOUS = 102, NEXT = 103, RESET = 104, BLOCK_LIGHTS = 105;
     private static final Category[] CATEGORIES = Category.values();
     private final GuiScreen parent;
     private final EnumMap<Option, String> original = new EnumMap<>(Option.class);
@@ -51,7 +51,11 @@ final class GuiRemixGraphics extends GuiScreen {
         buttonList.add(new GuiButton(PREVIOUS, x, 27, 22, 20, "‹"));
         buttonList.add(new GuiButton(NEXT, panelWidth - x - 22, 27, 22, 20, "›"));
         int y = 52;
-        int spacing = Math.min(24, (height - 100) / 7);
+        int rowCount = CATEGORIES[categoryIndex] == Category.LIGHT ? 1 : 0;
+        for (Option option : Option.values()) {
+            if (option.category() == CATEGORIES[categoryIndex]) rowCount++;
+        }
+        int spacing = Math.min(24, Math.max(20, (height - 96) / Math.max(8, rowCount)));
         for (Option option : Option.values()) {
             if (option.category() != CATEGORIES[categoryIndex]) continue;
             int id = option.ordinal();
@@ -60,8 +64,11 @@ final class GuiRemixGraphics extends GuiScreen {
             if (range != null) {
                 button = new GuiSlider(id, x, y, innerWidth, 20, "", "",
                         range.minimum(), range.maximum(), range.ticks(displayed.get(option)), false, false, slider -> {
-                            slider.displayString = caption(option, range.value(slider.getValueInt()));
-                            select(option, range.value(slider.getValueInt()));
+                            int ticks = option == Option.UNFOCUSED_FPS
+                                    ? com.nvidia.rtxremix.core.UnfocusedFrameratePolicy.clamp(slider.getValueInt())
+                                    : slider.getValueInt();
+                            slider.displayString = caption(option, range.value(ticks));
+                            select(option, range.value(ticks));
                         });
                 button.displayString = caption(option, displayed.get(option));
             } else {
@@ -70,6 +77,10 @@ final class GuiRemixGraphics extends GuiScreen {
             controls.put(option, button);
             buttonList.add(button);
             y += spacing;
+        }
+        if (CATEGORIES[categoryIndex] == Category.LIGHT) {
+            buttonList.add(new GuiButton(BLOCK_LIGHTS, x, y, innerWidth, 20,
+                    I18n.format("rtxremix.gui.blocklights.open")));
         }
         int footerWidth = (innerWidth - 8) / 3;
         int footerY = height - 26;
@@ -96,6 +107,8 @@ final class GuiRemixGraphics extends GuiScreen {
         } else if (button.id == PREVIOUS || button.id == NEXT) {
             categoryIndex = Math.floorMod(categoryIndex + (button.id == NEXT ? 1 : -1), CATEGORIES.length);
             rebuild();
+        } else if (button.id == BLOCK_LIGHTS) {
+            mc.displayGuiScreen(new GuiRemixBlockLights(this));
         } else if (button.id == RESET) {
             if (CATEGORIES[categoryIndex] == Category.QUALITY) {
                 selectPreset(Option.PRESET.defaultValue);
@@ -143,7 +156,7 @@ final class GuiRemixGraphics extends GuiScreen {
 
     private boolean available(Option option) {
         return switch (option) {
-            case FRAME_GENERATION -> RemixClient.frameGenerationAvailable();
+            case FRAME_GENERATION, FG_FRAME_PACING -> RemixClient.frameGenerationAvailable();
             case RECONSTRUCTION, DLSS_MODE -> displayed.get(Option.UPSCALER).equals("1");
             case RR_MODEL -> displayed.get(Option.UPSCALER).equals("1")
                     && displayed.get(Option.RECONSTRUCTION).equals("True");
@@ -212,7 +225,8 @@ final class GuiRemixGraphics extends GuiScreen {
         if (error == null && y >= 52 && x < panelWidth) {
             controls.forEach((option, control) -> {
                 if (!control.enabled && y >= control.yPosition && y < control.yPosition + 20) {
-                    String reason = option == Option.FRAME_GENERATION ? "fg_unavailable"
+                    String reason = (option == Option.FRAME_GENERATION || option == Option.FG_FRAME_PACING)
+                            ? "fg_unavailable"
                             : option.category() == Category.WATER || option == Option.SOLID_LEAVES
                             ? "forge_only" : "enable_required";
                     drawString(fontRendererObj, I18n.format("rtxremix.gui." + reason), 8, height - 39, 0xbbc5d0);
@@ -226,6 +240,11 @@ final class GuiRemixGraphics extends GuiScreen {
         String key = "rtxremix.gui." + option.name().toLowerCase(Locale.ROOT);
         var range = option.range();
         String name = I18n.format(key);
+        if (option == Option.UNFOCUSED_FPS) {
+            int fps = Integer.parseInt(value);
+            return name + "  " + (fps >= com.nvidia.rtxremix.core.UnfocusedFrameratePolicy.UNLIMITED
+                    ? I18n.format("rtxremix.gui.unfocused_fps.unlimited") : fps + " FPS");
+        }
         if (range != null) return name + "  " + range.display(range.ticks(value));
         if (option == Option.INDIRECT_BOUNCES || option == Option.BLOCK_LIGHT_LIMIT) return name + "  " + value;
         if (option.ordinal() >= Option.VOLUME_CLOUDS.ordinal()) {

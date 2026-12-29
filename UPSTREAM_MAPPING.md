@@ -1216,3 +1216,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - Porting Strategy — C，兼容桥接。src/main/java/com/nvidia/rtxremix/gtnh/client/TerrainComposite.java waterColor 复用 recoverGlassEdge 的 enclosedCutoutForeground 和区段归属检查，保留已写入的原位 RTX 输出。
 - Required Differences — 上游关闭深度测试与混合，整帧输出。旧版分层仍可能有宿主独占内容，所以只在同帧水面可见性已通过、常规水面恢复失败、近处命中与两侧地形深度一致且归属成立时使用。全帧直出后无需此分支。未更改深度容差、Runtime 或新增遮罩。
 - Tests — tools/fixtures/RenderOwnershipProbe.java verifyCutoutFrameOverOptics 在 ec6e9d0 的深度路径复现失败，修改后两种路径通过，含异深度与后绘制保护。见 BENCHMARKS.md，未运行游戏。
+
+## 2026-12-29 · 主线合并与灯光、手部回归
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft 主线 `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。宿主 GTNewHorizons/Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。沿用配对 Runtime，未更改 JNI 或 C API。
+- **Reference Files**　上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/` 下的 `terrain/TerrainLight.java`（`shouldDraw`、`thresholdFor`）、`light/LightPowerPolicy.java`（`of`）。`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下的 `RemixRenderer.java`（`firstPersonPass.submitPending`）与 `gl/TextureOverlay.java`（`renderTextureOverlay`）。
+- **Porting Strategy**　B 类。沿用上游的功率与距离判定，在 `BlockLights.gather` 按实际灯光类别先排除关闭项，再按调整后的功率筛选。火把参考功率保持固定。第一人称提交后，直出和混合路径共用 `TerrainComposite.isHandPixel`。
+- **Required Differences**　E 类。1.7.10 的宿主手部可以只改颜色或只写深度。稀疏快照未写入的区域必须经 `rasterAt` 取当前参考色，直接读取旧纹理会把正常地形误判为手部。缺少借用条件时保留全量复制，射线颜色未写入时保留宿主像素。上游全帧接管且无需宿主手部回退后，方可移除比较。
+- **Tests**　`BlockLightsTest` 补充满预算切换、自定义类别、静止相机调强度三项。`RenderOwnershipProbe.verifyHandOwnership` 比较 16 种组合，旧读法在未变化的第二个分块上复现误判。JVM 与离屏结果见 [BENCHMARKS.md](BENCHMARKS.md)，未启动真实 Runtime 或游戏。

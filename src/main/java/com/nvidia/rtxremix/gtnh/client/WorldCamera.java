@@ -46,6 +46,13 @@ final class WorldCamera {
                 && projection.m30() == 0f && projection.m31() == 0f;
     }
 
+    String diagnoseProjection() {
+        return String.format(java.util.Locale.ROOT,
+                "m00=%.3f,m11=%.3f,m23=%.3f,m20=%.3f,m21=%.3f,m30=%.3f,m31=%.3f",
+                projection.m00(), projection.m11(), projection.m23(),
+                projection.m20(), projection.m21(), projection.m30(), projection.m31());
+    }
+
     private void readProjection() {
         if (RemixClient.angelicaLoaded()) {
             projection.set(GLSMMatrices.getProjectionMatrix());

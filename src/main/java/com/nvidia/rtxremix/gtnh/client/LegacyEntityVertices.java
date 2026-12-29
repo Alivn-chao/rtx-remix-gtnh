@@ -14,6 +14,8 @@ import static org.lwjgl.opengl.GL11.*;
 /** Copies a completed 1.7.10 Tessellator batch directly into the shared vertex layout. */
 final class LegacyEntityVertices {
     private static final int INTS_PER_VERTEX = 8;
+    static final float COPLANAR_LAYER_OFFSET = 0.0005f;
+    private static final int MAX_COPLANAR_LAYER = 16;
 
     private LegacyEntityVertices() {}
 
@@ -71,9 +73,14 @@ final class LegacyEntityVertices {
 
         CapturedEntityGeometry read(int[] raw, int used, boolean colors, boolean normals, Primitive primitive,
                 int color, Matrix4fc textureMatrix) {
+            return read(raw, used, true, colors, normals, primitive, color, textureMatrix);
+        }
+
+        CapturedEntityGeometry read(int[] raw, int used, boolean hasTexture, boolean colors, boolean normals,
+                Primitive primitive, int color, Matrix4fc textureMatrix) {
             if (raw == null || used < INTS_PER_VERTEX || used > raw.length || primitive == null) return null;
-            if (textureMatrix != null || used > MAX_WORDS) {
-                return geometry(raw, used, colors, normals, primitive, color, -1, textureMatrix);
+            if (!hasTexture || textureMatrix != null || used > MAX_WORDS) {
+                return geometry(raw, used, hasTexture, colors, normals, primitive, color, -1, textureMatrix);
             }
             int key = raw[0] * 31 + raw[3] * 17 + raw[4] + raw[used - 5] + used + color;
             int slot = (key ^ key >>> 16 ^ key >>> 23) & (entries.length - 1);
@@ -81,7 +88,7 @@ final class LegacyEntityVertices {
             if (entry != null && entry.used == used && entry.colors == colors && entry.normals == normals
                     && entry.primitive == primitive && entry.color == color
                     && Arrays.equals(entry.words, 0, used, raw, 0, used)) return entry.geometry;
-            var decoded = geometry(raw, used, colors, normals, primitive, color, -1, null);
+            var decoded = geometry(raw, used, true, colors, normals, primitive, color, -1, null);
             if (decoded == null) return null;
             if (entry == null) entries[slot] = entry = new Entry();
             if (entry.words == null || entry.words.length < used) entry.words = new int[used];
@@ -132,7 +139,12 @@ final class LegacyEntityVertices {
 
     private static CapturedEntityGeometry geometry(int[] raw, int used, boolean colors, boolean normals,
             Primitive primitive, int color, int tint, Matrix4fc textureMatrix) {
-        byte[] bytes = decodeBytes(raw, used, colors, normals, primitive, color, tint, textureMatrix);
+        return geometry(raw, used, true, colors, normals, primitive, color, tint, textureMatrix);
+    }
+
+    private static CapturedEntityGeometry geometry(int[] raw, int used, boolean hasTexture, boolean colors,
+            boolean normals, Primitive primitive, int color, int tint, Matrix4fc textureMatrix) {
+        byte[] bytes = decodeBytes(raw, used, hasTexture, colors, normals, primitive, color, tint, textureMatrix);
         return bytes == null ? null : CapturedEntityGeometry.adopt(bytes, primitive.topology);
     }
 
@@ -142,6 +154,11 @@ final class LegacyEntityVertices {
 
     private static byte[] decodeBytes(int[] raw, int used, boolean hasColor, boolean hasNormals, Primitive primitive,
             int currentColor, int tint, Matrix4fc textureMatrix) {
+        return decodeBytes(raw, used, true, hasColor, hasNormals, primitive, currentColor, tint, textureMatrix);
+    }
+
+    private static byte[] decodeBytes(int[] raw, int used, boolean hasTexture, boolean hasColor, boolean hasNormals,
+            Primitive primitive, int currentColor, int tint, Matrix4fc textureMatrix) {
         if (raw == null || primitive == null || used <= 0 || used > raw.length || used % INTS_PER_VERTEX != 0
                 || used > CapturedEntityGeometry.MAX_VERTICES * INTS_PER_VERTEX) return null;
         if (textureMatrix != null && (textureMatrix.m03() != 0f || textureMatrix.m13() != 0f
@@ -162,9 +179,9 @@ final class LegacyEntityVertices {
                 float z = Float.intBitsToFloat(raw[rawOff + 2]);
                 if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return null;
                 int outOff = (face + i) * HardcodedVertex.STRIDE;
-                float u = Float.intBitsToFloat(raw[rawOff + 3]);
-                float v = Float.intBitsToFloat(raw[rawOff + 4]);
-                if (textureMatrix != null) {
+                float u = hasTexture ? Float.intBitsToFloat(raw[rawOff + 3]) : 0.5f;
+                float v = hasTexture ? Float.intBitsToFloat(raw[rawOff + 4]) : 0.5f;
+                if (hasTexture && textureMatrix != null) {
                     float transformedU = textureMatrix.m00() * u + textureMatrix.m10() * v + textureMatrix.m30();
                     v = textureMatrix.m01() * u + textureMatrix.m11() * v + textureMatrix.m31();
                     u = transformedU;
@@ -241,7 +258,82 @@ final class LegacyEntityVertices {
                 output.putInt(outOff + 32, color);
             }
         }
+        if (primitive.topology == Topology.QUADS && count >= 8) {
+            separateCoplanarLayeredQuads(output, count / 4);
+        }
         return bytes;
+    }
+
+    /**
+     * Separates duplicate coplanar quads within the same Tessellator batch (such as
+     * Tinkers' Construct {@code FlexibleToolRenderer}, which packs all tool parts into
+     * identical XYZ planes per face/slice) along their outward normal in painter's order.
+     */
+    private static void separateCoplanarLayeredQuads(ByteBuffer output, int quadCount) {
+        int tableSize = Integer.highestOneBit(Math.max(16, quadCount * 2) - 1) << 1;
+        int mask = tableSize - 1;
+        int[] keys = new int[tableSize * 7];
+        int[] counts = new int[tableSize];
+        for (int q = 0; q < quadCount; q++) {
+            int base = q * 4 * HardcodedVertex.STRIDE;
+            float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+            float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+            float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            for (int v = 0; v < 4; v++) {
+                int off = base + v * HardcodedVertex.STRIDE;
+                float x = output.getFloat(off);
+                float y = output.getFloat(off + 4);
+                float z = output.getFloat(off + 8);
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+            }
+            float nx = output.getFloat(base + 12);
+            float ny = output.getFloat(base + 16);
+            float nz = output.getFloat(base + 20);
+            int k0 = Math.round(minX * 2048f);
+            int k1 = Math.round(minY * 2048f);
+            int k2 = Math.round(minZ * 2048f);
+            int k3 = Math.round(maxX * 2048f);
+            int k4 = Math.round(maxY * 2048f);
+            int k5 = Math.round(maxZ * 2048f);
+            int k6 = (Math.round(nx * 64f) & 0xFF)
+                    | ((Math.round(ny * 64f) & 0xFF) << 8)
+                    | ((Math.round(nz * 64f) & 0xFF) << 16);
+            int hash = k0 * 31 + k1 * 131 + k2 * 521 + k3 * 2053 + k4 * 8209 + k5 * 32771 + k6 * 131071;
+            int slot = (hash ^ (hash >>> 16)) & mask;
+            int layer = 0;
+            while (true) {
+                int existing = counts[slot];
+                int kOff = slot * 7;
+                if (existing == 0) {
+                    keys[kOff] = k0; keys[kOff + 1] = k1; keys[kOff + 2] = k2;
+                    keys[kOff + 3] = k3; keys[kOff + 4] = k4; keys[kOff + 5] = k5; keys[kOff + 6] = k6;
+                    counts[slot] = 1;
+                    break;
+                }
+                if (keys[kOff] == k0 && keys[kOff + 1] == k1 && keys[kOff + 2] == k2
+                        && keys[kOff + 3] == k3 && keys[kOff + 4] == k4 && keys[kOff + 5] == k5
+                        && keys[kOff + 6] == k6) {
+                    layer = existing;
+                    counts[slot] = existing + 1;
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+            if (layer > 0) {
+                float offset = Math.min(layer, MAX_COPLANAR_LAYER) * COPLANAR_LAYER_OFFSET;
+                float dx = nx * offset;
+                float dy = ny * offset;
+                float dz = nz * offset;
+                for (int v = 0; v < 4; v++) {
+                    int off = base + v * HardcodedVertex.STRIDE;
+                    output.putFloat(off, output.getFloat(off) + dx);
+                    output.putFloat(off + 4, output.getFloat(off + 4) + dy);
+                    output.putFloat(off + 8, output.getFloat(off + 8) + dz);
+                }
+            }
+        }
     }
 
     private static int multiplyColor(int color, int tint) {
