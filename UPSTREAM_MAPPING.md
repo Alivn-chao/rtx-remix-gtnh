@@ -1224,3 +1224,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B 类。沿用上游的功率与距离判定，在 `BlockLights.gather` 按实际灯光类别先排除关闭项，再按调整后的功率筛选。火把参考功率保持固定。第一人称提交后，直出和混合路径共用 `TerrainComposite.isHandPixel`。
 - **Required Differences**　E 类。1.7.10 的宿主手部可以只改颜色或只写深度。稀疏快照未写入的区域必须经 `rasterAt` 取当前参考色，直接读取旧纹理会把正常地形误判为手部。缺少借用条件时保留全量复制，射线颜色未写入时保留宿主像素。上游全帧接管且无需宿主手部回退后，方可移除比较。
 - **Tests**　`BlockLightsTest` 补充满预算切换、自定义类别、静止相机调强度三项。`RenderOwnershipProbe.verifyHandOwnership` 比较 16 种组合，旧读法在未变化的第二个分块上复现误判。JVM 与离屏结果见 [BENCHMARKS.md](BENCHMARKS.md)，未启动真实 Runtime 或游戏。
+
+## 2026-12-29 放置的头颅与空白模型层
+
+- Upstream Reference — NVIDIA rtx-remix-minecraft main 106a11a1be95714b9321a28eec35bbcdff5f9abe 与配对 bf4d8711020e01953bed13fa0eb13122ae79190e（Runtime 2555bbc3，C API 0.19.0），dxvk-remix 98b84ec85ecafc8a75d63e85e855987f5b078c0c 的 src/dxvk/rtx_render/rtx_remix_api.cpp 读取 alphaTestType 和实例 alphaTestReferenceValue。未变更原生接口。
+- Reference Files — versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/RemixBlockEntityPass.capture、RemixCapturingConsumer.emitCuboidGeometry 及对应 test/java 下 RemixCapturingConsumerTest.rebuildingASpritelessCuboidKeepsModelUvs。renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.submitRigidPart、cutoutAlphaReferenceValue 与 RemixEntitySubmitterCoverageCutoutTest。Angelica 2.2.43 2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6、2.2.53 dc59b57c7d7c4754f143da9f02713de65c066972 中 src/main/java/com/gtnewhorizons/angelica/rendering/tesr/VanillaModelMeshes.renderSkull、ModelPartBatcher.partDraw。GTNH 2.9.0 实际 etfuturum-2.6.65-GTNH.jar 的 ClientProxy 注册 TileEntityFancySkullRenderer，renderSkull 类型 2 使用 ModelHead(64)，render(float,float) 画头与膨胀 0.5 的外层，绕过原版单层 TESR。1.7.10 客户端 zombie.png 的右上 32×16 全部 alpha=0。
+- Porting Strategy — C 兼容桥接。src/main/java/com/nvidia/rtxremix/gtnh/client/WorldEntityCapture.uploadTexture 复用读取的独立纹理，renderer-core/src/com/nvidia/rtxremix/core/CapturedEntityGeometry.CutoutCoverage 和 RemixEntitySubmitter.mesh 在创建网格前排除 UV 范围内全部透明的常规 alpha 测试部件。保留原始 UV、部件顺序与宿主绘制。
+- Required Differences — 上游使用材质 alpha 测试。GTNH 还会重放仅含位置的深度网格，透明外壳比头部提前 1/32 格，超过近处合成允许的 0.008 格。深度重放按材质采样或退役后可移除此桥接。仅对独立贴图启用，每像素 1 位，随纹理释放。图集、无 alpha 测试、发光模式、越界和退化 UV 保持原路径。非空外层不做逐像素裁剪。
+- Tests — WorldEntityTextureTest 与 RemixEntitySubmitterTest 检查双层模型、资源包、纹理矩阵、旋转、深度和移除。见 BENCHMARKS.md。

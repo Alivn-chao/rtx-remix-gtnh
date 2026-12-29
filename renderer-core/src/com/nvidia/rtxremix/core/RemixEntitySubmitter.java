@@ -20,7 +20,11 @@ import java.util.function.Predicate;
 
 /** Publishes captured entity parts into the native world scene. */
 public final class RemixEntitySubmitter<T> {
-    public record SurfaceBinding(Material material, long blend) {}
+    public record SurfaceBinding(Material material, long blend, CapturedEntityGeometry.CutoutCoverage coverage) {
+        public SurfaceBinding(Material material, long blend) {
+            this(material, blend, null);
+        }
+    }
 
     public interface DepthHost<T> {
         boolean includeInDepth(T surface);
@@ -183,6 +187,9 @@ public final class RemixEntitySubmitter<T> {
         if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
         var surface = resolveSurface.apply(material);
         if (surface == null) return null;
+        // The host depth replay has positions only. An empty skin layer must not
+        // generate a solid shell in front of the textured part, even on its first frame.
+        if (surface.coverage() != null && surface.coverage().empty(geometry)) return null;
         boolean includeDepth = depthHost != null && depthHost.includeInDepth(material);
         var source = new MeshUploader.Source(vertices, includeDepth, geometry.topology(), output -> {
             geometry.write(output);

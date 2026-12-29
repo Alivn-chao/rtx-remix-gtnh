@@ -17,6 +17,52 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RemixEntitySubmitterTest {
     @Test
+    void emptyCutoutCannotOccludeItsSiblingOrClaimHostDepth() {
+        var materials = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(new RecordingBackend(), materials, false);
+        var depth = new RemixEntitySubmitter.DepthHost<String>() {
+            public boolean includeInDepth(String key) { return true; }
+            public Object uploadDepth(FloatBuffer positions) { return new Object(); }
+            public void releaseDepth(Object mesh) {}
+        };
+        try (var material = materials.create(new MaterialInfo());
+                var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, ignored -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, ignored -> {});
+            var submitter = new RemixEntitySubmitter<>(uploader, meshes, depth);
+            var pixels = ByteBuffer.allocate(8).put(3, (byte) 255);
+            var skin = new RemixEntitySubmitter.SurfaceBinding(material, 23,
+                    new CapturedEntityGeometry.CutoutCoverage(pixels, 2, 1));
+            var owner = new Object();
+            var head = texturedQuad(0);
+            var overlay = texturedQuad(0.5f);
+            for (int i = 0; i < 2; i++) {
+                var pose = new Matrix4f().rotateY(i * 0.3926991f);
+                assertTrue(submitter.capture(owner, "skin", head, pose, 0, 0));
+                assertTrue(submitter.capture(owner, "skin", overlay, pose, 0, 0));
+                assertEquals(1, submitter.publish(o -> true, k -> skin, 0, 0));
+                assertEquals(1, submitter.submittedDepth().size());
+                assertTrue(submitter.hasResidentDepthMesh("skin", head));
+                assertFalse(submitter.hasResidentDepthMesh("skin", overlay));
+            }
+            assertEquals(0, submitter.publish(o -> false, k -> skin, 0, 0));
+            assertTrue(submitter.submittedDepth().isEmpty());
+            submitter.clearWorld();
+            meshes.clear();
+            submitter.forgetMeshes();
+        }
+    }
+
+    private static CapturedEntityGeometry texturedQuad(float u) {
+        var data = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(java.nio.ByteOrder.nativeOrder());
+        for (int i = 0; i < 4; i++) {
+            int off = i * HardcodedVertex.STRIDE;
+            float x = i == 1 || i == 2 ? 1 : 0, y = i >= 2 ? 1 : 0;
+            data.putFloat(off, x).putFloat(off + 4, y).putFloat(off + 24, u + x / 2).putFloat(off + 28, y);
+        }
+        return new CapturedEntityGeometry(data);
+    }
+
+    @Test
     void failedResolutionLeavesTheNextFrameUsable() {
         var materials = new RemixMaterialStore(info -> 1, handle -> {});
         var meshes = new RemixMeshStore(new RecordingBackend(), materials, false);

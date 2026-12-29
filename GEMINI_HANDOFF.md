@@ -878,3 +878,5 @@ opt4 模拟早期提交后无法消费互操作图像，已验证全彩回退、
 Codex 已复核 Antigravity 的 `9ffcc02` 与 `713af04` 的合并结果。两处手部冲突统一使用 `isHandPixel`，当前颜色通过 `rasterAt` 获取。熔炉、高炉、副手和自定义灯逻辑保留，关闭的类别不再占用名额。旧代码的失败对照和通过条件见 [BENCHMARKS.md](BENCHMARKS.md)。
 
 后续从 `codex/gtnh-rtx-remix` 新建独立工作分支。游戏内待复核满灯场景切换类别、主副手交替、粒子透过玻璃与水面时的遮挡。本次未部署。
+
+待交叉审查 · 核对 Et Futurum ModelHead 双层 UV、材质 alpha 测试和无纹理深度重放。重点检查资源包非空外层、图集及复用 GL 纹理 ID 的行为。

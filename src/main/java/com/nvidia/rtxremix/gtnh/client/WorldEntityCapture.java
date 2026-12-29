@@ -14,6 +14,7 @@ import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.core.CapturedEntityGeometry;
+import com.nvidia.rtxremix.core.CapturedEntityGeometry.CutoutCoverage;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
@@ -889,6 +890,7 @@ final class WorldEntityCapture {
         if (existing != null) return existing;
         if (materials.size() >= MAX_MATERIALS) return null;
         long albedo = blockAtlasAlbedo.applyAsLong(textureId);
+        CutoutCoverage coverage = null;
         if (albedo == 0) {
             // The block atlas is uploaded and updated by terrain even when an entity is its first user this frame.
             var game = Minecraft.getMinecraft();
@@ -898,7 +900,12 @@ final class WorldEntityCapture {
                 albedo = itemAtlasAlbedo(textureId);
             } else {
                 var texture = textures.computeIfAbsent(textureId, this::uploadTexture);
-                if (texture != null) albedo = texture.handle();
+                if (texture != null) {
+                    albedo = texture.handle();
+                    if (surface.state().alphaReference() >= 0 && surface.state().mode() == EntitySurface.Mode.STANDARD) {
+                        coverage = texture.coverage();
+                    }
+                }
             }
             if (albedo == 0) return null;
         }
@@ -908,7 +915,7 @@ final class WorldEntityCapture {
                 ? blockAtlasMaterialFactory.describe(textureId, matHash, surface.state()) : null;
         var material = scene.entityMaterials().create(
                 blockMatInfo != null ? blockMatInfo : surface.state().material(matHash, albedo));
-        var binding = new SurfaceBinding(material, blend.nativePtr);
+        var binding = new SurfaceBinding(material, blend.nativePtr, coverage);
         materials.put(resolved, binding);
         return binding;
     }
@@ -959,9 +966,9 @@ final class WorldEntityCapture {
         if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || textures.size() >= MAX_TEXTURES) return null;
         int bytes = width * height * 4;
         if (bytes > MAX_TEXTURE_BYTES - textureBytes) return null;
-        long handle = uploadTexture(glTexture, width, height, bytes);
+        var texture = uploadTexture(glTexture, width, height, bytes, true);
         textureBytes += bytes;
-        return new Texture(handle, bytes);
+        return texture;
     }
 
     private long itemAtlasAlbedo(int glTexture) {
@@ -972,7 +979,7 @@ final class WorldEntityCapture {
         int bytes = itemAtlasBytes(width, height);
         if (bytes == 0) return 0;
         try {
-            itemAtlas = uploadTexture(glTexture, width, height, bytes);
+            itemAtlas = uploadTexture(glTexture, width, height, bytes, false).handle();
         } catch (RuntimeException | LinkageError error) {
             RemixClient.LOG.warn("RTX Remix cannot import the item atlas ({}×{}).", width, height, error);
         }
@@ -994,7 +1001,7 @@ final class WorldEntityCapture {
         return itemAtlasAlbedo(glTex);
     }
 
-    private long uploadTexture(int glTexture, int width, int height, int bytes) {
+    private Texture uploadTexture(int glTexture, int width, int height, int bytes, boolean standalone) {
         int packBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         int alignment = glGetInteger(GL_PACK_ALIGNMENT);
         int rowLength = glGetInteger(GL_PACK_ROW_LENGTH);
@@ -1008,9 +1015,11 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            var coverage = standalone ? new CutoutCoverage(pixels, width, height) : null;
             int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
-            return scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
+            long handle = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
                     .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+            return new Texture(handle, bytes, coverage);
         } finally {
             glPixelStorei(GL_PACK_ALIGNMENT, alignment);
             glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
@@ -1076,7 +1085,7 @@ final class WorldEntityCapture {
     private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
     private record Item2DLayerKey(int ownerIdentity, long poseHash) {}
     private record CoplanarQuadKey(int ownerIdentity, long poseHash, long planeKey) {}
-    private record Texture(long handle, int bytes) {}
+    private record Texture(long handle, int bytes, CutoutCoverage coverage) {}
     private static final class ModelGeometry {
         final float scale;
         final CapturedEntityGeometry geometry;
