@@ -32,6 +32,7 @@ final class DirectFrameProof implements AutoCloseable {
             layout(binding = 5) uniform sampler2D afterWaterDepth;
             layout(binding = 6) uniform sampler2D rasterColor;
             layout(binding = 7) uniform sampler2D shapeDepth;
+            layout(binding = 9) uniform sampler2D handDepth;
             layout(binding = 10) uniform sampler2D beforeLateColor;
             layout(binding = 11) uniform sampler2D beforeLateDepth;
             layout(binding = 12) uniform sampler2D beforeWaterColor;
@@ -46,6 +47,7 @@ final class DirectFrameProof implements AutoCloseable {
             uniform bool compareHost;
             uniform bool allowReducedDepth;
             uniform bool compareBeforeHand;
+            uniform bool isolateHand;
             uniform bool compareShapes;
             uniform bool allowShapeColorChange;
             uniform bool compareOptics;
@@ -92,9 +94,41 @@ final class DirectFrameProof implements AutoCloseable {
                 return abs(viewDepth(raster) - distance) <= max(0.006, distance * 0.0004);
             }
 
-            bool invalidRay(ivec2 pixel, ivec2 size, ivec2 depthSize, bool nativeDepth) {
+            // The native first-person projection can cross the world near plane.
+            // Its negative z/w is never usable world depth. Only keep the failure
+            // local when this frame's host hand covers the same sample footprint.
+            bool handAt(ivec2 p) {
+                float h = texelFetch(handDepth, p, 0).r;
+                return h >= 0.0 && h < 1.0;
+            }
+
+            bool handFootprint(ivec2 pixel, ivec2 size, ivec2 depthSize) {
+                if (handAt(pixel)) return true;
+                // With reduced depth, adjacent output pixels can share a jittered ray.
+                // Limit the search to one depth texel, at most two output pixels.
+                ivec2 span = min((size + depthSize - 1) / depthSize, ivec2(2));
+                ivec2 lo = max(pixel - span, ivec2(0)), hi = min(pixel + span, size - 1);
+                for (int y = lo.y; y <= hi.y; ++y) {
+                    for (int x = lo.x; x <= hi.x; ++x) {
+                        if (handAt(ivec2(x, y))) return true;
+                    }
+                }
+                return false;
+            }
+
+            bool crossesNearPlane(ivec2 ray, ivec2 size, ivec2 stepAxis) {
+                if (any(lessThan(ray - stepAxis, ivec2(0))) || any(greaterThanEqual(ray + stepAxis, size))) {
+                    return false;
+                }
+                float a = texelFetch(remixDepth, ray - stepAxis, 0).r;
+                float b = texelFetch(remixDepth, ray + stepAxis, 0).r;
+                return (a >= -1.0 && a < 0.0 && b > 0.0 && b < 1.0)
+                        || (b >= -1.0 && b < 0.0 && a > 0.0 && a < 1.0);
+            }
+
+            uint rayRejection(ivec2 pixel, ivec2 size, ivec2 depthSize, bool nativeDepth) {
                 ivec2 ray = ivec2(pixel.x, size.y - pixel.y - 1);
-                if (texelFetch(remixColor, ray, 0).a != 1.0) return true;
+                if (texelFetch(remixColor, ray, 0).a != 1.0) return INVALID_FRAME;
                 ivec2 depthRay = ray;
                 if (!nativeDepth) {
                     ivec2 mapped = clamp(ivec2((vec2(pixel) + 0.5) * vec2(depthSize) / vec2(size)),
@@ -102,7 +136,16 @@ final class DirectFrameProof implements AutoCloseable {
                     depthRay = ivec2(mapped.x, depthSize.y - mapped.y - 1);
                 }
                 float depth = texelFetch(remixDepth, depthRay, 0).r;
-                return !(depth > 0.0 && depth <= 1.0);
+                if (depth > 0.0 && depth <= 1.0) return 0u;
+                if (isolateHand && depth >= -1.0 && depth <= 0.0) {
+                    if (depth < 0.0 && (nativeDepth ? handAt(pixel) : handFootprint(pixel, size, depthSize))) return 1u;
+                    // A zero is ambiguous. Require actual hand coverage here, plus
+                    // signed neighbors on opposite sides of the near plane.
+                    if (depth == 0.0 && handAt(pixel)
+                            && (crossesNearPlane(depthRay, depthSize, ivec2(1, 0))
+                                    || crossesNearPlane(depthRay, depthSize, ivec2(0, 1)))) return 1u;
+                }
+                return INVALID_FRAME;
             }
 
             bool changedHostLayer(ivec2 pixel, vec4 current) {
@@ -137,6 +180,12 @@ final class DirectFrameProof implements AutoCloseable {
                     return dW1 != dW0 || any(notEqual(cW1, cW0))
                             || (vetoMasks == 2 && texelFetch(waterMask, pixel, 0).r != 1.0)
                             || texelFetch(fallbackDepth, pixel, 0).r != 1.0;
+                }
+                // Keep optics and their edge reconstruction on the hybrid path when
+                // recovering a native hand frame, even if the physical surface is owned.
+                if (isolateHand) {
+                    return dW1 != dW0 || any(notEqual(cW1, cW0))
+                            || (vetoMasks == 0 && texelFetch(waterMask, pixel, 0).r < dW0);
                 }
                 if (dW1 != dW0 || any(notEqual(cW1, cW0))) {
                     if (hostTranslucentDepthOnly && any(notEqual(cW1, cW0))) return true;
@@ -174,7 +223,8 @@ final class DirectFrameProof implements AutoCloseable {
                         invalid = any(notEqual(size, textureSize(rasterDepth, 0)))
                                 || any(notEqual(size, textureSize(terrainDepth, 0)))
                                 || any(notEqual(size, textureSize(terrainColor, 0)))
-                                || any(notEqual(size, hostColorSize));
+                                || any(notEqual(size, hostColorSize))
+                                || (isolateHand && any(notEqual(size, textureSize(handDepth, 0))));
                         if (!invalid && (regional || compareShapes || compareOptics)) {
                             invalid = any(notEqual(size, textureSize(beforeLateDepth, 0)))
                                     || any(notEqual(size, textureSize(beforeLateColor, 0)));
@@ -210,8 +260,9 @@ final class DirectFrameProof implements AutoCloseable {
                         current = texelFetch(rasterColor, pixel, 0);
                     }
                     if (groupInvalid == 0u) {
-                        if (invalidRay(pixel, size, sharedDepthSize, sharedNativeDepth != 0u)) {
-                            atomicOr(groupRejected, INVALID_FRAME);
+                        uint rejection = rayRejection(pixel, size, sharedDepthSize, sharedNativeDepth != 0u);
+                        if (rejection != 0u) {
+                            atomicOr(groupRejected, rejection);
                         } else if (compareHost && changedHostLayer(pixel, current)) {
                             atomicOr(groupRejected, 1u);
                         }
@@ -243,6 +294,7 @@ final class DirectFrameProof implements AutoCloseable {
     private final int compareHost = glGetUniformLocation(program, "compareHost");
     private final int allowReducedDepth = glGetUniformLocation(program, "allowReducedDepth");
     private final int compareBeforeHand = glGetUniformLocation(program, "compareBeforeHand");
+    private final int isolateHand = glGetUniformLocation(program, "isolateHand");
     private final int compareShapes = glGetUniformLocation(program, "compareShapes");
     private final int allowShapeColorChange = glGetUniformLocation(program, "allowShapeColorChange");
     private final int compareOptics = glGetUniformLocation(program, "compareOptics");
@@ -306,12 +358,12 @@ final class DirectFrameProof implements AutoCloseable {
     }
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand) {
-        return check(width, height, compareSnapshots, reducedDepthAllowed, beforeHand,
+        return check(width, height, compareSnapshots, reducedDepthAllowed, beforeHand, false,
                 false, false, Optics.NONE, false, false, false, 0.05f, 256f, 0, 0, 0);
     }
 
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand,
-            boolean shapes, boolean allowShapeColor, Optics optics, boolean writesDepth, boolean translucentDepthOnly,
+            boolean nativeHand, boolean shapes, boolean allowShapeColor, Optics optics, boolean writesDepth, boolean translucentDepthOnly,
             boolean allowRegions, float near, float far, int source, int destination, int referenceUnit) {
         int texels = HEADER_TEXELS + (groupCount(width, height) + 1) / 2;
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
@@ -335,6 +387,7 @@ final class DirectFrameProof implements AutoCloseable {
             glProgramUniform1i(program, compareHost, compareSnapshots ? 1 : 0);
             glProgramUniform1i(program, allowReducedDepth, reducedDepthAllowed ? 1 : 0);
             glProgramUniform1i(program, compareBeforeHand, beforeHand ? 1 : 0);
+            glProgramUniform1i(program, isolateHand, useRegions && beforeHand && nativeHand ? 1 : 0);
             glProgramUniform1i(program, compareShapes, shapes ? 1 : 0);
             glProgramUniform1i(program, allowShapeColorChange, allowShapeColor ? 1 : 0);
             glProgramUniform1i(program, compareOptics, optics != Optics.NONE ? 1 : 0);

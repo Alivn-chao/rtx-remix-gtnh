@@ -1264,3 +1264,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B，按公开源码核对启用项、模式、DLSS RR、间接光及采样上限。
 - **Required Differences**　配对 DLL 没有公开每帧调度统计，缺失或未知模式保留 n/a。只修正状态报告，不自动写入配置。
 - **Tests**　`RuntimeSamplingTest` 覆盖开关打开但模式为 0、模式 1 和 2、未知模式与显式关闭。
+
+## 2026-12-30 · P0-3 第一人称手部的分区检查
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e`。NVIDIAGameWorks/dxvk-remix `c38014682721be5af10b04164a74ade4deacd60f`。
+- **Reference Files**　`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java` 的 `firstPersonPass.submitPending` 和同目录 `gl/TextureOverlay.java#renderTextureOverlay`，DXVK `src/dxvk/shaders/rtx/utility/virtual_hit_projection.slangh#projectVirtualHit`。
+- **Porting Strategy**　B/C，沿用第一人称模型提交和投影 z/w。旧版宿主仍需同帧检查点保护未接管的内容。
+- **Required Differences**　仅当手部确属 RTX、深度可读且不改写世界深度，允许将近裁剪面穿越局限在手部工作组。其他区域只省去已经完成的核对，保留原有轮廓、几何、雾、透明与天空处理。设备无区域支持时沿用原来的全帧保护。
+- **Tests**　564 项 JVM、四套各 62 组离屏、224 项夜间对照。隔离 2.9.0 上做 5 机位 A/B/B/A 和原始 RTX、宿主、混合及优化帧的同帧对照。

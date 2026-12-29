@@ -104,6 +104,7 @@ final class RenderOwnershipProbe {
                 verifyTerrainColorOwnership();
                 verifyRemixDepthHandoff();
                 verifyHandOwnership();
+                verifyHandDepthRegions();
                 verifyDirectFrameOutput();
                 verifyDirectFrameModelsAndOptics();
                 verifyOpaqueRegions();
@@ -1560,6 +1561,92 @@ final class RenderOwnershipProbe {
             var depth = stack.mallocFloat(1);
             glReadPixels(pixel, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, depth);
             return depth.get(0);
+        }
+    }
+
+    private static void verifyHandDepthRegions() {
+        int fbo = glCreateFramebuffers();
+        int host = texture(GL_RGBA8), depth = texture(GL_DEPTH_COMPONENT32F);
+        int rays = texture(GL_RGBA8), shapes = texture(GL_R32F);
+        int nativeZ = texture(GL_R32F), lowZ = texture(GL_R32F, 11);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, host, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var stack = stackPush(); var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            int[] background = new int[WIDTH], chest = new int[WIDTH], traced = new int[WIDTH];
+            float[] terrain = new float[WIDTH], shape = new float[WIDTH], hand = new float[WIDTH];
+            Arrays.fill(background, HOST_BACKGROUND);
+            Arrays.fill(chest, HOST_OVERLAY);
+            Arrays.fill(traced, RTX);
+            Arrays.fill(terrain, OPAQUE);
+            Arrays.fill(shape, 0.55f);
+            depths(shapes, shape);
+            // A mismatched shape must retain the host chest even in a verified region.
+            // Read the asynchronous proof separately from checking final colors.
+            for (boolean reduced : new boolean[]{false, true}) {
+                int world = reduced ? lowZ : nativeZ;
+                float[] z = new float[reduced ? 11 : WIDTH];
+                float[] tests = {-0.08f, 0f, Float.NaN, -0.08f, -0.08f, -0.08f, -1.2f,
+                        Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, 1.1f, -0.08f, -0.08f, -0.08f, -0.08f};
+                for (int trial = 0; trial < tests.length; trial++) {
+                    boolean owned = trial != 3;
+                    boolean live = (trial & 1) == 0;
+                    int x = live ? 0 : WIDTH - 1;
+                    int other = WIDTH - 1 - x;
+                    String label = "hand depth trial=" + trial + ", reduced=" + reduced;
+                    Arrays.fill(z, OPAQUE);
+                    z[live ? 0 : z.length - 1] = tests[trial];
+                    if (trial == 10) z[z.length / 2] = -0.08f;
+                    if (trial >= 12) {
+                        // A hand hit crossing the near plane can land exactly on zero.
+                        z[live ? 1 : z.length - 2] = 0f;
+                        z[live ? 2 : z.length - 3] = 0.08f;
+                    }
+                    depths(world, z);
+                    colors(rays, traced);
+                    if (trial == 4) glTextureSubImage2D(rays, 0, x, 0, 1, 1,
+                            GL_RGBA, GL_FLOAT, stack.floats(1f, 0f, 0f, 0f));
+                    colors(host, background);
+                    depths(depth, terrain);
+                    composite.captureTerrainPreview(target, true);
+                    colors(host, chest);
+                    depths(depth, shape);
+                    require(composite.checkpointLateRaster(target), label);
+                    require(composite.checkpointBeforeHand(target), label);
+                    Arrays.fill(hand, 1f);
+                    if (trial != 5) hand[x] = 0.25f;
+                    if (trial == 12) Arrays.fill(hand, 0, 4, 0.25f);
+                    depths(depth, hand);
+                    composite.markHandDrawn();
+                    composite.setNativeHandOwned(owned);
+                    var proof = new FramePathStats(1);
+                    composite.frameStats(proof);
+                    for (int draw = 0; draw < 2; draw++) {
+                        colors(host, chest);
+                        require(composite.drawTerrain(target, rays, world, 0.05f, 256f, false,
+                                shapes, 0, null, true, true, null, false, TerrainComposite.WorldOutput.DIRECT_IF_COVERED,
+                                live ? LIVE : TerrainComposite.RasterAccess.COPIES, true), label);
+                        glFinish(); // test only: the second draw collects the previous proof
+                    }
+                    boolean local = TerrainComposite.NATIVE_HAND_REGIONS && (trial == 0 || trial == 11 || trial == 12);
+                    require(readColor(other) == HOST_OVERLAY, "preserve unmatched shape " + label);
+                    String result = !owned || !TerrainComposite.NATIVE_HAND_REGIONS ? " lateReject=1 "
+                            : local ? " handVerifiedGroups=1 " : " handInvalid=1 ";
+                    require(proof.status().contains(result), label + " " + proof.status());
+                    require(readColor(live ? 4 : WIDTH - 4) == HOST_OVERLAY, "hand group " + label);
+                    require(readDepth(x) == hand[x] && readDepth(other) == 1f, "hand depth unchanged " + label);
+                    if (local) require(readColor(x) == RTX, "owned hand retained " + label);
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "hand regions GL error");
+            System.out.println("PASS native hand depth regions, fail-closed rays and alpha, enabled="
+                    + TerrainComposite.NATIVE_HAND_REGIONS);
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {host, depth, rays, shapes, nativeZ, lowZ});
         }
     }
 

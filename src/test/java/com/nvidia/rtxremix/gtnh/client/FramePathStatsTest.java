@@ -62,6 +62,21 @@ class FramePathStatsTest {
                 + "terrainDirectGroups=7 terrainGroups=28"), stats.status());
     }
 
+    @Test void nativeHandChecksNeverClaimRawDirectOutput() {
+        var stats = new FramePathStats(1);
+        var hand = FramePathStats.Proof.HAND_CHECKPOINTS;
+        for (int i = 0; i < 10; i++) stats.check(hand);
+        stats.proof(hand, 2, 8, 8);
+        stats.proof(hand, 0, 8, 8);
+        stats.proof(hand, 8, 8, 8);
+        stats.proof(hand, Integer.MIN_VALUE, 8, 8);
+        stats.proof(hand, 0, 7, 8);
+        stats.proof(hand, 9, 8, 8);
+        String status = stats.status();
+        assertTrue(status.contains("handChecks=10 handSamples=6 handInvalid=3 handVerifiedGroups=14 handTotalGroups=48"), status);
+        assertTrue(status.contains("gpuProofLatePass=0 lateReject=0 regionalSamples=0 directGroups=0"), status);
+    }
+
     @Test void hostOnlyRejectionsDoNotCountAsMixedOrAsFullFrameApprovals() {
         var stats = new FramePathStats(1);
         stats.check(FramePathStats.Proof.HOST_OPTICS);

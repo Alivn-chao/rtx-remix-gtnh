@@ -596,3 +596,7 @@ GTNH 2.9.3 与 Angelica 2.2.53 依赖下已完成构建和离屏检查。自定�
 ## 2026-12-30 · P0-2 补齐稀疏模式的关闭条件
 
 `sparseRendering.enableSparseRendering=True` 与 `mode=0` 同时出现时诊断为关闭。未知模式不代入公开 Runtime 默认值，保留用户设置。
+
+## 2026-12-30 · P0-3 第一人称手部的分区检查
+
+`-Drtxremix.gtnh.nativeHandRegions=true` 默认关闭，依赖区域检查、本帧手部所有权、可读手部深度及完整的宿主检查点。未写入 alpha、手部外负深度、孤立零值、非有限值、超出范围、未接管地图和不匹配目标保留全帧保护。关闭 `regionalDirect` 时同步关闭此优化。

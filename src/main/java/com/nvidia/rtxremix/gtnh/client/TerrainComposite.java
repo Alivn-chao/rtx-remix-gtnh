@@ -16,6 +16,8 @@ import static org.lwjgl.opengl.GL45C.*;
 final class TerrainComposite implements AutoCloseable {
     static final boolean REGIONAL_DIRECT = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.regionalDirect", "true"));
+    static final boolean NATIVE_HAND_REGIONS = REGIONAL_DIRECT
+            && Boolean.getBoolean("rtxremix.gtnh.nativeHandRegions");
     static final boolean OPAQUE_TERRAIN_REGIONS = REGIONAL_DIRECT
             && Boolean.getBoolean("rtxremix.gtnh.opaqueTerrainRegions");
     static final boolean MIXED_OPTICS_REGIONS = REGIONAL_DIRECT
@@ -79,6 +81,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool seedRemixDepth;
             uniform bool checkRemixAlpha;
             uniform uint directProofGroups;
+            uniform bool handRegions;
             uniform bool earlyPass0;
             uniform bool hostTerrainColor;
             uniform bool preserveBackground;
@@ -1150,7 +1153,8 @@ final class TerrainComposite implements AutoCloseable {
             """, """
             void main() {
                 vec2 tracedUv = vec2(uv.x, 1.0 - uv.y);
-                if (directAtPixel()) {
+                bool verifiedRegion = directAtPixel();
+                if (verifiedRegion && !handRegions) {
                     ivec2 pixel = ivec2(gl_FragCoord.xy);
                     if (preserveHand && isHandPixel(pixel)) {
                         discard;
@@ -1335,13 +1339,16 @@ final class TerrainComposite implements AutoCloseable {
                 gl_FragDepth = rasterDepth;
                 bool seedDepth = seedRemixDepth && all(equal(textureSize(remixDepth, 0), textureSize(terrainDepth, 0)));
                 bool coveredTerrain = hasTerrainPreview && rasterDepth == texelFetch(terrainPreviewDepth, pixel, 0).r;
-                // The two checkpoints bracket different draws. Keep both comparisons, but
-                // fetch the final color once and only consult the preview at equal depth.
-                if (preserveLaterRaster && texelFetch(beforeLateDepth, pixel, 0).r != rasterDepth) discard;
-                if (preserveLaterRaster || coveredTerrain) {
-                    vec3 host = rasterAt(pixel).rgb;
-                    if (preserveLaterRaster && any(notEqual(texelFetch(beforeLateColor, pixel, 0).rgb, host))) discard;
-                    if (coveredTerrain && any(notEqual(texelFetch(terrainPreviewColor, pixel, 0).rgb, host))) discard;
+                // The compute proof already compared the two checkpoints for unchanged
+                // pixels outside the native hand. Keep the same surface, fog and edge
+                // resolvers: a valid hand projection says nothing about a distant silhouette.
+                if (!verifiedRegion) {
+                    if (preserveLaterRaster && texelFetch(beforeLateDepth, pixel, 0).r != rasterDepth) discard;
+                    if (preserveLaterRaster || coveredTerrain) {
+                        vec3 host = rasterAt(pixel).rgb;
+                        if (preserveLaterRaster && any(notEqual(texelFetch(beforeLateColor, pixel, 0).rgb, host))) discard;
+                        if (coveredTerrain && any(notEqual(texelFetch(terrainPreviewColor, pixel, 0).rgb, host))) discard;
+                    }
                 }
                 // A confirmed terrain hit cannot be sky, a changed host layer or an entity.
                 // Resolve it before the independent model, DH-sky and edge recovery paths.
@@ -1573,7 +1580,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int legacyDepthCut;
     private final int seedRemixDepth;
     private final int checkRemixAlpha;
-    private final int directProofGroups, upstreamColor, nativeRtxSky;
+    private final int directProofGroups, handRegions, upstreamColor, nativeRtxSky;
     private final int trackColor, colorReference;
     static final boolean SPARSE_HOST_COLOR = Boolean.getBoolean("rtxremix.gtnh.sparseHostColor");
     private final int earlyPass0, hostTerrainColor;
@@ -1735,6 +1742,7 @@ final class TerrainComposite implements AutoCloseable {
         seedRemixDepth = glGetUniformLocation(program, "seedRemixDepth");
         checkRemixAlpha = glGetUniformLocation(program, "checkRemixAlpha");
         directProofGroups = glGetUniformLocation(program, "directProofGroups");
+        handRegions = glGetUniformLocation(program, "handRegions");
         trackColor = glGetUniformLocation(program, "trackColor");
         colorReference = glGetUniformLocation(program, "colorReference");
         upstreamColor = glGetUniformLocation(program, "upstreamColor");
@@ -2680,8 +2688,10 @@ final class TerrainComposite implements AutoCloseable {
                 glBindTextureUnit(6, srcColor);
                 glBindSampler(6, hostDepth.sampler());
             }
+            boolean isolateHand = regional && NATIVE_HAND_REGIONS && ownedHand && needHandDepth;
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
-                    compareShapes, compareShapes && allowShapeColor, optics,
+                    isolateHand, compareShapes,
+                    compareShapes && allowShapeColor, optics,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
                     lateTranslucency != null && lateTranslucency.hostDepthOnly(),
                     regional, near, far, sparseColor ? srcColor : 0, reference) : 0;
@@ -2703,12 +2713,14 @@ final class TerrainComposite implements AutoCloseable {
                 boolean plainTerrain = output == WorldOutput.DIRECT_IF_COVERED && !writeDepth
                         && terrainPreview == TerrainPreview.DEPTH_ONLY && shape == 0 && lateTranslucency == null;
                 var path = early ? FramePathStats.Proof.EARLY
+                        : isolateHand ? FramePathStats.Proof.HAND_CHECKPOINTS
                         : optics == DirectFrameProof.Optics.HOST_ONLY ? FramePathStats.Proof.HOST_OPTICS
                         : masked ? FramePathStats.Proof.MIXED
                         : plainTerrain ? FramePathStats.Proof.OPAQUE_TERRAIN : FramePathStats.Proof.LATE;
                 directProof.sample(frameStats, path, proofGroups, sparseColor);
             }
             glProgramUniform1ui(program, directProofGroups, proofGroups);
+            glProgramUniform1i(program, handRegions, isolateHand ? 1 : 0);
             glProgramUniform1i(program, upstreamColor, proofGroups != 0 && !early
                     && Boolean.getBoolean("rtxremix.gtnh.experimentalUpstreamColor") ? 1 : 0);
             if (early) {
@@ -2814,12 +2826,13 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     private int checkDirectFrame(int width, int height, boolean compareSnapshots, boolean allowReducedDepth,
-            boolean beforeHand, boolean compareShapes, boolean allowShapeColor, DirectFrameProof.Optics optics,
+            boolean beforeHand, boolean nativeHand, boolean compareShapes, boolean allowShapeColor,
+            DirectFrameProof.Optics optics,
             boolean writesDepth, boolean translucentDepthOnly, boolean allowRegions, float near, float far,
             int source, int reference) {
         try {
             if (directProof == null) directProof = new DirectFrameProof();
-            return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand,
+            return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand, nativeHand,
                     compareShapes, allowShapeColor, optics, writesDepth, translucentDepthOnly, allowRegions, near, far,
                     source, rasterColor, reference);
         } catch (RuntimeException | LinkageError failure) {
