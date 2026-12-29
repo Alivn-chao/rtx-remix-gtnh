@@ -11,7 +11,9 @@ import org.junit.jupiter.api.Test;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -49,6 +51,76 @@ class RemixEntitySubmitterTest {
             submitter.clearWorld();
             meshes.clear();
             submitter.forgetMeshes();
+        }
+    }
+
+    @Test
+    void changingThePixelsOfAReusedTextureIdInvalidatesOnlyItsMeshes() {
+        var backend = new RecordingBackend();
+        var events = backend.calls;
+        var textures = new RemixTextureStore(info -> 0, Long::parseLong, id -> events.add("texture " + id));
+        var materials = new RemixMaterialStore(info -> info.albedoTexture, id -> events.add("material " + id), textures);
+        var meshes = new RemixMeshStore(backend, materials, false);
+        var depth = new RemixEntitySubmitter.DepthHost<String>() {
+            public boolean includeInDepth(String key) { return true; }
+            public Object uploadDepth(FloatBuffer positions) { return new Object(); }
+            public void releaseDepth(Object mesh) { events.add("depth"); }
+        };
+        try (var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, ignored -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, ignored -> {});
+            var submitter = new RemixEntitySubmitter<>(uploader, meshes, depth);
+            var pixels = ByteBuffer.allocate(8).put(7, (byte) 255);
+            var old = materials.create(MaterialInfo.builder().albedoTexture(textures.createFromFile("31")).build());
+            var visible = new RemixEntitySubmitter.SurfaceBinding(old, 23,
+                    new CapturedEntityGeometry.CutoutCoverage(pixels, 2, 1));
+            var next = materials.create(MaterialInfo.builder().albedoTexture(textures.createFromFile("32")).build());
+            var empty = new RemixEntitySubmitter.SurfaceBinding(next, 23,
+                    new CapturedEntityGeometry.CutoutCoverage(ByteBuffer.allocate(8), 2, 1));
+            var keep = new RemixEntitySubmitter.SurfaceBinding(materials.create(new MaterialInfo()), 23);
+            var owner = new Object();
+            var overlay = texturedQuad(0.5f);
+            var pose = new Matrix4f();
+            Runnable capture = () -> {
+                assertTrue(submitter.capture(owner, "id", overlay, pose, 0, 0));
+                assertTrue(submitter.capture(owner, "named", overlay, pose, 0, 0));
+                assertTrue(submitter.capture(owner, "other", overlay, pose, 0, 0));
+            };
+            capture.run();
+            assertEquals(3, submitter.publish(o -> true, k -> k.equals("other") ? keep : visible, 0, 0));
+            var otherDepth = submitter.submittedDepth().get(2).geometry();
+            events.clear();
+            // Both the numeric GL key and the queued named surface resolve to the same old material.
+            submitter.invalidateMaterials(Set.of(old), () -> textures.destroy(31));
+            assertFalse(submitter.hasResidentDepthMesh("id", overlay));
+            assertFalse(submitter.hasResidentDepthMesh("named", overlay));
+            assertTrue(submitter.hasResidentDepthMesh("other", overlay));
+            assertTrue(events.isEmpty(), "last frame still refers to these assets");
+            capture.run();
+            assertEquals(1, submitter.publish(o -> true, k -> k.equals("other") ? keep : empty, 0, 0));
+            assertEquals(1, submitter.submittedDepth().size());
+            assertSame(otherDepth, submitter.submittedDepth().get(0).geometry());
+            assertEquals(2, Collections.frequency(events, "destroy"));
+            assertEquals(2, Collections.frequency(events, "depth"));
+            assertEquals(List.of("material 31", "texture 31"), events.subList(events.size() - 2, events.size()));
+            assertFalse(events.contains("mesh"));
+            // Restore opaque pixels under the same keys, then reload before another publish.
+            submitter.invalidateMaterials(Set.of(next), () -> textures.destroy(32));
+            capture.run();
+            var restored = materials.create(MaterialInfo.builder().albedoTexture(textures.createFromFile("33")).build());
+            var fresh = new RemixEntitySubmitter.SurfaceBinding(restored, 23, visible.coverage());
+            assertEquals(3, submitter.publish(o -> true, k -> k.equals("other") ? keep : fresh, 0, 0));
+            assertEquals(3, submitter.submittedDepth().size());
+            assertSame(otherDepth, submitter.submittedDepth().get(2).geometry());
+            assertEquals(2, Collections.frequency(events, "mesh"));
+            assertTrue(events.contains("texture 32"));
+            submitter.invalidateMaterials(Set.of(restored), () -> textures.destroy(33));
+            submitter.clearWorld();
+            assertTrue(submitter.submittedDepth().isEmpty());
+            assertEquals(1, Collections.frequency(events, "texture 33"));
+            meshes.clear();
+            submitter.forgetMeshes();
+            materials.clear();
+            textures.clear();
         }
     }
 

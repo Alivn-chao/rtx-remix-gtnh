@@ -21,6 +21,7 @@ import com.nvidia.rtxremix.core.MeshUploader.Topology;
 import com.nvidia.rtxremix.gtnh.client.LegacyEntityVertices.Primitive;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter.SurfaceBinding;
+import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
@@ -47,6 +48,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -949,15 +951,15 @@ final class WorldEntityCapture {
         if (glTextureId <= 0 || glTextureId == itemAtlasSource) return;
         if (blockAtlasAlbedo.applyAsLong(glTextureId) != 0) return;
         Texture removed = textures.remove(glTextureId);
-        if (removed != null) {
-            textureBytes = Math.max(0, textureBytes - removed.bytes());
-            try {
-                scene.textures().destroy(removed.handle());
-            } catch (RuntimeException ignored) {}
-        }
-        if (!materials.isEmpty()) {
-            materials.keySet().removeIf(s -> s.texture() == glTextureId);
-        }
+        if (removed == null) return;
+        textureBytes -= removed.bytes();
+        var replaced = new HashSet<Material>();
+        materials.entrySet().removeIf(entry -> {
+            if (entry.getKey().texture() != glTextureId) return false;
+            replaced.add(entry.getValue().material());
+            return true;
+        });
+        submitter.invalidateMaterials(replaced, () -> scene.textures().destroy(removed.handle()));
     }
 
     private Texture uploadTexture(int glTexture) {

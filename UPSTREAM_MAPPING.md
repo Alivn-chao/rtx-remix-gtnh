@@ -1232,3 +1232,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - Porting Strategy — C 兼容桥接。src/main/java/com/nvidia/rtxremix/gtnh/client/WorldEntityCapture.uploadTexture 复用读取的独立纹理，renderer-core/src/com/nvidia/rtxremix/core/CapturedEntityGeometry.CutoutCoverage 和 RemixEntitySubmitter.mesh 在创建网格前排除 UV 范围内全部透明的常规 alpha 测试部件。保留原始 UV、部件顺序与宿主绘制。
 - Required Differences — 上游使用材质 alpha 测试。GTNH 还会重放仅含位置的深度网格，透明外壳比头部提前 1/32 格，超过近处合成允许的 0.008 格。深度重放按材质采样或退役后可移除此桥接。仅对独立贴图启用，每像素 1 位，随纹理释放。图集、无 alpha 测试、发光模式、越界和退化 UV 保持原路径。非空外层不做逐像素裁剪。
 - Tests — WorldEntityTextureTest 与 RemixEntitySubmitterTest 检查双层模型、资源包、纹理矩阵、旋转、深度和移除。见 BENCHMARKS.md。
+
+## 2026-12-29 · P0-3 独立贴图重用与实体深度失效
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`、配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，公开 dxvk-remix `c38014682721be5af10b04164a74ade4deacd60f`。沿用 Runtime `2555bbc3` 与 C API `0.19.0`。
+- **Reference Files**　上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的 `submitRigidPart`、`evictColdRigidMeshesIfNeeded`，`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/texture/DynamicTextureCache.java` 的 `captureFromUpload`、`store` 与 `clear`。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp` 的 `remixapi_DestroyMaterial`、`remixapi_DestroyTexture`。GTNH 2.9.3 的 Et Futurum 2.6.68 `ModelHead.render(float,float)` 仍画两层，外层膨胀 0.5。
+- **Porting Strategy**　B 类。保留材质身份与已上传网格一致的约束。贴图变更时按已解析材质撤出匹配的常驻网格，在下一次实例登记结束或清空世界后，按网格、深度、材质、贴图顺序释放。
+- **Required Differences**　E 类。旧版同时有数字纹理 ID 和延后解析的资源名，两个键可能对应同一材质。原实现丢掉贴图映射后仍复用旧网格，且提前销毁贴图会被引用计数拒绝。沿用 TextureUtil 的上传与删除通知，不访问地形、物品图集或未登记的纹理。宿主能提供与原生材质一致的版本化键并自动处理依赖释放后，可移除此适配。
+- **Tests**　`RemixEntitySubmitterTest.changingThePixelsOfAReusedTextureIdInvalidatesOnlyItsMeshes` 复现旧网格命中与深度残留，覆盖重新可见和未重绘就清理。结果见 [BENCHMARKS.md](BENCHMARKS.md)。

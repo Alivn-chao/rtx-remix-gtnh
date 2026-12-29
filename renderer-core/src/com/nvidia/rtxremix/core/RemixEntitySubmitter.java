@@ -15,6 +15,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -52,6 +53,7 @@ public final class RemixEntitySubmitter<T> {
     private final List<DepthPart> depthPool = new ArrayList<>();
     private final Map<MeshKey<T>, Resident> meshes = new HashMap<>();
     private final MeshKey<T> lookupKey = new MeshKey<>();
+    private final List<Runnable> replacedAssets = new ArrayList<>();
     private final Transform nativePose = new Transform();
     private int capturedVertices;
     private int meshVertices;
@@ -128,6 +130,7 @@ public final class RemixEntitySubmitter<T> {
 
     public int publish(Predicate<Object> isPresent, Function<T, SurfaceBinding> resolveSurface, int originX, int originZ) {
         frame++;
+        int replacedBeforePublish = replacedAssets.size();
         submittedDepth.clear();
         int depthPoseUsed = 0;
         instances.beginFrame();
@@ -160,6 +163,7 @@ public final class RemixEntitySubmitter<T> {
             instances.endFrame();
             while (depthPool.size() > depthPoseUsed) depthPool.remove(depthPool.size() - 1);
             releaseUnusedMeshes();
+            releaseReplacedAssets(replacedBeforePublish);
             return submitted;
         } catch (RuntimeException | LinkageError failure) {
             // A failed owner or material must not leave stale depth or an open frame behind.
@@ -197,10 +201,40 @@ public final class RemixEntitySubmitter<T> {
         });
         var upload = uploader.upload(store, List.of(source), MeshUploader.DepthWinding.REMIX,
                 includeDepth ? depthHost::uploadDepth : null);
-        var resident = new Resident(upload.mesh(), surface.blend(), upload.depthGeometry(), frame);
+        var resident = new Resident(upload.mesh(), surface.material(), surface.blend(), upload.depthGeometry(), frame);
         meshes.put(new MeshKey<>(material, geometry), resident);
         meshVertices += vertices;
         return resident;
+    }
+
+    /**
+     * A host texture ID may be recycled before the next publish. Detach both numeric and named
+     * mesh keys immediately. The previous frame still owns its instances and depth geometry
+     * until endFrame (or clearWorld), so defer destruction in dependency order.
+     */
+    public void invalidateMaterials(Set<Material> replaced, Runnable releaseTexture) {
+        if (!replaced.isEmpty()) {
+            var iterator = meshes.entrySet().iterator();
+            while (iterator.hasNext()) {
+                var entry = iterator.next();
+                var resident = entry.getValue();
+                if (!replaced.contains(resident.material)) continue;
+                meshVertices -= entry.getKey().geometry.vertexCount();
+                iterator.remove();
+                replacedAssets.add(resident.mesh::retire);
+                if (resident.depth != null) replacedAssets.add(() -> releaseDepth(resident.depth));
+            }
+            for (var material : replaced) replacedAssets.add(material::close);
+        }
+        replacedAssets.add(releaseTexture);
+    }
+
+    private void releaseReplacedAssets(int count) {
+        if (count == 0) return;
+        var ready = replacedAssets.subList(0, count);
+        var actions = ready.toArray(Runnable[]::new);
+        ready.clear();
+        SceneCleanup.runAll(actions);
     }
 
     private void releaseUnusedMeshes() {
@@ -248,6 +282,7 @@ public final class RemixEntitySubmitter<T> {
         submittedDepth.clear();
         depthPool.clear();
         instances.clear();
+        releaseReplacedAssets(replacedAssets.size());
     }
 
     /** Called after the shared mesh store has released its assets during a resource reload. */
@@ -341,12 +376,14 @@ public final class RemixEntitySubmitter<T> {
 
     private static final class Resident {
         final Mesh mesh;
+        final Material material;
         final long blend;
         final Object depth;
         long frame;
 
-        Resident(Mesh mesh, long blend, Object depth, long frame) {
+        Resident(Mesh mesh, Material material, long blend, Object depth, long frame) {
             this.mesh = mesh;
+            this.material = material;
             this.blend = blend;
             this.depth = depth;
             this.frame = frame;
