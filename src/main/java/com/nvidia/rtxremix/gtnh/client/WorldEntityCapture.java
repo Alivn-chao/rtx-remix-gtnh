@@ -34,6 +34,7 @@ import net.minecraft.client.model.ModelBox;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.client.renderer.texture.TextureUtil;
 import net.minecraft.entity.Entity;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityBeacon;
@@ -77,6 +78,7 @@ final class WorldEntityCapture {
         com.nvidia.rtxremix.MaterialInfo describe(int hostTexture, long hash, EntitySurface state);
     }
 
+    private static final ResourceLocation ITEM_GLINT = new ResourceLocation("textures/misc/enchanted_item_glint.png");
     private static final int MAX_TEXTURES = 256;
     private static final int MAX_MATERIALS = 512;
     private static final int MAX_TEXTURE_BYTES = 64 * 1024 * 1024;
@@ -484,7 +486,8 @@ final class WorldEntityCapture {
             int srcAlpha = integerState(angelica, GL_BLEND_SRC_ALPHA);
             int dstAlpha = integerState(angelica, GL_BLEND_DST_ALPHA);
             int alphaEq = integerState(angelica, GL_BLEND_EQUATION_ALPHA);
-            if (equalDepthOverlay && supportsAdditiveGlintBlend(srcRgb, dstRgb, rgbEq, alphaEq)) {
+            if (equalDepthOverlay && supportsAdditiveGlintBlend(srcRgb, dstRgb, rgbEq, alphaEq,
+                    texture, glintTextureId())) {
                 enchantGlint = true;
             } else if (!supportsAlphaBlend(srcRgb, dstRgb, rgbEq, srcAlpha, dstAlpha, alphaEq)) {
                 return null;
@@ -634,9 +637,19 @@ final class WorldEntityCapture {
                 || (srcAlpha == GL_ONE && (dstAlpha == GL_ZERO || dstAlpha == GL_ONE_MINUS_SRC_ALPHA));
     }
 
-    static boolean supportsAdditiveGlintBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation) {
-        if (dstRgb != GL_ONE || rgbEquation != GL_FUNC_ADD || alphaEquation != GL_FUNC_ADD) return false;
-        return srcRgb == GL_SRC_COLOR || srcRgb == GL_ONE || srcRgb == GL_SRC_ALPHA;
+    // Mod overlays can use the same depth and blend state. Only the live glint texture
+    // warrants an emissive shell. Do not bind a texture or retain its GL name across reloads.
+    private static int glintTextureId() {
+        var game = Minecraft.getMinecraft();
+        if (game == null || game.getTextureManager() == null) return 0;
+        var glint = game.getTextureManager().getTexture(ITEM_GLINT);
+        return glint == null || glint == TextureUtil.missingTexture ? 0 : glint.getGlTextureId();
+    }
+
+    static boolean supportsAdditiveGlintBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation,
+            int boundTexture, int glintTexture) {
+        return boundTexture > 0 && boundTexture == glintTexture && srcRgb == GL_SRC_COLOR && dstRgb == GL_ONE
+                && rgbEquation == GL_FUNC_ADD && alphaEquation == GL_FUNC_ADD;
     }
 
     private static int integerState(boolean angelica, int name) {
