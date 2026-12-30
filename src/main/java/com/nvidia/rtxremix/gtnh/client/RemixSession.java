@@ -1165,6 +1165,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var minecraft = frame.minecraft();
         var framebuffer = minecraft.getFramebuffer();
         var target = canPresent(minecraft) ? currentCompositeTarget(framebuffer) : null;
+        composite.prepareTerrainTarget(target);
         if (target == null) {
             if (DIAGNOSTICS && !loggedUnavailableFrame) {
                 RemixClient.LOG.info("RTX frame unavailable: missing or incompatible draw framebuffer={}",
@@ -2645,7 +2646,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void acquireInterop(InteropInfo frame) {
-        interop.recreateImagesIf(frame);
+        // A same-size allocation can still replace the underlying Vulkan images.
+        if (interop.recreateImagesIf(frame)) composite.resetCoverage();
         interop.waitForVk(frame);
         boolean resized = outputWidth != frame.width || outputHeight != frame.height
                 || traceWidth != frame.depthWidth || traceHeight != frame.depthHeight;

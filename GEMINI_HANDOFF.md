@@ -910,3 +910,7 @@ P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机
 ## 2026-12-30 · P0-1 混合灯组与独立距离预算
 
 从 `6394317` 继续。请复核 `SectionReach.outside` 混合预算与 `hasRangedAccents` 的回程重筛。另在未改动的 `6394317` 上遇到 5070 离屏 `verifyTerrainColorOwnership` 断言失败，单独调查。
+
+## 2026-12-30 · P0-3 将预热确认绑定到当前输出
+
+`6394317` 的 5070 测试失败已隔离到异步查询时序，`RenderOwnershipProbe` 只在夹具中同步。请关注同尺寸附件替换和 `GlInterop.recreateImagesIf` 路径，以及多次 `prepareTarget` 不消耗重试间隔。AMD 驱动待复测。

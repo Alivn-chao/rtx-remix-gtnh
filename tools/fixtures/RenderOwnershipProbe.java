@@ -3817,6 +3817,10 @@ final class RenderOwnershipProbe {
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, false, null, false), "legacy compatibility draw");
             int legacyColor = readColor(0);
+            require(!composite.matchedTerrain(), "a submitted query alone is not proof");
+            glFinish(); // fixture only: readback of color need not publish the occlusion query on NVIDIA
+            composite.prepareTerrainTarget(target);
+            require(composite.matchedTerrain(), "first ready terrain query collected before the next host draw");
             require(legacyColor != HOST_BACKGROUND && legacyColor != RTX, "fixture exercises legacy color mixing");
 
             colors(hostColor, host);
@@ -3827,9 +3831,48 @@ final class RenderOwnershipProbe {
             require(!composite.canSuppressHostColor(), "RTX pixels alone cannot replace an uncovered host");
             composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
             require(composite.canSuppressHostColor(), "confirmed RTX and covered preview allow depth only");
+            int replacement = texture(GL_DEPTH_COMPONENT32F);
+            try {
+                glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, replacement, 0);
+                var changed = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+                require(changed != null && !changed.equals(target), "same-size replacement depth target");
+                composite.prepareTerrainTarget(changed);
+                require(!composite.matchedTerrain() && !composite.canSuppressHostColor(),
+                        "same-size attachment change revokes the old coverage");
+                composite.discardTerrainPreview();
+                depths(replacement, rasterDepth);
+                colors(hostColor, host);
+                require(composite.drawTerrain(changed, rtxColor, rtxDepth, 0.05f, 256f, false,
+                        0, 0, null, false, false, null, false), "pending replacement query");
+            } finally {
+                glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, hostDepth, 0);
+                glDeleteTextures(replacement);
+            }
+            glFinish();
+            composite.prepareTerrainTarget(target);
+            require(!composite.matchedTerrain(), "do not adopt the pending replacement query after switching back");
+            Arrays.fill(tracedDepth, 1f);
+            depths(rtxDepth, tracedDepth);
+            colors(hostColor, host);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, false, null, false), "unwritten warmup frame");
+            glFinish();
+            composite.prepareTerrainTarget(target);
+            require(!composite.matchedTerrain(), "empty trace keeps host color");
+            Arrays.fill(tracedDepth, 0.907f);
+            depths(rtxDepth, tracedDepth);
+            colors(hostColor, host);
+            require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
+                    0, 0, null, false, false, null, false), "warmup recovery");
+            glFinish();
+            composite.prepareTerrainTarget(target);
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            require(composite.canSuppressHostColor(), "first retry confirms the restored trace");
             composite.resetCoverage();
             require(!composite.canSuppressHostColor(), "reset revokes the old world's coverage");
             composite.discardTerrainPreview();
+            colors(hostColor, host);
+            System.out.println("PASS terrain query re-entry, replaced depth and pending query invalidation");
 
             composite.captureTerrainPreview(target);
             host[1] = HOST_OVERLAY;

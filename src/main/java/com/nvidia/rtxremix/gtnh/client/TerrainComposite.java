@@ -1679,10 +1679,11 @@ final class TerrainComposite implements AutoCloseable {
     private boolean nativeHandOwned;
     private RasterCheckpoint lateRaster;
     private int coverageQuery;
+    private CompositeDepthFrame.Target coverageTarget;
     private boolean coveragePending;
     private boolean matchedTerrain;
     private boolean rtxSkyActive;
-    private int sampleCountdown;
+    private int sampleCountdown, retryDelay;
     private boolean loggedDepth;
     private int waterQuery;
     private boolean waterPending;
@@ -2222,7 +2223,8 @@ final class TerrainComposite implements AutoCloseable {
 
     // Host geometry can be complete while Remix is still compiling its first frame.
     boolean canSuppressHostColor() {
-        return matchedTerrain && terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewTarget != null;
+        return matchedTerrain && terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewTarget != null
+                && terrainPreviewTarget.equals(coverageTarget);
     }
 
     boolean hasCoveredTerrainPreview(CompositeDepthFrame.Target target) {
@@ -2413,7 +2415,7 @@ final class TerrainComposite implements AutoCloseable {
         if (handoff != null) usedUnits |= (1 << 4);
         if (special) usedUnits |= (1 << 5);
         if (shape != 0) usedUnits |= (1 << 7);
-        boolean checkCoverage = !early && (special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage());
+        boolean checkCoverage = !early && (special ? shouldCheckChest() : water ? shouldCheckWater() : shouldCheckCoverage(target));
         boolean strictDepth = DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugLegacyComposite");
         // Whole-frame proof covers verified terrain, submitted models, and owned optics
         // (including DLSS, DH, and held first-person items) while keeping ReadOnlyHostDepth active.
@@ -2940,24 +2942,33 @@ final class TerrainComposite implements AutoCloseable {
         }
     }
 
-    private boolean shouldCheckCoverage() {
-        if (matchedTerrain) return false;
-        if (coveragePending) {
-            if (glGetQueryObjecti(coverageQuery, GL_QUERY_RESULT_AVAILABLE) == GL_FALSE) return false;
-            coveragePending = false;
-            if (glGetQueryObjecti(coverageQuery, GL_QUERY_RESULT) != GL_FALSE) {
-                matchedTerrain = true;
-                RemixClient.LOG.info("RTX Remix confirmed ray-traced terrain pixels in the Minecraft framebuffer.");
-                return false;
-            }
+    // The world coordinator knows the host target before Angelica chooses color or
+    // depth. Consume a completed query here, never wait for the GPU or reuse a
+    // result after a depth attachment change (even at the same resolution).
+    void prepareTerrainTarget(CompositeDepthFrame.Target target) {
+        if (coverageTarget != null && !coverageTarget.equals(target)) resetCoverage();
+        coverageTarget = target;
+        if (!coveragePending || glGetQueryObjecti(coverageQuery, GL_QUERY_RESULT_AVAILABLE) == GL_FALSE) return;
+        coveragePending = false;
+        if (glGetQueryObjecti(coverageQuery, GL_QUERY_RESULT) != GL_FALSE) {
+            matchedTerrain = true;
+            RemixClient.LOG.info("RTX Remix confirmed ray-traced terrain pixels in the Minecraft framebuffer.");
         }
+    }
+
+    private boolean shouldCheckCoverage(CompositeDepthFrame.Target target) {
+        if (!target.equals(coverageTarget)) prepareTerrainTarget(target);
+        if (matchedTerrain || coveragePending) return false;
         if (sampleCountdown > 0) {
             sampleCountdown--;
             return false;
         }
         if (glGetQueryi(GL_ANY_SAMPLES_PASSED, GL_CURRENT_QUERY) != 0) return false;
         if (coverageQuery == 0) coverageQuery = glGenQueries();
-        sampleCountdown = 30;
+        // Retry the first unwritten output on the next eligible frame. Back off
+        // to the old cadence when the camera keeps looking at empty sky.
+        sampleCountdown = retryDelay;
+        retryDelay = Math.min(30, 2 * retryDelay + 1);
         return true;
     }
 
@@ -3109,9 +3120,10 @@ final class TerrainComposite implements AutoCloseable {
     void resetCoverage() {
         if (coverageQuery != 0) glDeleteQueries(coverageQuery);
         coverageQuery = 0;
+        coverageTarget = null;
         coveragePending = false;
         matchedTerrain = false;
-        sampleCountdown = 0;
+        sampleCountdown = retryDelay = 0;
         loggedDepth = false;
         if (waterQuery != 0) glDeleteQueries(waterQuery);
         waterQuery = 0;

@@ -1304,3 +1304,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B。沿用上游先按空间分组再逐灯的次序，普通灯继续调用 `TerrainLightReach.shouldDraw`，远处整个组都不可能入选时省去逐灯计算。
 - **Required Differences**　GTNH 机器指示灯和装饰面灯按独立固定距离入选，普通灯功率无法证明它们不可见。对同一包围盒同时验证最大有效范围与普通灯功率，合并矩形保留边缘余量。若统一为上游单预算，移除固定距离分支。
 - **Tests**　JVM 569 项通过。`BlockLightsTest` 对照逐灯范围、两格回程、低功率宽面灯、静音和混合组计数。灯组未做实机计时。
+
+## 2026-12-30 · P0-3 将预热确认绑定到当前输出
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e`，NVIDIAGameWorks/dxvk-remix `950fefcdcd93de61fcae03accc44f7c4334df5e8`，GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 与 `dc59b57c7d7c4754f143da9f02713de65c066972`。目标 293 为 `2555bbc3` / `0.19.0`。
+- **Reference Files**　`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/MinecraftClientRuntime.submitRemixFrameIfReady`、`RemixRenderer.acquireHostOutputTexture`、`gl/MinecraftOpenGlGraphicsIntegration.acquireOutputTexture`、`gl/GlInterop.recreateImagesIf`、`mixin/WorldRendererMixin.rtxremix$isVanillaTerrainLayer` 和 `gl/TextureOverlay.renderTextureOverlay`。公开 `src/dxvk/rtx_render/rtx_context.cpp` 中 `RtxContext::injectRTX`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer`。
+- **Porting Strategy**　C。沿用上游共享图像重建、等待与合成顺序，复用 `GlInterop` 已有返回值。`RendererFrameCoordinator` 的 `prepareTarget` 在 Angelica 的不透明层前收割已完成查询，复用同一当前目标记录。仍不读取当前帧 GPU 结果来做 CPU 决策。
+- **Required Differences**　1.7.10 需在取得本帧输出前确定宿主颜色，异步编译期间不能以图像存在代替成功。以前更换深度附件仍保留成功状态，首次空帧也要等待 30 次绘制再重查。新目标与重建的共享图像都撤销旧状态，首次空帧在下一次符合条件的绘制重试，之后逐渐回到旧间隔。若可先拿到可靠的同帧输出再跳过宿主层，可移除预热门控。
+- **Tests**　RTX 5070 离屏独立复现原版查询未就绪，测试专用 glFinish 后可收割；新增同尺寸更换深度、旧查询迟到和空帧恢复。JVM 389 + 180 通过。完整回归与隔离实机另记。
