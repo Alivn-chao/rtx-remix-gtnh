@@ -100,9 +100,69 @@ public final class WetSurfaceMath {
     }
 
     public static int wetFilmAlphaByte(int level) {
+        return denseFilmAlphaByte(level);
+    }
+
+    /** CE WetSurfaces porosity-aware darkening alpha for dense stone/metal/brick (~14% at full wetness). */
+    public static int denseFilmAlphaByte(int level) {
         if (level <= 0) return 0;
         float w = Math.min(LEVELS, level) / (float) LEVELS;
-        return Math.round(w * 0.18f * 255.0f);
+        return Math.round(w * 0.16f * 255.0f);
+    }
+
+    /** CE WetSurfaces porosity-aware darkening alpha for porous dirt/grass/wood (~36% at full wetness). */
+    public static int porousFilmAlphaByte(int level) {
+        if (level <= 0) return 0;
+        float w = Math.min(LEVELS, level) / (float) LEVELS;
+        return Math.round(w * 0.36f * 255.0f);
+    }
+
+    /** Dynamic roughness byte for dense rain-slick surfaces (0.42 dry -> 0.14 fully wet). */
+    public static byte denseRoughnessByte(int level) {
+        float w = Math.max(0, Math.min(LEVELS, level)) / (float) LEVELS;
+        float rough = 0.42f - 0.28f * w;
+        return (byte) Math.round(Math.max(0.10f, Math.min(1.0f, rough)) * 255.0f);
+    }
+
+    /** Dynamic roughness byte for porous rain-soaked surfaces (0.72 dry -> 0.44 fully wet). */
+    public static byte porousRoughnessByte(int level) {
+        float w = Math.max(0, Math.min(LEVELS, level)) / (float) LEVELS;
+        float rough = 0.72f - 0.28f * w;
+        return (byte) Math.round(Math.max(0.30f, Math.min(1.0f, rough)) * 255.0f);
+    }
+
+    /** Classifies porous outdoor ground materials (dirt, grass, wood, wool, gravel, sand). */
+    public static boolean isPorousSurface(String blockOrSpriteName) {
+        if (blockOrSpriteName == null || blockOrSpriteName.isEmpty()) return false;
+        if (!pools(blockOrSpriteName)) return true;
+        String lower = blockOrSpriteName.toLowerCase(Locale.ROOT);
+        return lower.contains("log") || lower.contains("wood") || lower.contains("plank")
+                || lower.contains("clay") || lower.contains("hay") || lower.contains("sponge")
+                || lower.contains("netherrack") || lower.contains("soul_sand");
+    }
+
+    /**
+     * Exact upstream CE {@code WetSurfaces.wetAtlas} porosity-aware darkening and film-sheen
+     * calculation for RGBA8 albedo + R8 roughness + R8 porosity buffers.
+     */
+    public static void applyWetAtlas(byte[] dryAlbedo, byte[] dryRoughness, byte[] porosity,
+            int level, byte[] wetAlbedo, byte[] wetRoughness) {
+        float w = Math.max(0, Math.min(LEVELS, level)) / (float) LEVELS;
+        int pixels = dryRoughness.length;
+        for (int i = 0; i < pixels; i++) {
+            float p = (porosity[i] & 0xFF) / 255.0f;
+            float darken = 1.0f - w * (0.12f + 0.28f * p);
+            int i4 = i * 4;
+            wetAlbedo[i4] = (byte) Math.round((dryAlbedo[i4] & 0xFF) * darken);
+            wetAlbedo[i4 + 1] = (byte) Math.round((dryAlbedo[i4 + 1] & 0xFF) * darken);
+            wetAlbedo[i4 + 2] = (byte) Math.round((dryAlbedo[i4 + 2] & 0xFF) * darken);
+            wetAlbedo[i4 + 3] = dryAlbedo[i4 + 3];
+
+            float film = w * (1.0f - 0.55f * p);
+            int dryR = dryRoughness[i] & 0xFF;
+            float roughness = dryR * (1.0f - 0.5f * film);
+            wetRoughness[i] = (byte) Math.round(Math.max(Math.min(MIN_WET_ROUGHNESS, dryR), roughness));
+        }
     }
 
     public static float wetFilmRoughness(int level) {

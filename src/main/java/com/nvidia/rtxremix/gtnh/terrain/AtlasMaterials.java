@@ -97,6 +97,7 @@ final class AtlasMaterials implements AutoCloseable {
     private final RemixTextureStore textures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
     private final Map<Long, AnimatedPbrTile> animatedPbrTiles = new HashMap<>();
+    private final Map<Long, AnimatedAutoPbrTile> animatedAutoPbrTiles = new HashMap<>();
     private final AtlasSpriteIndex<LampSprite> lamps = new AtlasSpriteIndex<>();
     private final AtlasSpriteIndex<FoliageSprite> foliage = new AtlasSpriteIndex<>();
     private final AtlasSpriteIndex<DecalSprite> decalSprites = new AtlasSpriteIndex<>();
@@ -198,8 +199,7 @@ final class AtlasMaterials implements AutoCloseable {
                 boolean authoredHeight = loadAuthoredPbr && normalMap != null
                         && supportsPomHeight(sprite.getIconWidth(), sprite.getIconHeight())
                         && hasAuthoredHeight(normalMap);
-                boolean authoredAo = loadAuthoredPbr && normalMap != null && sprite.getFrameCount() <= 1
-                        && hasAuthoredAo(normalMap);
+                boolean authoredAo = loadAuthoredPbr && normalMap != null && hasAuthoredAo(normalMap);
                 boolean authoredSss = (loadAuthoredPbr && specular != null && hasAuthoredSss(specular))
                         || sssMap != null;
                 if (authoredSss) indexSssSprite(sprite);
@@ -213,9 +213,18 @@ final class AtlasMaterials implements AutoCloseable {
                         && (hasMultiFrameStrip(normalMap) || hasMultiFrameStrip(specular))) {
                     var pbrTile = buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, width, height,
                             emissionWidth, emissionHeight, normalMap, specular,
-                            authoredHeight, authoredSss, !vertexTintedAe2 && authoredEmission);
+                            authoredHeight, authoredAo, authoredSss, !vertexTintedAe2 && authoredEmission);
                     if (pbrTile != null) {
                         animatedPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), pbrTile);
+                    }
+                }
+                if (sprite.getFrameCount() > 1 && autoPbr != null
+                        && ((normalMap == null && glassNormal == null) || specular == null || vertexTintedAe2)) {
+                    var autoTile = buildAnimatedAutoPbrTile(sprite, atlasWidth, atlasHeight, width, height,
+                            autoPbr, normalMap == null && glassNormal == null,
+                            specular == null || vertexTintedAe2);
+                    if (autoTile != null) {
+                        animatedAutoPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), autoTile);
                     }
                 }
                 if (hasMask) {
@@ -1204,6 +1213,8 @@ final class AtlasMaterials implements AutoCloseable {
 
     Map<Long, AnimatedPbrTile> animatedPbrTiles() { return animatedPbrTiles; }
 
+    Map<Long, AnimatedAutoPbrTile> animatedAutoPbrTiles() { return animatedAutoPbrTiles; }
+
     static boolean hasMultiFrameStrip(BufferedImage image) {
         if (image == null) return false;
         int w = image.getWidth();
@@ -1231,6 +1242,14 @@ final class AtlasMaterials implements AutoCloseable {
             int pbrWidth, int pbrHeight, int emWidth, int emHeight,
             BufferedImage normalMap, BufferedImage specular,
             boolean authoredHeight, boolean authoredSss, boolean authoredEmission) {
+        return buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, pbrWidth, pbrHeight, emWidth, emHeight,
+                normalMap, specular, authoredHeight, false, authoredSss, authoredEmission);
+    }
+
+    static AnimatedPbrTile buildAnimatedPbrTile(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight,
+            int pbrWidth, int pbrHeight, int emWidth, int emHeight,
+            BufferedImage normalMap, BufferedImage specular,
+            boolean authoredHeight, boolean authoredAo, boolean authoredSss, boolean authoredEmission) {
         int originX = Math.round(sprite.getMinU() * atlasWidth);
         int originY = Math.round(sprite.getMinV() * atlasHeight);
         int endX = Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth));
@@ -1256,6 +1275,7 @@ final class AtlasMaterials implements AutoCloseable {
         if (totalFrames <= 1) return null;
 
         byte[][] normArr = nFrames > 1 ? new byte[totalFrames][pw * ph * 2] : null;
+        byte[][] aoArr = (nFrames > 1 && authoredAo) ? new byte[totalFrames][pw * ph] : null;
         byte[][] heightArr = (nFrames > 1 && authoredHeight) ? new byte[totalFrames][pw * ph] : null;
         byte[][] roughArr = sFrames > 1 ? new byte[totalFrames][pw * ph] : null;
         byte[][] metalArr = sFrames > 1 ? new byte[totalFrames][pw * ph] : null;
@@ -1266,6 +1286,7 @@ final class AtlasMaterials implements AutoCloseable {
         for (int f = 0; f < totalFrames; f++) {
             if (normArr != null) {
                 byte[] nf = normArr[f];
+                byte[] af = aoArr != null ? aoArr[f] : null;
                 byte[] hf = heightArr != null ? heightArr[f] : null;
                 for (int y = 0; y < ph; y++) {
                     for (int x = 0; x < pw; x++) {
@@ -1274,6 +1295,7 @@ final class AtlasMaterials implements AutoCloseable {
                         int p = y * pw + x;
                         nf[p * 2] = rg[0];
                         nf[p * 2 + 1] = rg[1];
+                        if (af != null) af[p] = (byte) (argb & 255);
                         if (hf != null) hf[p] = (byte) (argb >>> 24);
                     }
                 }
@@ -1312,7 +1334,26 @@ final class AtlasMaterials implements AutoCloseable {
         float uvScale = spriteUvScale(sprite.getIconWidth(), sprite.getIconHeight(), atlasWidth, atlasHeight);
         return new AnimatedPbrTile(sprite, pLeft, pTop, pw, ph, eLeft, eTop, ew, eh,
                 sprite.getIconWidth(), sprite.getIconHeight(), totalFrames, uvScale,
-                normArr, heightArr, roughArr, metalArr, sssArr, emAlphaArr);
+                normArr, aoArr, heightArr, roughArr, metalArr, sssArr, emAlphaArr);
+    }
+
+    static AnimatedAutoPbrTile buildAnimatedAutoPbrTile(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight,
+            int pbrWidth, int pbrHeight, AutoPbrClassifier.Surface surface,
+            boolean writeNormal, boolean writeMaterial) {
+        if (!writeNormal && !writeMaterial) return null;
+        int originX = Math.round(sprite.getMinU() * atlasWidth);
+        int originY = Math.round(sprite.getMinV() * atlasHeight);
+        int endX = Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth));
+        int endY = Math.min(atlasHeight, Math.round(sprite.getMaxV() * atlasHeight));
+        int pLeft = originX * pbrWidth / atlasWidth;
+        int pTop = originY * pbrHeight / atlasHeight;
+        int pRight = endX * pbrWidth / atlasWidth;
+        int pBottom = endY * pbrHeight / atlasHeight;
+        int pw = pRight - pLeft;
+        int ph = pBottom - pTop;
+        if (pw <= 0 || ph <= 0) return null;
+        return new AnimatedAutoPbrTile(pLeft, pTop, pw, ph,
+                sprite.getIconWidth(), sprite.getIconHeight(), surface, writeNormal, writeMaterial);
     }
 
     private void normalizeAnimatedHeightTiles(float referenceUvScale) {
@@ -1333,9 +1374,13 @@ final class AtlasMaterials implements AutoCloseable {
             int pbrX, int pbrY, int pbrWidth, int pbrHeight,
             int emX, int emY, int emWidth, int emHeight,
             int sourceWidth, int sourceHeight, int frameCount, float uvScale,
-            byte[][] normalOthFrames, byte[][] heightFrames,
+            byte[][] normalOthFrames, byte[][] aoFrames, byte[][] heightFrames,
             byte[][] roughnessFrames, byte[][] metallicFrames,
             byte[][] sssFrames, byte[][] emissiveAlphaFrames) {}
+
+    record AnimatedAutoPbrTile(int pbrX, int pbrY, int pbrWidth, int pbrHeight,
+            int sourceWidth, int sourceHeight, AutoPbrClassifier.Surface surface,
+            boolean writeNormal, boolean writeMaterial) {}
 
     static byte encodeAuthoredEmissionChannel(int input, int brightness) {
         return emissionChannel(input, brightness);

@@ -23,16 +23,27 @@ public final class GtnhModLightCatalog {
         TC_NODE,
         TC_NODE_ENERGIZED,
         TC_JAR_NODE,
+        TC_ESSENTIA_JAR,
         TC_INFUSION_MATRIX,
+        TC_CRUCIBLE,
+        TC_ALCHEMY_FURNACE,
         TC_ARCANE_LAMP,
         TC_ARCANE_LAMP_GROWTH,
         TC_ARCANE_LAMP_FERTILITY,
         TC_NITOR,
+        BLOOD_ALTAR,
+        BLOOD_MASTER_STONE,
+        RAILCRAFT_COKE_OVEN,
+        RAILCRAFT_BLAST_FURNACE,
         BOTANIA_PYLON,
         BOTANIA_POOL,
         BOTANIA_ALF_PORTAL,
         BOTANIA_SPREADER,
         BOTANIA_BIFROST,
+        BOTANIA_TERRA_PLATE,
+        BOTANIA_APOTHECARY,
+        TF_FIREFLY,
+        TF_MOONWORM,
         GT_LASER,
         GT_MACHINE_CONTROLLER
     }
@@ -77,16 +88,29 @@ public final class GtnhModLightCatalog {
             case "thaumcraft.common.tiles.TileNode" -> Kind.TC_NODE;
             case "thaumcraft.common.tiles.TileNodeEnergized" -> Kind.TC_NODE_ENERGIZED;
             case "thaumcraft.common.tiles.TileJarNode" -> Kind.TC_JAR_NODE;
+            case "thaumcraft.common.tiles.TileJarFillable",
+                    "thaumcraft.common.tiles.TileJarFillableVoid" -> Kind.TC_ESSENTIA_JAR;
             case "thaumcraft.common.tiles.TileInfusionMatrix" -> Kind.TC_INFUSION_MATRIX;
+            case "thaumcraft.common.tiles.TileCrucible" -> Kind.TC_CRUCIBLE;
+            case "thaumcraft.common.tiles.TileAlchemyFurnace",
+                    "thaumcraft.common.tiles.TileAlchemyFurnaceAdvanced" -> Kind.TC_ALCHEMY_FURNACE;
             case "thaumcraft.common.tiles.TileArcaneLamp" -> Kind.TC_ARCANE_LAMP;
             case "thaumcraft.common.tiles.TileArcaneLampGrowth" -> Kind.TC_ARCANE_LAMP_GROWTH;
             case "thaumcraft.common.tiles.TileArcaneLampFertility" -> Kind.TC_ARCANE_LAMP_FERTILITY;
             case "thaumcraft.common.tiles.TileNitor" -> Kind.TC_NITOR;
+            case "WayofTime.alchemicalWizardry.common.tileEntity.TEAltar" -> Kind.BLOOD_ALTAR;
+            case "WayofTime.alchemicalWizardry.common.tileEntity.TEMasterStone" -> Kind.BLOOD_MASTER_STONE;
+            case "mods.railcraft.common.blocks.machine.alpha.TileCokeOven" -> Kind.RAILCRAFT_COKE_OVEN;
+            case "mods.railcraft.common.blocks.machine.alpha.TileBlastFurnace" -> Kind.RAILCRAFT_BLAST_FURNACE;
             case "vazkii.botania.common.block.tile.TilePylon" -> Kind.BOTANIA_PYLON;
             case "vazkii.botania.common.block.tile.mana.TilePool" -> Kind.BOTANIA_POOL;
             case "vazkii.botania.common.block.tile.TileAlfPortal" -> Kind.BOTANIA_ALF_PORTAL;
             case "vazkii.botania.common.block.tile.mana.TileSpreader" -> Kind.BOTANIA_SPREADER;
             case "vazkii.botania.common.block.tile.TileBifrost" -> Kind.BOTANIA_BIFROST;
+            case "vazkii.botania.common.block.tile.TileTerraPlate" -> Kind.BOTANIA_TERRA_PLATE;
+            case "vazkii.botania.common.block.tile.TileAltar" -> Kind.BOTANIA_APOTHECARY;
+            case "twilightforest.tileentity.TileEntityTFFirefly" -> Kind.TF_FIREFLY;
+            case "twilightforest.tileentity.TileEntityTFMoonworm" -> Kind.TF_MOONWORM;
             case "gregtech.common.tileentities.render.RenderingTileEntityLaser" -> Kind.GT_LASER;
             case "gregtech.api.metatileentity.BaseMetaTileEntity" -> Kind.GT_MACHINE_CONTROLLER;
             default -> {
@@ -115,15 +139,25 @@ public final class GtnhModLightCatalog {
         float oy = 0.5f + frontOffsetY * 0.58f;
         float oz = 0.5f + frontOffsetZ * 0.58f;
 
-        if (lower.contains("fusioncomputer") || lower.contains("advfusion")) {
+        if (lower.contains("fusioncomputer") || lower.contains("advfusion")
+                || lower.contains("plasmagenerator") || lower.contains("largeplasma")) {
             return new LightProfile(ox, oy, oz, 0.45f, 0.68f, 1.0f, 0.36f, 360f, 0.55f, 128.0, OrbPalette.NONE, 0f);
         }
         if (lower.contains("electricblastfurnace") || lower.contains("megablastfurnace")
                 || lower.contains("volcanus") || lower.contains("alloyblastsmelter")
-                || lower.contains("pyrolyseoven")) {
+                || lower.contains("pyrolyseoven") || lower.contains("multismelter")
+                || lower.contains("implosioncompressor")) {
             return new LightProfile(ox, oy, oz, 1.0f, 0.52f, 0.14f, 0.30f, 290f, 0.40f, 96.0, OrbPalette.NONE, 0f);
         }
-        if (lower.contains("largechemicalreactor") || lower.contains("megachemicalreactor")) {
+        if (lower.contains("vacuumfreezer") || lower.contains("megavacuumfreezer") || lower.contains("cryofreezer")) {
+            return new LightProfile(ox, oy, oz, 0.36f, 0.86f, 1.0f, 0.28f, 210f, 0.35f, 80.0, OrbPalette.NONE, 0f);
+        }
+        if (lower.contains("distillationtower") || lower.contains("oilcracker")
+                || lower.contains("megadistillation")) {
+            return new LightProfile(ox, oy, oz, 1.0f, 0.66f, 0.22f, 0.28f, 220f, 0.35f, 88.0, OrbPalette.NONE, 0f);
+        }
+        if (lower.contains("largechemicalreactor") || lower.contains("megachemicalreactor")
+                || lower.contains("assemblyline")) {
             return new LightProfile(ox, oy, oz, 0.30f, 0.92f, 1.0f, 0.26f, 220f, 0.35f, 80.0, OrbPalette.NONE, 0f);
         }
         if (lower.contains("largeturbine") || lower.contains("xlturbine")) {
@@ -185,11 +219,28 @@ public final class GtnhModLightCatalog {
                 yield new LightProfile(0.5f, 0.44f, 0.5f, rgb[0], rgb[1], rgb[2], 0.16f, 150f, 0.30f, 64.0,
                         OrbPalette.NONE, 0f);
             }
+            case TC_ESSENTIA_JAR -> {
+                if (level <= 0.01f) yield null;
+                float fill = Math.max(0.15f, Math.min(1.0f, level));
+                float[] rgb = rgbOrDefault(rgbTint, 0.55f, 0.82f, 1.0f);
+                yield new LightProfile(0.5f, 0.38f, 0.5f, rgb[0], rgb[1], rgb[2], 0.14f,
+                        28f + 56f * fill, 0.15f, 40.0, OrbPalette.NONE, 0f);
+            }
             case TC_INFUSION_MATRIX -> {
                 float radiance = active ? 360f : 85f;
                 float radius = active ? 0.34f : 0.20f;
                 yield new LightProfile(0.5f, 0.5f, 0.5f, 0.80f, 0.48f, 1.0f, radius, radiance, active ? 0.55f : 0.20f,
                         80.0, OrbPalette.NONE, 0f);
+            }
+            case TC_CRUCIBLE -> {
+                if (!active) yield null;
+                yield new LightProfile(0.5f, 0.78f, 0.5f, 0.68f, 0.44f, 1.0f, 0.22f, 120f, 0.25f, 56.0,
+                        OrbPalette.NONE, 0f);
+            }
+            case TC_ALCHEMY_FURNACE -> {
+                if (!active) yield null;
+                yield new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.58f, 0.16f, 0.28f, 220f, 0.35f, 72.0,
+                        OrbPalette.NONE, 0f);
             }
             case TC_ARCANE_LAMP ->
                     new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.92f, 0.72f, 0.24f, 320f, 0.35f, 80.0,
@@ -204,6 +255,29 @@ public final class GtnhModLightCatalog {
                 float[] rgb = rgbOrDefault(rgbTint, 1.0f, 0.78f, 0.24f);
                 yield new LightProfile(0.5f, 0.5f, 0.5f, rgb[0], rgb[1], rgb[2], 0.16f, 330f, 0.40f, 80.0,
                         OrbPalette.NONE, 0f);
+            }
+            case BLOOD_ALTAR -> {
+                if (!active && level <= 0.01f) yield null;
+                float fill = Math.max(0.10f, Math.min(1.0f, level));
+                float pulse = active ? 1.0f + 0.18f * (float) Math.sin(worldTime * 0.25) : 1.0f;
+                float radiance = (active ? 260f : 70f + 110f * fill) * pulse;
+                yield new LightProfile(0.5f, 0.95f, 0.5f, 0.96f, 0.12f, 0.16f, 0.28f,
+                        radiance, active ? 0.50f : 0.22f, 80.0, OrbPalette.NONE, 0f);
+            }
+            case BLOOD_MASTER_STONE -> {
+                if (!active) yield null;
+                yield new LightProfile(0.5f, 1.1f, 0.5f, 0.88f, 0.14f, 0.38f, 0.36f,
+                        320f, 0.60f, 96.0, OrbPalette.NONE, 0f);
+            }
+            case RAILCRAFT_COKE_OVEN -> {
+                if (!active) yield null;
+                yield new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.54f, 0.16f, 0.42f,
+                        230f, 0.35f, 80.0, OrbPalette.NONE, 0f);
+            }
+            case RAILCRAFT_BLAST_FURNACE -> {
+                if (!active) yield null;
+                yield new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.64f, 0.24f, 0.46f,
+                        310f, 0.45f, 96.0, OrbPalette.NONE, 0f);
             }
             case BOTANIA_PYLON -> {
                 int variant = meta & 3;
@@ -238,6 +312,23 @@ public final class GtnhModLightCatalog {
                 yield new LightProfile(0.5f, 0.5f, 0.5f, r, g, b, 0.22f, 145f, 0.30f, 64.0,
                         OrbPalette.NONE, 0f);
             }
+            case BOTANIA_TERRA_PLATE -> {
+                if (level <= 0.01f) yield null;
+                float fill = Math.max(0.15f, Math.min(1.0f, level));
+                yield new LightProfile(0.5f, 0.35f, 0.5f, 0.20f, 1.0f, 0.62f, 0.32f,
+                        120f + 260f * fill, 0.55f, 80.0, OrbPalette.NONE, 0f);
+            }
+            case BOTANIA_APOTHECARY -> {
+                if (!active) yield null;
+                yield new LightProfile(0.5f, 0.85f, 0.5f, 1.0f, 0.46f, 0.12f, 0.22f,
+                        180f, 0.25f, 56.0, OrbPalette.NONE, 0f);
+            }
+            case TF_FIREFLY ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.84f, 1.0f, 0.30f, 0.12f,
+                            185f, 0.35f, 64.0, OrbPalette.NONE, 0f);
+            case TF_MOONWORM ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.58f, 1.0f, 0.42f, 0.12f,
+                            175f, 0.30f, 64.0, OrbPalette.NONE, 0f);
             case GT_LASER -> {
                 float[] rgb = rgbOrDefault(rgbTint, 0.20f, 0.86f, 1.0f);
                 yield new LightProfile(0.5f, 0.5f, 0.5f, rgb[0], rgb[1], rgb[2], 0.28f, 340f, 0.85f, 112.0,
@@ -264,13 +355,25 @@ public final class GtnhModLightCatalog {
                             || p.contains("overlay_fusion") && p.contains("glow")
                             || p.contains("machine_casing_fusion_glass_yellow_glow");
             case "thaumcraft" ->
-                    p.equals("animatedglow") || p.contains("nitor");
+                    p.equals("animatedglow") || p.contains("nitor")
+                            || p.contains("arcane_lamp") || p.contains("crucible_lava")
+                            || p.contains("alchemical_furnace_front_on");
             case "draconicevolution" ->
                     p.contains("draconium_block_charged") || p.contains("charged_draconium")
                             || p.contains("safety_flame");
             case "botania" ->
                     p.equals("sealamp") || p.equals("bifrost") || p.equals("bifrostperm")
                             || p.equals("blazeblock") || p.equals("manawater");
+            case "tconstruct" ->
+                    p.contains("molten") || p.contains("liquid_ender") || p.contains("liquid_emerald");
+            case "openblocks" ->
+                    p.contains("xpjuice");
+            case "twilightforest" ->
+                    p.contains("aurora") || p.contains("firefly") || p.contains("moonworm") || p.contains("torchberry");
+            case "alchemicalwizardry", "bloodmagic" ->
+                    p.contains("bloodlight") || p.contains("lifessence") || p.contains("ritual");
+            case "railcraft" ->
+                    p.contains("coke_oven_front_lit") || p.contains("blast_furnace_front_lit");
             case "etfuturum" ->
                     p.equals("shroomlight") || p.equals("soul_fire_0") || p.equals("soul_fire_1")
                             || p.equals("soul_torch") || p.equals("end_rod");

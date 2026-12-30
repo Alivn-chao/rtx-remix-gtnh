@@ -139,6 +139,26 @@ public final class CapturedEntityGeometry {
         return Arrays.equals(vertices, transformed) ? this : new CapturedEntityGeometry(transformed, topology);
     }
 
+    /** Offsets every vertex along its unit normal to prevent BVH Z-fighting on GL_EQUAL glint overlays. */
+    public CapturedEntityGeometry withNormalOffset(float offset) {
+        if (offset == 0.0f || !Float.isFinite(offset) || vertices.length == 0) return this;
+        var shifted = vertices.clone();
+        var data = ByteBuffer.wrap(shifted).order(ByteOrder.nativeOrder());
+        for (int base = 0; base < shifted.length; base += HardcodedVertex.STRIDE) {
+            float nx = data.getFloat(base + 12);
+            float ny = data.getFloat(base + 16);
+            float nz = data.getFloat(base + 20);
+            float lenSq = nx * nx + ny * ny + nz * nz;
+            if (lenSq > 1.0e-12f) {
+                float scale = offset / (float) Math.sqrt(lenSq);
+                data.putFloat(base, data.getFloat(base) + nx * scale);
+                data.putFloat(base + 4, data.getFloat(base + 4) + ny * scale);
+                data.putFloat(base + 8, data.getFloat(base + 8) + nz * scale);
+            }
+        }
+        return new CapturedEntityGeometry(shifted, topology);
+    }
+
     /** Hashes the spatial plane and first-vertex normal of a single-quad mesh for coplanar overlay separation. */
     public long singleQuadPlaneKey() {
         if (topology != Topology.QUADS || vertices.length != 4 * HardcodedVertex.STRIDE) return 0L;

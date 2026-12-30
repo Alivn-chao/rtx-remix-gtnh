@@ -8,10 +8,16 @@ import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.MeshInfo;
 import com.nvidia.rtxremix.MeshInfoSurfaceTriangles;
 import com.nvidia.rtxremix.RemixAPI;
+import com.nvidia.rtxremix.TextureBatchEntry;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
+import com.nvidia.rtxremix.TexturePatch;
+import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.DimensionSkyProfile;
+import com.nvidia.rtxremix.core.Meteors;
+import com.nvidia.rtxremix.core.RoundSun;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.ResourceLocation;
@@ -52,19 +58,39 @@ final class SkyCelestials implements AutoCloseable {
     private final Transform sunTransform = new Transform();
     private final Transform moonTransform = new Transform();
     private final Transform starTransform = new Transform();
+    private final Transform meteorTransform = new Transform();
+    private final Transform earthTransform = new Transform();
+    private final Transform auroraTransform = new Transform();
+    private final Meteors meteors = new Meteors();
+    private final float[] uploadedRoundSunColor = {-1f, -1f, -1f};
+    private ByteBuffer roundSunScratch;
     private long blendPNext;
     private long sunTexture;
+    private long roundSunTexture;
     private long moonTexture;
+    private long meteorTexture;
+    private long earthTexture;
+    private long auroraTexture;
     private long sunMaterial;
+    private long roundSunMaterial;
     private long moonMaterial;
     private long starMaterial;
+    private long meteorMaterial;
+    private long earthMaterial;
+    private long auroraMaterial;
     private long sunMesh;
+    private long roundSunMesh;
     private final long[] moonMeshes = new long[8];
     private long starMesh;
+    private long meteorMesh;
+    private long earthMesh;
+    private long auroraMesh;
     private float[] starPositions;
     private float lastSunOpacity = -1.0f;
+    private float lastRoundSunOpacity = -1.0f;
     private float lastMoonOpacity = -1.0f;
     private float lastStarOpacity = -1.0f;
+    private float lastMeteorBrightness = -1.0f;
     private boolean failed;
 
     SkyCelestials(RemixAPI api) {
@@ -74,6 +100,30 @@ final class SkyCelestials implements AutoCloseable {
     void draw(Minecraft game, double eyeX, double eyeY, double eyeZ, int originX, int originZ,
             float skyAngle, float sunX, float sunY, float sunZ, int moonPhase, float starBrightness,
             float weatherOpacity, float sunCloudTransmittance, float moonCloudTransmittance) {
+        draw(game, eyeX, eyeY, eyeZ, originX, originZ, skyAngle, sunX, sunY, sunZ, moonPhase,
+                starBrightness, weatherOpacity, sunCloudTransmittance, moonCloudTransmittance,
+                false, false, 1f, 1f, 1f, 1f, 0L, 1f, System.nanoTime(), true);
+    }
+
+    void draw(Minecraft game, double eyeX, double eyeY, double eyeZ, int originX, int originZ,
+            float skyAngle, float sunX, float sunY, float sunZ, int moonPhase, float starBrightness,
+            float weatherOpacity, float sunCloudTransmittance, float moonCloudTransmittance,
+            boolean roundSunEnabled, boolean meteorsEnabled,
+            float sunTintR, float sunTintG, float sunTintB, float solarSizeScale,
+            long worldDay, float meteorFrequencyScale, long nowNanos, boolean drawMoon) {
+        draw(game, eyeX, eyeY, eyeZ, originX, originZ, skyAngle, sunX, sunY, sunZ, moonPhase,
+                starBrightness, weatherOpacity, sunCloudTransmittance, moonCloudTransmittance,
+                roundSunEnabled, meteorsEnabled, sunTintR, sunTintG, sunTintB, solarSizeScale,
+                worldDay, meteorFrequencyScale, nowNanos, drawMoon, false, false);
+    }
+
+    void draw(Minecraft game, double eyeX, double eyeY, double eyeZ, int originX, int originZ,
+            float skyAngle, float sunX, float sunY, float sunZ, int moonPhase, float starBrightness,
+            float weatherOpacity, float sunCloudTransmittance, float moonCloudTransmittance,
+            boolean roundSunEnabled, boolean meteorsEnabled,
+            float sunTintR, float sunTintG, float sunTintB, float solarSizeScale,
+            long worldDay, float meteorFrequencyScale, long nowNanos, boolean drawMoon,
+            boolean drawEarthDisc, boolean drawAurora) {
         if (failed || !ensureInitialized(game)) return;
         float camX = (float) (eyeX - originX);
         float camY = (float) eyeY;
@@ -83,8 +133,10 @@ final class SkyCelestials implements AutoCloseable {
         float starsOpacity = UpstreamSkyLights.clamp01(starBrightness) * weatherVisibility;
         float sunOpacity = celestialBodyOpacity(sunY) * weatherVisibility
                 * UpstreamSkyLights.clamp01(sunCloudTransmittance);
-        float moonOpacity = celestialBodyOpacity(-sunY) * weatherVisibility
-                * UpstreamSkyLights.clamp01(moonCloudTransmittance);
+        float moonOpacity = drawMoon
+                ? celestialBodyOpacity(-sunY) * weatherVisibility * UpstreamSkyLights.clamp01(moonCloudTransmittance)
+                : 0.0f;
+        float sizeScale = Math.max(0.25f, Math.min(4.0f, solarSizeScale));
 
         try {
             if (starsOpacity > 0.0f) {
@@ -92,10 +144,27 @@ final class SkyCelestials implements AutoCloseable {
                 updateStarTransform(starTransform, camX, camY, camZ, skyAngle);
                 api.drawInstance(starMesh, starTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
             }
+            if (meteorsEnabled && starsOpacity >= Meteors.MIN_VISIBILITY) {
+                drawMeteor(camX, camY, camZ, starsOpacity, worldDay, meteorFrequencyScale, nowNanos);
+            }
+            if (drawAurora) {
+                drawAuroraCurtain(camX, camY, camZ, nowNanos);
+            }
+            if (drawEarthDisc) {
+                drawEarth(camX, camY, camZ);
+            }
             if (sunOpacity > 0.0f) {
-                ensureSunOpacity(sunOpacity);
-                updateCelestialTransform(sunTransform, camX, camY, camZ, sunX, sunY, sunZ, SUN_HALF_SIZE);
-                api.drawInstance(sunMesh, sunTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
+                if (roundSunEnabled) {
+                    ensureRoundSun(sunOpacity, sunTintR, sunTintG, sunTintB);
+                    updateCelestialTransform(sunTransform, camX, camY, camZ, sunX, sunY, sunZ,
+                            RoundSun.HALF_SIZE * sizeScale);
+                    api.drawInstance(roundSunMesh, sunTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
+                } else {
+                    ensureSunOpacity(sunOpacity);
+                    updateCelestialTransform(sunTransform, camX, camY, camZ, sunX, sunY, sunZ,
+                            SUN_HALF_SIZE * sizeScale);
+                    api.drawInstance(sunMesh, sunTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
+                }
             }
             if (moonOpacity > 0.0f) {
                 ensureMoonOpacity(moonOpacity);
@@ -147,9 +216,237 @@ final class SkyCelestials implements AutoCloseable {
         sunMesh = 0;
         destroyMaterial(sunMaterial);
         sunMaterial = 0;
-        sunMaterial = api.createMaterial(createCelestialMaterialInfo(sunTexture, SUN_RADIANCE, opacity));
+        sunMaterial = api.createMaterial(createCelestialMaterialInfo(sunTexture, SUN_RADIANCE, opacity, 0));
         sunMesh = createQuadMesh(sunMaterial, 0f, 0f, 1f, 1f);
         lastSunOpacity = opacity;
+    }
+
+    private void ensureRoundSun(float opacity, float red, float green, float blue) {
+        float maxC = Math.max(red, Math.max(green, blue));
+        float nr = maxC > 1.0e-4f ? red / maxC : 1.0f;
+        float ng = maxC > 1.0e-4f ? green / maxC : 1.0f;
+        float nb = maxC > 1.0e-4f ? blue / maxC : 1.0f;
+        if (roundSunTexture == 0) {
+            int bytes = RoundSun.TEXTURE_SIZE * RoundSun.TEXTURE_SIZE * 4;
+            if (roundSunScratch == null) roundSunScratch = MemoryUtil.memAlloc(bytes);
+            RoundSun.fillTexture(roundSunScratch, nr, ng, nb);
+            roundSunTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder()
+                    .hash(HASH_ALLOCATOR.getAndIncrement())
+                    .format(TextureFormat.RGBA8_SRGB)
+                    .purpose(TexturePurpose.COLOR)
+                    .size(RoundSun.TEXTURE_SIZE, RoundSun.TEXTURE_SIZE)
+                    .pixelData(roundSunScratch)
+                    .build());
+            uploadedRoundSunColor[0] = nr;
+            uploadedRoundSunColor[1] = ng;
+            uploadedRoundSunColor[2] = nb;
+        } else if (RoundSun.colorChanged(uploadedRoundSunColor, nr, ng, nb)) {
+            RoundSun.fillTexture(roundSunScratch, nr, ng, nb);
+            var patch = new TexturePatch();
+            patch.dstX = 0;
+            patch.dstY = 0;
+            patch.width = RoundSun.TEXTURE_SIZE;
+            patch.height = RoundSun.TEXTURE_SIZE;
+            patch.format = TextureFormat.RGBA8_SRGB;
+            patch.rowPitch = RoundSun.TEXTURE_SIZE * 4;
+            patch.pixelData = roundSunScratch;
+            var entry = new TextureBatchEntry();
+            entry.handle = roundSunTexture;
+            entry.patches = new TexturePatch[]{patch};
+            var info = new TexturePatchInfo();
+            info.entries = new TextureBatchEntry[]{entry};
+            api.updateTextureFromMemory(info);
+            uploadedRoundSunColor[0] = nr;
+            uploadedRoundSunColor[1] = ng;
+            uploadedRoundSunColor[2] = nb;
+        }
+        float effectiveOpacity = UpstreamSkyLights.clamp01(opacity * Math.max(0.15f, maxC));
+        if (roundSunMesh != 0 && Math.abs(effectiveOpacity - lastRoundSunOpacity) <= OPACITY_UPDATE_DELTA) return;
+        destroyMesh(roundSunMesh);
+        roundSunMesh = 0;
+        destroyMaterial(roundSunMaterial);
+        roundSunMaterial = 0;
+        roundSunMaterial = api.createMaterial(
+                createCelestialMaterialInfo(roundSunTexture, RoundSun.DISC_RADIANCE, effectiveOpacity, 1));
+        roundSunMesh = createQuadMesh(roundSunMaterial, 0f, 0f, 1f, 1f);
+        lastRoundSunOpacity = effectiveOpacity;
+    }
+
+    private void drawMeteor(float camX, float camY, float camZ, float visibility, long worldDay,
+            float frequencyScale, long nowNanos) {
+        if (!meteors.update(nowNanos, visibility, worldDay, frequencyScale)) return;
+        if (meteorTexture == 0) {
+            byte[] data = Meteors.buildStreakTexture();
+            ByteBuffer pixels = MemoryUtil.memAlloc(data.length);
+            try {
+                pixels.put(data).flip();
+                meteorTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder()
+                        .hash(HASH_ALLOCATOR.getAndIncrement())
+                        .format(TextureFormat.RGBA8_UNORM)
+                        .purpose(TexturePurpose.COLOR)
+                        .size(Meteors.TEXTURE_WIDTH, Meteors.TEXTURE_HEIGHT)
+                        .pixelData(pixels)
+                        .build());
+            } finally {
+                MemoryUtil.memFree(pixels);
+            }
+        }
+        float brightness = UpstreamSkyLights.clamp01(meteors.brightness());
+        if (meteorMesh == 0 || Math.abs(brightness - lastMeteorBrightness) > OPACITY_UPDATE_DELTA) {
+            destroyMesh(meteorMesh);
+            meteorMesh = 0;
+            destroyMaterial(meteorMaterial);
+            meteorMaterial = 0;
+            meteorMaterial = api.createMaterial(
+                    createCelestialMaterialInfo(meteorTexture, Meteors.METEOR_RADIANCE, brightness, 1));
+            meteorMesh = createMeteorQuadMesh(meteorMaterial);
+            lastMeteorBrightness = brightness;
+        }
+        meteors.writeTransform(camX, camY, camZ, meteorTransform.matrix);
+        api.drawInstance(meteorMesh, meteorTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
+    }
+
+    private void drawEarth(float camX, float camY, float camZ) {
+        if (earthMesh == 0) {
+            byte[] data = DimensionSkyProfile.buildEarthDiscTexture();
+            ByteBuffer pixels = MemoryUtil.memAlloc(data.length);
+            try {
+                pixels.put(data).flip();
+                earthTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder()
+                        .hash(HASH_ALLOCATOR.getAndIncrement())
+                        .format(TextureFormat.RGBA8_SRGB)
+                        .purpose(TexturePurpose.COLOR)
+                        .size(DimensionSkyProfile.EARTH_SIZE, DimensionSkyProfile.EARTH_SIZE)
+                        .pixelData(pixels)
+                        .build());
+            } finally {
+                MemoryUtil.memFree(pixels);
+            }
+            earthMaterial = api.createMaterial(
+                    createCelestialMaterialInfo(earthTexture, DimensionSkyProfile.EARTH_RADIANCE, 1.0f, 1));
+            earthMesh = createQuadMesh(earthMaterial, 0f, 0f, 1f, 1f);
+        }
+        updateCelestialTransform(earthTransform, camX, camY, camZ,
+                0.32f, 0.72f, -0.61f, DimensionSkyProfile.EARTH_HALF_SIZE);
+        api.drawInstance(earthMesh, earthTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
+    }
+
+    private void drawAuroraCurtain(float camX, float camY, float camZ, long nowNanos) {
+        if (auroraMesh == 0) {
+            byte[] data = DimensionSkyProfile.buildAuroraTexture();
+            ByteBuffer pixels = MemoryUtil.memAlloc(data.length);
+            try {
+                pixels.put(data).flip();
+                auroraTexture = api.createTextureFromMemory(TextureFromMemoryInfo.builder()
+                        .hash(HASH_ALLOCATOR.getAndIncrement())
+                        .format(TextureFormat.RGBA8_UNORM)
+                        .purpose(TexturePurpose.COLOR)
+                        .size(DimensionSkyProfile.AURORA_WIDTH, DimensionSkyProfile.AURORA_HEIGHT)
+                        .pixelData(pixels)
+                        .build());
+            } finally {
+                MemoryUtil.memFree(pixels);
+            }
+            var opaque = MaterialInfoOpaqueEXT.builder()
+                    .albedoConstant(1f, 1f, 1f)
+                    .opacityConstant(0.85f)
+                    .roughnessConstant(1.0f)
+                    .metallicConstant(0.0f)
+                    .useDrawCallAlphaState(true)
+                    .build();
+            auroraMaterial = api.createMaterial(MaterialInfo.builder()
+                    .hash(HASH_ALLOCATOR.getAndIncrement())
+                    .albedoTexture(auroraTexture)
+                    .emissiveTexture(auroraTexture)
+                    .emissiveIntensity(DimensionSkyProfile.AURORA_RADIANCE)
+                    .filterMode(1)
+                    .wrapMode(MaterialInfo.WRAP_MODE_REPEAT, MaterialInfo.WRAP_MODE_CLAMP)
+                    .opaqueExt(opaque)
+                    .build());
+            auroraMesh = createAuroraRingMesh(auroraMaterial);
+        }
+        float driftRadians = (float) ((nowNanos * 1.0e-9) * 0.015 % (Math.PI * 2.0));
+        Quaternionf rot = new Quaternionf().rotateY(driftRadians);
+        Transform tr = Transform.fromTRS(camX, camY, camZ, rot, 1.0f);
+        System.arraycopy(tr.matrix, 0, auroraTransform.matrix, 0, tr.matrix.length);
+        api.drawInstance(auroraMesh, auroraTransform.matrix, InstanceCategoryBit.SKY, 1, blendPNext);
+    }
+
+    private long createAuroraRingMesh(long materialHandle) {
+        final int segments = 48;
+        final float radius = 92.0f;
+        final float yBottom = 26.0f;
+        final float yTop = 64.0f;
+        int vertexCount = (segments + 1) * 2;
+        int indexCount = segments * 6;
+        ByteBuffer vertices = MemoryUtil.memAlloc(vertexCount * HardcodedVertex.STRIDE);
+        ByteBuffer indices = MemoryUtil.memAlloc(indexCount * Integer.BYTES);
+        try {
+            vertices.order(ByteOrder.nativeOrder());
+            indices.order(ByteOrder.nativeOrder());
+            for (int i = 0; i <= segments; i++) {
+                float u = i / (float) segments;
+                double theta = u * Math.PI * 2.0;
+                float wave = 6.0f * (float) Math.sin(theta * 3.0) + 3.0f * (float) Math.cos(theta * 5.0);
+                float r = radius + wave;
+                float x = (float) Math.cos(theta) * r;
+                float z = (float) Math.sin(theta) * r;
+                float nx = -(float) Math.cos(theta);
+                float nz = -(float) Math.sin(theta);
+                HardcodedVertex.create(x, yBottom, z, nx, -0.25f, nz, u * 2.0f, 0.0f, 0xFFFFFFFF).writeTo(vertices);
+                HardcodedVertex.create(x * 0.88f, yTop, z * 0.88f, nx, -0.35f, nz, u * 2.0f, 1.0f, 0xFFFFFFFF).writeTo(vertices);
+            }
+            finishVertices(vertices, vertexCount);
+            for (int i = 0; i < segments; i++) {
+                int a = i * 2;
+                indices.putInt(a).putInt(a + 2).putInt(a + 3)
+                        .putInt(a).putInt(a + 3).putInt(a + 1);
+            }
+            indices.flip();
+            var surface = new MeshInfoSurfaceTriangles();
+            surface.vertexBuffer = vertices;
+            surface.vertexCount = vertexCount;
+            surface.indexBuffer = indices;
+            surface.indexCount = indexCount;
+            surface.material = materialHandle;
+            var mesh = new MeshInfo();
+            mesh.hash = HASH_ALLOCATOR.getAndIncrement();
+            mesh.surfaces = new MeshInfoSurfaceTriangles[]{surface};
+            return api.createMesh(mesh);
+        } finally {
+            MemoryUtil.memFree(vertices);
+            MemoryUtil.memFree(indices);
+        }
+    }
+
+    private long createMeteorQuadMesh(long materialHandle) {
+        ByteBuffer vertices = MemoryUtil.memAlloc(4 * HardcodedVertex.STRIDE);
+        ByteBuffer indices = MemoryUtil.memAlloc(6 * Integer.BYTES);
+        try {
+            vertices.order(ByteOrder.nativeOrder());
+            indices.order(ByteOrder.nativeOrder());
+            HardcodedVertex.create(0, -0.5f, 0, 0, 0, -1, 0, 0, 0xFFFFFFFF).writeTo(vertices);
+            HardcodedVertex.create(1, -0.5f, 0, 0, 0, -1, 1, 0, 0xFFFFFFFF).writeTo(vertices);
+            HardcodedVertex.create(1,  0.5f, 0, 0, 0, -1, 1, 1, 0xFFFFFFFF).writeTo(vertices);
+            HardcodedVertex.create(0,  0.5f, 0, 0, 0, -1, 0, 1, 0xFFFFFFFF).writeTo(vertices);
+            finishVertices(vertices, 4);
+            indices.putInt(0).putInt(1).putInt(2).putInt(0).putInt(2).putInt(3).flip();
+
+            var surface = new MeshInfoSurfaceTriangles();
+            surface.vertexBuffer = vertices;
+            surface.vertexCount = 4;
+            surface.indexBuffer = indices;
+            surface.indexCount = 6;
+            surface.material = materialHandle;
+
+            var mesh = new MeshInfo();
+            mesh.hash = HASH_ALLOCATOR.getAndIncrement();
+            mesh.surfaces = new MeshInfoSurfaceTriangles[]{surface};
+            return api.createMesh(mesh);
+        } finally {
+            MemoryUtil.memFree(vertices);
+            MemoryUtil.memFree(indices);
+        }
     }
 
     private void ensureMoonOpacity(float opacity) {
@@ -160,7 +457,7 @@ final class SkyCelestials implements AutoCloseable {
         }
         destroyMaterial(moonMaterial);
         moonMaterial = 0;
-        moonMaterial = api.createMaterial(createCelestialMaterialInfo(moonTexture, MOON_RADIANCE, opacity));
+        moonMaterial = api.createMaterial(createCelestialMaterialInfo(moonTexture, MOON_RADIANCE, opacity, 0));
         for (int phase = 0; phase < moonMeshes.length; phase++) {
             int col = phase % 4;
             int row = phase / 4;
@@ -211,7 +508,8 @@ final class SkyCelestials implements AutoCloseable {
         }
     }
 
-    private static MaterialInfo createCelestialMaterialInfo(long textureHandle, float radiance, float opacity) {
+    private static MaterialInfo createCelestialMaterialInfo(long textureHandle, float radiance, float opacity,
+            int filterMode) {
         var opaque = MaterialInfoOpaqueEXT.builder()
                 .albedoConstant(opacity, opacity, opacity)
                 .opacityConstant(opacity)
@@ -224,7 +522,7 @@ final class SkyCelestials implements AutoCloseable {
                 .albedoTexture(textureHandle)
                 .emissiveTexture(textureHandle)
                 .emissiveIntensity(radiance * opacity)
-                .filterMode(0)
+                .filterMode(filterMode)
                 .wrapMode(MaterialInfo.WRAP_MODE_CLAMP, MaterialInfo.WRAP_MODE_CLAMP)
                 .opaqueExt(opaque)
                 .build();
@@ -448,6 +746,14 @@ final class SkyCelestials implements AutoCloseable {
         }
         destroyMesh(sunMesh);
         sunMesh = 0;
+        destroyMesh(roundSunMesh);
+        roundSunMesh = 0;
+        destroyMesh(meteorMesh);
+        meteorMesh = 0;
+        destroyMesh(earthMesh);
+        earthMesh = 0;
+        destroyMesh(auroraMesh);
+        auroraMesh = 0;
         for (int i = 0; i < moonMeshes.length; i++) {
             destroyMesh(moonMeshes[i]);
             moonMeshes[i] = 0;
@@ -456,17 +762,41 @@ final class SkyCelestials implements AutoCloseable {
         starMesh = 0;
         destroyMaterial(sunMaterial);
         sunMaterial = 0;
+        destroyMaterial(roundSunMaterial);
+        roundSunMaterial = 0;
+        destroyMaterial(meteorMaterial);
+        meteorMaterial = 0;
+        destroyMaterial(earthMaterial);
+        earthMaterial = 0;
+        destroyMaterial(auroraMaterial);
+        auroraMaterial = 0;
         destroyMaterial(moonMaterial);
         moonMaterial = 0;
         destroyMaterial(starMaterial);
         starMaterial = 0;
         destroyTexture(sunTexture);
         sunTexture = 0;
+        destroyTexture(roundSunTexture);
+        roundSunTexture = 0;
+        destroyTexture(meteorTexture);
+        meteorTexture = 0;
+        destroyTexture(earthTexture);
+        earthTexture = 0;
+        destroyTexture(auroraTexture);
+        auroraTexture = 0;
         destroyTexture(moonTexture);
         moonTexture = 0;
+        if (roundSunScratch != null) {
+            MemoryUtil.memFree(roundSunScratch);
+            roundSunScratch = null;
+        }
+        uploadedRoundSunColor[0] = uploadedRoundSunColor[1] = uploadedRoundSunColor[2] = -1f;
         lastSunOpacity = -1.0f;
+        lastRoundSunOpacity = -1.0f;
         lastMoonOpacity = -1.0f;
         lastStarOpacity = -1.0f;
+        lastMeteorBrightness = -1.0f;
+        meteors.reset();
     }
 
     private void destroyMesh(long handle) {

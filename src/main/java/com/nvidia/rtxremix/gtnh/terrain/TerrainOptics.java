@@ -15,6 +15,7 @@ import net.minecraftforge.fluids.FluidRegistry;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 /** Optical rules shared by capture and the atlas for the lifetime of a terrain build. */
@@ -97,6 +98,7 @@ public final class TerrainOptics {
     private final Block tinkersStainedPaneBlock;
     private final Map<Block, ChiselVariants> chiselGlass;
     private final Block oilBlock;
+    private final Map<Block, Layer> extraModFluids;
     private final Block waterBlock;
     private final Block flowingWaterBlock;
     private final TranslucentMaterialProfile oilProfile;
@@ -135,7 +137,8 @@ public final class TerrainOptics {
 
     TerrainOptics(TranslucentMaterialRegistry registry, boolean modFluids) {
         this(registry, findBlock(IC2_REINFORCED_GLASS), findBlock(BW_TIERED_GLASS), findBlock(BW_EXTRA_GLASS),
-                findBlock(GT_GLASS1), modFluids ? findOilBlock() : null, Blocks.water, Blocks.flowing_water);
+                findBlock(GT_GLASS1), ModGlassBlocks.lookup(), modFluids ? findOilBlock() : null,
+                modFluids, Blocks.water, Blocks.flowing_water);
     }
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock) {
@@ -160,6 +163,13 @@ public final class TerrainOptics {
 
     TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
             Block gtGlass1Block, ModGlassBlocks modGlasses, Block oilBlock, Block waterBlock, Block flowingWaterBlock) {
+        this(registry, ic2GlassBlock, bwTieredBlock, bwExtraBlock, gtGlass1Block, modGlasses,
+                oilBlock, false, waterBlock, flowingWaterBlock);
+    }
+
+    TerrainOptics(TranslucentMaterialRegistry registry, Block ic2GlassBlock, Block bwTieredBlock, Block bwExtraBlock,
+            Block gtGlass1Block, ModGlassBlocks modGlasses, Block oilBlock, boolean loadExtraModFluids,
+            Block waterBlock, Block flowingWaterBlock) {
         this.registry = registry;
         this.ic2GlassBlock = ic2GlassBlock;
         this.gtMachineBlock = findBlock(GT_MACHINES);
@@ -189,6 +199,7 @@ public final class TerrainOptics {
         oilProfile = registry.resolveFluid("oil");
         this.oilBlock = oilProfile != null && oilProfile.materialClass() == MaterialClass.PHYSICAL_TRANSLUCENT
                 ? oilBlock : null;
+        this.extraModFluids = loadExtraModFluids ? findExtraModFluidBlocks(registry, this.oilBlock) : Map.of();
         glass = supports("minecraft:glass", 0, Layer.CLEAR_GLASS, GeometryKind.FULL_CUBE, 0);
         pane = supports("minecraft:glass_pane", 0, Layer.CLEAR_GLASS_PANE, GeometryKind.CONNECTED_PANE, 0);
         ic2ReinforcedGlass = supports(IC2_REINFORCED_GLASS, 0, Layer.IC2_REINFORCED_GLASS, GeometryKind.FULL_CUBE, 0);
@@ -419,8 +430,38 @@ public final class TerrainOptics {
         return block == waterBlock ? water[m] : block == flowingWaterBlock && flowingWater[m];
     }
 
+    private static Map<Block, Layer> findExtraModFluidBlocks(TranslucentMaterialRegistry registry, Block oilBlock) {
+        if (Block.blockRegistry == null) return Map.of();
+        if (FluidRegistry.renderIdFluid < 0) return Map.of();
+        Map<String, net.minecraftforge.fluids.Fluid> registered;
+        try {
+            registered = FluidRegistry.getRegisteredFluids();
+        } catch (RuntimeException | LinkageError ignored) {
+            return Map.of();
+        }
+        if (registered == null || registered.isEmpty()) return Map.of();
+        var map = new IdentityHashMap<Block, Layer>();
+        for (var entry : registered.entrySet()) {
+            String name = entry.getKey();
+            if ("water".equalsIgnoreCase(name) || "oil".equalsIgnoreCase(name)) continue;
+            var profile = registry.resolveFluid(name);
+            if (profile == null || profile.materialClass() != MaterialClass.PHYSICAL_TRANSLUCENT) continue;
+            var layer = Layer.forModFluidProfile(profile.id());
+            if (layer == null || layer == Layer.BUILDCRAFT_OIL) continue;
+            var fluid = entry.getValue();
+            if (fluid == null || fluid.getDensity() <= 0) continue;
+            var block = fluid.getBlock();
+            if (block == null || block == oilBlock || !(block instanceof BlockFluidClassic)) continue;
+            if (block.getRenderType() != FluidRegistry.renderIdFluid || block.getRenderBlockPass() != 1) continue;
+            map.putIfAbsent(block, layer);
+        }
+        return map;
+    }
+
     Layer modFluidLayer(Block block) {
-        return block != null && block == oilBlock ? Layer.BUILDCRAFT_OIL : null;
+        if (block == null) return null;
+        if (block == oilBlock) return Layer.BUILDCRAFT_OIL;
+        return extraModFluids.get(block);
     }
 
     public Layer modFluidLayer(Block block, IBlockAccess access, int x, int y, int z) {

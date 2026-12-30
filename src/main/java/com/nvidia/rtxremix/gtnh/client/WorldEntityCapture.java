@@ -325,6 +325,11 @@ final class WorldEntityCapture {
         if (owner instanceof TileEntityBeacon && blended) {
             effectiveGeometry = effectiveGeometry.withFlippedWinding();
         }
+        // Enchantment glint draws at GL_EQUAL on the exact base tool/armor triangles; shift outward
+        // slightly along vertex normals so the additive glint shell floats cleanly without BVH Z-fighting.
+        if (surface.state().mode() == EntitySurface.Mode.ENCHANT_GLINT) {
+            effectiveGeometry = effectiveGeometry.withNormalOffset(viewModel ? 0.0018f : 0.0025f);
+        }
         // Multi-pass 2D item-atlas quads (e.g. GregTech items with overlays on Storage Drawers) emit
         // separate Tessellator batches at the exact same plane; nudge subsequent layers outward along
         // the world face normal to avoid BVH coplanar Z-fighting while preserving shared BLAS meshes.
@@ -467,13 +472,25 @@ final class WorldEntityCapture {
         int depthFunc = integerState(angelica, GL_DEPTH_FUNC);
         boolean equalDepthOverlay = depthFunc == GL_EQUAL && blended;
         if (!depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL && !equalDepthOverlay)) return null;
+        boolean enchantGlint = false;
         if (blended) {
-            if (!captureBlended || !unrestrictiveStencil(angelica)
-                    || !supportsAlphaBlend(integerState(angelica, GL_BLEND_SRC_RGB), integerState(angelica, GL_BLEND_DST_RGB),
-                            integerState(angelica, GL_BLEND_EQUATION_RGB), integerState(angelica, GL_BLEND_SRC_ALPHA),
-                            integerState(angelica, GL_BLEND_DST_ALPHA), integerState(angelica, GL_BLEND_EQUATION_ALPHA))) return null;
+            if (!captureBlended || !unrestrictiveStencil(angelica)) return null;
+            int srcRgb = integerState(angelica, GL_BLEND_SRC_RGB);
+            int dstRgb = integerState(angelica, GL_BLEND_DST_RGB);
+            int rgbEq = integerState(angelica, GL_BLEND_EQUATION_RGB);
+            int srcAlpha = integerState(angelica, GL_BLEND_SRC_ALPHA);
+            int dstAlpha = integerState(angelica, GL_BLEND_DST_ALPHA);
+            int alphaEq = integerState(angelica, GL_BLEND_EQUATION_ALPHA);
+            if (equalDepthOverlay && supportsAdditiveGlintBlend(srcRgb, dstRgb, rgbEq, alphaEq)) {
+                enchantGlint = true;
+            } else if (!supportsAlphaBlend(srcRgb, dstRgb, rgbEq, srcAlpha, dstAlpha, alphaEq)) {
+                return null;
+            }
         } else if (!writesDepth) {
             return null;
+        }
+        if (enchantGlint) {
+            return new Surface(texture, null, new EntitySurface(-1, true, EntitySurface.Mode.ENCHANT_GLINT));
         }
         boolean alphaTest = angelica ? GLSMEnable.glIsEnabled(GL_ALPHA_TEST) : glIsEnabled(GL_ALPHA_TEST);
         int function = alphaTest ? integerState(angelica, GL_ALPHA_TEST_FUNC) : GL_ALWAYS;
@@ -558,10 +575,14 @@ final class WorldEntityCapture {
                     "com.brandon3055.draconicevolution.common.tileentities.TileChaosCrystal",
                     "vazkii.botania.common.block.tile.TilePylon",
                     "vazkii.botania.common.block.tile.TileAlfPortal",
+                    "vazkii.botania.common.block.tile.TileTerraPlate",
                     "thaumcraft.common.tiles.TileInfusionMatrix",
+                    "twilightforest.tileentity.TileEntityTFFirefly",
+                    "twilightforest.tileentity.TileEntityTFMoonworm",
                     "gregtech.common.tileentities.render.RenderingTileEntityLaser" -> true;
-            // Botania's TilePool stone basin renders via ModelRenderer; only its Tessellator mana surface glows.
-            case "vazkii.botania.common.block.tile.mana.TilePool" -> isTessellator;
+            // Botania's TilePool stone basin & Blood Altar render via ModelRenderer; only Tessellator fluid glows.
+            case "vazkii.botania.common.block.tile.mana.TilePool",
+                    "WayofTime.alchemicalWizardry.common.tileEntity.TEAltar" -> isTessellator;
             default -> false;
         };
     }
@@ -608,6 +629,11 @@ final class WorldEntityCapture {
                 || rgbEquation != GL_FUNC_ADD || alphaEquation != GL_FUNC_ADD) return false;
         return (srcAlpha == GL_SRC_ALPHA && dstAlpha == GL_ONE_MINUS_SRC_ALPHA)
                 || (srcAlpha == GL_ONE && (dstAlpha == GL_ZERO || dstAlpha == GL_ONE_MINUS_SRC_ALPHA));
+    }
+
+    static boolean supportsAdditiveGlintBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation) {
+        if (dstRgb != GL_ONE || rgbEquation != GL_FUNC_ADD || alphaEquation != GL_FUNC_ADD) return false;
+        return srcRgb == GL_SRC_COLOR || srcRgb == GL_ONE || srcRgb == GL_SRC_ALPHA;
     }
 
     private static int integerState(boolean angelica, int name) {

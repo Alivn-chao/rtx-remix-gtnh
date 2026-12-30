@@ -61,10 +61,14 @@ final class RainSurfacePass implements AutoCloseable {
     private boolean initFailed;
 
     private long wetFilmTexture;
+    private long wetDenseRoughnessTexture;
+    private long wetPorousFilmTexture;
+    private long wetPorousRoughnessTexture;
     private long puddleTexture;
     private long rippleAlbedoTexture;
     private long rippleNormalTexture;
     private Material wetFilmMaterial;
+    private Material wetPorousFilmMaterial;
     private Material puddleMaterial;
     private Material rippleMaterial;
     private InstanceInfoBlendEXT decalBlend;
@@ -80,15 +84,20 @@ final class RainSurfacePass implements AutoCloseable {
     private long lastBuildWorldTick = Long.MIN_VALUE;
     private int lastWorldHash;
     private Mesh wetFilmMesh;
+    private Mesh wetPorousFilmMesh;
     private Mesh puddleMesh;
     private Mesh rippleMesh;
     private int wetFilmQuads;
+    private int wetPorousQuads;
     private int puddleQuads;
     private int rippleQuads;
 
     private final int[] wetX = new int[MAX_QUADS_PER_LAYER];
     private final int[] wetY = new int[MAX_QUADS_PER_LAYER];
     private final int[] wetZ = new int[MAX_QUADS_PER_LAYER];
+    private final int[] porousX = new int[MAX_QUADS_PER_LAYER];
+    private final int[] porousY = new int[MAX_QUADS_PER_LAYER];
+    private final int[] porousZ = new int[MAX_QUADS_PER_LAYER];
     private final int[] pudX = new int[MAX_QUADS_PER_LAYER];
     private final int[] pudY = new int[MAX_QUADS_PER_LAYER];
     private final int[] pudZ = new int[MAX_QUADS_PER_LAYER];
@@ -140,7 +149,8 @@ final class RainSurfacePass implements AutoCloseable {
 
         int worldHash = System.identityHashCode(world);
         long tick = world.getTotalWorldTime();
-        boolean needsRebuild = wetFilmMesh == null && puddleMesh == null && rippleMesh == null;
+        boolean needsRebuild = wetFilmMesh == null && wetPorousFilmMesh == null
+                && puddleMesh == null && rippleMesh == null;
         if (!needsRebuild) {
             needsRebuild = worldHash != lastWorldHash
                     || Math.abs(camX - meshAnchorX) >= REBUILD_MOVE_THRESHOLD
@@ -161,6 +171,9 @@ final class RainSurfacePass implements AutoCloseable {
 
         if (currentWetLevel > 0 && wetFilmMesh != null && wetFilmMesh.available()) {
             wetFilmMesh.draw(transform, category, blendPtr);
+        }
+        if (currentWetLevel > 0 && wetPorousFilmMesh != null && wetPorousFilmMesh.available()) {
+            wetPorousFilmMesh.draw(transform, category, blendPtr);
         }
         if (currentWetLevel > 0 && puddleMesh != null && puddleMesh.available()) {
             puddleMesh.draw(transform, category, blendPtr);
@@ -193,12 +206,25 @@ final class RainSurfacePass implements AutoCloseable {
     void releaseTextures() {
         retireMeshes();
         wetFilmMaterial = null;
+        wetPorousFilmMaterial = null;
         puddleMaterial = null;
         rippleMaterial = null;
         SceneCleanup.runAll(
                 () -> {
                     if (wetFilmTexture != 0L) scene.textures().destroy(wetFilmTexture);
                     wetFilmTexture = 0L;
+                },
+                () -> {
+                    if (wetDenseRoughnessTexture != 0L) scene.textures().destroy(wetDenseRoughnessTexture);
+                    wetDenseRoughnessTexture = 0L;
+                },
+                () -> {
+                    if (wetPorousFilmTexture != 0L) scene.textures().destroy(wetPorousFilmTexture);
+                    wetPorousFilmTexture = 0L;
+                },
+                () -> {
+                    if (wetPorousRoughnessTexture != 0L) scene.textures().destroy(wetPorousRoughnessTexture);
+                    wetPorousRoughnessTexture = 0L;
                 },
                 () -> {
                     if (puddleTexture != 0L) scene.textures().destroy(puddleTexture);
@@ -230,6 +256,10 @@ final class RainSurfacePass implements AutoCloseable {
             wetFilmMesh.retire();
             wetFilmMesh = null;
         }
+        if (wetPorousFilmMesh != null) {
+            wetPorousFilmMesh.retire();
+            wetPorousFilmMesh = null;
+        }
         if (puddleMesh != null) {
             puddleMesh.retire();
             puddleMesh = null;
@@ -239,6 +269,7 @@ final class RainSurfacePass implements AutoCloseable {
             rippleMesh = null;
         }
         wetFilmQuads = 0;
+        wetPorousQuads = 0;
         puddleQuads = 0;
         rippleQuads = 0;
     }
@@ -250,7 +281,8 @@ final class RainSurfacePass implements AutoCloseable {
     }
 
     private boolean ensureAssetsReady() {
-        if (puddleMaterial != null && rippleMaterial != null && wetFilmMaterial != null) return true;
+        if (puddleMaterial != null && rippleMaterial != null
+                && wetFilmMaterial != null && wetPorousFilmMaterial != null) return true;
         if (initFailed) return false;
         if (initTask == null) {
             initTask = CompletableFuture.supplyAsync(() -> {
@@ -269,7 +301,13 @@ final class RainSurfacePass implements AutoCloseable {
             puddleScratch = assets.initialPuddleRgba();
 
             byte[] filmBytes = new byte[]{28, 32, 38, 0};
+            byte[] porousFilmBytes = new byte[]{18, 20, 22, 0};
+            byte[] denseRough = new byte[]{WetSurfaceMath.denseRoughnessByte(0)};
+            byte[] porousRough = new byte[]{WetSurfaceMath.porousRoughnessByte(0)};
             wetFilmTexture = uploadMemoryTexture(1, 1, TextureFormat.RGBA8_UNORM, TexturePurpose.COLOR, filmBytes);
+            wetDenseRoughnessTexture = uploadMemoryTexture(1, 1, TextureFormat.R8_UNORM, TexturePurpose.DATA, denseRough);
+            wetPorousFilmTexture = uploadMemoryTexture(1, 1, TextureFormat.RGBA8_UNORM, TexturePurpose.COLOR, porousFilmBytes);
+            wetPorousRoughnessTexture = uploadMemoryTexture(1, 1, TextureFormat.R8_UNORM, TexturePurpose.DATA, porousRough);
             puddleTexture = uploadMemoryTexture(WetSurfaceMath.PUDDLE_SIZE, WetSurfaceMath.PUDDLE_SIZE,
                     TextureFormat.RGBA8_UNORM, TexturePurpose.COLOR, puddleScratch);
             rippleAlbedoTexture = uploadMemoryTexture(WetSurfaceMath.RIPPLE_SHEET_PIXELS,
@@ -285,7 +323,21 @@ final class RainSurfacePass implements AutoCloseable {
                     .filterMode(0)
                     .opaqueExt(MaterialInfoOpaqueEXT.builder()
                             .albedoConstant(1f, 1f, 1f)
-                            .roughnessConstant(0.24f)
+                            .roughnessTexture(wetDenseRoughnessTexture)
+                            .metallicConstant(0.0f)
+                            .blendEnabled(true)
+                            .blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_ALPHA)
+                            .useDrawCallAlphaState(false)
+                            .build())
+                    .build());
+
+            wetPorousFilmMaterial = scene.entityMaterials().create(MaterialInfo.builder()
+                    .hash(NEXT_HASH.getAndIncrement())
+                    .albedoTexture(wetPorousFilmTexture)
+                    .filterMode(0)
+                    .opaqueExt(MaterialInfoOpaqueEXT.builder()
+                            .albedoConstant(1f, 1f, 1f)
+                            .roughnessTexture(wetPorousRoughnessTexture)
                             .metallicConstant(0.0f)
                             .blendEnabled(true)
                             .blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_ALPHA)
@@ -359,45 +411,57 @@ final class RainSurfacePass implements AutoCloseable {
     }
 
     private void patchDynamicWetTextures(int level) {
-        if (puddleDepthField == null || puddleTexture == 0L || wetFilmTexture == 0L) return;
+        if (puddleDepthField == null || puddleTexture == 0L || wetFilmTexture == 0L
+                || wetDenseRoughnessTexture == 0L || wetPorousFilmTexture == 0L
+                || wetPorousRoughnessTexture == 0L) return;
         WetSurfaceMath.fillPuddleRgba(puddleDepthField, level, puddleScratch);
         ByteBuffer puddleBuf = MemoryUtil.memAlloc(puddleScratch.length);
         ByteBuffer filmBuf = MemoryUtil.memAlloc(4);
+        ByteBuffer porousFilmBuf = MemoryUtil.memAlloc(4);
+        ByteBuffer denseRoughBuf = MemoryUtil.memAlloc(1);
+        ByteBuffer porousRoughBuf = MemoryUtil.memAlloc(1);
         try {
             puddleBuf.put(puddleScratch).flip();
             filmBuf.put((byte) 28).put((byte) 32).put((byte) 38)
-                    .put((byte) WetSurfaceMath.wetFilmAlphaByte(level)).flip();
-            var puddlePatch = new TexturePatch();
-            puddlePatch.dstX = 0;
-            puddlePatch.dstY = 0;
-            puddlePatch.width = WetSurfaceMath.PUDDLE_SIZE;
-            puddlePatch.height = WetSurfaceMath.PUDDLE_SIZE;
-            puddlePatch.pixelData = puddleBuf;
-            puddlePatch.rowPitch = WetSurfaceMath.PUDDLE_SIZE * 4;
-            puddlePatch.format = TextureFormat.RGBA8_UNORM;
-            var puddleEntry = new TextureBatchEntry();
-            puddleEntry.handle = puddleTexture;
-            puddleEntry.patches = new TexturePatch[]{puddlePatch};
-
-            var filmPatch = new TexturePatch();
-            filmPatch.dstX = 0;
-            filmPatch.dstY = 0;
-            filmPatch.width = 1;
-            filmPatch.height = 1;
-            filmPatch.pixelData = filmBuf;
-            filmPatch.rowPitch = 4;
-            filmPatch.format = TextureFormat.RGBA8_UNORM;
-            var filmEntry = new TextureBatchEntry();
-            filmEntry.handle = wetFilmTexture;
-            filmEntry.patches = new TexturePatch[]{filmPatch};
+                    .put((byte) WetSurfaceMath.denseFilmAlphaByte(level)).flip();
+            porousFilmBuf.put((byte) 18).put((byte) 20).put((byte) 22)
+                    .put((byte) WetSurfaceMath.porousFilmAlphaByte(level)).flip();
+            denseRoughBuf.put(WetSurfaceMath.denseRoughnessByte(level)).flip();
+            porousRoughBuf.put(WetSurfaceMath.porousRoughnessByte(level)).flip();
 
             var patchInfo = new TexturePatchInfo();
-            patchInfo.entries = new TextureBatchEntry[]{puddleEntry, filmEntry};
+            patchInfo.entries = new TextureBatchEntry[]{
+                    singlePatchEntry(puddleTexture, WetSurfaceMath.PUDDLE_SIZE, WetSurfaceMath.PUDDLE_SIZE,
+                            WetSurfaceMath.PUDDLE_SIZE * 4, TextureFormat.RGBA8_UNORM, puddleBuf),
+                    singlePatchEntry(wetFilmTexture, 1, 1, 4, TextureFormat.RGBA8_UNORM, filmBuf),
+                    singlePatchEntry(wetDenseRoughnessTexture, 1, 1, 1, TextureFormat.R8_UNORM, denseRoughBuf),
+                    singlePatchEntry(wetPorousFilmTexture, 1, 1, 4, TextureFormat.RGBA8_UNORM, porousFilmBuf),
+                    singlePatchEntry(wetPorousRoughnessTexture, 1, 1, 1, TextureFormat.R8_UNORM, porousRoughBuf)
+            };
             api.updateTextureFromMemory(patchInfo);
         } finally {
             MemoryUtil.memFree(puddleBuf);
             MemoryUtil.memFree(filmBuf);
+            MemoryUtil.memFree(porousFilmBuf);
+            MemoryUtil.memFree(denseRoughBuf);
+            MemoryUtil.memFree(porousRoughBuf);
         }
+    }
+
+    private static TextureBatchEntry singlePatchEntry(long handle, int w, int h, int rowPitch,
+            int format, ByteBuffer data) {
+        var patch = new TexturePatch();
+        patch.dstX = 0;
+        patch.dstY = 0;
+        patch.width = w;
+        patch.height = h;
+        patch.pixelData = data;
+        patch.rowPitch = rowPitch;
+        patch.format = format;
+        var entry = new TextureBatchEntry();
+        entry.handle = handle;
+        entry.patches = new TexturePatch[]{patch};
+        return entry;
     }
 
     private void rebuildMeshes(World world, int camX, int camY, int camZ) {
@@ -406,6 +470,7 @@ final class RainSurfacePass implements AutoCloseable {
         meshAnchorZ = camZ;
 
         int wetCount = 0;
+        int porousCount = 0;
         int pudCount = 0;
         int ripCount = 0;
         int minY = Math.max(1, camY - 24);
@@ -442,7 +507,15 @@ final class RainSurfacePass implements AutoCloseable {
                         || block.getBlockBoundsMaxX() < 0.999 || block.getBlockBoundsMinZ() > 0.001
                         || block.getBlockBoundsMaxZ() < 0.999) continue;
 
-                if (wetCount < MAX_QUADS_PER_LAYER) {
+                String name = Block.blockRegistry.getNameForObject(block);
+                if (WetSurfaceMath.isPorousSurface(name)) {
+                    if (porousCount < MAX_QUADS_PER_LAYER) {
+                        porousX[porousCount] = bx;
+                        porousY[porousCount] = by;
+                        porousZ[porousCount] = bz;
+                        porousCount++;
+                    }
+                } else if (wetCount < MAX_QUADS_PER_LAYER) {
                     wetX[wetCount] = bx;
                     wetY[wetCount] = by;
                     wetZ[wetCount] = bz;
@@ -455,7 +528,6 @@ final class RainSurfacePass implements AutoCloseable {
                     ripHeight[ripCount] = 1.0f + WetSurfaceMath.RIPPLE_LIFT;
                     ripCount++;
                 }
-                String name = Block.blockRegistry.getNameForObject(block);
                 if (pudCount < MAX_QUADS_PER_LAYER && WetSurfaceMath.pools(name)) {
                     pudX[pudCount] = bx;
                     pudY[pudCount] = by;
@@ -469,6 +541,11 @@ final class RainSurfacePass implements AutoCloseable {
             wetFilmMesh = buildDecalMesh(wetX, wetY, wetZ, null, wetCount,
                     1.0f + WetSurfaceMath.WET_FILM_LIFT, 1.0f, wetFilmMaterial);
             wetFilmQuads = wetFilmMesh != null ? wetCount : 0;
+        }
+        if (porousCount > 0) {
+            wetPorousFilmMesh = buildDecalMesh(porousX, porousY, porousZ, null, porousCount,
+                    1.0f + WetSurfaceMath.WET_FILM_LIFT, 1.0f, wetPorousFilmMaterial);
+            wetPorousQuads = wetPorousFilmMesh != null ? porousCount : 0;
         }
         if (pudCount > 0) {
             puddleMesh = buildDecalMesh(pudX, pudY, pudZ, null, pudCount,

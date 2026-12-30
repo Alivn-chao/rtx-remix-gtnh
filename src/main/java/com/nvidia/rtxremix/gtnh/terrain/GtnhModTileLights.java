@@ -13,6 +13,7 @@ import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.BeaconBeamLights;
 import com.nvidia.rtxremix.core.GtnhModLightCatalog;
 import com.nvidia.rtxremix.core.GtnhModLightCatalog.Kind;
 import com.nvidia.rtxremix.core.GtnhModLightCatalog.LightProfile;
@@ -24,9 +25,13 @@ import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
 import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.RetainedLightRegistry;
 import com.nvidia.rtxremix.core.SceneCamera;
+import com.nvidia.rtxremix.gtnh.mixin.TileEntityBeaconAccessor;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
+import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
+import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityBeacon;
 import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.lwjgl.system.MemoryUtil;
@@ -51,6 +56,7 @@ import java.util.concurrent.atomic.AtomicLong;
 final class GtnhModTileLights {
     private static final boolean ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableModTileLights");
     private static final int MAX_MOD_LIGHTS = 32;
+    private static final int MAX_BEACON_LIGHTS = 12;
     private static final int MAX_ORBS = 24;
     private static final AtomicLong NEXT_HASH = new AtomicLong((1L << 55) + 0x5200L);
     private static final Comparator<Candidate> NEAREST = Comparator.comparingDouble(Candidate::distanceSquared)
@@ -68,9 +74,13 @@ final class GtnhModTileLights {
     private final RendererScene rendererScene;
     private final MeshUploader meshUploader;
     private final RetainedLightRegistry<Key, Placement> active;
+    private final RetainedLightRegistry<BeaconKey, BeaconPlacement> activeBeacons;
     private final Map<Key, Placement> selected = new HashMap<>();
+    private final Map<BeaconKey, BeaconPlacement> selectedBeacons = new HashMap<>();
     private final List<Candidate> candidates = new ArrayList<>();
+    private final List<BeaconCandidate> beaconCandidates = new ArrayList<>();
     private final List<OrbInstance> orbs = new ArrayList<>();
+    private final float[] beaconRgbScratch = new float[3];
     private final Transform orbTransform = new Transform();
 
     private final Map<OrbPalette, Mesh> orbMeshes = new EnumMap<>(OrbPalette.class);
@@ -83,17 +93,24 @@ final class GtnhModTileLights {
         this.rendererScene = rendererScene;
         this.meshUploader = meshUploader;
         this.active = lights == null ? null : lights.registry(Placement::describe);
+        this.activeBeacons = lights == null ? null : lights.registry(BeaconPlacement::describe);
     }
 
     void draw(Minecraft game, SceneCamera camera, float partialTicks) {
         selected.clear();
+        selectedBeacons.clear();
         candidates.clear();
+        beaconCandidates.clear();
         orbs.clear();
         lastSubmittedOrbs = 0;
         if (!ENABLED || game == null || game.theWorld == null) {
             if (active != null && active.size() > 0) {
                 active.reconcile(selected);
                 active.drawAll();
+            }
+            if (activeBeacons != null && activeBeacons.size() > 0) {
+                activeBeacons.reconcile(selectedBeacons);
+                activeBeacons.drawAll();
             }
             return;
         }
@@ -105,6 +122,10 @@ final class GtnhModTileLights {
             for (int i = 0, n = loaded.size(); i < n; i++) {
                 Object entry = loaded.get(i);
                 if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) continue;
+                if (tile instanceof TileEntityBeacon beacon) {
+                    collectBeaconLight(world, beacon, camera, scale);
+                    continue;
+                }
                 TileInspector inspector = INSPECTORS.get(tile.getClass());
                 if (inspector.kind == Kind.NONE) continue;
                 LightProfile profile = inspector.evaluate(tile, worldTime);
@@ -146,7 +167,55 @@ final class GtnhModTileLights {
             active.reconcile(selected);
             active.drawAll();
         }
+        if (beaconCandidates.size() > MAX_BEACON_LIGHTS) {
+            beaconCandidates.sort(Comparator.comparingDouble(BeaconCandidate::distanceSquared));
+        }
+        int beaconLimit = Math.min(MAX_BEACON_LIGHTS, beaconCandidates.size());
+        for (int i = 0; i < beaconLimit; i++) {
+            BeaconCandidate bc = beaconCandidates.get(i);
+            selectedBeacons.put(new BeaconKey(bc.x(), bc.y(), bc.z(), false), bc.spot());
+            selectedBeacons.put(new BeaconKey(bc.x(), bc.y(), bc.z(), true), bc.shaft());
+        }
+        if (activeBeacons != null && (!selectedBeacons.isEmpty() || activeBeacons.size() > 0)) {
+            activeBeacons.reconcile(selectedBeacons);
+            activeBeacons.drawAll();
+        }
         submitOrbs(worldTime + partialTicks);
+    }
+
+    private void collectBeaconLight(World world, TileEntityBeacon beacon, SceneCamera camera, float scale) {
+        int levels = beacon.getLevels();
+        if (levels <= 0 || !((TileEntityBeaconAccessor) beacon).remixGtnh$isComplete()) return;
+        double wx = beacon.xCoord + 0.5;
+        double wy = beacon.yCoord + 1.0;
+        double wz = beacon.zCoord + 0.5;
+        double dx = wx - camera.eyeX();
+        double dy = wy - camera.eyeY();
+        double dz = wz - camera.eyeZ();
+        double distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > BeaconBeamLights.MAX_RANGE * BeaconBeamLights.MAX_RANGE) return;
+
+        beaconRgbScratch[0] = 1.0f;
+        beaconRgbScratch[1] = 1.0f;
+        beaconRgbScratch[2] = 1.0f;
+        boolean firstGlass = true;
+        int maxY = Math.min(world.getHeight() - 1, beacon.yCoord + BeaconBeamLights.MAX_GLASS_SCAN_HEIGHT);
+        for (int y = beacon.yCoord + 1; y <= maxY; y++) {
+            Block block = world.getBlock(beacon.xCoord, y, beacon.zCoord);
+            if (block == Blocks.stained_glass || block == Blocks.stained_glass_pane) {
+                BeaconBeamLights.blendGlassDyeRgb(beaconRgbScratch,
+                        world.getBlockMetadata(beacon.xCoord, y, beacon.zCoord), firstGlass);
+                firstGlass = false;
+            }
+        }
+        float relX = (float) (wx - camera.originX());
+        float topY = (float) wy;
+        float relZ = (float) (wz - camera.originZ());
+        var spot = new BeaconPlacement(relX, topY, relZ, beaconRgbScratch[0], beaconRgbScratch[1], beaconRgbScratch[2],
+                levels, scale, false);
+        var shaft = new BeaconPlacement(relX, topY, relZ, beaconRgbScratch[0], beaconRgbScratch[1], beaconRgbScratch[2],
+                levels, scale, true);
+        beaconCandidates.add(new BeaconCandidate(beacon.xCoord, beacon.yCoord, beacon.zCoord, distSq, spot, shaft));
     }
 
     private void submitOrbs(double animTime) {
@@ -269,12 +338,18 @@ final class GtnhModTileLights {
         out.position(base + HardcodedVertex.STRIDE);
     }
 
-    int activeCount() { return active == null ? selected.size() : active.size(); }
+    int activeCount() {
+        int base = active == null ? selected.size() : active.size();
+        int beacons = activeBeacons == null ? selectedBeacons.size() : activeBeacons.size();
+        return base + beacons;
+    }
     int lastSubmittedOrbs() { return lastSubmittedOrbs; }
 
     void reset() {
         selected.clear();
+        selectedBeacons.clear();
         candidates.clear();
+        beaconCandidates.clear();
         orbs.clear();
         lastSubmittedOrbs = 0;
         orbMeshes.clear();
@@ -293,6 +368,17 @@ final class GtnhModTileLights {
     }
 
     private record Key(int x, int y, int z, Kind kind) {}
+    private record BeaconKey(int x, int y, int z, boolean shaft) {}
+    private record BeaconCandidate(int x, int y, int z, double distanceSquared,
+                                   BeaconPlacement spot, BeaconPlacement shaft) {}
+    private record BeaconPlacement(float relX, float topY, float relZ, float r, float g, float b,
+                                   int levels, float scale, boolean shaft) {
+        LightInfo describe() {
+            return shaft
+                    ? BeaconBeamLights.buildShaftGlow(relX, topY, relZ, r, g, b, levels, scale)
+                    : BeaconBeamLights.buildUpwardSpotlight(relX, topY, relZ, r, g, b, levels, scale);
+        }
+    }
     private record Candidate(Key key, Placement placement, double distanceSquared,
                              OrbPalette orbPalette, float orbRadius) {}
     private record OrbInstance(float x, float y, float z, OrbPalette palette, float radius) {}
@@ -328,6 +414,16 @@ final class GtnhModTileLights {
         final Field laserRedField;
         final Field laserGreenField;
         final Field laserBlueField;
+        final Field nodeColorField;
+        final Field jarAspectField;
+        final Field jarAmountField;
+        final Field crucibleHeatField;
+        final Field furnaceBurnTimeField;
+        final Method getCurrentBlood;
+        final Method isAltarActive;
+        final Field ritualRunningField;
+        final Method isOvenBurning;
+        final Method hasLavaMethod;
 
         private TileInspector(Kind kind, Class<?> type) {
             this.kind = kind;
@@ -336,6 +432,9 @@ final class GtnhModTileLights {
                 activeField = null; getCurrentMana = null; manaCapField = null; ticksOpenField = null;
                 getMetaTileEntity = null; isActiveMethod = null; getFrontFacing = null;
                 laserRedField = null; laserGreenField = null; laserBlueField = null;
+                nodeColorField = null; jarAspectField = null; jarAmountField = null;
+                crucibleHeatField = null; furnaceBurnTimeField = null; getCurrentBlood = null;
+                isAltarActive = null; ritualRunningField = null; isOvenBurning = null; hasLavaMethod = null;
                 return;
             }
             isOnlineMethod = findMethod(type, "isOnline");
@@ -352,6 +451,16 @@ final class GtnhModTileLights {
             laserRedField = findField(type, "red", "r");
             laserGreenField = findField(type, "green", "g");
             laserBlueField = findField(type, "blue", "b");
+            nodeColorField = findField(type, "color");
+            jarAspectField = findField(type, "aspect");
+            jarAmountField = findField(type, "amount");
+            crucibleHeatField = findField(type, "heat");
+            furnaceBurnTimeField = findField(type, "furnaceBurnTime", "burnTime");
+            getCurrentBlood = findMethod(type, "getCurrentBlood");
+            isAltarActive = findMethod(type, "isActive");
+            ritualRunningField = findField(type, "isRunning");
+            isOvenBurning = findMethod(type, "isBurning");
+            hasLavaMethod = findMethod(type, "hasLava");
         }
 
         static TileInspector inspect(Class<?> type) {
@@ -387,12 +496,30 @@ final class GtnhModTileLights {
                         int state = readInt(tile, reactorStateField, 2);
                         active = state >= 2;
                     }
+                    case TC_NODE, TC_NODE_ENERGIZED, TC_JAR_NODE -> rgbTint = readAwtColorRgb(tile);
+                    case TC_ESSENTIA_JAR -> {
+                        int amount = readInt(tile, jarAmountField, 0);
+                        level = amount <= 0 ? 0f : Math.min(1f, amount / 64.0f);
+                        if (amount > 0) rgbTint = readAspectColorRgb(tile);
+                    }
+                    case TC_CRUCIBLE -> active = readInt(tile, crucibleHeatField, 0) > 150;
+                    case TC_ALCHEMY_FURNACE -> active = readInt(tile, furnaceBurnTimeField, 0) > 0;
                     case TC_INFUSION_MATRIX -> active = readBool(tile, null, activeField, false);
-                    case BOTANIA_POOL, BOTANIA_SPREADER -> {
+                    case BLOOD_ALTAR -> {
+                        active = readBool(tile, isAltarActive, null, false);
+                        int blood = readInt(tile, getCurrentBlood, 0);
+                        level = blood <= 0 ? 0f : Math.min(1f, blood / 10000.0f);
+                    }
+                    case BLOOD_MASTER_STONE -> active = readBool(tile, null, ritualRunningField, false);
+                    case RAILCRAFT_COKE_OVEN, RAILCRAFT_BLAST_FURNACE -> active = readBool(tile, isOvenBurning, null, false);
+                    case BOTANIA_POOL, BOTANIA_SPREADER, BOTANIA_TERRA_PLATE -> {
                         int mana = readInt(tile, getCurrentMana, 0);
-                        int cap = Math.max(1000, readInt(tile, manaCapField, kind == Kind.BOTANIA_POOL ? 1_000_000 : 1000));
+                        int defaultCap = kind == Kind.BOTANIA_POOL ? 1_000_000
+                                : kind == Kind.BOTANIA_TERRA_PLATE ? 500_000 : 1000;
+                        int cap = Math.max(1000, readInt(tile, manaCapField, defaultCap));
                         level = mana <= 0 ? 0f : Math.min(1f, mana / (float) cap);
                     }
+                    case BOTANIA_APOTHECARY -> active = readBool(tile, hasLavaMethod, null, false);
                     case BOTANIA_ALF_PORTAL -> active = readInt(tile, ticksOpenField, 0) > 0;
                     case GT_LASER -> rgbTint = readLaserRgb(tile);
                     default -> {}
@@ -401,6 +528,27 @@ final class GtnhModTileLights {
             } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
                 return null;
             }
+        }
+
+        private int readAwtColorRgb(TileEntity tile) {
+            if (nodeColorField == null) return -1;
+            try {
+                Object c = nodeColorField.get(tile);
+                if (c instanceof java.awt.Color awt) return awt.getRGB() & 0xFFFFFF;
+            } catch (Exception ignored) {}
+            return -1;
+        }
+
+        private int readAspectColorRgb(TileEntity tile) {
+            if (jarAspectField == null) return -1;
+            try {
+                Object aspect = jarAspectField.get(tile);
+                if (aspect == null) return -1;
+                Method getColor = aspect.getClass().getMethod("getColor");
+                Object rgb = getColor.invoke(aspect);
+                return rgb instanceof Number n ? (n.intValue() & 0xFFFFFF) : -1;
+            } catch (Exception ignored) {}
+            return -1;
         }
 
         private int readLaserRgb(TileEntity tile) {
