@@ -1146,3 +1146,7 @@ JVM 固定场景中 8 盏指示灯或装饰灯在 20 / 64 格边界各整组跳�
 - 修正版 `ae76e2b` 及强制重跑均通过 399 项宿主测试和 187 项核心测试，失败、错误、跳过均为 0。两次正式包 SHA-256 均为 `D64FCF74CE15FAB62041BC533256FE2FBBB1E5B6C0E7C4788532A91CC9DF61C9`。检查了 ZIP 完整性、维度配置、Mixin 映射及测试类隔离。
 - RTX 5070 离屏运行 `tools/fixtures/RenderOwnershipProbe.java`，默认、稀疏区域、混合区域禁借深度和旧版回退四种配置各记录 65 项通过，含纯水与纯玻璃的 24 位和 32F 深度对照。另运行 `NightCutoutProbe.java`，夜间对比 224/224。离屏结果不等于 RTX Runtime 游戏实测。
 - 复核 Antigravity 已有的 `ab_parity_v1` 6 项、`merged_1f62901_v1` 4 项记录。两份客户端日志均有夹具未找到 `etfuturum:sea_lantern` 的警告，该方块未验证。检查时实例内 JAR 的 class 与整合版一致，5 个配置文件仅有换行差异。修正版未进游戏，未新增 FPS 或帧时间数据。
+
+## 2026-12-31 · 手持物品图集 PBR
+
+Java 25 与 2.9.3 依赖离线构建 `:renderer-core:test :test :reobfJar`，187 + 402 项通过。ItemAtlasPbrTest 使用实际 MemoryUtil 和模拟纹理存储检查生成通道、手工贴图优先、裁切、附魔和释放。正式包 SHA-256 `C8465F6048A488056C0817FD882CEC687A2C2600CA41B77E09D503AD9992CA8D`。未执行本次游戏或 GPU 画面对照。

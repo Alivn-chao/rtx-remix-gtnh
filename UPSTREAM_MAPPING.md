@@ -1328,3 +1328,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用保留灯光、纹理补丁、场景与天空更新顺序。C 类桥接旧版方块面裁剪、贴图图集与 OpenGL 叠加层。E 类按 GTNH 模组的炉体状态、信标层数与染色玻璃、维度提供者提供输入。上游铜信标有朝向、手持和展示实体路径，无法直接提供 1.7.10 金字塔信标和模组机器的发光状态。沿用已配对接口，未修改 JNI 或 Runtime。
 - **Required Differences** 旧版水面按材质裁剪，上游按流体身份判断。保留现有接触面几何，仅扩展其输入集合，宿主按流体身份出面后即可移除。旧版附魔与其他叠加层可共用深度状态，取得显式材质语义后可移除纹理判断。旧版图集可能仅读取发光数据，首帧和后续补丁必须尊重同一镜面材质开关。Railcraft 的 `TileMultiBlock.isMaster` 与 Thaumcraft 的 `TileAlchemyFurnaceAdvancedRenderer` 阈值由 2.9.3 本地模组字节码确认，模组接口变化时重新核对。没有可靠状态就不添加炉灯。
 - **Tests** 见 `GtnhModTileLightsTest`、`WorldEntityAlphaBlendTest`、`WaterOilContactTest`、`SurfaceReliefTest` 与 [验证记录](BENCHMARKS.md)。修正版完成 JVM 和 RTX 5070 离屏验证，游戏记录对应修复前的两个版本。
+
+## 2026-12-31 · 手持物品图集 PBR
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe` 与发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3、C API 0.19.0），公开 dxvk-remix `950fefcdcd93de61fcae03accc44f7c4334df5e8`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的纹理集与材质构造、`texture/LabPBRConverter.java#blitNormal,blitRoughness,blitMetallic`、公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_CreateMaterial`、Angelica `MixinTextureMap_ParallelLoad.java` 与 1.7.10 `TextureMap.completeResourceLocation`。
+- **Porting Strategy** B 类复用已移植的 AtlasMaterials.Channels.blit 和 EntitySurface。E 类补全 GT 多层物品分类。
+- **Required Differences** 1.7.10 共享物品图集的 GL 纹理名，按精灵 UV 选取材质。若宿主改为逐纹理发布完整通道，可移除该拼图适配。沿用实体资源重载和原色回退，不改配对接口。
+- **Tests** ItemAtlasPbrTest 及完整 JVM 测试通过，实机待验。
