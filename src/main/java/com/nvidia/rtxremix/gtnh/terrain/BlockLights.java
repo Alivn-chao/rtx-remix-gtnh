@@ -35,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 final class BlockLights {
     private static final int LOCAL_RADIUS = 48;
+    private static final double HELD_LOCAL_SQ = LOCAL_RADIUS * LOCAL_RADIUS * 1.5;
     private static final int LOCAL_LIGHTS = 192;
     private static final double RETAINED_DISTANCE_SCALE = 0.925;
     static final int MAX_LIGHTS = Math.max(128, Math.min(2048, Integer.getInteger("rtxremix.gtnh.maxBlockLights", 384)));
@@ -116,6 +117,7 @@ final class BlockLights {
     private int reconcileCount;
     private int maxLights = MAX_LIGHTS;
     private int sources, mergedAway, outOfRange, occluded, lowEnergy, muted, eligible, budgetDropped;
+    private int skippedBySection;
     private long selectedIn, selectedOut;
 
     BlockLights(RemixLightStore lights) {
@@ -753,7 +755,7 @@ final class BlockLights {
             cameraZ = z;
             selection.clear();
             hasRangedAccents = false;
-            sources = mergedAway = outOfRange = occluded = lowEnergy = muted = 0;
+            sources = mergedAway = outOfRange = occluded = lowEnergy = muted = skippedBySection = 0;
         }
         return dirty;
     }
@@ -763,8 +765,94 @@ final class BlockLights {
     }
 
     void gather(List<Source> sources, int merged) {
+        gather(sources, merged, null);
+    }
+
+    // A lower bound on distance and an upper bound on power. Never use the section
+    // center: merged panels and configured fixture offsets can cross its boundary.
+    static final class SectionReach {
+        private final List<Source> lights;
+        private double minX, minY, minZ, maxX, maxY, maxZ;
+        private int originX, originZ;
+        private long generation = -1;
+        private float peak;
+        private int muted;
+
+        private SectionReach(List<Source> lights) { this.lights = lights; }
+
+        private void refresh(int ox, int oz, long controls) {
+            originX = ox;
+            originZ = oz;
+            generation = controls;
+            minX = minY = minZ = Double.POSITIVE_INFINITY;
+            maxX = maxY = maxZ = Double.NEGATIVE_INFINITY;
+            peak = 0;
+            muted = 0;
+            for (var source : lights) {
+                float scale = intensityScale(source);
+                if (scale <= 0) {
+                    muted++;
+                    continue;
+                }
+                peak = Math.max(peak, power(source) * scale);
+                var lamp = source.lamp();
+                var rule = source.ruleLight();
+                double x, y, z, radius = 0;
+                if (lamp != null) {
+                    x = lamp.x();
+                    y = lamp.y();
+                    z = lamp.z();
+                    // The sum of the two half-extents bounds every axis of a rotated face.
+                    radius = (lamp.width() + (double) lamp.height()) * 0.5;
+                } else if (rule != null) {
+                    x = rule.worldX();
+                    y = rule.worldY();
+                    z = rule.worldZ();
+                } else {
+                    x = ox + (double) sphereX(source, ox);
+                    y = sphereY(source);
+                    z = oz + (double) sphereZ(source, oz);
+                }
+                minX = Math.min(minX, x - radius);
+                minY = Math.min(minY, y - radius);
+                minZ = Math.min(minZ, z - radius);
+                maxX = Math.max(maxX, x + radius);
+                maxY = Math.max(maxY, y + radius);
+                maxZ = Math.max(maxZ, z + radius);
+            }
+        }
+
+        private boolean outside(BlockLights frame) {
+            long controls = BlockLightIntensityControls.generation();
+            if (controls != generation || originX != frame.originX || originZ != frame.originZ) {
+                refresh(frame.originX, frame.originZ, controls);
+            }
+            if (muted == lights.size()) return true;
+            double dx = Math.max(0, Math.max(minX - frame.cameraX, frame.cameraX - maxX));
+            double dy = Math.max(0, Math.max(minY - frame.cameraY, frame.cameraY - maxY));
+            double dz = Math.max(0, Math.max(minZ - frame.cameraZ, frame.cameraZ - maxZ));
+            double d2 = dx * dx + dy * dy + dz * dz;
+            // Give every candidate the full exit band, including previously unselected lights.
+            return d2 > HELD_LOCAL_SQ && Float.isFinite(peak)
+                    && !TerrainLightReach.shouldDraw(peak, d2, frame.threshold, true);
+        }
+    }
+
+    SectionReach sectionReach(List<Source> lights) {
+        if (threshold <= 0 || lights.size() < 4) return null;
+        for (var source : lights) if (!source.usesBlockLightBudget()) return null;
+        return new SectionReach(lights);
+    }
+
+    void gather(List<Source> sources, int merged, SectionReach reach) {
         this.sources += sources.size();
         mergedAway += merged;
+        if (reach != null && reach.lights == sources && reach.outside(this)) {
+            muted += reach.muted;
+            lowEnergy += sources.size() - reach.muted;
+            skippedBySection += sources.size();
+            return;
+        }
         for (int i = 0; i < sources.size(); i++) {
             var light = sources.get(i);
             // A muted category must not occupy the local, cell or accent budget.
@@ -829,7 +917,7 @@ final class BlockLights {
                 if (distance > LOCAL_RADIUS * LOCAL_RADIUS) {
                     boolean held = threshold > 0f ? previousSelected.contains(light) : retained.containsKey(light);
                     // Keep weak local lamps for the same 1.5x squared-distance band on exit.
-                    if (threshold > 0f && (!held || distance > LOCAL_RADIUS * LOCAL_RADIUS * 1.5)
+                    if (threshold > 0f && (!held || distance > HELD_LOCAL_SQ)
                             && !TerrainLightReach.shouldDraw(power(light) * intensityScale, distance, threshold, held)) {
                         lowEnergy++;
                         continue;
@@ -1144,7 +1232,8 @@ final class BlockLights {
                 + " sealed=" + occluded + " power=" + lowEnergy + " flood="
                 + (connectivity == null ? "off" : connectivity.status())
                 + " eligible=" + eligible + " budgetDropped=" + budgetDropped + " active=" + activeCount()
-                + " added=" + selectedIn + " removed=" + selectedOut + " reconciles=" + reconcileCount + " muted=" + muted;
+                + " added=" + selectedIn + " removed=" + selectedOut + " reconciles=" + reconcileCount
+                + " muted=" + muted + " skippedBySection=" + skippedBySection;
     }
 
     void reset() {
@@ -1160,6 +1249,7 @@ final class BlockLights {
         hasRangedAccents = false;
         indicatorCount = 0;
         selectedIn = selectedOut = 0;
+        skippedBySection = 0;
         sources = mergedAway = outOfRange = occluded = lowEnergy = muted = eligible = budgetDropped = reconcileCount = 0;
         if (connectivity != null) connectivity.clear();
         invalidate();

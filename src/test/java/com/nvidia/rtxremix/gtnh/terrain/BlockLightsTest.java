@@ -28,6 +28,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void sectionReachRechecksCameraIntensityAndMutedSources() {
+        var saved = BlockLightIntensityControls.snapshot();
+        try {
+            BlockLightIntensityControls.resetDefaults();
+            int origin = -29_000_000;
+            var lights = new BlockLights(null, true, 64);
+            var sources = new ArrayList<BlockLights.Source>();
+            for (int i = 0; i < 128; i++) sources.add(new BlockLights.Source(
+                    origin + 96 + i % 8, 64, i / 8, 14, BlockLights.Emitter.TORCH, 1, false));
+            var reach = lights.sectionReach(sources);
+            for (int x : new int[]{0, 80, 0}) {
+                assertTrue(lights.beginFrame(origin + x, 64, 0, origin, 0));
+                lights.gather(sources, 3, reach);
+                lights.draw();
+                assertEquals(x == 0 ? 0 : 128, lights.activeCount(), lights.selectionStatus());
+                assertTrue(lights.selectionStatus().contains("raw=131 merged=128"));
+                assertTrue(lights.selectionStatus().contains("skippedBySection=" + (x == 0 ? 128 : 0)));
+            }
+            for (float scale : new float[]{4, 0, 4}) {
+                BlockLightIntensityControls.set(BlockLightIntensityControls.Category.TORCH, scale);
+                assertTrue(lights.beginFrame(origin, 64, 0, origin, 0));
+                lights.gather(sources, 3, reach);
+                lights.draw();
+                assertEquals(scale == 0 ? 0 : 128, lights.activeCount());
+                if (scale == 0) assertTrue(lights.selectionStatus().contains("muted=128"));
+            }
+            assertTrue(new BlockLights(null, false, 64).sectionReach(sources) == null);
+            assertTrue(new BlockLights(null, true, 0).sectionReach(sources) == null);
+        } finally {
+            BlockLightIntensityControls.applyAll(saved);
+        }
+    }
+
+    @Test
+    void sectionReachKeepsMergedEdgeExitBandAndIndependentAccentBudget() {
+        var lights = new BlockLights(null, true, 16);
+        var panel = new BlockLights.Lamp(65, 64, 0, 16, 1, new Vector3f(1,0,0),
+                new Vector3f(0,0,1), new Vector3f(0,-1,0), 0, 0, 0.01f);
+        var sources = new ArrayList<BlockLights.Source>();
+        sources.add(new BlockLights.Source(64, 64, 0, 1, BlockLights.Emitter.MICROBLOCK_FACE,
+                ForgeDirection.DOWN.ordinal(), true, panel, null, 0));
+        for (int i = 0; i < 3; i++) sources.add(new BlockLights.Source(67 + i, 64, 0, 1,
+                BlockLights.Emitter.TORCH, 5, false));
+        var reach = lights.sectionReach(sources);
+        for (int x : new int[]{10, 0, -8}) {
+            assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+            lights.gather(sources, 0, reach);
+            lights.draw();
+            assertEquals(x < 0 ? 0 : 1, lights.activeCount(), lights.selectionStatus());
+        }
+        sources.add(panel.source());
+        assertTrue(lights.sectionReach(sources) == null);
+    }
+
+    @Test
     void disabledLightsDoNotConsumeSlotsWhenTheRoomIsFull() {
         var controls = BlockLightIntensityControls.snapshot();
         try {

@@ -1280,3 +1280,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - Porting Strategy — C。src/main/java/com/nvidia/rtxremix/gtnh/client/RemixSession.java 的 opaqueMode、wantsAngelicaEntityDepthOnly、shouldSkipTranslucentSort 与透明捕获复用 TerrainComposite.java 的 shouldCheckCoverage 查询结果。
 - Required Differences — 1.7.10 在获取本帧输出前决定宿主颜色，纹理存在时仍可能全零。沿用 Pass 0 已有的首次地形确认条件。若改为先取得可靠输出再决定宿主绘制，可移除该限制。
 - Tests — tools/fixtures/RenderOwnershipProbe.java 核对预览、确认和重置，详见 BENCHMARKS.md。
+
+## P0-1 · 批量排除远处弱灯
+
+- Upstream Reference — NVIDIA rtx-remix-minecraft 106a11a1be95714b9321a28eec35bbcdff5f9abe 与配对 bf4d8711020e01953bed13fa0eb13122ae79190e，Runtime 2555bbc3，C API 0.19.0。
+- Reference Files — renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.draw、TerrainState.isColumnWithinLightCullRange、isSectionReachableForLights、TerrainLight.shouldDraw 与 thresholdFor。同目录对应测试树的 ChunkManagerLightCullDistanceTest 和 TerrainLightTest。
+- Porting Strategy — B。src/main/java/com/nvidia/rtxremix/gtnh/terrain/TerrainScene.upload 和 BlockLights.gather 在逐灯筛选前做区段判定，复用核心 TerrainLightReach.shouldDraw。
+- Required Differences — GTNH 合并面灯、规则偏移和用户强度会跨越固定区段半径。采用最近可能距离与最大缩放功率，保留近处配额和迟滞，不裁几何。
+- Tests — BlockLightsTest 覆盖回程、静止调整、静音和跨界矩形。
