@@ -72,6 +72,9 @@ final class GraphicsSettings {
         FG_FRAME_PACING("fgFramePacing", "True", "True", "False"),
         RAIN_WET_SURFACES("rainWetSurfaces", "True", "True", "False"),
         LIGHTNING_FLASH("lightningFlash", "True", "True", "False"),
+        SUN_SHAFTS("sunShafts", "True", "True", "False"),
+        ROUND_SUN("roundSun", "True", "True", "False"),
+        METEORS("meteors", "True", "True", "False"),
         SHORE_FOAM("shoreFoam", "True", "True", "False"),
         AUTO_PBR("autoPbr", "True", "True", "False"),
         NATIVE_NETHER_PORTAL("nativeNetherPortal", "True", "True", "False");
@@ -126,7 +129,7 @@ final class GraphicsSettings {
                         UNDERWATER_TORCHES, FIRST_PERSON_SMOKE -> Category.LIGHT;
                 case BRIGHTNESS, VIVID, SATURATION, BLOOM -> Category.COLOR;
                 case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS, RAIN_WET_SURFACES,
-                        LIGHTNING_FLASH -> Category.ATMOSPHERE;
+                        LIGHTNING_FLASH, SUN_SHAFTS, ROUND_SUN, METEORS -> Category.ATMOSPHERE;
                 case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING, WATER_RAPIDS,
                         SHORE_FOAM -> Category.WATER;
                 case NORMAL_STRENGTH, ROUGHNESS, SOLID_LEAVES, AUTO_PBR, NATIVE_NETHER_PORTAL -> Category.MATERIAL;

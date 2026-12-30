@@ -373,7 +373,7 @@ public final class TerrainScene {
                     if (machines != null) visibleMachines.add(machines);
                     if (solidLeaves != null) distantLeaves.add(solidLeaves);
                     if (water != null) visibleWater.add(water);
-                    if (gatherLights) lights.gather(data.lightSources(), data.mergedAway());
+                    if (gatherLights) lights.gather(data.lightSources(), data.mergedAway(), data.reach());
                 }, visibleClearGlass::add);
         lights.draw();
         if (atlas != null) atlas.animations.flush();
@@ -507,10 +507,11 @@ public final class TerrainScene {
                     || (glass == null && (groupMask & (1 << DrawGroup.GLASS.ordinal())) != 0);
             DepthGeometry fallbackDepth = needFallback
                     ? uploadTranslucentFallback(section, surfaces, water == null, glass == null) : null;
+            var uniqueLights = BlockLights.uniqueSources(meshLights);
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     fallbackDepth,
-                    new SectionData(BlockLights.uniqueSources(meshLights), usage.finishSection(atlasCells),
-                            lighting.mergedAway(), lighting.mask()));
+                    new SectionData(uniqueLights, usage.finishSection(atlasCells),
+                            lighting.mergedAway(), lighting.mask(), lights.sectionReach(uniqueLights)));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
@@ -819,7 +820,7 @@ public final class TerrainScene {
             count = StainedGlassPaneFaces.removeOverlappingCaps(vertices,
                     layer == Layer.STAINED_GLASS_PANE ? source.media() : null);
         }
-        if (layer == Layer.BUILDCRAFT_OIL) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
+        if (layer.isModFluid()) count = TerrainFaceLayers.retainOutwardFluidFaces(vertices, count);
         if (layer.isDoubleSidedGlass()) count = TerrainFaceLayers.retainOutwardCubeFaces(vertices, count);
         if ((group == DrawGroup.GLASS || group == DrawGroup.CLEAR_VOLUME) && source.media() != null) {
             if (layer == Layer.STAINED_GLASS) source.media().separateStainedGlass(vertices, count);
@@ -967,7 +968,7 @@ public final class TerrainScene {
     public String lightSelectionStatus() { return lights.selectionStatus(); }
 
     private record SectionData(List<BlockLights.Source> lightSources, AtlasCellUsage.Section atlasCells,
-                               int mergedAway, LightReachability.Section mask) {}
+                               int mergedAway, LightReachability.Section mask, BlockLights.SectionReach reach) {}
 
     public static Layer waterLayer(BiomeGenBase biome) {
         if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return Layer.WATER_SWAMP;
@@ -1018,7 +1019,14 @@ public final class TerrainScene {
         CHISEL_FANCY_GLASS("gtnh:chisel_fancy_glass"), CHISEL_BORDERLESS_GLASS("gtnh:chisel_borderless_glass"),
         CHISEL_FORESTRY_GLASS("gtnh:chisel_forestry_glass"),
         CHISEL_STAINED_GLASS_PANE("gtnh:chisel_stained_glass_pane"),
-        DECAL, BUILDCRAFT_OIL("gtnh:buildcraft_oil");
+        DECAL, BUILDCRAFT_OIL("gtnh:buildcraft_oil"),
+        MOD_FLUID_SPRING_WATER("gtnh:fluid_spring_water"),
+        MOD_FLUID_HONEY("gtnh:fluid_honey"),
+        MOD_FLUID_POISON("gtnh:fluid_poison"),
+        MOD_FLUID_BLOOD("gtnh:fluid_blood"),
+        MOD_FLUID_XP("gtnh:fluid_xp"),
+        MOD_FLUID_SLIME("gtnh:fluid_slime"),
+        MOD_FLUID_CREOSOTE("gtnh:fluid_creosote");
 
         private final String profileId;
 
@@ -1101,7 +1109,30 @@ public final class TerrainScene {
         public boolean isInsetClearGlass() {
             return this == AE2_QUARTZ_GLASS || this == AE2_QUARTZ_LAMP;
         }
-        boolean usesVolumePass() { return isGlass() || this == BUILDCRAFT_OIL; }
+        public boolean isModFluid() {
+            return switch (this) {
+                case BUILDCRAFT_OIL, MOD_FLUID_SPRING_WATER, MOD_FLUID_HONEY, MOD_FLUID_POISON,
+                        MOD_FLUID_BLOOD, MOD_FLUID_XP, MOD_FLUID_SLIME, MOD_FLUID_CREOSOTE -> true;
+                default -> false;
+            };
+        }
+
+        static Layer forModFluidProfile(String profileId) {
+            if (profileId == null) return null;
+            return switch (profileId) {
+                case "gtnh:buildcraft_oil" -> BUILDCRAFT_OIL;
+                case "gtnh:fluid_spring_water" -> MOD_FLUID_SPRING_WATER;
+                case "gtnh:fluid_honey" -> MOD_FLUID_HONEY;
+                case "gtnh:fluid_poison" -> MOD_FLUID_POISON;
+                case "gtnh:fluid_blood" -> MOD_FLUID_BLOOD;
+                case "gtnh:fluid_xp" -> MOD_FLUID_XP;
+                case "gtnh:fluid_slime" -> MOD_FLUID_SLIME;
+                case "gtnh:fluid_creosote" -> MOD_FLUID_CREOSOTE;
+                default -> null;
+            };
+        }
+
+        boolean usesVolumePass() { return isGlass() || isModFluid(); }
 
         public boolean isTranslucent() { return isWater() || usesVolumePass() || this == TRANSLUCENT_FALLBACK; }
 

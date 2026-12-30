@@ -75,7 +75,10 @@ final class UpstreamProfileDriver implements AutoCloseable {
             "zones/cave.conf",
             "zones/reactor.conf",
             "zones/warm_hall.conf",
-            "biomes/plains.conf");
+            "biomes/plains.conf",
+            "dimensions/space.conf",
+            "dimensions/space_atmosphere.conf",
+            "dimensions/twilight_forest.conf");
 
     private static final class LiveLayer {
         final String key;
@@ -301,6 +304,15 @@ final class UpstreamProfileDriver implements AutoCloseable {
             long worldTime, float rainStrength, float thunderStrength,
             boolean underwater, boolean inCave, String biomeKey, int renderDistanceChunks,
             boolean distantHorizonsActive, long nowNanos) {
+        update(atmospheric, dimensionId, "", eyeX, eyeY, eyeZ, worldTime, rainStrength, thunderStrength,
+                underwater, inCave, biomeKey, renderDistanceChunks, distantHorizonsActive, nowNanos);
+    }
+
+    void update(boolean atmospheric, int dimensionId, String dimensionProfileChannel,
+            double eyeX, double eyeY, double eyeZ,
+            long worldTime, float rainStrength, float thunderStrength,
+            boolean underwater, boolean inCave, String biomeKey, int renderDistanceChunks,
+            boolean distantHorizonsActive, long nowNanos) {
         if (!ensureAcquired()) return;
         float dt = lastUpdateNanos == 0L ? 0.016f
                 : Math.max(0f, Math.min(MAX_FRAME_DT, (nowNanos - lastUpdateNanos) * 1.0e-9f));
@@ -314,6 +326,8 @@ final class UpstreamProfileDriver implements AutoCloseable {
         String activeBiomeChannel = atmospheric && biomeKey != null
                 ? "mc.biome." + biomeKey.toLowerCase(Locale.ROOT) : "";
         String activeDimChannel = "mc.dim." + dimensionId;
+        String namedDimChannel = dimensionProfileChannel != null && !dimensionProfileChannel.isEmpty()
+                ? "mc.dim." + dimensionProfileChannel.toLowerCase(Locale.ROOT) : "";
         Map<String, Float> customZoneWeights = underwater
                 ? Map.of() : zoneRegistry.channelWeights(dimensionId, eyeX, eyeY, eyeZ);
 
@@ -339,7 +353,8 @@ final class UpstreamProfileDriver implements AutoCloseable {
                 if (apply(zoneLayer, target, dt) && !zoneLayer.inert) moving = true;
             }
             for (LiveLayer dimLayer : dimensionLayers) {
-                float target = dimLayer.channel.equals(activeDimChannel) ? 1.0f : 0.0f;
+                float target = (dimLayer.channel.equals(activeDimChannel)
+                        || (!namedDimChannel.isEmpty() && dimLayer.channel.equals(namedDimChannel))) ? 1.0f : 0.0f;
                 if (apply(dimLayer, target, dt) && !dimLayer.inert) moving = true;
             }
             for (LiveLayer biomeLayer : biomeLayers) {

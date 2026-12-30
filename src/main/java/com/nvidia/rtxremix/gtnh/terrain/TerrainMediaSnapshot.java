@@ -110,6 +110,13 @@ final class TerrainMediaSnapshot {
             // BWBlocksGlass2 culls across metas 0..5 (shared IOR 1.47) but does not cull against BWBlocksGlass.
             case BW_EXTRA_BOROSILICATE_GLASS, BW_TRANSPARENT_BOROSILICATE_GLASS -> 39;
             case BUILDCRAFT_OIL -> 40;
+            case MOD_FLUID_SPRING_WATER -> 240;
+            case MOD_FLUID_HONEY -> 241;
+            case MOD_FLUID_POISON -> 242;
+            case MOD_FLUID_BLOOD -> 243;
+            case MOD_FLUID_XP -> 244;
+            case MOD_FLUID_SLIME -> 245;
+            case MOD_FLUID_CREOSOTE -> 246;
             case FUTURE_GLASS -> FUTURE_GLASS_START + (meta & 15);
             case ZTONES_GLASS -> ZTONES_GLASS_START + (meta & 15);
             case TINKERS_STAINED_GLASS -> TINKERS_GLASS_START + (meta & 15);

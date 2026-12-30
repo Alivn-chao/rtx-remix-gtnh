@@ -354,6 +354,43 @@ public final class TranslucentMaterialRegistry {
                     new TranslucentSurface(TranslucentMaterialProfile.CRUDE_OIL_IOR, 0.02f, 0.016f, 0.012f, 0.12f, 0f, false),
                     false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
 
+            // GTNH 2.9.3 verified mod fluid optical profiles (BOP, OpenBlocks, TConstruct, IC2, Railcraft/GT)
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_spring_water",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.34f, 0.42f, 0.92f, 0.95f, 1.45f, 0f, false),
+                    false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_honey",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.49f, 0.98f, 0.72f, 0.14f, 0.65f, 0f, false),
+                    false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_poison",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.36f, 0.24f, 0.88f, 0.28f, 0.75f, 0f, false),
+                    false, false, true, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_blood",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.38f, 0.62f, 0.05f, 0.04f, 0.38f, 0f, false),
+                    false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_xp",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.36f, 0.58f, 1.00f, 0.24f, 0.95f, 0f, false),
+                    false, false, true, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_slime",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.40f, 0.36f, 0.78f, 0.96f, 0.80f, 0f, false),
+                    false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+            putProfile(new TranslucentMaterialProfile(
+                    "gtnh:fluid_creosote",
+                    MaterialClass.PHYSICAL_TRANSLUCENT,
+                    new TranslucentSurface(1.50f, 0.14f, 0.10f, 0.04f, 0.22f, 0f, false),
+                    false, false, false, 0f, 1, TranslucentFallbackPolicy.HOST_RASTER));
+
             // 2. GTNH 2.9.0 Industrial Glass profiles (verified from mod JAR bytecode + PNG RGBA histograms)
             // GLASS_PH_RESISTANT.png (meta 0): a0=0%, amid=75% (rgb=156,166,168, a=150), a255=25% -> slate-cyan lab glass
             putProfile(new TranslucentMaterialProfile(
@@ -726,6 +763,26 @@ public final class TranslucentMaterialRegistry {
             // 7. Built-in fluid mappings. Capture still checks the actual world block and renderer.
             fluidRules.put("water", "vanilla:water");
             fluidRules.put("oil", "gtnh:buildcraft_oil");
+            fluidRules.put("spring_water", "gtnh:fluid_spring_water");
+            fluidRules.put("hot_spring_water", "gtnh:fluid_spring_water");
+            fluidRules.put("ic2distilledwater", "gtnh:fluid_spring_water");
+            fluidRules.put("ic2coolant", "gtnh:fluid_spring_water");
+            fluidRules.put("honey", "gtnh:fluid_honey");
+            fluidRules.put("for.honey", "gtnh:fluid_honey");
+            fluidRules.put("poison", "gtnh:fluid_poison");
+            fluidRules.put("blood", "gtnh:fluid_blood");
+            fluidRules.put("hell_blood", "gtnh:fluid_blood");
+            fluidRules.put("life essence", "gtnh:fluid_blood");
+            fluidRules.put("xpjuice", "gtnh:fluid_xp");
+            fluidRules.put("liquid_xp", "gtnh:fluid_xp");
+            fluidRules.put("mobessence", "gtnh:fluid_xp");
+            fluidRules.put("slime.blue", "gtnh:fluid_slime");
+            fluidRules.put("glue", "gtnh:fluid_slime");
+            fluidRules.put("creosote", "gtnh:fluid_creosote");
+            fluidRules.put("fuel", "gtnh:fluid_creosote");
+            fluidRules.put("diesel", "gtnh:fluid_creosote");
+            fluidRules.put("biofuel", "gtnh:fluid_creosote");
+            fluidRules.put("biomass", "gtnh:fluid_creosote");
             return this;
         }
 

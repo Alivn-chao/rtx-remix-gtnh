@@ -321,4 +321,89 @@ public final class AutoPbrClassifier {
                 + 0.7152f * Byte.toUnsignedInt(rgba.get(offset + 1))
                 + 0.0722f * Byte.toUnsignedInt(rgba.get(offset + 2))) / 255.0f;
     }
+
+    /** Synthesizes live octahedral {@code RG8_UNORM} normals from an animated sprite's ARGB frame. */
+    public static void writeNormalOthFromArgb(Surface surface, int[] argb, int srcW, int srcH,
+            int dstW, int dstH, ByteBuffer normalOut) {
+        float strength = surface.normalStrength();
+        byte[] rg = new byte[2];
+        for (int y = 0; y < dstH; y++) {
+            int sy = Math.min(srcH - 1, y * srcH / dstH);
+            int upY = Math.max(0, sy - 1);
+            int downY = Math.min(srcH - 1, sy + 1);
+            for (int x = 0; x < dstW; x++) {
+                int sx = Math.min(srcW - 1, x * srcW / dstW);
+                int px = argb[sy * srcW + sx];
+                if ((px >>> 24) < 128) {
+                    normalOut.put(OctahedralNormal.FLAT_BYTE).put(OctahedralNormal.FLAT_BYTE);
+                    continue;
+                }
+                int lx = Math.max(0, sx - 1);
+                int rx = Math.min(srcW - 1, sx + 1);
+                float base = argbLuma(px);
+                float hL = opaqueArgbLuma(argb[sy * srcW + lx], base);
+                float hR = opaqueArgbLuma(argb[sy * srcW + rx], base);
+                float hU = opaqueArgbLuma(argb[upY * srcW + sx], base);
+                float hD = opaqueArgbLuma(argb[downY * srcW + sx], base);
+                OctahedralNormal.encode(-(hR - hL) * strength, (hD - hU) * strength, 1.0f, rg, 0);
+                normalOut.put(rg[0]).put(rg[1]);
+            }
+        }
+        normalOut.flip();
+    }
+
+    /** Synthesizes live {@code R8_UNORM} roughness and metallic patches from an animated ARGB frame. */
+    public static void writeMaterialFromArgb(Surface surface, int[] argb, int srcW, int srcH,
+            int dstW, int dstH, ByteBuffer roughnessOut, ByteBuffer metallicOut) {
+        float sumLuma = 0f;
+        int opaqueCount = 0;
+        for (int i = 0, n = srcW * srcH; i < n; i++) {
+            if ((argb[i] >>> 24) >= 128) {
+                sumLuma += argbLuma(argb[i]);
+                opaqueCount++;
+            }
+        }
+        float meanLuma = opaqueCount > 0 ? sumLuma / opaqueCount : 0.5f;
+        float baseRough = surface.roughness();
+        float variation = surface.roughnessVariation();
+        byte baseMetal = surface.metal() ? (byte) 255 : (byte) 0;
+        boolean oreVein = surface.oreVein();
+        for (int y = 0; y < dstH; y++) {
+            int sy = Math.min(srcH - 1, y * srcH / dstH);
+            int srcRow = sy * srcW;
+            for (int x = 0; x < dstW; x++) {
+                int sx = Math.min(srcW - 1, x * srcW / dstW);
+                int px = argb[srcRow + sx];
+                int r = (px >>> 16) & 255;
+                int g = (px >>> 8) & 255;
+                int b = px & 255;
+                float lum = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255.0f;
+                if (oreVein) {
+                    int maxC = Math.max(r, Math.max(g, b));
+                    int minC = Math.min(r, Math.min(g, b));
+                    float sat = maxC > 0 ? (maxC - minC) / (float) maxC : 0f;
+                    if (sat > 0.24f || (lum > meanLuma + 0.14f && maxC > 130)) {
+                        if (roughnessOut != null) roughnessOut.put((byte) Math.round(0.24f * 255.0f));
+                        if (metallicOut != null) metallicOut.put(sat > 0.35f && maxC > 160 ? (byte) 0 : (byte) 255);
+                        continue;
+                    }
+                }
+                float rough = Math.max(0.02f, Math.min(1.0f, baseRough + variation * (meanLuma - lum) * 2.0f));
+                if (roughnessOut != null) roughnessOut.put((byte) Math.round(rough * 255.0f));
+                if (metallicOut != null) metallicOut.put(baseMetal);
+            }
+        }
+        if (roughnessOut != null) roughnessOut.flip();
+        if (metallicOut != null) metallicOut.flip();
+    }
+
+    private static float opaqueArgbLuma(int px, float fallback) {
+        return (px >>> 24) < 128 ? fallback : argbLuma(px);
+    }
+
+    private static float argbLuma(int px) {
+        return (0.2126f * ((px >>> 16) & 255)
+                + 0.7152f * ((px >>> 8) & 255)
+                + 0.0722f * (px & 255)) / 255.0f;
+    }
 }

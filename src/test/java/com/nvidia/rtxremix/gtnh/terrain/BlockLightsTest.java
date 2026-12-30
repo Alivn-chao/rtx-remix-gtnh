@@ -28,6 +28,133 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockLightsTest {
     @Test
+    void sectionReachRechecksCameraIntensityAndMutedSources() {
+        var saved = BlockLightIntensityControls.snapshot();
+        try {
+            BlockLightIntensityControls.resetDefaults();
+            int origin = -29_000_000;
+            var lights = new BlockLights(null, true, 64);
+            var sources = new ArrayList<BlockLights.Source>();
+            for (int i = 0; i < 128; i++) sources.add(new BlockLights.Source(
+                    origin + 96 + i % 8, 64, i / 8, 14, BlockLights.Emitter.TORCH, 1, false));
+            var reach = lights.sectionReach(sources);
+            for (int x : new int[]{0, 80, 0}) {
+                assertTrue(lights.beginFrame(origin + x, 64, 0, origin, 0));
+                lights.gather(sources, 3, reach);
+                lights.draw();
+                assertEquals(x == 0 ? 0 : 128, lights.activeCount(), lights.selectionStatus());
+                assertTrue(lights.selectionStatus().contains("raw=131 merged=128"));
+                assertTrue(lights.selectionStatus().contains("skippedBySection=" + (x == 0 ? 128 : 0)));
+            }
+            for (float scale : new float[]{4, 0, 4}) {
+                BlockLightIntensityControls.set(BlockLightIntensityControls.Category.TORCH, scale);
+                assertTrue(lights.beginFrame(origin, 64, 0, origin, 0));
+                lights.gather(sources, 3, reach);
+                lights.draw();
+                assertEquals(scale == 0 ? 0 : 128, lights.activeCount());
+                if (scale == 0) assertTrue(lights.selectionStatus().contains("muted=128"));
+            }
+            assertTrue(new BlockLights(null, false, 64).sectionReach(sources) == null);
+            assertTrue(new BlockLights(null, true, 0).sectionReach(sources) == null);
+        } finally {
+            BlockLightIntensityControls.applyAll(saved);
+        }
+    }
+
+    @Test
+    void sectionReachKeepsMergedEdgeExitBandAndIndependentAccentBudget() {
+        var lights = new BlockLights(null, true, 16);
+        var panel = new BlockLights.Lamp(65, 64, 0, 16, 1, new Vector3f(1,0,0),
+                new Vector3f(0,0,1), new Vector3f(0,-1,0), 0, 0, 0.01f);
+        var sources = new ArrayList<BlockLights.Source>();
+        sources.add(new BlockLights.Source(64, 64, 0, 1, BlockLights.Emitter.MICROBLOCK_FACE,
+                ForgeDirection.DOWN.ordinal(), true, panel, null, 0));
+        for (int i = 0; i < 3; i++) sources.add(new BlockLights.Source(67 + i, 64, 0, 1,
+                BlockLights.Emitter.TORCH, 5, false));
+        var reach = lights.sectionReach(sources);
+        for (int x : new int[]{10, 0, -8}) {
+            assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+            lights.gather(sources, 0, reach);
+            lights.draw();
+            assertEquals(x < 0 ? 0 : 1, lights.activeCount(), lights.selectionStatus());
+        }
+        sources.add(panel.source());
+        var mixed = lights.sectionReach(sources);
+        for (int x : new int[]{-12, 50, -12}) {
+            assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+            lights.gather(sources, 0, mixed);
+            lights.draw();
+            assertEquals(x < 0 ? 0 : 5, lights.activeCount(), lights.selectionStatus());
+            assertTrue(lights.selectionStatus().contains("skippedBySection=" + (x < 0 ? 5 : 0)));
+        }
+    }
+
+    @Test
+    void mixedSectionKeepsDimPanelEdgeEvenWhenAllOrdinaryLightsMiss() {
+        var controls = BlockLightIntensityControls.snapshot();
+        try {
+            BlockLightIntensityControls.resetDefaults();
+            var sources = new ArrayList<BlockLights.Source>();
+            var panel = new BlockLights.Lamp(72, 64, 0, 20, 1, new Vector3f(1,0,0),
+                    new Vector3f(0,0,1), new Vector3f(0,-1,0), 0.01f, 0, 0);
+            sources.add(new BlockLights.Source(72, 64, 0, 1, BlockLights.Emitter.LAMP_FACE,
+                    ForgeDirection.DOWN.ordinal(), true, panel, null, 0));
+            sources.add(panel.source());
+            for (int i = 0; i < 6; i++) sources.add(new BlockLights.Source(75 + i, 64, 0, 1,
+                    BlockLights.Emitter.TORCH, 5, false));
+            var lights = new BlockLights(null, true, 16);
+            var reach = lights.sectionReach(sources);
+            for (int x : new int[]{-4, 0, -4, 0}) {
+                assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+                lights.gather(sources, 0, reach);
+                lights.draw();
+                String counts = lights.selectionStatus();
+                assertEquals(x < 0 ? 0 : 1, lights.activeCount(), counts);
+                assertTrue(counts.contains("range=" + (x < 0 ? 2 : 1) + " sealed=0 power=6"), counts);
+                assertTrue(counts.endsWith("skippedBySection=" + (x < 0 ? 8 : 0)), counts);
+            }
+            BlockLightIntensityControls.set(BlockLightIntensityControls.Category.DECORATIVE, 0);
+            assertTrue(lights.beginFrame(0, 64, 0, 0, 0));
+            lights.gather(sources, 0, reach);
+            lights.draw();
+            assertEquals(0, lights.activeCount());
+            assertTrue(lights.selectionStatus().endsWith("muted=1 skippedBySection=8"));
+        } finally {
+            BlockLightIntensityControls.applyAll(controls);
+        }
+    }
+
+    @Test
+    void accentSectionKeepsExactBoundaryAndTwoBlockReturnAfterCompleteMiss() {
+        for (boolean face : new boolean[]{false, true}) {
+            int range = face ? 64 : 20;
+            var sources = new ArrayList<BlockLights.Source>();
+            for (int i = 0; i < 8; i++) {
+                var lamp = new BlockLights.Lamp(range, 64, i, 1, 1, new Vector3f(1,0,0),
+                        new Vector3f(0,0,1), new Vector3f(0,-1,0), 1, 1, 1);
+                sources.add(face ? new BlockLights.Source(range, 64, i, 15, BlockLights.Emitter.LAMP_FACE,
+                        ForgeDirection.DOWN.ordinal(), true, lamp, null, 0) : lamp.source());
+            }
+            var lights = new BlockLights(null, true, 16);
+            var reference = new BlockLights(null, true, 16);
+            var reach = lights.sectionReach(sources);
+            for (int x : new int[]{0, 2, 0, 2, 4, -2}) {
+                assertTrue(lights.beginFrame(x, 64, 0, 0, 0));
+                assertTrue(reference.beginFrame(x, 64, 0, 0, 0));
+                lights.gather(sources, 0, reach);
+                reference.gather(sources, 0);
+                lights.draw();
+                reference.draw();
+                String counts = lights.selectionStatus();
+                assertEquals(reference.selectionStatus().split(" skippedBySection=")[0],
+                        counts.split(" skippedBySection=")[0]);
+                assertEquals(x > 0 ? 8 : 0, lights.activeCount(), counts);
+                assertTrue(counts.endsWith("skippedBySection=" + (x > 0 ? 0 : 8)), counts);
+            }
+        }
+    }
+
+    @Test
     void disabledLightsDoNotConsumeSlotsWhenTheRoomIsFull() {
         var controls = BlockLightIntensityControls.snapshot();
         try {

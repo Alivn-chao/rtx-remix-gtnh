@@ -14,6 +14,9 @@ public interface TextureAtlasSpriteAccessor {
     @Accessor("frameCounter")
     int remixGtnh$frameCounter();
 
+    @Accessor("tickCounter")
+    int remixGtnh$tickCounter();
+
     @Accessor("animationMetadata")
     AnimationMetadataSection remixGtnh$animationMetadata();
 }

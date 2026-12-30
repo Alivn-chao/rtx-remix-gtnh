@@ -578,3 +578,49 @@ AMD 集显离屏、关闭借用深度时复现扩容后只写旧矩形。没有�
 ## 2026-12-29 · 主线合并与灯光、手部回归
 
 GTNH 2.9.3 与 Angelica 2.2.53 依赖下已完成构建和离屏检查。自定义灯光按规则类别响应开关。手部测试覆盖只改色、只改深度、未写入的 RTX 像素及跨帧切换，包含借用深度和复制回退。仍需在游戏中复核副手、粒子与透明材质叠加。
+
+头颅回归需区分原版单层 TESR 和 Et Futurum 双层头。检查地面与墙面、旋转、玩家皮肤、带外层资源包及重载。部分可见外层仍走现有深度路径。
+
+## 2026-12-29 · P0-3 独立贴图重用与实体深度失效
+
+本次覆盖 TextureUtil 通知的独立贴图替换与删除。任意模组绕过 TextureUtil 的直接 GL 原地修改、半透明外层逐像素深度和资源包实机画质仍需单独区分。
+
+## 2026-12-29 · P0-3 复用本帧纯水深度
+
+实验项 `-Drtxremix.gtnh.reuseWaterPassDepth=true` 默认关闭。仅 Angelica 的完整纯水 Pass 1 深度绘制有资格，水下、DH、普通或透明中心玻璃、未知透明、未完成构建和目标异常均保留重放。用 `waterPassDepthFrames` 检查实际命中。没有更改 NVIDIA Runtime、材质和折射参数。
+
+## 2026-12-30 · P0-1 相机从无效位置返回后的灯光恢复
+
+`reachableLights` 保持默认关闭。镜头在墙内、缺少区段或有未完成的遍历时延用保守策略。恢复时遵守原分帧预算，不强制同步完成大型空间遍历。
+
+## 2026-12-30 · P0-2 补齐稀疏模式的关闭条件
+
+`sparseRendering.enableSparseRendering=True` 与 `mode=0` 同时出现时诊断为关闭。未知模式不代入公开 Runtime 默认值，保留用户设置。
+
+## 2026-12-30 · P0-3 第一人称手部的分区检查
+
+`-Drtxremix.gtnh.nativeHandRegions=true` 默认关闭，依赖区域检查、本帧手部所有权、可读手部深度及完整的宿主检查点。未写入 alpha、手部外负深度、孤立零值、非有限值、超出范围、未接管地图和不匹配目标保留全帧保护。关闭 `regionalDirect` 时同步关闭此优化。
+
+预热保护覆盖 Angelica 不透明层、实体与箱子、透明层和排序。未引入同步查询。3060 精简实例已验证地面头颅透明外壳修复，后续预热保护尚需冷启动实测，完整包、动态外层与移动视角另验。
+
+P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面灯的区段沿用逐灯路径。关闭距离筛选时不建缓存。
+
+隐藏手部实验仅供配对验证。两组都设置 -Drtxremix.gtnh.firstPersonPlayerShadow=false，B 组额外设置 -Drtxremix.gtnh.pass0HiddenHand=true。前者会去掉本地玩家投影，不建议日常关闭。保留 captureFirstPerson=true。默认投影开启时 F1 保留后期路径。
+
+## 2026-12-30 · P0-1 混合灯组与独立距离预算
+
+仅 `reachableLights=true` 且启用功率筛选、区段至少 4 盏灯时使用。继续区分 `range`、`power`、`muted`，保留指示灯与装饰灯预算、合并面灯和原有默认值。
+
+## 2026-12-30 · P0-3 将预热确认绑定到当前输出
+
+窗口缩放、更换深度附件、共享图像重建及资源重载时保留宿主颜色，直至新输出有地形命中。查询未就绪不阻塞。没有改动 DLSS、RR、反射、折射或经验性覆盖阈值。
+
+## 2026-12-30 · P0-3 纯玻璃深度与 F1 机房验证
+
+`-Drtxremix.gtnh.reuseGlassPassDepth=true` 仅影响独立的纯玻璃 Pass 1，默认关闭，与 `reuseWaterPassDepth` 分开。不会把 IC2 等单独捕获的透明中心归入普通玻璃，也不对玻璃水叠层推断材质。无匹配证据时重画遮罩。实机效果待测。
+
+## 2026-12-31 · Antigravity 视觉更新与 P0 整合审查
+
+- Railcraft 9.17.39 的 `TileMultiBlock.readPacketData` 在客户端维护主块标志，部件共享燃烧状态。缺少主块或燃烧读取接口时跳过该灯。Thaumcraft 4.2.3.5 普通炉优先读 `furnaceBurnTime > 0`，高级炉对应 `heat > 100`，不套用坩埚阈值。
+- 只将绑定当前 `minecraft:textures/misc/enchanted_item_glint.png` 且使用 `GL_EQUAL`、`GL_SRC_COLOR + GL_ONE` 加法的覆盖层识别为附魔。未知叠加层、缺失纹理和重载前的纹理名不启用此特例，普通透明路径不变。
+- 已匹配的 Forge 正密度、透明通道 `BlockFluidClassic` 沿用模组流体开关。仅同属 `Material.water` 的已接管邻块需要额外的原版水边界。不同材质保留原面，未匹配的流体不触发补面。AE2 仅读取发光信息时允许自动生成材质，启用材质包的镜面贴图时保留作者数据。

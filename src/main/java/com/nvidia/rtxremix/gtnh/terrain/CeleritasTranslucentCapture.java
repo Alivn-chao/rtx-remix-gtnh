@@ -29,6 +29,10 @@ public final class CeleritasTranslucentCapture {
             TerrainScene.Layer.CLEAR_GLASS, TerrainScene.Layer.CLEAR_GLASS_PANE,
             TerrainScene.Layer.ICE, TerrainScene.Layer.NETHER_PORTAL,
             TerrainScene.Layer.BUILDCRAFT_OIL,
+            TerrainScene.Layer.MOD_FLUID_SPRING_WATER, TerrainScene.Layer.MOD_FLUID_HONEY,
+            TerrainScene.Layer.MOD_FLUID_POISON, TerrainScene.Layer.MOD_FLUID_BLOOD,
+            TerrainScene.Layer.MOD_FLUID_XP, TerrainScene.Layer.MOD_FLUID_SLIME,
+            TerrainScene.Layer.MOD_FLUID_CREOSOTE,
             TerrainScene.Layer.IC2_REINFORCED_GLASS,
             TerrainScene.Layer.BW_BOROSILICATE_GLASS, TerrainScene.Layer.BW_HIGH_TIER_BOROSILICATE_GLASS,
             TerrainScene.Layer.BW_EXTRA_BOROSILICATE_GLASS, TerrainScene.Layer.BW_TRANSPARENT_BOROSILICATE_GLASS,
@@ -232,8 +236,8 @@ public final class CeleritasTranslucentCapture {
             var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics, blockAt, metaAt, water) : null;
             var classified = classify(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt,
                     keepFallback ? TerrainScene.Layer.TRANSLUCENT_FALLBACK : null, null, faces);
-            var oilBlock = optics.oilBlock();
-            if (water && glass && oilBlock != null) {
+            var contactFluids = optics.waterContactFluids();
+            if (water && glass && !contactFluids.isEmpty()) {
                 var contacts = new WaterOilContactFaces.Collector();
                 for (var entry : provenance.entries().entrySet()) {
                     var obs = entry.getValue();
@@ -244,7 +248,7 @@ public final class CeleritasTranslucentCapture {
                     int z = CeleritasTranslucentProvenance.SectionSnapshot.cellZ(key);
                     var waterLayer = gatedWaterAt.profile(x, y, z);
                     if (waterLayer != null && waterLayer.isWater()) {
-                        contacts.appendWaterBlock(waterLayer, blockAt, metaAt, oilBlock, x, y, z);
+                        contacts.appendWaterBlock(waterLayer, blockAt, metaAt, contactFluids, x, y, z);
                     }
                 }
                 if (!contacts.isEmpty()) {
@@ -266,10 +270,11 @@ public final class CeleritasTranslucentCapture {
         return (x, y, z) -> {
             var block = blockAt.at(x, y, z);
             if (block == null || optics.isVanillaWater(block)) return null;
-            if (block == optics.oilBlock()) {
+            var modFluid = optics.modFluidLayer(block);
+            if (modFluid != null) {
                 if (liveNeighbors == null || optics.touchesUnsupportedVanillaWater(liveNeighbors, liveMetas,
                         waterEnabled, x, y, z)) return null;
-                return optics.sprites.lookup(block, 0, optics.modFluidLayer(block));
+                return optics.sprites.lookup(block, 0, modFluid);
             }
             int meta = metaAt.at(x, y, z) & 15;
             var layer = optics.glassLayer(block, meta);
@@ -559,7 +564,7 @@ public final class CeleritasTranslucentCapture {
                 var sprite = SpriteBounds.of(icon);
                 if (sprite != null) bounds.add(sprite);
             }
-            if (layer != TerrainScene.Layer.BUILDCRAFT_OIL) {
+            if (!layer.isModFluid()) {
                 for (var ctmIcon : AngelicaCtmSprites.collect(block, meta, baseIcons, layer.isGlass())) {
                     var sprite = SpriteBounds.of(ctmIcon);
                     if (sprite != null) bounds.add(sprite);

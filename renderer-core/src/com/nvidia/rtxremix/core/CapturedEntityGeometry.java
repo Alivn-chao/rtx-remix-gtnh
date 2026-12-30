@@ -7,6 +7,7 @@ import org.joml.Matrix4fc;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
+import java.util.BitSet;
 
 /** Owned, native-layout entity vertices shared between capture and scene submission. */
 public final class CapturedEntityGeometry {
@@ -53,6 +54,49 @@ public final class CapturedEntityGeometry {
 
     public int vertexCount() { return vertices.length / HardcodedVertex.STRIDE; }
     Topology topology() { return topology; }
+
+    /** Base-level coverage of a point-sampled, standalone cutout texture. */
+    public static final class CutoutCoverage {
+        private final int width, height;
+        private final BitSet visible;
+
+        public CutoutCoverage(ByteBuffer rgba, int width, int height) {
+            if (width <= 0 || height <= 0 || width > rgba.remaining() / 4 / height) {
+                throw new IllegalArgumentException("Incomplete RGBA texture");
+            }
+            this.width = width;
+            this.height = height;
+            visible = new BitSet(width * height);
+            int alpha = rgba.position() + 3;
+            for (int i = 0; i < width * height; i++) {
+                if (rgba.get(alpha + 4 * i) != 0) visible.set(i);
+            }
+        }
+
+        /** A single nonzero texel anywhere in the UV envelope keeps the entire part.
+         * Wrapped, projected outside the image, or degenerate UVs are never culled. */
+        public boolean empty(CapturedEntityGeometry geometry) {
+            var data = ByteBuffer.wrap(geometry.vertices).order(ByteOrder.nativeOrder());
+            float minU = 1, minV = 1, maxU = 0, maxV = 0;
+            for (int i = 24; i < data.limit(); i += HardcodedVertex.STRIDE) {
+                float u = data.getFloat(i), v = data.getFloat(i + 4);
+                if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return false;
+                minU = Math.min(minU, u);
+                minV = Math.min(minV, v);
+                maxU = Math.max(maxU, u);
+                maxV = Math.max(maxV, v);
+            }
+            if (minU >= maxU || minV >= maxV) return false;
+            int left = (int) (minU * width), right = (int) Math.ceil(maxU * width);
+            int bottom = (int) Math.ceil(maxV * height);
+            for (int row = (int) (minV * height); row < bottom; row++) {
+                int first = visible.nextSetBit(row * width + left);
+                if (first < 0) break;
+                if (first < row * width + right) return false;
+            }
+            return true;
+        }
+    }
 
     /** Applies a fixed-function color to a model whose vertices have no color array. */
     public CapturedEntityGeometry withUniformColor(int color) {
@@ -137,6 +181,26 @@ public final class CapturedEntityGeometry {
             data.putFloat(offset + 20, rnz == 0f ? 0f : rnz);
         }
         return Arrays.equals(vertices, transformed) ? this : new CapturedEntityGeometry(transformed, topology);
+    }
+
+    /** Offsets every vertex along its unit normal to prevent BVH Z-fighting on GL_EQUAL glint overlays. */
+    public CapturedEntityGeometry withNormalOffset(float offset) {
+        if (offset == 0.0f || !Float.isFinite(offset) || vertices.length == 0) return this;
+        var shifted = vertices.clone();
+        var data = ByteBuffer.wrap(shifted).order(ByteOrder.nativeOrder());
+        for (int base = 0; base < shifted.length; base += HardcodedVertex.STRIDE) {
+            float nx = data.getFloat(base + 12);
+            float ny = data.getFloat(base + 16);
+            float nz = data.getFloat(base + 20);
+            float lenSq = nx * nx + ny * ny + nz * nz;
+            if (lenSq > 1.0e-12f) {
+                float scale = offset / (float) Math.sqrt(lenSq);
+                data.putFloat(base, data.getFloat(base) + nx * scale);
+                data.putFloat(base + 4, data.getFloat(base + 4) + ny * scale);
+                data.putFloat(base + 8, data.getFloat(base + 8) + nz * scale);
+            }
+        }
+        return new CapturedEntityGeometry(shifted, topology);
     }
 
     /** Hashes the spatial plane and first-vertex normal of a single-quad mesh for coplanar overlay separation. */

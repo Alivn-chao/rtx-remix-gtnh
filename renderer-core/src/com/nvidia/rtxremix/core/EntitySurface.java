@@ -18,11 +18,14 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
         /** Alpha-tested unblended self-lit surface (beacon inner core; stays solid behind stained glass). */
         EMISSIVE_CUTOUT,
         /** Calibrated self-lit modded TESR surface (Draconic cores, Botania pylons/mana, GT lasers). */
-        MOD_GLOW
+        MOD_GLOW,
+        /** Additive color-emissive enchantment glint overlay offset slightly off the base mesh. */
+        ENCHANT_GLINT
     }
 
     public static final float EMISSIVE_SURFACE_INTENSITY = 100.0f;
     public static final float MOD_GLOW_INTENSITY = 6.0f;
+    public static final float ENCHANT_GLINT_INTENSITY = 1.8f;
 
     public EntitySurface(int alphaReference, boolean blended) {
         this(alphaReference, blended, Mode.STANDARD);
@@ -37,14 +40,18 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
 
     public MaterialInfo material(long hash, long texture) {
         boolean beaconEmissive = mode == Mode.EMISSIVE || mode == Mode.EMISSIVE_CUTOUT;
-        boolean emissiveSurface = beaconEmissive || mode == Mode.MOD_GLOW;
-        int alphaOp = mode == Mode.EMISSIVE ? InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS : compareOp();
-        int alphaRef = mode == Mode.EMISSIVE ? 0 : Math.max(0, alphaReference);
+        boolean glint = mode == Mode.ENCHANT_GLINT;
+        boolean emissiveSurface = beaconEmissive || mode == Mode.MOD_GLOW || glint;
+        int alphaOp = (mode == Mode.EMISSIVE || glint) ? InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS : compareOp();
+        int alphaRef = (mode == Mode.EMISSIVE || glint) ? 0 : Math.max(0, alphaReference);
         var opaque = MaterialInfoOpaqueEXT.builder()
-                .roughnessConstant(beaconEmissive ? 1.0f : mode == Mode.MOD_GLOW ? 0.35f : 0.70f)
+                .roughnessConstant(beaconEmissive ? 1.0f : glint ? 0.25f : mode == Mode.MOD_GLOW ? 0.35f : 0.70f)
                 .alphaTestType(alphaOp)
                 .alphaReferenceValue(alphaRef);
-        if (mode == Mode.EMISSIVE) {
+        if (glint) {
+            opaque.blendEnabled(true).blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_COLOR_EMISSIVE)
+                    .useDrawCallAlphaState(true);
+        } else if (mode == Mode.EMISSIVE) {
             opaque.blendEnabled(true).blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_ALPHA_EMISSIVE);
         } else if (blended && mode != Mode.EMISSIVE_CUTOUT) {
             opaque.blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_ALPHA);
@@ -52,15 +59,28 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
         var builder = MaterialInfo.builder()
                 .hash(hash)
                 .albedoTexture(texture)
-                .filterMode(0);
+                .filterMode(glint ? 1 : 0);
         if (emissiveSurface && texture != 0) {
+            float intensity = glint ? ENCHANT_GLINT_INTENSITY
+                    : mode == Mode.MOD_GLOW ? MOD_GLOW_INTENSITY : EMISSIVE_SURFACE_INTENSITY;
             builder.emissiveTexture(texture)
-                    .emissiveIntensity(mode == Mode.MOD_GLOW ? MOD_GLOW_INTENSITY : EMISSIVE_SURFACE_INTENSITY);
+                    .emissiveIntensity(intensity);
         }
         return builder.opaqueExt(opaque.build()).build();
     }
 
     public InstanceInfoBlendEXT instanceBlend() {
+        if (mode == Mode.ENCHANT_GLINT) {
+            var ext = InstanceInfoBlendEXT.textureTimesVertexColor();
+            ext.alphaBlendEnabled = 1;
+            ext.srcColorBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
+            ext.dstColorBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
+            ext.srcAlphaBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ZERO;
+            ext.dstAlphaBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
+            ext.alphaTestEnabled = 0;
+            ext.alphaTestCompareOp = InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS;
+            return ext;
+        }
         boolean useBlend = blended && mode != Mode.EMISSIVE_CUTOUT;
         if (!useBlend && alphaReference < 0) return InstanceInfoBlendEXT.textureTimesVertexColor();
         if (!useBlend) return InstanceInfoBlendEXT.textureTimesVertexColorAlphaTest(alphaReference);

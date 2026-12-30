@@ -5,8 +5,8 @@ import com.nvidia.rtxremix.core.ChunkManager;
 /** Optional diagnostics. Delayed proof samples never decide visibility. */
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
-    enum Proof { EARLY, LATE, MIXED, HOST_OPTICS, OPAQUE_TERRAIN }
-    enum Early { OPTICS, COVERAGE, VIEW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
+    enum Proof { EARLY, LATE, MIXED, HOST_OPTICS, OPAQUE_TERRAIN, HAND_CHECKPOINTS }
+    enum Early { OPTICS, COVERAGE, VIEW, HAND, PLAYER_SHADOW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
     enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
     private final long[] early = new long[Early.values().length];
     private final long[] opaque = new long[Opaque.values().length];
@@ -21,9 +21,10 @@ final class FramePathStats {
     private long pass0Written, pass0Fallback;
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
+    private long handChecks, handSamples, handInvalid, handVerifiedGroups, handTotalGroups;
     private final MaskStats mixed = new MaskStats(), hostOnly = new MaskStats();
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
-    private long borrowedHandDepth, handDepthCopies;
+    private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
 
     FramePathStats() { this(32); }
@@ -55,9 +56,19 @@ final class FramePathStats {
         if (path == Proof.MIXED) mixed.checks++;
         if (path == Proof.HOST_OPTICS) hostOnly.checks++;
         if (path == Proof.OPAQUE_TERRAIN) terrainChecks++;
+        if (path == Proof.HAND_CHECKPOINTS) handChecks++;
     }
 
     void proof(Proof path, int rejected, int completed, int expected) {
+        if (path == Proof.HAND_CHECKPOINTS) {
+            // These groups reuse validation, not raw RTX color. Include fully
+            // rejected frames in the denominator rather than overstating coverage.
+            handSamples++;
+            if (expected > 0) handTotalGroups += expected;
+            if (expected <= 0 || completed != expected || rejected < 0 || rejected > expected) handInvalid++;
+            else handVerifiedGroups += expected - rejected;
+            return;
+        }
         boolean early = path == Proof.EARLY;
         boolean accepted = expected > 0 && rejected == 0 && completed == expected;
         boolean partial = !early && rejected > 0 && rejected < expected && completed == expected;
@@ -115,6 +126,9 @@ final class FramePathStats {
 
     void early(Early reason) { early[reason.ordinal()]++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+    void passDepthReused(boolean glass) {
+        if (glass) glassPassDepthFrames++; else waterPassDepthFrames++;
+    }
     void pass0Optics() { pass0OpticsCandidates++; }
     void pass0Translucent() { pass0TranslucentConditional++; }
     void lateOwnedOptics(boolean owned, boolean host) {
@@ -190,6 +204,8 @@ final class FramePathStats {
                 .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
                 .append(" finalColorCopies=").append(finalColorCopies).append(" tiledColorFrames=").append(tiledColorFrames)
                 .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
+                .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
+                .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)
@@ -200,6 +216,9 @@ final class FramePathStats {
                 .append(" lateOwnedOptics=").append(ownedOpticsLate)
                 .append(" lateHostOptics=").append(hostOpticsLate)
                 .append(mixed.status("mixed")).append(hostOnly.status("hostOnly"))
+                .append(" handChecks=").append(handChecks).append(" handSamples=").append(handSamples)
+                .append(" handInvalid=").append(handInvalid).append(" handVerifiedGroups=").append(handVerifiedGroups)
+                .append(" handTotalGroups=").append(handTotalGroups)
                 .append(" terrainChecks=").append(terrainChecks)
                 .append(" terrainFull=").append(terrainFull).append(" terrainPartial=").append(terrainPartial)
                 .append(" terrainReject=").append(terrainReject).append(" terrainDirectGroups=").append(terrainDirectGroups)

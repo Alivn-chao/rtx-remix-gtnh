@@ -36,13 +36,16 @@ final class SparseSamplingReference {
                 + " configGate=" + configGate(config, rate, limit);
     }
 
-    // Only the conditions visible via GetConfigVariableResolved in SparseRendering::isEnabled.
+    // Match the public SparseRendering::isEnabledByOptions before the rate gate.
+    // The device's atomic capabilities and allocated capacity are not API settings.
     private static String configGate(RuntimeSampling config, float rate, float limit) {
         String enabled = config.value("rtx.sparseRendering.enableSparseRendering");
+        String mode = config.value("rtx.sparseRendering.mode");
         String rr = config.value("rtx.enableRayReconstruction");
         String upscaler = config.value("rtx.upscalerType");
         String indirect = config.value("rtx.integrateIndirectMode");
-        if ("false".equalsIgnoreCase(enabled)) return "disabled";
+        if ("false".equalsIgnoreCase(enabled) || "0".equals(mode)) return "disabled";
+        if (!"1".equals(mode) && !"2".equals(mode)) return "n/a";
         if ("false".equalsIgnoreCase(rr) || switch (upscaler) {
             case "0", "2", "3", "4" -> true;
             default -> false;

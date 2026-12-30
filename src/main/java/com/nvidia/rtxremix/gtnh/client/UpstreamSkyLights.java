@@ -36,7 +36,9 @@ final class UpstreamSkyLights {
             float sunSourceLuminance, float moonSourceLuminance,
             float sunR, float sunG, float sunB,
             float moonR, float moonG, float moonB,
-            float weatherOpacity, float weatherIntensity) {
+            float weatherOpacity, float weatherIntensity,
+            float sunWeatherScale,
+            float sunTransmittanceR, float sunTransmittanceG, float sunTransmittanceB) {
 
         boolean hasSunDirect() {
             return sunR + sunG + sunB > MIN_DIRECT_RADIANCE;
@@ -140,17 +142,23 @@ final class UpstreamSkyLights {
         float weatherIntensity = weatherOpacity > 0.0f ? premultiplied / weatherOpacity : 0.0f;
 
         return new Evaluation(sunX, sunY, sunZ, sunSource, moonSource,
-                sunR, sunG, sunB, moonR, moonG, moonB, weatherOpacity, weatherIntensity);
+                sunR, sunG, sunB, moonR, moonG, moonB, weatherOpacity, weatherIntensity,
+                sunWeather, sunT[0], sunT[1], sunT[2]);
     }
 
     static LightInfo buildDistantLight(float posX, float posY, float posZ, float angularDiameterDegrees,
             float r, float g, float b) {
+        return buildDistantLight(posX, posY, posZ, angularDiameterDegrees, r, g, b, 1.0f);
+    }
+
+    static LightInfo buildDistantLight(float posX, float posY, float posZ, float angularDiameterDegrees,
+            float r, float g, float b, float volumetricRadianceScale) {
         var distant = new LightInfoDistantEXT();
         distant.direction.x = -posX;
         distant.direction.y = -posY;
         distant.direction.z = -posZ;
         distant.angularDiameterDegrees = angularDiameterDegrees;
-        distant.volumetricRadianceScale = 1.0f;
+        distant.volumetricRadianceScale = Math.max(0.0f, volumetricRadianceScale);
         return LightInfo.builder().radiance(r, g, b).distantExt(distant).build();
     }
 
