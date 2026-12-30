@@ -637,6 +637,7 @@ final class RenderOwnershipProbe {
             depths(hostDepth, before);
             composite.captureTerrainPreview(target, preview);
             require(composite.hasCoveredTerrainPreview(target), "covered preview is active for " + preview);
+            require(!composite.canSuppressHostColor(), "preview alone must keep host color during warmup");
             require(composite.checkpointLateRaster(target), "stacked Pass 1 glass checkpoint");
             composite.captureDeferredTranslucency(target, false, false);
 
@@ -3822,6 +3823,13 @@ final class RenderOwnershipProbe {
             require(composite.drawTerrain(target, rtxColor, rtxDepth, 0.05f, 256f, false,
                     0, 0, null, false, true, null, false), "uncovered terrain draw");
             require(readColor(0) == HOST_BACKGROUND, "compatible depth alone keeps host color without terrain coverage");
+
+            require(!composite.canSuppressHostColor(), "RTX pixels alone cannot replace an uncovered host");
+            composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.COVERED_WITH_COLOR);
+            require(composite.canSuppressHostColor(), "confirmed RTX and covered preview allow depth only");
+            composite.resetCoverage();
+            require(!composite.canSuppressHostColor(), "reset revokes the old world's coverage");
+            composite.discardTerrainPreview();
 
             composite.captureTerrainPreview(target);
             host[1] = HOST_OVERLAY;

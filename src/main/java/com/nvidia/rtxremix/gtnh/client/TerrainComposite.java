@@ -2220,8 +2220,9 @@ final class TerrainComposite implements AutoCloseable {
         return terrainPreview == TerrainPreview.DEPTH_ONLY && terrainPreviewDepth(target) != 0;
     }
 
-    boolean hasCoveredTerrainPreview() {
-        return terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewTarget != null;
+    // Host geometry can be complete while Remix is still compiling its first frame.
+    boolean canSuppressHostColor() {
+        return matchedTerrain && terrainPreview != TerrainPreview.UNVERIFIED && terrainPreviewTarget != null;
     }
 
     boolean hasCoveredTerrainPreview(CompositeDepthFrame.Target target) {

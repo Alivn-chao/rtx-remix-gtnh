@@ -1052,6 +1052,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private Opaque opaqueMode() {
         if (pass0Target != null || angelicaDepthOnlyTarget == null) return Opaque.UNAVAILABLE;
+        if (!composite.matchedTerrain()) return Opaque.COVERAGE;
         // Vanilla DH fades the host color until both layers are ready.
         if (distantTerrain && !separateDistantLayers() && !cameraUnderwater) return Opaque.DISTANT;
         if (angelicaTerrainCoverage != null && sectionColorCoverage.needsPreview()) return Opaque.PREVIEW;
@@ -1066,7 +1067,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     boolean shouldSkipTranslucentSort(Minecraft game, int x, int y, int z, Object owner, int buildTime) {
-        if (!SKIP_TRANSLUCENT_SORT || deferredTranslucencyFailed || game.renderViewEntity == null) return false;
+        if (!SKIP_TRANSLUCENT_SORT || deferredTranslucencyFailed || game.renderViewEntity == null
+                || !composite.matchedTerrain()) return false;
         boolean water = waterAllowed(game);
         boolean glass = glassAllowed(game);
         if (!water && !glass) return false;
@@ -1118,7 +1120,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private boolean wantsAngelicaEntityDepthOnly() {
         if (stagedEntities || keepTileModelColor || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()
-                || !composite.hasCoveredTerrainPreview()) return false;
+                || !composite.canSuppressHostColor()) return false;
         var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
         return target != null && composite.hasCoveredTerrainPreview(target);
     }
@@ -2446,7 +2448,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false, false));
                 translucentPassStatus = "frame target mismatch";
                 if (capture != null && beforeDraw != null) {
-                    if (composite.hasCoveredTerrainPreview(target) && (!distantTerrain || separateDistantLayers())) {
+                    if (!composite.matchedTerrain()) {
+                        capturedStatus = "captured with host color (waiting for RTX terrain)";
+                    } else if (composite.hasCoveredTerrainPreview(target) && (!distantTerrain || separateDistantLayers())) {
                         var coverage = terrain.translucentCoverage(beforeDraw, water, glass);
                         if (pathStats != null) pathStats.translucent(coverage);
                         if (coverage == ChunkManager.TranslucentCoverage.OWNED) {

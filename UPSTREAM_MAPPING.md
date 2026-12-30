@@ -1272,3 +1272,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　B/C，沿用第一人称模型提交和投影 z/w。旧版宿主仍需同帧检查点保护未接管的内容。
 - **Required Differences**　仅当手部确属 RTX、深度可读且不改写世界深度，允许将近裁剪面穿越局限在手部工作组。其他区域只省去已经完成的核对，保留原有轮廓、几何、雾、透明与天空处理。设备无区域支持时沿用原来的全帧保护。
 - **Tests**　564 项 JVM、四套各 62 组离屏、224 项夜间对照。隔离 2.9.0 上做 5 机位 A/B/B/A 和原始 RTX、宿主、混合及优化帧的同帧对照。
+
+## 2026-12-30 · Angelica 启动期颜色归属
+
+- Upstream Reference — NVIDIAGameWorks/rtx-remix-minecraft 106a11a1be95714b9321a28eec35bbcdff5f9abe、配对 bf4d8711020e01953bed13fa0eb13122ae79190e，公开 dxvk-remix 98b84ec85ecafc8a75d63e85e855987f5b078c0c，实装 2555bbc3。
+- Reference Files — versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/MinecraftClientRuntime.java 的 submitRemixFrameIfReady、RemixRenderer.java 的 acquireHostOutputTexture。src/dxvk/rtx_render/rtx_context.cpp 的 RtxContext::injectRTX 在异步编译期间跳过追踪。
+- Porting Strategy — C。src/main/java/com/nvidia/rtxremix/gtnh/client/RemixSession.java 的 opaqueMode、wantsAngelicaEntityDepthOnly、shouldSkipTranslucentSort 与透明捕获复用 TerrainComposite.java 的 shouldCheckCoverage 查询结果。
+- Required Differences — 1.7.10 在获取本帧输出前决定宿主颜色，纹理存在时仍可能全零。沿用 Pass 0 已有的首次地形确认条件。若改为先取得可靠输出再决定宿主绘制，可移除该限制。
+- Tests — tools/fixtures/RenderOwnershipProbe.java 核对预览、确认和重置，详见 BENCHMARKS.md。
