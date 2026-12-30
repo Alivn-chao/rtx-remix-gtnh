@@ -236,8 +236,8 @@ public final class CeleritasTranslucentCapture {
             var glassAt = glass ? glassSprites(gatedBlockAt, capturedMetaAt, optics, blockAt, metaAt, water) : null;
             var classified = classify(input, water ? still : null, water ? flowing : null, gatedWaterAt, glassAt,
                     keepFallback ? TerrainScene.Layer.TRANSLUCENT_FALLBACK : null, null, faces);
-            var oilBlock = optics.oilBlock();
-            if (water && glass && oilBlock != null) {
+            var contactFluids = optics.waterContactFluids();
+            if (water && glass && !contactFluids.isEmpty()) {
                 var contacts = new WaterOilContactFaces.Collector();
                 for (var entry : provenance.entries().entrySet()) {
                     var obs = entry.getValue();
@@ -248,7 +248,7 @@ public final class CeleritasTranslucentCapture {
                     int z = CeleritasTranslucentProvenance.SectionSnapshot.cellZ(key);
                     var waterLayer = gatedWaterAt.profile(x, y, z);
                     if (waterLayer != null && waterLayer.isWater()) {
-                        contacts.appendWaterBlock(waterLayer, blockAt, metaAt, oilBlock, x, y, z);
+                        contacts.appendWaterBlock(waterLayer, blockAt, metaAt, contactFluids, x, y, z);
                     }
                 }
                 if (!contacts.isEmpty()) {

@@ -17,6 +17,7 @@ import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -66,7 +67,7 @@ class WaterOilContactTest {
             MetaAt metas = (x, y, z) -> 0;
 
             var collector = new WaterOilContactFaces.Collector();
-            collector.appendWaterBlock(Layer.WATER, basinBlocks, metas, OIL, 5, 5, 5);
+            collector.appendWaterBlock(Layer.WATER, basinBlocks, metas, Set.of(OIL), 5, 5, 5);
             var surfaces = collector.buildSurfaces();
             assertEquals(1, surfaces.size());
             assertTrue(surfaces.get(0).synthesized());
@@ -85,7 +86,7 @@ class WaterOilContactTest {
             assertEquals(expectedBasinTop, maxAxis(waterSideRemix, 4), 1e-5f);
 
             var openCollector = new WaterOilContactFaces.Collector();
-            openCollector.appendWaterBlock(Layer.WATER, openAirBlocks, metas, OIL, 5, 5, 5);
+            openCollector.appendWaterBlock(Layer.WATER, openAirBlocks, metas, Set.of(OIL), 5, 5, 5);
             var openSideRemix = transcode(openCollector.buildSurfaces().get(0));
             assertEquals(5f + (22f / 27f) - WaterOilContactFaces.FLUID_INSET, maxAxis(openSideRemix, 4), 1e-5f);
 
@@ -136,7 +137,7 @@ class WaterOilContactTest {
         };
 
         var collector = new WaterOilContactFaces.Collector();
-        collector.appendWaterBlock(Layer.WATER, blocks, metas, OIL, 4, 5, 5);
+        collector.appendWaterBlock(Layer.WATER, blocks, metas, Set.of(OIL), 4, 5, 5);
         var surfaces = collector.buildSurfaces();
         assertEquals(1, surfaces.size());
         var waterSide = transcode(surfaces.get(0));
@@ -166,7 +167,7 @@ class WaterOilContactTest {
         MetaAt zeroMeta = (x, y, z) -> 0;
 
         var collectorA = new WaterOilContactFaces.Collector();
-        collectorA.appendWaterBlock(Layer.WATER, oilAboveBlocks, zeroMeta, OIL, 5, 5, 5);
+        collectorA.appendWaterBlock(Layer.WATER, oilAboveBlocks, zeroMeta, Set.of(OIL), 5, 5, 5);
         var waterTop = transcode(collectorA.buildSurfaces().get(0));
         assertEquals(1f, waterTop.getFloat(16), 1e-5f); // outward +Y
 
@@ -198,7 +199,7 @@ class WaterOilContactTest {
                 : (x == 5 && y == 5 && z == 5) ? OIL : (y == 4 ? STONE : AIR);
 
         var collectorB = new WaterOilContactFaces.Collector();
-        collectorB.appendWaterBlock(Layer.WATER, waterAboveBlocks, zeroMeta, OIL, 5, 6, 5);
+        collectorB.appendWaterBlock(Layer.WATER, waterAboveBlocks, zeroMeta, Set.of(OIL), 5, 6, 5);
         var waterBottom = transcode(collectorB.buildSurfaces().get(0));
         assertEquals(-1f, waterBottom.getFloat(16), 1e-5f); // outward -Y
 
@@ -213,6 +214,32 @@ class WaterOilContactTest {
     }
 
     @Test
+    void onlyCapturedFluidsSharingWaterMaterialNeedAnExtraWaterFace() {
+        Block honey = new FluidTestBlock(Material.water, OIL_STILL, OIL_FLOW);
+        Block fuel = new FluidTestBlock(Material.lava, OIL_STILL, OIL_FLOW);
+        Block unregistered = new FluidTestBlock(Material.water, OIL_STILL, OIL_FLOW);
+        var contacts = WaterOilContactFaces.contactFluids(null, Set.of(honey, fuel));
+        assertEquals(Set.of(honey), contacts);
+        BlockAt blocks = (x, y, z) -> {
+            if (x == 6 && y == 5 && z == 5) return honey;
+            if (x == 4 && y == 5 && z == 5) return fuel;
+            if (x == 5 && y == 5 && z == 6) return unregistered;
+            if (x == 5 && y == 5 && z == 5) return WATER;
+            return AIR;
+        };
+        var collector = new WaterOilContactFaces.Collector();
+        collector.appendWaterBlock(Layer.WATER, blocks, (x, y, z) -> 0, contacts, 5, 5, 5);
+        var surfaces = collector.buildSurfaces();
+        assertEquals(1, surfaces.size());
+        var side = transcode(surfaces.get(0));
+        assertEquals(4 * HardcodedVertex.STRIDE, side.remaining());
+        assertEquals(1f, side.getFloat(12), 1e-5f);
+        assertTrue(TranslucentGeometryValidator.inspect(side).isClean());
+        assertEquals(Set.of(OIL, honey), WaterOilContactFaces.contactFluids(OIL, Set.of(honey, fuel)));
+        assertTrue(WaterOilContactFaces.contactFluids(null, Set.of()).isEmpty());
+    }
+
+    @Test
     void glassSeparatedWaterAndOilEmitZeroSyntheticContactFaces() {
         BlockAt blocks = (x, y, z) -> {
             if (x == 4 && y == 5 && z == 5) return WATER;
@@ -221,7 +248,7 @@ class WaterOilContactTest {
             return y == 4 ? STONE : AIR;
         };
         var collector = new WaterOilContactFaces.Collector();
-        collector.appendWaterBlock(Layer.WATER, blocks, (x, y, z) -> 0, OIL, 4, 5, 5);
+        collector.appendWaterBlock(Layer.WATER, blocks, (x, y, z) -> 0, Set.of(OIL), 4, 5, 5);
         assertTrue(collector.isEmpty());
         assertTrue(collector.buildSurfaces().isEmpty());
     }
@@ -236,7 +263,7 @@ class WaterOilContactTest {
         MetaAt zeroMeta = (wx, wy, wz) -> 0;
 
         var collectorH = new WaterOilContactFaces.Collector();
-        collectorH.appendWaterBlock(Layer.WATER, worldHoriz, zeroMeta, OIL, 15, 5, 5);
+        collectorH.appendWaterBlock(Layer.WATER, worldHoriz, zeroMeta, Set.of(OIL), 15, 5, 5);
         var waterEast = transcode(collectorH.buildSurfaces().get(0));
         var mediaWest = captureMedia(section(0, 0, 0), worldHoriz, zeroMeta, optics, true);
         mediaWest.separate(waterEast, 4, TerrainMediaSnapshot.mediumId(Layer.WATER, 0));
@@ -250,7 +277,7 @@ class WaterOilContactTest {
         BlockAt worldVert = (wx, wy, wz) -> (wx == 5 && wy == 15 && wz == 5) ? WATER
                 : (wx == 5 && wy == 16 && wz == 5) ? OIL : AIR;
         var collectorV = new WaterOilContactFaces.Collector();
-        collectorV.appendWaterBlock(Layer.WATER, worldVert, zeroMeta, OIL, 5, 15, 5);
+        collectorV.appendWaterBlock(Layer.WATER, worldVert, zeroMeta, Set.of(OIL), 5, 15, 5);
         var waterTop = transcode(collectorV.buildSurfaces().get(0));
         var mediaLower = captureMedia(section(0, 0, 0), worldVert, zeroMeta, optics, true);
         mediaLower.separate(waterTop, 4, TerrainMediaSnapshot.mediumId(Layer.WATER, 0));

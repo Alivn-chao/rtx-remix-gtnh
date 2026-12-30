@@ -149,10 +149,10 @@ public abstract class WorldRendererMixin implements ForgeTerrainBuild {
             } else if (wantsWater && !renderer.hasOverrideBlockTexture()
                     && optics.isVanillaWater(block) && optics.waterEnabled(block, meta)) {
                 layer = TerrainScene.waterLayer(renderer.blockAccess.getBiomeGenForCoords(x, z));
-                var oilBlock = optics.oilBlock();
-                if (oilBlock != null) {
+                var contactFluids = optics.waterContactFluids();
+                if (!contactFluids.isEmpty()) {
                     var owner = (WorldRenderer) (Object) this;
-                    remixGtnh$waterOilContacts.appendWaterBlock(layer, renderer.blockAccess, oilBlock,
+                    remixGtnh$waterOilContacts.appendWaterBlock(layer, renderer.blockAccess, contactFluids,
                             owner.posX, owner.posY, owner.posZ, x, y, z);
                 }
             } else {

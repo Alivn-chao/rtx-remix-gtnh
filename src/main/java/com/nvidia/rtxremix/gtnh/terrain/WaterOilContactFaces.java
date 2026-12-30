@@ -11,12 +11,15 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Emits the outward vanilla-water boundary faces culled by 1.7.10 {@link BlockLiquid#shouldSideBeRendered}
- * when vanilla water directly contacts BuildCraft oil (which also uses {@link Material#water}).
+ * when vanilla water contacts a captured mod fluid (including BuildCraft oil) using {@link Material#water}.
  *
  * <p>Adapted from upstream NVIDIA {@code BlockQuadEmitter#emitFluidQuads} fluid-identity neighbor culling:
  * each fluid volume emits single outward faces whenever an adjacent cell holds a different fluid.
@@ -29,6 +32,16 @@ public final class WaterOilContactFaces {
     private static final int FORGE_QUAD_INTS = 4 * FORGE_VERTEX_INTS;
 
     private WaterOilContactFaces() {}
+
+    // BlockLiquid culls by material, not fluid identity. Non-water materials already have a vanilla face.
+    static Set<Block> contactFluids(Block oil, Set<Block> extraFluids) {
+        Set<Block> result = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (isForeignWaterMaterial(oil)) result.add(oil);
+        for (Block block : extraFluids) {
+            if (isForeignWaterMaterial(block)) result.add(block);
+        }
+        return Collections.unmodifiableSet(result);
+    }
 
     /** Returns true if the block at {@code (x, y, z)} touches a non-BlockLiquid {@link Material#water} block. */
     public static boolean touchesForeignWaterMaterial(IBlockAccess access, int x, int y, int z) {
@@ -88,42 +101,42 @@ public final class WaterOilContactFaces {
             return buffers.isEmpty();
         }
 
-        public void appendWaterBlock(TerrainScene.Layer waterLayer, IBlockAccess access, Block oilBlock,
+        public void appendWaterBlock(TerrainScene.Layer waterLayer, IBlockAccess access, Set<Block> contactFluids,
                 int sectionX, int sectionY, int sectionZ, int worldX, int worldY, int worldZ) {
             appendWaterBlock(waterLayer,
                     (x, y, z) -> access.getBlock(sectionX + x, sectionY + y, sectionZ + z),
                     (x, y, z) -> access.getBlockMetadata(sectionX + x, sectionY + y, sectionZ + z),
-                    oilBlock, worldX - sectionX, worldY - sectionY, worldZ - sectionZ);
+                    contactFluids, worldX - sectionX, worldY - sectionY, worldZ - sectionZ);
         }
 
-        void appendWaterBlock(TerrainScene.Layer waterLayer, BlockAt blocks, MetaAt metas, Block oilBlock,
+        void appendWaterBlock(TerrainScene.Layer waterLayer, BlockAt blocks, MetaAt metas, Set<Block> contactFluids,
                 int lx, int ly, int lz) {
-            if (waterLayer == null || !waterLayer.isWater() || oilBlock == null) return;
-            boolean oilUp = blocks.at(lx, ly + 1, lz) == oilBlock;
-            boolean oilDown = blocks.at(lx, ly - 1, lz) == oilBlock;
-            boolean oilNorth = blocks.at(lx, ly, lz - 1) == oilBlock;
-            boolean oilSouth = blocks.at(lx, ly, lz + 1) == oilBlock;
-            boolean oilWest = blocks.at(lx - 1, ly, lz) == oilBlock;
-            boolean oilEast = blocks.at(lx + 1, ly, lz) == oilBlock;
-            if (!oilUp && !oilDown && !oilNorth && !oilSouth && !oilWest && !oilEast) return;
+            if (waterLayer == null || !waterLayer.isWater() || contactFluids.isEmpty()) return;
+            boolean contactUp = contactFluids.contains(blocks.at(lx, ly + 1, lz));
+            boolean contactDown = contactFluids.contains(blocks.at(lx, ly - 1, lz));
+            boolean contactNorth = contactFluids.contains(blocks.at(lx, ly, lz - 1));
+            boolean contactSouth = contactFluids.contains(blocks.at(lx, ly, lz + 1));
+            boolean contactWest = contactFluids.contains(blocks.at(lx - 1, ly, lz));
+            boolean contactEast = contactFluids.contains(blocks.at(lx + 1, ly, lz));
+            if (!contactUp && !contactDown && !contactNorth && !contactSouth && !contactWest && !contactEast) return;
 
             var out = buffers.computeIfAbsent(waterLayer, ignored -> new IntBufferBuilder());
             float x0 = lx, x1 = lx + 1f;
             float y0 = ly, y1 = ly + 1f;
             float z0 = lz, z1 = lz + 1f;
 
-            if (oilUp) {
+            if (contactUp) {
                 // Vanilla culled water's top face, so water's side quads reach y + 1.0.
                 // TranslucentMediaBoundary pulls both this cap and the side top edges down by MEDIA_GAP,
-                // keeping water watertight while remaining > 0.001 blocks below oil's bottom at y + 1.001.
+                // keeping water watertight while remaining > 0.001 blocks below the adjacent fluid's bottom at y + 1.001.
                 out.quad(x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0);
             }
-            if (oilDown) {
+            if (contactDown) {
                 // Water's side quads start at y + 0.0; TranslucentMediaBoundary pulls both this bottom
-                // and the side bottom edges up by MEDIA_GAP, staying > 0.001 blocks above oil's top at y - 0.001.
+                // and the side bottom edges up by MEDIA_GAP, staying > 0.001 blocks above the adjacent fluid's top at y - 0.001.
                 out.quad(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);
             }
-            if (oilNorth || oilSouth || oilWest || oilEast) {
+            if (contactNorth || contactSouth || contactWest || contactEast) {
                 float h00 = vanillaCornerHeight(blocks, metas, lx, ly, lz);
                 float h01 = vanillaCornerHeight(blocks, metas, lx, ly, lz + 1);
                 float h11 = vanillaCornerHeight(blocks, metas, lx + 1, ly, lz + 1);
@@ -136,19 +149,19 @@ public final class WaterOilContactFaces {
                     h11 = Math.max(0f, h11 - FLUID_INSET);
                     h10 = Math.max(0f, h10 - FLUID_INSET);
                 }
-                if (oilNorth) {
+                if (contactNorth) {
                     float z = z0 + FLUID_INSET;
                     out.quad(x0, y0, z, x0, y0 + h00, z, x1, y0 + h10, z, x1, y0, z);
                 }
-                if (oilSouth) {
+                if (contactSouth) {
                     float z = z1 - FLUID_INSET;
                     out.quad(x0, y0, z, x1, y0, z, x1, y0 + h11, z, x0, y0 + h01, z);
                 }
-                if (oilWest) {
+                if (contactWest) {
                     float x = x0 + FLUID_INSET;
                     out.quad(x, y0, z0, x, y0, z1, x, y0 + h01, z1, x, y0 + h00, z0);
                 }
-                if (oilEast) {
+                if (contactEast) {
                     float x = x1 - FLUID_INSET;
                     out.quad(x, y0, z0, x, y0 + h10, z0, x, y0 + h11, z1, x, y0, z1);
                 }

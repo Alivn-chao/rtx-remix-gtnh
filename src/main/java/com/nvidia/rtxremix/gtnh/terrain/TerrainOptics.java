@@ -17,6 +17,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /** Optical rules shared by capture and the atlas for the lifetime of a terrain build. */
 public final class TerrainOptics {
@@ -99,6 +100,7 @@ public final class TerrainOptics {
     private final Map<Block, ChiselVariants> chiselGlass;
     private final Block oilBlock;
     private final Map<Block, Layer> extraModFluids;
+    private final Set<Block> waterContactFluids;
     private final Block waterBlock;
     private final Block flowingWaterBlock;
     private final TranslucentMaterialProfile oilProfile;
@@ -200,6 +202,7 @@ public final class TerrainOptics {
         this.oilBlock = oilProfile != null && oilProfile.materialClass() == MaterialClass.PHYSICAL_TRANSLUCENT
                 ? oilBlock : null;
         this.extraModFluids = loadExtraModFluids ? findExtraModFluidBlocks(registry, this.oilBlock) : Map.of();
+        waterContactFluids = WaterOilContactFaces.contactFluids(this.oilBlock, extraModFluids.keySet());
         glass = supports("minecraft:glass", 0, Layer.CLEAR_GLASS, GeometryKind.FULL_CUBE, 0);
         pane = supports("minecraft:glass_pane", 0, Layer.CLEAR_GLASS_PANE, GeometryKind.CONNECTED_PANE, 0);
         ic2ReinforcedGlass = supports(IC2_REINFORCED_GLASS, 0, Layer.IC2_REINFORCED_GLASS, GeometryKind.FULL_CUBE, 0);
@@ -500,7 +503,7 @@ public final class TerrainOptics {
         return false;
     }
 
-    public Block oilBlock() { return oilBlock; }
+    public Set<Block> waterContactFluids() { return waterContactFluids; }
 
     public Layer glassLayer(Block block, int meta) {
         if (block == null) return null;
