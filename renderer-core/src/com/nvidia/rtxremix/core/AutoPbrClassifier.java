@@ -25,6 +25,7 @@ public final class AutoPbrClassifier {
         }
     }
 
+    private static final Surface ITEM = new Surface(0.70f, false, 0.55f, 0.08f);
     private static final Surface GOLD = new Surface(0.16f, true, 0.35f, 0.08f);
     private static final Surface IRON = new Surface(0.16f, true, 0.15f, 0.04f);
     private static final Surface PRECIOUS_METAL = new Surface(0.18f, true, 0.35f, 0.08f);
@@ -395,6 +396,24 @@ public final class AutoPbrClassifier {
         }
         if (roughnessOut != null) roughnessOut.flip();
         if (metallicOut != null) metallicOut.flip();
+    }
+
+    /** Item icons include separate GT tool heads and handles, often tinted at draw time. */
+    public static Surface classifyItem(String domain, String path) {
+        if (path == null || path.isEmpty()) return null;
+        String p = path.toLowerCase(Locale.ROOT);
+        String leaf = p.substring(p.lastIndexOf('/') + 1);
+        if (leaf.endsWith("_overlay") || leaf.endsWith("_glow") || leaf.equals("missingno")) return null;
+        if (containsAny(leaf, "wood", "stick", "leather") || leaf.startsWith("handle_")
+                || leaf.endsWith("_handle")) return WOOD;
+        if (containsAny(p, "diamond", "emerald", "ruby", "sapphire")) return GEM;
+        if (containsAny(p, "golden_", "gold_", "_gold", "platinum")) return GOLD;
+        if (containsAny(p, "stone_", "flint", "obsidian", "bone_")) return ITEM;
+        if (containsAny(leaf, "ingot", "nugget", "wrench", "screwdriver", "toolhead", "hammer",
+                "iron_", "steel_", "shears", "bucket", "minecart", "chainmail", "anvil")
+                || p.startsWith("materialicons/metallic/")) return INDUSTRIAL_METAL;
+        Surface known = classify(domain, path);
+        return known == null ? ITEM : known;
     }
 
     private static float opaqueArgbLuma(int px, float fallback) {

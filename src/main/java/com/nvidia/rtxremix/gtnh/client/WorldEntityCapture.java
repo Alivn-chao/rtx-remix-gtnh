@@ -1,5 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
+import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
+import com.nvidia.rtxremix.gtnh.terrain.AtlasMaterials;
 import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
 
 import com.gtnewhorizons.angelica.glsm.GLStateManager;
@@ -109,6 +111,7 @@ final class WorldEntityCapture {
     private int textureBytes;
     private int itemAtlasSource;
     private long itemAtlas;
+    private AtlasMaterials itemPbr;
     private long whiteTexture;
     private int blendedParts;
     private int cachedTesrParts;
@@ -954,8 +957,12 @@ final class WorldEntityCapture {
         long matHash = NEXT_HASH.getAndIncrement();
         var blockMatInfo = blockAtlasMaterialFactory != null && blockAtlasAlbedo.applyAsLong(textureId) != 0
                 ? blockAtlasMaterialFactory.describe(textureId, matHash, surface.state()) : null;
+        var description = blockMatInfo;
+        if (description == null && textureId == itemAtlasSource && itemPbr != null) {
+            description = itemPbr.describeItem(matHash, albedo, surface.state());
+        }
         var material = scene.entityMaterials().create(
-                blockMatInfo != null ? blockMatInfo : surface.state().material(matHash, albedo));
+                description != null ? description : surface.state().material(matHash, albedo));
         var binding = new SurfaceBinding(material, blend.nativePtr, coverage);
         materials.put(resolved, binding);
         return binding;
@@ -1060,6 +1067,18 @@ final class WorldEntityCapture {
             int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             long handle = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
                     .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+            if (!standalone && handle != 0) {
+                var game = Minecraft.getMinecraft();
+                var atlas = game.getTextureManager().getTexture(TextureMap.locationItemsTexture);
+                if (atlas instanceof TextureMapAccessor accessor) {
+                    try {
+                        itemPbr = AtlasMaterials.loadItems(game, accessor, scene.textures(), width, height,
+                                NEXT_HASH::getAndIncrement, pixels, RemixClient.wantsAutoPbr());
+                    } catch (RuntimeException | LinkageError error) {
+                        RemixClient.LOG.warn("RTX Remix item PBR unavailable, retaining the original item colors.", error);
+                    }
+                }
+            }
             return new Texture(handle, bytes, coverage);
         } finally {
             glPixelStorei(GL_PACK_ALIGNMENT, alignment);
@@ -1112,6 +1131,9 @@ final class WorldEntityCapture {
             textures.remove(entry.getKey());
         }).toArray(Runnable[]::new);
         SceneCleanup.runAll(() -> SceneCleanup.runAll(releases), () -> {
+            if (itemPbr != null) itemPbr.close();
+            itemPbr = null;
+        }, () -> {
             if (itemAtlas != 0) scene.textures().destroy(itemAtlas);
             itemAtlas = 0;
             itemAtlasSource = 0;

@@ -30,12 +30,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /** Maps LabPBR sidecars to the same UV space as Minecraft's block atlas. */
 @Lwjgl3Aware
-final class AtlasMaterials implements AutoCloseable {
+public final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
     private static final int BLAST_FURNACE_GLOW_STRENGTH = 64;
@@ -122,6 +123,61 @@ final class AtlasMaterials implements AutoCloseable {
 
     AtlasMaterials(RemixTextureStore textures) {
         this.textures = textures;
+    }
+
+    /** Reuse the level-zero RGBA readback and channel encoder. No terrain lamps, decals or AO writes. */
+    public static AtlasMaterials loadItems(Minecraft game, TextureMapAccessor atlas, RemixTextureStore textures,
+            int width, int height, LongSupplier nextHash, ByteBuffer albedo, boolean autoPbr) {
+        if (!autoPbr && !LOAD_LAB_PBR) return null;
+        var result = new AtlasMaterials(textures);
+        try {
+            result.loadItemSprites(atlas.remixGtnh$sprites().values(), width, height, nextHash, albedo, autoPbr,
+                    LOAD_LAB_PBR ? (id, suffix) -> read(game, id, suffix, "items") : null);
+            return result;
+        } catch (RuntimeException | LinkageError failure) {
+            result.close();
+            throw failure;
+        }
+    }
+
+    void loadItemSprites(Iterable<TextureAtlasSprite> sprites, int atlasWidth, int atlasHeight,
+            LongSupplier nextHash, ByteBuffer albedo, boolean autoPbr,
+            BiFunction<ResourceLocation, String, BufferedImage> sidecar) {
+        int width = pbrAtlasSide(atlasWidth), height = pbrAtlasSide(atlasHeight);
+        int authored = 0, generated = 0;
+        try (var pixels = new Channels(width, height, width, height)) {
+            for (var sprite : sprites) {
+                if (sprite == null || sprite.getIconName() == null || "missingno".equals(sprite.getIconName())) continue;
+                var id = new ResourceLocation(sprite.getIconName());
+                var n = sidecar == null ? null : sidecar.apply(id, "_n");
+                var s = sidecar == null ? null : sidecar.apply(id, "_s");
+                var surface = autoPbr && (n == null || s == null)
+                        ? AutoPbrClassifier.classifyItem(id.getResourceDomain(), id.getResourcePath()) : null;
+                if (n == null && s == null && surface == null) continue;
+                if (n != null || s != null) authored++;
+                if (surface != null) generated++;
+                pixels.blit(sprite, atlasWidth, atlasHeight, n, s, null, true, false, false, false, false,
+                        albedo, null, surface, null, EmissionMask.NONE, null);
+            }
+            if (pixels.normal != null) {
+                normal = upload(pixels.normal, width, height, nextHash.getAsLong(),
+                        TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
+            }
+            if (pixels.roughness != null) {
+                roughness = upload(pixels.roughness, width, height, nextHash.getAsLong(),
+                        TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                metallic = upload(pixels.metallic, width, height, nextHash.getAsLong(),
+                        TextureFormat.R8_UNORM, TexturePurpose.DATA);
+            }
+        }
+        LogManager.getLogger("RTXRemixGTNH").info(
+                "RTX Remix item atlas {}x{}: {} LabPBR sprites, {} with generated channels.",
+                width, height, authored, generated);
+    }
+
+    public com.nvidia.rtxremix.MaterialInfo describeItem(long hash, long albedo,
+            com.nvidia.rtxremix.core.EntitySurface surface) {
+        return surface.material(hash, albedo, normal, roughness, metallic);
     }
 
     void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo,
@@ -1461,6 +1517,10 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     static String sidecarPath(String path, String suffix) {
+        return sidecarPath(path, suffix, "blocks");
+    }
+
+    static String sidecarPath(String path, String suffix, String folder) {
         String normalized = path.startsWith("/") ? path.substring(1) : path;
         if (normalized.startsWith("mcpatcher/") || normalized.startsWith("optifine/")
                 || normalized.startsWith("textures/")) {
@@ -1469,11 +1529,15 @@ final class AtlasMaterials implements AutoCloseable {
         if (normalized.startsWith("blocks/") || normalized.startsWith("items/")) {
             return "textures/" + normalized + suffix + ".png";
         }
-        return "textures/blocks/" + normalized + suffix + ".png";
+        return "textures/" + folder + "/" + normalized + suffix + ".png";
     }
 
     private static BufferedImage read(Minecraft game, ResourceLocation sprite, String suffix) {
-        var resource = new ResourceLocation(sprite.getResourceDomain(), sidecarPath(sprite.getResourcePath(), suffix));
+        return read(game, sprite, suffix, "blocks");
+    }
+
+    private static BufferedImage read(Minecraft game, ResourceLocation sprite, String suffix, String folder) {
+        var resource = new ResourceLocation(sprite.getResourceDomain(), sidecarPath(sprite.getResourcePath(), suffix, folder));
         try (var stream = game.getResourceManager().getResource(resource).getInputStream()) {
             var image = ImageIO.read(stream);
             if (image != null) return image;

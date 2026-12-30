@@ -36,6 +36,26 @@ dependencies {
     }
     compileOnly("org.joml:joml:1.10.8")
     compileOnly("it.unimi.dsi:fastutil:8.5.18")
+    // Run the atlas encoder against native MemoryUtil without bundling LWJGL in the mod.
+    val os = System.getProperty("os.name").lowercase()
+    val arch = System.getProperty("os.arch").lowercase()
+    val platformName = when {
+        os.startsWith("windows") -> "windows"
+        os.startsWith("mac") -> "macos"
+        else -> "linux"
+    }
+    val natives = "natives-" + platformName + when (arch) {
+        "aarch64", "arm64" -> "-arm64"
+        "x86", "i386" -> "-x86"
+        else -> ""
+    }
+    if (prismLibraries != null) {
+        testRuntimeOnly(files("$prismLibraries/org/lwjgl/lwjgl/$lwjglVersion/lwjgl-$lwjglVersion.jar",
+            "$prismLibraries/org/lwjgl/lwjgl-$natives/$lwjglVersion/lwjgl-$natives-$lwjglVersion.jar"))
+    } else {
+        testRuntimeOnly("org.lwjgl:lwjgl:$lwjglVersion")
+        testRuntimeOnly("org.lwjgl:lwjgl:$lwjglVersion:$natives")
+    }
     testImplementation("org.joml:joml:1.10.8")
     testImplementation(platform("org.junit:junit-bom:5.9.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")

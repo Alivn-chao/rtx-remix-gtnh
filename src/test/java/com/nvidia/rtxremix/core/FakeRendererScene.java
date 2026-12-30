@@ -27,7 +27,15 @@ public final class FakeRendererScene {
     private long nextInstance = 1000;
 
     public FakeRendererScene(boolean retainedTerrain) {
-        var textures = new RemixTextureStore(info -> createTexture(), path -> createTexture(), liveTextures::remove);
+        this(retainedTerrain, info -> {});
+    }
+
+    public FakeRendererScene(boolean retainedTerrain,
+            java.util.function.Consumer<com.nvidia.rtxremix.TextureFromMemoryInfo> inspect) {
+        var textures = new RemixTextureStore(info -> {
+            inspect.accept(info);
+            return createTexture();
+        }, path -> createTexture(), liveTextures::remove);
         var materials = new RemixMaterialStore(info -> nextMaterial++, handle -> {}, textures);
         var backend = new RemixMeshStore.Backend() {
             @Override
