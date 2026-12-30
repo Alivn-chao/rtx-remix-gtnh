@@ -473,3 +473,7 @@ P0-3 · 检查本帧 F1 状态，不跨帧缓存。仅解除手部候选限制�
 ## 2026-12-30 · P0-3 将预热确认绑定到当前输出
 
 地形预热记录跟随 `CompositeDepthFrame.Target`（FBO、尺寸、深度类型和名称）。`prepareTerrainTarget` 先撤销旧记录，再仅收割可用查询。共享图像内存、尺寸或格式改变时 `acquireInterop` 也撤销记录。回退仍由同帧几何、颜色、深度和 GPU 检查决定。
+
+## 2026-12-30 · P0-3 纯玻璃深度与 F1 机房验证
+
+水和透明层玻璃共用 `DeferredTranslucentPass.canReuseDepth`，按最终驻留列表判定材质是否唯一。`TerrainComposite` 从本帧前后深度获得可见性，只有单一玻璃使用玻璃分类；邻域采样仍将未写入位置看作无表面。`glassPassDepthFrames` 与 `waterPassDepthFrames` 独立计数。

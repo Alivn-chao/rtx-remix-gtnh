@@ -61,7 +61,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool deferredWaterWritesDepth;
             uniform bool hostTranslucentDepthOnly;
             uniform bool hasGlass;
-            uniform bool waterPassDepth;
+            uniform bool translucentPassDepth;
             uniform bool hasTranslucentFallback;
             uniform vec2 clipPlanes;
             uniform float remixFarPlane;
@@ -310,16 +310,16 @@ final class TerrainComposite implements AutoCloseable {
             bool surface(float depth) {
                 return depth > 0.0 && depth < 1.0;
             }
-            // A verified, depth-only, water-only pass leaves the original opaque depth
-            // in every untouched pixel. Such a pixel must also be dry for neighboring taps.
+            // A verified single-material Pass 1 leaves the original opaque depth in
+            // untouched pixels. Neighbor taps must also see no surface at those pixels.
             vec2 opticalAt(ivec2 pixel) {
                 vec2 front = texelFetch(waterMask, pixel, 0).rg;
-                if (!waterPassDepth) return front;
+                if (!translucentPassDepth) return front;
                 float before = texelFetch(opaqueDepth, pixel, 0).r;
-                return vec2(front.r < before ? front.r : 1.0, 0.0);
+                return front.r < before ? vec2(front.r, hasGlass ? 1.0 : 0.0) : vec2(1.0, 0.0);
             }
             float opticalDepthAt(vec2 point) {
-                if (!waterPassDepth) return texture(waterMask, point).r;
+                if (!translucentPassDepth) return texture(waterMask, point).r;
                 ivec2 size = textureSize(waterMask, 0);
                 return opticalAt(clamp(ivec2(point * vec2(size)), ivec2(0), size - 1)).r;
             }
@@ -1633,7 +1633,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int deferredWater;
     private final int deferredWaterWritesDepth;
     private final int hostTranslucentDepthOnly;
-    private final int hasGlass, waterPassDepth;
+    private final int hasGlass, translucentPassDepth;
     private final int hasTranslucentFallback;
     private int depthCopy;
     private int weatherDepth;
@@ -1671,7 +1671,7 @@ final class TerrainComposite implements AutoCloseable {
     private int afterWaterColor;
     private int beforeWaterDepth;
     private int afterWaterDepth;
-    private boolean waterBeforeCaptured, waterDepthPair;
+    private boolean translucentBeforeCaptured, translucentDepthPair;
     private int beforeHandColor;
     private int handDepth;
     private boolean handBackground;
@@ -1788,7 +1788,7 @@ final class TerrainComposite implements AutoCloseable {
         deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
         hostTranslucentDepthOnly = glGetUniformLocation(program, "hostTranslucentDepthOnly");
         hasGlass = glGetUniformLocation(program, "hasGlass");
-        waterPassDepth = glGetUniformLocation(program, "waterPassDepth");
+        translucentPassDepth = glGetUniformLocation(program, "translucentPassDepth");
         hasTranslucentFallback = glGetUniformLocation(program, "hasTranslucentFallback");
         glProgramUniform1i(program, glGetUniformLocation(program, "remixColor"), 0);
         glProgramUniform1i(program, glGetUniformLocation(program, "remixDepth"), 1);
@@ -1902,7 +1902,7 @@ final class TerrainComposite implements AutoCloseable {
 
     void discardLateRasterCheckpoint() {
         lateRaster = null;
-        waterBeforeCaptured = waterDepthPair = false;
+        translucentBeforeCaptured = translucentDepthPair = false;
         handBackground = false;
         handDrawn = false;
         nativeHandOwned = false;
@@ -1968,13 +1968,13 @@ final class TerrainComposite implements AutoCloseable {
                 && !glIsEnabled(GL_SCISSOR_TEST);
     }
 
-    int waterPassDepth(CompositeDepthFrame.Target target) {
-        return waterDepthPair && canCaptureDeferredRaster(target) ? afterWaterDepth : 0;
+    int translucentPassDepth(CompositeDepthFrame.Target target) {
+        return translucentDepthPair && canCaptureDeferredRaster(target) ? afterWaterDepth : 0;
     }
 
     void captureDeferredTranslucency(CompositeDepthFrame.Target target, boolean after, boolean depthOnly) {
-        boolean pair = after && depthOnly && waterBeforeCaptured;
-        waterBeforeCaptured = waterDepthPair = false;
+        boolean pair = after && depthOnly && translucentBeforeCaptured;
+        translucentBeforeCaptured = translucentDepthPair = false;
         int width = target.width(), height = target.height();
         boolean captureColor = !after || !depthOnly;
         if (!after && beforeWaterColor == 0) beforeWaterColor = makeColorCopy(width, height);
@@ -2000,8 +2000,8 @@ final class TerrainComposite implements AutoCloseable {
         }
         copyHostDepth(target, after ? afterWaterDepth : beforeWaterDepth, width, height);
         if (lateRaster != null && lateRaster.target().equals(target)) {
-            waterBeforeCaptured = !after;
-            waterDepthPair = pair;
+            translucentBeforeCaptured = !after;
+            translucentDepthPair = pair;
         }
     }
 
@@ -2610,7 +2610,7 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, hostTranslucentDepthOnly,
                     lateTranslucency != null && lateTranslucency.hostDepthOnly() ? 1 : 0);
             glProgramUniform1i(program, hasGlass, physicalMask && lateTranslucency.glass() ? 1 : 0);
-            glProgramUniform1i(program, waterPassDepth, physicalMask && lateTranslucency.mask() == afterWaterDepth ? 1 : 0);
+            glProgramUniform1i(program, translucentPassDepth, physicalMask && lateTranslucency.mask() == afterWaterDepth ? 1 : 0);
             glProgramUniform1i(program, repairEdges,
                     DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);
             glBindVertexArray(vao);
@@ -3167,7 +3167,7 @@ final class TerrainComposite implements AutoCloseable {
     }
 
     private void releaseCopies() {
-        waterBeforeCaptured = waterDepthPair = false;
+        translucentBeforeCaptured = translucentDepthPair = false;
         if (waterFramebuffer != 0) glDeleteFramebuffers(waterFramebuffer);
         if (waterDepth != 0) glDeleteTextures(waterDepth);
         if (terrainBeforeEntities != 0) glDeleteTextures(terrainBeforeEntities);

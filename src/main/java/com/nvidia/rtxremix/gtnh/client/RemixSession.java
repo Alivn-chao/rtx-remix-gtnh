@@ -345,6 +345,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean ANGELICA_CHESTS = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.angelicaChests", PRIMARY_SCENE ? "true" : "false"));
     private static final boolean REUSE_WATER_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseWaterPassDepth");
+    private static final boolean REUSE_GLASS_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseGlassPassDepth");
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
     private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
@@ -1755,13 +1756,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
             int mask = 0;
-            if (REUSE_WATER_DEPTH && celeritas && !cameraUnderwater && !distantTerrain
+            if ((glass ? REUSE_GLASS_DEPTH : REUSE_WATER_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
                     && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0
-                    && deferredPass.canReuseWaterDepth(translucentDepthOnly, coveredHostTranslucency,
-                            !deferredWaterGeometry.isEmpty(), glass, !deferredFallbackGeometry.isEmpty(),
-                            !unresolvedTranslucency.isEmpty())) {
-                mask = composite.waterPassDepth(target);
-                if (mask != 0 && pathStats != null) pathStats.waterDepthReused();
+                    && deferredPass.canReuseDepth(translucentDepthOnly, coveredHostTranslucency,
+                            !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
+                            !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty())) {
+                mask = composite.translucentPassDepth(target);
+                if (mask != 0 && pathStats != null) pathStats.passDepthReused(glass);
             }
             if (mask == 0) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();

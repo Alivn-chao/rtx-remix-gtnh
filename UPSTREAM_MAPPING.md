@@ -1312,3 +1312,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**　C。沿用上游共享图像重建、等待与合成顺序，复用 `GlInterop` 已有返回值。`RendererFrameCoordinator` 的 `prepareTarget` 在 Angelica 的不透明层前收割已完成查询，复用同一当前目标记录。仍不读取当前帧 GPU 结果来做 CPU 决策。
 - **Required Differences**　1.7.10 需在取得本帧输出前确定宿主颜色，异步编译期间不能以图像存在代替成功。以前更换深度附件仍保留成功状态，首次空帧也要等待 30 次绘制再重查。新目标与重建的共享图像都撤销旧状态，首次空帧在下一次符合条件的绘制重试，之后逐渐回到旧间隔。若可先拿到可靠的同帧输出再跳过宿主层，可移除预热门控。
 - **Tests**　RTX 5070 离屏独立复现原版查询未就绪，测试专用 glFinish 后可收割；新增同尺寸更换深度、旧查询迟到和空帧恢复。JVM 389 + 180 通过。完整回归与隔离实机另记。
+
+## 2026-12-30 · P0-3 纯玻璃深度与 F1 机房验证
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e`，GTNewHorizons/Angelica `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6` 与 `dc59b57c7d7c4754f143da9f02713de65c066972`。实装 Runtime `2555bbc3`，C API `0.19.0`。
+- **Reference Files**　`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$isVanillaTerrainLayer`（含 translucent）、`RemixRenderer.acquireHostOutputTexture`、同目录 `gl/TextureOverlay.java#renderTextureOverlay`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer`，本地 `RemixSession.prepareDeferredTranslucentComposite`、`GeometryDepthMask.renderPhysicalTranslucency`、`TerrainComposite.opticalAt`。
+- **Porting Strategy**　C。沿用官方透明地形与最终图像合成顺序，复用 GTNH 已验证的纯水检查点。对仅有玻璃的 Pass 1 用同一对深度直接还原最近可见玻璃，无需先把同一批网格重画成 RG32F 遮罩。
+- **Required Differences**　GTNH 在确认光追输出前还需宿主深度。只有一次完整且已接管的写深度绘制、前后检查点有效、单一材质时，才用 after < before 判定可见前表面。普通玻璃标记为 1，水为 0。混合或缺失材质、额外绘制、含独立透明玻璃遮罩、DH、水下仍使用原路径。上游整帧接管可用后移除。
+- **Tests**　`TranslucentDrawListTest` 每种覆盖状态遍历 128 种条件，`FramePathStatsTest` 分开计数。`RenderOwnershipProbe.verifyPassDepth` 在 5070 对照玻璃与水分别使用 24 位和 32F 深度时的逐像素颜色、深度，检查遮挡、后绘制、无底水体散射、裁剪与不完整配对。游戏验证版本为此前的 `4c28712`。

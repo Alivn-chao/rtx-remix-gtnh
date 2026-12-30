@@ -96,8 +96,10 @@ final class RenderOwnershipProbe {
                 verifyGrazingWater(40, 20, false);
                 verifyGrazingWater(41, 24, true);
                 verifyGrazingWater(41, 24, true, true);
-                verifyWaterPassDepth(GL_DEPTH_COMPONENT24);
-                verifyWaterPassDepth(GL_DEPTH_COMPONENT32F);
+                for (boolean glass : new boolean[]{false, true}) {
+                    verifyPassDepth(GL_DEPTH_COMPONENT24, glass);
+                    verifyPassDepth(GL_DEPTH_COMPONENT32F, glass);
+                }
                 verifyGrazingWater(40, 40, false);
                 verifyCutoutFrameOverOptics(true);
                 verifyCutoutFrameOverOptics(false);
@@ -1088,17 +1090,17 @@ final class RenderOwnershipProbe {
         return 0.99952f + 0.000012f * (y - 20f);
     }
 
-    private static void verifyWaterPassDepth(int format) {
+    private static void verifyPassDepth(int format, boolean glass) {
         int fbo = glCreateFramebuffers();
         int color = texture(GL_RGBA8), depth = texture(format);
-        int rays = texture(GL_RGBA8), traced = texture(GL_R32F), replay = texture(GL_R32F);
+        int rays = texture(GL_RGBA8), traced = texture(GL_R32F), replay = texture(glass ? GL_RG32F : GL_R32F);
         glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, color, 0);
         glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glViewport(0, 0, WIDTH, 1);
         try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
             var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
-            var camera = CameraInfoParameterizedEXT.builder().forward(0, 0, 1).right(1, 0, 0).up(0, 1, 0).build();
+            var camera = CameraInfoParameterizedEXT.builder().forward(0, -1, 0).right(1, 0, 0).up(0, 0, 1).build();
             int[] host = new int[WIDTH], tracedColor = new int[WIDTH], reference = new int[WIDTH];
             float[] before = new float[WIDTH], mask = new float[WIDTH], referenceDepth = new float[WIDTH];
             Arrays.fill(host, HOST_BACKGROUND);
@@ -1106,56 +1108,65 @@ final class RenderOwnershipProbe {
             Arrays.fill(before, OPAQUE);
             Arrays.fill(mask, 1f);
             Arrays.fill(mask, 6, 15, WATER);
-            // Dry pixel, near shore and a submerged water surface hidden behind a foreground block.
+            // Dry pixel and a surface hidden behind a foreground block.
             before[5] = before[6] = 0.45f;
+            before[10] = 1f; // No bottom: water scatters daylight here, but glass must not.
             var after = before.clone();
             for (int x = 0; x < WIDTH; x++) after[x] = Math.min(before[x], mask[x]);
             colors(rays, tracedColor);
             depths(traced, after);
-            depths(replay, mask);
+            if (glass) {
+                try (var stack = stackPush()) {
+                    var surfaces = stack.mallocFloat(2 * WIDTH);
+                    for (float d : mask) surfaces.put(d).put(d < 1f ? 1f : 0f);
+                    glTextureSubImage2D(replay, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, surfaces.flip());
+                }
+            } else depths(replay, mask);
             for (int trial = 0; trial < 2; trial++) {
                 host[12] = HOST_BACKGROUND;
                 colors(color, host);
                 depths(depth, before);
                 composite.captureTerrainPreview(target, true);
-                require(composite.checkpointLateRaster(target), "water depth checkpoint");
-                require(composite.waterPassDepth(target) == 0, "no stale mask");
+                require(composite.checkpointLateRaster(target), "Pass 1 depth checkpoint");
+                require(composite.translucentPassDepth(target) == 0, "no stale mask");
                 composite.captureDeferredTranslucency(target, false, false);
-                require(composite.waterPassDepth(target) == 0, "no unfinished mask");
+                require(composite.translucentPassDepth(target) == 0, "no unfinished mask");
                 depths(depth, after);
                 composite.captureDeferredTranslucency(target, true, true);
-                int captured = composite.waterPassDepth(target);
-                require(captured != 0, "paired water depths");
+                int captured = composite.translucentPassDepth(target);
+                require(captured != 0, "paired Pass 1 depths");
                 glEnable(GL_SCISSOR_TEST);
                 try {
-                    require(composite.waterPassDepth(target) == 0, "reject clipped target");
+                    require(composite.translucentPassDepth(target) == 0, "reject clipped target");
                 } finally {
                     glDisable(GL_SCISSOR_TEST);
                 }
                 host[12] = HOST_OVERLAY;
                 colors(color, host);
                 var state = new TerrainComposite.DeferredTranslucency(trial == 0 ? replay : captured,
-                        0, true, false, true, camera, 1, 0, true);
+                        0, true, glass, true, camera, 1, 1, true);
                 require(composite.drawTerrain(target, rays, traced, 0.05f, 256f, false, 0, 0, null,
-                        true, true, state, false), "water pass composite");
+                        true, true, state, false), "Pass 1 composite");
                 for (int x = 0; x < WIDTH; x++) {
                     if (trial == 0) {
                         reference[x] = readColor(x);
                         referenceDepth[x] = readDepth(x);
                     } else {
                         require(readColor(x) == reference[x] && readDepth(x) == referenceDepth[x],
-                                "water color/depth parity at " + x);
+                                "Pass 1 color/depth parity at " + x);
                     }
                 }
-                require(readColor(12) == HOST_OVERLAY && readColor(9) == RTX, "late overlay and water retained");
+                require(readColor(12) == HOST_OVERLAY && readColor(9) != HOST_BACKGROUND, "late overlay and optical surface retained");
+                require(readColor(10) != HOST_BACKGROUND && (readColor(10) == RTX) == glass,
+                        "glass must not inherit water scattering or lose its surface class");
             }
             composite.captureDeferredTranslucency(target, true, true);
-            require(composite.waterPassDepth(target) == 0, "unpaired end");
+            require(composite.translucentPassDepth(target) == 0, "unpaired end");
             composite.captureDeferredTranslucency(target, false, false);
             composite.captureDeferredTranslucency(target, true, false);
-            require(composite.waterPassDepth(target) == 0, "color pass cannot supply mask");
-            require(glGetError() == GL_NO_ERROR, "water mask OpenGL error");
-            System.out.println("PASS paired water depth matches replay " + format);
+            require(composite.translucentPassDepth(target) == 0, "color pass cannot supply mask");
+            require(glGetError() == GL_NO_ERROR, "Pass 1 mask OpenGL error");
+            System.out.println("PASS paired " + (glass ? "glass" : "water") + " depth matches replay " + format);
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);
@@ -1211,7 +1222,7 @@ final class RenderOwnershipProbe {
             if (!depthOnly) glClearTexImage(hostColor, 0, GL_RGBA, GL_UNSIGNED_BYTE, blue);
             composite.captureDeferredTranslucency(target, true, depthOnly);
             if (reuse) {
-                int pass = composite.waterPassDepth(target);
+                int pass = composite.translucentPassDepth(target);
                 require(pass != 0 && depthOnly, "river depth mask");
                 state = new TerrainComposite.DeferredTranslucency(pass, 0, true, false, true, camera, 0, 0, true);
             }

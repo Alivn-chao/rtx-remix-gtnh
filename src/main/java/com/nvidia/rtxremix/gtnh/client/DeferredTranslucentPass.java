@@ -14,9 +14,12 @@ final class DeferredTranslucentPass {
 
     // The final resident lists are collected after the second terrain preparation. A
     // changed or missing build must veto the reuse even if the original draw was owned.
-    boolean canReuseWaterDepth(boolean depthOnly, boolean complete, boolean water, boolean glass,
-            boolean fallback, boolean unresolved) {
-        return state == State.OWNED && depthOnly && complete && water && !glass && !fallback && !unresolved;
+    boolean canReuseDepth(boolean depthOnly, boolean complete, boolean water, boolean glass,
+            boolean clearGlass, boolean fallback, boolean unresolved) {
+        // Only a homogeneous Pass 1 can recover the surface class from a single
+        // depth delta. Cutout clear glass has a distinct, potentially hidden mask.
+        return state == State.OWNED && depthOnly && complete && water != glass
+                && !clearGlass && !fallback && !unresolved;
     }
     void requireHost() { state = State.HOST; }
 

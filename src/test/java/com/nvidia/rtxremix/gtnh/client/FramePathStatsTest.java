@@ -28,6 +28,14 @@ class FramePathStatsTest {
         assertFalse(report.contains("SKIPPED="));
     }
 
+    @Test void reportsHomogeneousDepthReuseSeparately() {
+        var stats = new FramePathStats();
+        stats.passDepthReused(false);
+        stats.passDepthReused(true);
+        stats.passDepthReused(true);
+        assertTrue(stats.status().contains("waterPassDepthFrames=1 glassPassDepthFrames=2"));
+    }
+
     @Test void proofAndDrawSamplesAdvanceIndependently() {
         var stats = new FramePathStats(3);
         assertTrue(stats.sampleDue());

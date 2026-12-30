@@ -163,20 +163,21 @@ class TranslucentDrawListTest {
     }
 
     @Test
-    void onlySingleCompleteWaterDrawCanReuseHostDepth() {
+    void onlySingleCompleteHomogeneousDrawCanReuseHostDepth() {
         var pass = new DeferredTranslucentPass();
-        assertFalse(pass.canReuseWaterDepth(true, true, true, false, false, false));
+        assertFalse(pass.canReuseDepth(true, true, true, false, false, false, false));
         for (var coverage : com.nvidia.rtxremix.core.ChunkManager.TranslucentCoverage.values()) {
             pass.reset();
             assertTrue(pass.begin());
-            assertFalse(pass.canReuseWaterDepth(true, true, true, false, false, false));
+            assertFalse(pass.canReuseDepth(true, true, true, false, false, false, false));
             pass.finish(coverage);
-            for (int mask = 0; mask < 64; mask++) {
-                assertEquals(coverage == OWNED && mask == 7, pass.canReuseWaterDepth((mask & 1) != 0,
-                        (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0, (mask & 16) != 0, (mask & 32) != 0));
+            for (int mask = 0; mask < 128; mask++) {
+                assertEquals(coverage == OWNED && (mask == 7 || mask == 11), pass.canReuseDepth(
+                        (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0,
+                        (mask & 16) != 0, (mask & 32) != 0, (mask & 64) != 0), coverage + "/" + mask);
             }
             assertFalse(pass.begin());
-            assertFalse(pass.canReuseWaterDepth(true, true, true, false, false, false));
+            assertFalse(pass.canReuseDepth(true, true, true, false, false, false, false));
         }
     }
 
