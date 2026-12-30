@@ -1,12 +1,27 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import org.junit.jupiter.api.Test;
+import com.nvidia.rtxremix.gtnh.client.FramePathStats.Early;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EarlyEntityProbeTest {
+    @Test
+    void hidingAndRestoringHudOnlyReleasesFramesWithoutStockHandWork() {
+        for (boolean hidden : new boolean[]{false, true, false}) {
+            assertEquals(hidden ? null : Early.HAND,
+                    RemixSession.firstPersonBlocker(true, true, hidden, false, false, false));
+            assertEquals(hidden ? Early.PLAYER_SHADOW : Early.HAND,
+                    RemixSession.firstPersonBlocker(true, true, hidden, false, false, true));
+            assertEquals(Early.HAND, RemixSession.firstPersonBlocker(true, false, hidden, false, false, false));
+            assertEquals(Early.HAND, RemixSession.firstPersonBlocker(true, true, hidden, true, false, false));
+            assertEquals(Early.HAND, RemixSession.firstPersonBlocker(true, true, hidden, false, true, false));
+            assertEquals(null, RemixSession.firstPersonBlocker(false, false, hidden, false, false, false));
+        }
+    }
+
     @Test
     void onlyProportionalReducedDepthCanEnterTheExperiment() {
         assertTrue(RemixSession.pass0Resolution(1280, 720, 1280, 720, false));

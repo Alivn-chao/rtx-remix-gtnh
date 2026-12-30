@@ -350,6 +350,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean PRIMARY_SCENE = RemixClient.primarySceneEnabled();
     private static final boolean ANGELICA_CHESTS = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.angelicaChests", PRIMARY_SCENE ? "true" : "false"));
+    private static final boolean REUSE_WATER_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseWaterPassDepth");
+    private static final boolean REUSE_GLASS_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseGlassPassDepth");
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
     private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
@@ -370,6 +372,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             && RemixClient.booleanProperty("rtxremix.gtnh.directOwnedOptics", true);
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE
             && RemixClient.booleanProperty("rtxremix.gtnh.captureFirstPerson", true);
+    private static final boolean PASS0_HIDDEN_HAND = Boolean.getBoolean("rtxremix.gtnh.pass0HiddenHand");
     private static final boolean NATIVE_FIRST_PERSON_HAND = CAPTURE_FIRST_PERSON
             && RemixClient.booleanProperty("rtxremix.gtnh.nativeFirstPersonHand", true);
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
@@ -892,6 +895,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         pass0TranslucentChecked = false;
     }
 
+    // EntityRenderer.renderHand omits the stock item and bare arm under F1.
+    // A missing checkpoint, empty inventory slot or failed capture proves nothing.
+    static Early firstPersonBlocker(boolean capture, boolean hiddenHandPass0, boolean hideGui,
+            boolean screenOpen, boolean anaglyph, boolean playerShadow) {
+        if (!capture) return null; // Existing explicit no-hand experiment.
+        if (!hiddenHandPass0 || !hideGui || screenOpen || anaglyph) return Early.HAND;
+        // F1 does not suppress the local player's off-frustum shadow pass.
+        return playerShadow ? Early.PLAYER_SHADOW : null;
+    }
+
     private Early earlyBlocker(Minecraft game, TerrainSection.TranslucentDraw translucentDraws) {
         pass0OwnedOptics = false;
         requireHostTileProof = false;
@@ -905,9 +918,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || !pass0Images(angelicaDepthOnlyTarget, outputWidth, outputHeight, traceWidth, traceHeight)) {
             return Early.COVERAGE;
         }
-        if (CAPTURE_FIRST_PERSON || cameraUnderwater || game.gameSettings.thirdPersonView != 0
+        if (cameraUnderwater || game.gameSettings.thirdPersonView != 0
                 || game.renderViewEntity != game.thePlayer || !supportsAtmosphere(game)
                 || !(game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f)) return Early.VIEW;
+        var pending = firstPersonBlocker(CAPTURE_FIRST_PERSON, PASS0_HIDDEN_HAND, game.gameSettings.hideGUI,
+                game.currentScreen != null, game.gameSettings.anaglyph, FIRST_PERSON_PLAYER_SHADOW);
+        if (pending != null) return pending;
         if (game.theWorld.loadedEntityList.size() - 1 > EarlyEntityProbe.LIMIT) return Early.ENTITIES;
         var builds = pass0Translucency.capture(translucentDraws);
         if (builds == null) return Early.TRANSLUCENT;
@@ -1057,6 +1073,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private Opaque opaqueMode() {
         if (pass0Target != null || angelicaDepthOnlyTarget == null) return Opaque.UNAVAILABLE;
+        if (!composite.matchedTerrain()) return Opaque.COVERAGE;
         // Vanilla DH fades the host color until both layers are ready.
         if (distantTerrain && !separateDistantLayers() && !cameraUnderwater) return Opaque.DISTANT;
         if (angelicaTerrainCoverage != null && sectionColorCoverage.needsPreview()) return Opaque.PREVIEW;
@@ -1071,7 +1088,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     boolean shouldSkipTranslucentSort(Minecraft game, int x, int y, int z, Object owner, int buildTime) {
-        if (!SKIP_TRANSLUCENT_SORT || deferredTranslucencyFailed || game.renderViewEntity == null) return false;
+        if (!SKIP_TRANSLUCENT_SORT || deferredTranslucencyFailed || game.renderViewEntity == null
+                || !composite.matchedTerrain()) return false;
         boolean water = waterAllowed(game);
         boolean glass = glassAllowed(game);
         if (!water && !glass) return false;
@@ -1123,7 +1141,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     private boolean wantsAngelicaEntityDepthOnly() {
         if (stagedEntities || keepTileModelColor || !ANGELICA_ENTITY_DEPTH_ONLY || !RemixClient.angelicaLoaded()
-                || !composite.hasCoveredTerrainPreview()) return false;
+                || !composite.canSuppressHostColor()) return false;
         var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
         return target != null && composite.hasCoveredTerrainPreview(target);
     }
@@ -1154,6 +1172,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         var minecraft = frame.minecraft();
         var framebuffer = minecraft.getFramebuffer();
         var target = canPresent(minecraft) ? currentCompositeTarget(framebuffer) : null;
+        composite.prepareTerrainTarget(target);
         if (target == null) {
             if (DIAGNOSTICS && !loggedUnavailableFrame) {
                 RemixClient.LOG.info("RTX frame unavailable: missing or incompatible draw framebuffer={}",
@@ -1743,10 +1762,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!glass && deferredWaterGeometry.isEmpty()) return null;
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
-            if (specialMask == null) specialMask = new GeometryDepthMask();
-            int mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
-                    deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
-                    : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+            int mask = 0;
+            if ((glass ? REUSE_GLASS_DEPTH : REUSE_WATER_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
+                    && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0
+                    && deferredPass.canReuseDepth(translucentDepthOnly, coveredHostTranslucency,
+                            !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
+                            !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty())) {
+                mask = composite.translucentPassDepth(target);
+                if (mask != 0 && pathStats != null) pathStats.passDepthReused(glass);
+            }
+            if (mask == 0) {
+                if (specialMask == null) specialMask = new GeometryDepthMask();
+                mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
+                        deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
+                        : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+            }
             if (mask == 0) return null;
             int fallback = 0;
             if (!deferredFallbackGeometry.isEmpty() || !unresolvedTranslucency.isEmpty()) {
@@ -2441,7 +2471,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 capture = worldFrame.beginDeferredTranslucent(target, () -> composite.captureDeferredTranslucency(target, false, false));
                 translucentPassStatus = "frame target mismatch";
                 if (capture != null && beforeDraw != null) {
-                    if (composite.hasCoveredTerrainPreview(target) && (!distantTerrain || separateDistantLayers())) {
+                    if (!composite.matchedTerrain()) {
+                        capturedStatus = "captured with host color (waiting for RTX terrain)";
+                    } else if (composite.hasCoveredTerrainPreview(target) && (!distantTerrain || separateDistantLayers())) {
                         var coverage = terrain.translucentCoverage(beforeDraw, water, glass);
                         if (pathStats != null) pathStats.translucent(coverage);
                         if (coverage == ChunkManager.TranslucentCoverage.OWNED) {
@@ -2622,7 +2654,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void acquireInterop(InteropInfo frame) {
-        interop.recreateImagesIf(frame);
+        // A same-size allocation can still replace the underlying Vulkan images.
+        if (interop.recreateImagesIf(frame)) composite.resetCoverage();
         interop.waitForVk(frame);
         boolean resized = outputWidth != frame.width || outputHeight != frame.height
                 || traceWidth != frame.depthWidth || traceHeight != frame.depthHeight;

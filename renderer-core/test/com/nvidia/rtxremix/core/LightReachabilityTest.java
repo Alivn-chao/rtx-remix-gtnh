@@ -38,6 +38,28 @@ class LightReachabilityTest {
         assertTrue(reach.reachable(4, 4, 8));
     }
 
+    @Test void returningFromSolidOrUnloadedCameraCellsRebuildsAnUnchangedRoom() {
+        for (int invalid : new int[]{15, 16}) {
+            var reach = new LightReachability();
+            reach.replace(null, corridor(-16, false));
+            reach.replace(null, corridor(0, false));
+            assertTrue(reach.ensureReachabilityOnce(1, 4, 3, false));
+            assertFalse(reach.reachable(-5, 4, 8));
+            assertTrue(reach.ensureReachabilityOnce(invalid, 4, 3, false));
+            assertEquals(invalid == 15 ? "blocked-seed" : "no-seed", reach.status());
+            assertFalse(reach.canFilter());
+            assertTrue(reach.reachable(-5, 4, 8));
+            assertFalse(reach.ensureReachabilityOnce(invalid, 4, 3, false));
+
+            // No terrain publication or light edit occurs while crossing back.
+            assertTrue(reach.ensureReachabilityOnce(-1, 4, 3, false));
+            assertTrue(reach.complete());
+            assertFalse(reach.reachable(-5, 4, 8));
+            assertTrue(reach.reachable(1, 4, 3));
+            assertFalse(reach.ensureReachabilityOnce(1, 4, 3, false));
+        }
+    }
+
     @Test void unchangedOpacityReusesFloodAndOpeningOrMovingThroughPartitionReseeds() {
         var reach = new LightReachability();
         var left = corridor(-16, false);

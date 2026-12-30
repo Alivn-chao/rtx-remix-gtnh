@@ -17,6 +17,7 @@ class RuntimeSamplingTest {
     private static Map<String, String> sparse() {
         return new HashMap<>(Map.of(
                 "rtx.sparseRendering.enableSparseRendering", "True",
+                "rtx.sparseRendering.mode", "1",
                 "rtx.upscalerType", "1",
                 "rtx.enableRayReconstruction", "True",
                 "rtx.integrateIndirectMode", "3",
@@ -25,6 +26,29 @@ class RuntimeSamplingTest {
                 "rtx.sparseRendering.samplingRateResolutionExponent", "1",
                 "rtx.sparseRendering.maxSamplingRate", "0.75",
                 "rtx.sparseRendering.quality", "0.5"));
+    }
+
+    @Test void sparseModeCanDisableThePassEvenWhenTheEnableFlagIsSet() {
+        var options = sparse();
+        String mode = "rtx.sparseRendering.mode";
+        for (String active : new String[]{"1", "2"}) {
+            options.put(mode, active);
+            assertTrue(SparseSamplingReference.describe(new RuntimeSampling(options::get), 2227, 1238)
+                    .endsWith("configGate=check-device-and-capacity"));
+        }
+        options.put(mode, "0");
+        options.put("rtx.sparseRendering.quality", "1");
+        assertTrue(SparseSamplingReference.describe(new RuntimeSampling(options::get), 2227, 1238)
+                .endsWith("configGate=disabled"));
+        for (String unknown : new String[]{"3", "True", "", "-1"}) {
+            options.put(mode, unknown);
+            assertTrue(SparseSamplingReference.describe(new RuntimeSampling(options::get), 2227, 1238)
+                    .endsWith("configGate=n/a"));
+        }
+        options.remove(mode);
+        options.put("rtx.sparseRendering.enableSparseRendering", "False");
+        assertTrue(SparseSamplingReference.describe(new RuntimeSampling(options::get), 2227, 1238)
+                .endsWith("configGate=disabled"));
     }
 
     @Test void sparseReferenceUsesTraceExtentAndLogQualityRatherThanOutputSize() {

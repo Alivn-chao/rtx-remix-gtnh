@@ -373,12 +373,14 @@ public final class LightReachability {
             if (dirty || start == null || !start.connects(epoch, i)) {
                 clearQueue();
                 dirty = complete = boundary = false;
+                // Even a failed seed abandons the old component. Otherwise returning to
+                // any of its cells could reuse examined bits with an empty work queue.
+                epoch++;
                 if (start == null || start.blocked(i)) {
                     fallback = start == null ? "no-seed" : "blocked-seed";
                     return prior;
                 }
                 fallback = "building";
-                epoch++;
                 offer(start, i);
             }
         }

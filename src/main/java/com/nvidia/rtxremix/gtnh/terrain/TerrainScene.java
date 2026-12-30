@@ -373,7 +373,7 @@ public final class TerrainScene {
                     if (machines != null) visibleMachines.add(machines);
                     if (solidLeaves != null) distantLeaves.add(solidLeaves);
                     if (water != null) visibleWater.add(water);
-                    if (gatherLights) lights.gather(data.lightSources(), data.mergedAway());
+                    if (gatherLights) lights.gather(data.lightSources(), data.mergedAway(), data.reach());
                 }, visibleClearGlass::add);
         lights.draw();
         if (atlas != null) atlas.animations.flush();
@@ -507,10 +507,11 @@ public final class TerrainScene {
                     || (glass == null && (groupMask & (1 << DrawGroup.GLASS.ordinal())) != 0);
             DepthGeometry fallbackDepth = needFallback
                     ? uploadTranslucentFallback(section, surfaces, water == null, glass == null) : null;
+            var uniqueLights = BlockLights.uniqueSources(meshLights);
             return new TerrainSectionMeshes<>(opaque, decal, leaves, water, glass, clearGlass,
                     fallbackDepth,
-                    new SectionData(BlockLights.uniqueSources(meshLights), usage.finishSection(atlasCells),
-                            lighting.mergedAway(), lighting.mask()));
+                    new SectionData(uniqueLights, usage.finishSection(atlasCells),
+                            lighting.mergedAway(), lighting.mask(), lights.sectionReach(uniqueLights)));
         } catch (RuntimeException | LinkageError error) {
             if (decal != null) discardLayerAfterFailure(error, decal);
             if (clearNative != null) discardLayerAfterFailure(error, clearNative);
@@ -967,7 +968,7 @@ public final class TerrainScene {
     public String lightSelectionStatus() { return lights.selectionStatus(); }
 
     private record SectionData(List<BlockLights.Source> lightSources, AtlasCellUsage.Section atlasCells,
-                               int mergedAway, LightReachability.Section mask) {}
+                               int mergedAway, LightReachability.Section mask, BlockLights.SectionReach reach) {}
 
     public static Layer waterLayer(BiomeGenBase biome) {
         if (BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP)) return Layer.WATER_SWAMP;

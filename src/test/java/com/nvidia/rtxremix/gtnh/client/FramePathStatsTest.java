@@ -8,6 +8,8 @@ class FramePathStatsTest {
     @Test void separatesConditionallySubmittedBatchesFromDepthOnlyAndFullColor() {
         var stats = new FramePathStats();
         stats.early(FramePathStats.Early.OPTICS);
+        stats.early(FramePathStats.Early.HAND);
+        stats.early(FramePathStats.Early.PLAYER_SHADOW);
         stats.early(FramePathStats.Early.CANDIDATE);
         stats.opaque(FramePathStats.Opaque.QUERY);
         stats.opaque(FramePathStats.Opaque.TILE_BACKGROUND);
@@ -16,12 +18,22 @@ class FramePathStatsTest {
         stats.late(true, true, false, false);
         String report = stats.status();
         assertTrue(report.contains("OPTICS=1"));
+        assertTrue(report.contains("HAND=1"));
+        assertTrue(report.contains("PLAYER_SHADOW=1"));
         assertTrue(report.contains("CANDIDATE=1"));
         assertTrue(report.contains("QUERY=1"));
         assertTrue(report.contains("TILE_BACKGROUND=1"));
         assertTrue(report.contains("DEPTH_ONLY=2"));
         assertTrue(report.contains("late checks=1 optics=1 models=1 host=0 weather=0"));
         assertFalse(report.contains("SKIPPED="));
+    }
+
+    @Test void reportsHomogeneousDepthReuseSeparately() {
+        var stats = new FramePathStats();
+        stats.passDepthReused(false);
+        stats.passDepthReused(true);
+        stats.passDepthReused(true);
+        assertTrue(stats.status().contains("waterPassDepthFrames=1 glassPassDepthFrames=2"));
     }
 
     @Test void proofAndDrawSamplesAdvanceIndependently() {
@@ -60,6 +72,21 @@ class FramePathStatsTest {
         }
         assertTrue(stats.status().contains("terrainChecks=10 terrainFull=1 terrainPartial=1 terrainReject=5 "
                 + "terrainDirectGroups=7 terrainGroups=28"), stats.status());
+    }
+
+    @Test void nativeHandChecksNeverClaimRawDirectOutput() {
+        var stats = new FramePathStats(1);
+        var hand = FramePathStats.Proof.HAND_CHECKPOINTS;
+        for (int i = 0; i < 10; i++) stats.check(hand);
+        stats.proof(hand, 2, 8, 8);
+        stats.proof(hand, 0, 8, 8);
+        stats.proof(hand, 8, 8, 8);
+        stats.proof(hand, Integer.MIN_VALUE, 8, 8);
+        stats.proof(hand, 0, 7, 8);
+        stats.proof(hand, 9, 8, 8);
+        String status = stats.status();
+        assertTrue(status.contains("handChecks=10 handSamples=6 handInvalid=3 handVerifiedGroups=14 handTotalGroups=48"), status);
+        assertTrue(status.contains("gpuProofLatePass=0 lateReject=0 regionalSamples=0 directGroups=0"), status);
     }
 
     @Test void hostOnlyRejectionsDoNotCountAsMixedOrAsFullFrameApprovals() {
