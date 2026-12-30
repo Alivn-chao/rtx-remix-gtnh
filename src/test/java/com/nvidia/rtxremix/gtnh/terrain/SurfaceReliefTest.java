@@ -69,6 +69,15 @@ class SurfaceReliefTest {
     }
 
     @Test
+    void animatedMaterialFollowsInitialAtlasOwnershipIndependentlyOfEmissionTint() {
+        var sidecar = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
+        assertFalse(AtlasMaterials.needsAutoPbrMaterial(sidecar, true));
+        assertTrue(AtlasMaterials.needsAutoPbrMaterial(sidecar, false));
+        assertTrue(AtlasMaterials.needsAutoPbrMaterial(null, true));
+        assertTrue(AtlasMaterials.needsAutoPbrMaterial(null, false));
+    }
+
+    @Test
     void readsAuthoredLabPbrIndependentOfProceduralReliefAndSamplesFirstFrameOfAnimatedStrips() {
         assertTrue(AtlasMaterials.shouldReadNormal(true, null));
         assertTrue(AtlasMaterials.shouldReadSpecular(true, "minecraft"));

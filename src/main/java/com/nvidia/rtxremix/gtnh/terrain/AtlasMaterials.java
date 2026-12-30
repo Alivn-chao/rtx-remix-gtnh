@@ -218,11 +218,10 @@ final class AtlasMaterials implements AutoCloseable {
                         animatedPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), pbrTile);
                     }
                 }
-                if (sprite.getFrameCount() > 1 && autoPbr != null
-                        && ((normalMap == null && glassNormal == null) || specular == null || vertexTintedAe2)) {
+                if (sprite.getFrameCount() > 1 && autoPbr != null) {
                     var autoTile = buildAnimatedAutoPbrTile(sprite, atlasWidth, atlasHeight, width, height,
                             autoPbr, normalMap == null && glassNormal == null,
-                            specular == null || vertexTintedAe2);
+                            needsAutoPbrMaterial(specular, loadAuthoredPbr));
                     if (autoTile != null) {
                         animatedAutoPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), autoTile);
                     }
@@ -961,6 +960,12 @@ final class AtlasMaterials implements AutoCloseable {
         return loadAuthoredPbr || "appliedenergistics2".equals(domain);
     }
 
+    // AE2 may read a specular sidecar solely for emission. Keep the same material
+    // ownership on the initial blit and every subsequent animated texture patch.
+    static boolean needsAutoPbrMaterial(BufferedImage specular, boolean writeAuthoredSpecular) {
+        return specular == null || !writeAuthoredSpecular;
+    }
+
     static byte authoredMetallic(int argb) {
         return (byte) (((argb >>> 8) & 255) >= 230 ? 255 : 0);
     }
@@ -1623,7 +1628,7 @@ final class AtlasMaterials implements AutoCloseable {
                     ? padTransparentLeafColors(albedo, atlasWidth, originX, originY, endX, endY) : 0;
             boolean inPbrBounds = left >= 0 && top >= 0 && right > left && bottom > top;
             boolean useAutoPbrNormal = n == null && glassNormal == null && autoPbr != null;
-            boolean useAutoPbrMaterial = (s == null || !writeAuthoredSpecular) && autoPbr != null;
+            boolean useAutoPbrMaterial = autoPbr != null && needsAutoPbrMaterial(s, writeAuthoredSpecular);
             boolean writeNormal = (n != null || relief != null || glassNormal != null || autoPbr != null) && inPbrBounds;
             boolean writeHeight = authoredHeight && n != null && inPbrBounds;
             boolean writeRoughness = ((s != null && writeAuthoredSpecular) || relief != null || autoPbr != null) && inPbrBounds;
