@@ -1288,3 +1288,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - Porting Strategy — B。src/main/java/com/nvidia/rtxremix/gtnh/terrain/TerrainScene.upload 和 BlockLights.gather 在逐灯筛选前做区段判定，复用核心 TerrainLightReach.shouldDraw。
 - Required Differences — GTNH 合并面灯、规则偏移和用户强度会跨越固定区段半径。采用最近可能距离与最大缩放功率，保留近处配额和迟滞，不裁几何。
 - Tests — BlockLightsTest 覆盖回程、静止调整、静音和跨界矩形。
+
+## P0-3 · 隐藏手部时的提前提交
+
+- Upstream Reference — NVIDIA rtx-remix-minecraft 106a11a1be95714b9321a28eec35bbcdff5f9abe 与配对 bf4d8711020e01953bed13fa0eb13122ae79190e，Runtime 2555bbc3，C API 0.19.0。
+- Reference Files — versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java 提交实体帧前后对 entity/RemixFirstPersonPass.hasPendingCapture 和 submitPending 的调用，以及 gl/TextureOverlay.renderTextureOverlay。检查了同版本测试树的 RemixFirstPersonPassTest 和历史 40b5ca4。
+- Porting Strategy — C。src/main/java/com/nvidia/rtxremix/gtnh/client/RemixSession.earlyBlocker 先判定是否仍有待处理手部，复用既有场景提交、GPU 检验与宿主回退。FramePathStats 区分 HAND、PLAYER_SHADOW 和 VIEW。
+- Required Differences — 1.7.10 的 EntityRenderer.renderHand 在地形之后。F1 阻止 renderItemInFirstPerson，但 ForgeHooksClient.renderFirstPersonHand 和覆盖层仍由宿主处理。RemixClient.renderOpaqueEntities 在地形后调用 OffFrustumEntityPass.sweep，玩家投影开启时不能靠隐藏 HUD 证明采集完整。后续若有同帧提前采集凭据可放宽。
+- Tests — EarlyEntityProbeTest 和 FramePathStatsTest 验证开关与计数。RenderOwnershipProbe.verifyEarlyPass0Fallback 独立检查同步帧 GPU 回退，未在游戏中验证 F1。

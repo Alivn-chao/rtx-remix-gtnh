@@ -8,6 +8,8 @@ class FramePathStatsTest {
     @Test void separatesConditionallySubmittedBatchesFromDepthOnlyAndFullColor() {
         var stats = new FramePathStats();
         stats.early(FramePathStats.Early.OPTICS);
+        stats.early(FramePathStats.Early.HAND);
+        stats.early(FramePathStats.Early.PLAYER_SHADOW);
         stats.early(FramePathStats.Early.CANDIDATE);
         stats.opaque(FramePathStats.Opaque.QUERY);
         stats.opaque(FramePathStats.Opaque.TILE_BACKGROUND);
@@ -16,6 +18,8 @@ class FramePathStatsTest {
         stats.late(true, true, false, false);
         String report = stats.status();
         assertTrue(report.contains("OPTICS=1"));
+        assertTrue(report.contains("HAND=1"));
+        assertTrue(report.contains("PLAYER_SHADOW=1"));
         assertTrue(report.contains("CANDIDATE=1"));
         assertTrue(report.contains("QUERY=1"));
         assertTrue(report.contains("TILE_BACKGROUND=1"));

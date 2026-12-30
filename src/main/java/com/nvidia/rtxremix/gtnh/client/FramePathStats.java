@@ -6,7 +6,7 @@ import com.nvidia.rtxremix.core.ChunkManager;
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
     enum Proof { EARLY, LATE, MIXED, HOST_OPTICS, OPAQUE_TERRAIN, HAND_CHECKPOINTS }
-    enum Early { OPTICS, COVERAGE, VIEW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
+    enum Early { OPTICS, COVERAGE, VIEW, HAND, PLAYER_SHADOW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
     enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
     private final long[] early = new long[Early.values().length];
     private final long[] opaque = new long[Opaque.values().length];

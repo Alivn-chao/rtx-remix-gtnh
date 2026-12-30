@@ -604,3 +604,5 @@ GTNH 2.9.3 与 Angelica 2.2.53 依赖下已完成构建和离屏检查。自定�
 预热保护覆盖 Angelica 不透明层、实体与箱子、透明层和排序。未引入同步查询。3060 精简实例已验证地面头颅透明外壳修复，后续预热保护尚需冷启动实测，完整包、动态外层与移动视角另验。
 
 P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面灯的区段沿用逐灯路径。关闭距离筛选时不建缓存。
+
+隐藏手部实验仅供配对验证。两组都设置 -Drtxremix.gtnh.firstPersonPlayerShadow=false，B 组额外设置 -Drtxremix.gtnh.pass0HiddenHand=true。前者会去掉本地玩家投影，不建议日常关闭。保留 captureFirstPerson=true。默认投影开启时 F1 保留后期路径。

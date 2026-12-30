@@ -1123,3 +1123,5 @@ A/B 各有 30/28 个完整秒落在计时段的设备样本，GPU 负载中位�
 - Java 25、2.9.0 依赖，384 + 180 项 JVM 通过，reobfJar 成功。AMD Radeon(TM) Graphics 4.5 Core 25.8.1.250617，RenderOwnershipProbe 默认、混合光学且关闭深度借用、稀疏颜色加不透明分区、前两组开关组合、混合加稀疏加不透明分区并开启 nativeHandRegions 和 reuseWaterPassDepth（保留借用），各 62 组通过。包括预热、确认、重置和单轴缩放。NightCutoutProbe 224 项通过。
 
 P0-1 · Java 25，2.9.0 依赖，386 + 180 项 JVM 通过，reobfJar 成功。128 支火把在 64 格参考距离下往返，skippedBySection 为 128 → 0 → 128，实际入选为 0 → 128 → 0。该指标统计跳过逐灯检查的源数，包含已静音项。未测游戏 FPS。
+
+P0-3 · 2.9.0 和 2.9.3 依赖，Java 25，宿主 387 与核心 180 项各通过，无跳过。reobfJar SHA-256 均为 9e9033fab3c09addab461ad9f7b5db642517691c71f30044058aadfe26905da6。AMD 隐藏窗口 2.9.0 四组各 62 项、夜间 224 项，2.9.3 依赖组合另过 62 项。覆盖 Pass 0 未写入、低分辨率无效深度、宿主回退、恢复。尚未验证游戏内 F1 的候选比例、耗时或画质。

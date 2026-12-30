@@ -365,6 +365,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             && RemixClient.booleanProperty("rtxremix.gtnh.directOwnedOptics", true);
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE
             && RemixClient.booleanProperty("rtxremix.gtnh.captureFirstPerson", true);
+    private static final boolean PASS0_HIDDEN_HAND = Boolean.getBoolean("rtxremix.gtnh.pass0HiddenHand");
     private static final boolean NATIVE_FIRST_PERSON_HAND = CAPTURE_FIRST_PERSON
             && RemixClient.booleanProperty("rtxremix.gtnh.nativeFirstPersonHand", true);
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
@@ -887,6 +888,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         pass0TranslucentChecked = false;
     }
 
+    // EntityRenderer.renderHand omits the stock item and bare arm under F1.
+    // A missing checkpoint, empty inventory slot or failed capture proves nothing.
+    static Early firstPersonBlocker(boolean capture, boolean hiddenHandPass0, boolean hideGui,
+            boolean screenOpen, boolean anaglyph, boolean playerShadow) {
+        if (!capture) return null; // Existing explicit no-hand experiment.
+        if (!hiddenHandPass0 || !hideGui || screenOpen || anaglyph) return Early.HAND;
+        // F1 does not suppress the local player's off-frustum shadow pass.
+        return playerShadow ? Early.PLAYER_SHADOW : null;
+    }
+
     private Early earlyBlocker(Minecraft game, TerrainSection.TranslucentDraw translucentDraws) {
         pass0OwnedOptics = false;
         requireHostTileProof = false;
@@ -900,9 +911,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || !pass0Images(angelicaDepthOnlyTarget, outputWidth, outputHeight, traceWidth, traceHeight)) {
             return Early.COVERAGE;
         }
-        if (CAPTURE_FIRST_PERSON || cameraUnderwater || game.gameSettings.thirdPersonView != 0
+        if (cameraUnderwater || game.gameSettings.thirdPersonView != 0
                 || game.renderViewEntity != game.thePlayer || !supportsAtmosphere(game)
                 || !(game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f)) return Early.VIEW;
+        var pending = firstPersonBlocker(CAPTURE_FIRST_PERSON, PASS0_HIDDEN_HAND, game.gameSettings.hideGUI,
+                game.currentScreen != null, game.gameSettings.anaglyph, FIRST_PERSON_PLAYER_SHADOW);
+        if (pending != null) return pending;
         if (game.theWorld.loadedEntityList.size() - 1 > EarlyEntityProbe.LIMIT) return Early.ENTITIES;
         var builds = pass0Translucency.capture(translucentDraws);
         if (builds == null) return Early.TRANSLUCENT;
