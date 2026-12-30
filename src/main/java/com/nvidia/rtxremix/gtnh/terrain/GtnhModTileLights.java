@@ -398,7 +398,7 @@ final class GtnhModTileLights {
     }
 
     /** Cached reflection accessor per TileEntity class; zero reflection overhead on non-matching tiles. */
-    private static final class TileInspector {
+    static final class TileInspector {
         final Kind kind;
         final Method isOnlineMethod;
         final Field isOnlineField;
@@ -417,15 +417,16 @@ final class GtnhModTileLights {
         final Field nodeColorField;
         final Field jarAspectField;
         final Field jarAmountField;
-        final Field crucibleHeatField;
+        final Field heatField;
         final Field furnaceBurnTimeField;
         final Method getCurrentBlood;
         final Method isAltarActive;
         final Field ritualRunningField;
+        final Method isOvenMaster;
         final Method isOvenBurning;
         final Method hasLavaMethod;
 
-        private TileInspector(Kind kind, Class<?> type) {
+        TileInspector(Kind kind, Class<?> type) {
             this.kind = kind;
             if (kind == Kind.NONE) {
                 isOnlineMethod = null; isOnlineField = null; tierField = null; reactorStateField = null;
@@ -433,8 +434,9 @@ final class GtnhModTileLights {
                 getMetaTileEntity = null; isActiveMethod = null; getFrontFacing = null;
                 laserRedField = null; laserGreenField = null; laserBlueField = null;
                 nodeColorField = null; jarAspectField = null; jarAmountField = null;
-                crucibleHeatField = null; furnaceBurnTimeField = null; getCurrentBlood = null;
-                isAltarActive = null; ritualRunningField = null; isOvenBurning = null; hasLavaMethod = null;
+                heatField = null; furnaceBurnTimeField = null; getCurrentBlood = null;
+                isAltarActive = null; ritualRunningField = null; isOvenMaster = null;
+                isOvenBurning = null; hasLavaMethod = null;
                 return;
             }
             isOnlineMethod = findMethod(type, "isOnline");
@@ -454,12 +456,14 @@ final class GtnhModTileLights {
             nodeColorField = findField(type, "color");
             jarAspectField = findField(type, "aspect");
             jarAmountField = findField(type, "amount");
-            crucibleHeatField = findField(type, "heat");
+            heatField = findField(type, "heat");
             furnaceBurnTimeField = findField(type, "furnaceBurnTime", "burnTime");
             getCurrentBlood = findMethod(type, "getCurrentBlood");
             isAltarActive = findMethod(type, "isActive");
             ritualRunningField = findField(type, "isRunning");
-            isOvenBurning = findMethod(type, "isBurning");
+            boolean oven = kind == Kind.RAILCRAFT_COKE_OVEN || kind == Kind.RAILCRAFT_BLAST_FURNACE;
+            isOvenMaster = oven ? findMethod(type, "isMaster") : null;
+            isOvenBurning = oven ? findMethod(type, "isBurning") : null;
             hasLavaMethod = findMethod(type, "hasLava");
         }
 
@@ -502,8 +506,11 @@ final class GtnhModTileLights {
                         level = amount <= 0 ? 0f : Math.min(1f, amount / 64.0f);
                         if (amount > 0) rgbTint = readAspectColorRgb(tile);
                     }
-                    case TC_CRUCIBLE -> active = readInt(tile, crucibleHeatField, 0) > 150;
-                    case TC_ALCHEMY_FURNACE -> active = readInt(tile, furnaceBurnTimeField, 0) > 0;
+                    case TC_CRUCIBLE -> active = readInt(tile, heatField, 0) > 150;
+                    // TileAlchemyFurnaceAdvancedRenderer switches the fire texture only above 100 heat.
+                    case TC_ALCHEMY_FURNACE -> active = furnaceBurnTimeField != null
+                            ? readInt(tile, furnaceBurnTimeField, 0) > 0
+                            : readInt(tile, heatField, 0) > 100;
                     case TC_INFUSION_MATRIX -> active = readBool(tile, null, activeField, false);
                     case BLOOD_ALTAR -> {
                         active = readBool(tile, isAltarActive, null, false);
@@ -511,7 +518,10 @@ final class GtnhModTileLights {
                         level = blood <= 0 ? 0f : Math.min(1f, blood / 10000.0f);
                     }
                     case BLOOD_MASTER_STONE -> active = readBool(tile, null, ritualRunningField, false);
-                    case RAILCRAFT_COKE_OVEN, RAILCRAFT_BLAST_FURNACE -> active = readBool(tile, isOvenBurning, null, false);
+                    // All casing tiles delegate isBurning() to the same controller.
+                    case RAILCRAFT_COKE_OVEN, RAILCRAFT_BLAST_FURNACE ->
+                            active = readBool(tile, isOvenMaster, null, false)
+                                    && readBool(tile, isOvenBurning, null, false);
                     case BOTANIA_POOL, BOTANIA_SPREADER, BOTANIA_TERRA_PLATE -> {
                         int mana = readInt(tile, getCurrentMana, 0);
                         int defaultCap = kind == Kind.BOTANIA_POOL ? 1_000_000
