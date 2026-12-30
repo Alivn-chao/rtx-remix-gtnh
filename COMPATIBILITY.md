@@ -618,3 +618,9 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 ## 2026-12-30 · P0-3 纯玻璃深度与 F1 机房验证
 
 `-Drtxremix.gtnh.reuseGlassPassDepth=true` 仅影响独立的纯玻璃 Pass 1，默认关闭，与 `reuseWaterPassDepth` 分开。不会把 IC2 等单独捕获的透明中心归入普通玻璃，也不对玻璃水叠层推断材质。无匹配证据时重画遮罩。实机效果待测。
+
+## 2026-12-31 · Antigravity 视觉更新与 P0 整合审查
+
+- Railcraft 9.17.39 的 `TileMultiBlock.readPacketData` 在客户端维护主块标志，部件共享燃烧状态。缺少主块或燃烧读取接口时跳过该灯。Thaumcraft 4.2.3.5 普通炉优先读 `furnaceBurnTime > 0`，高级炉对应 `heat > 100`，不套用坩埚阈值。
+- 只将绑定当前 `minecraft:textures/misc/enchanted_item_glint.png` 且使用 `GL_EQUAL`、`GL_SRC_COLOR + GL_ONE` 加法的覆盖层识别为附魔。未知叠加层、缺失纹理和重载前的纹理名不启用此特例，普通透明路径不变。
+- 已匹配的 Forge 正密度、透明通道 `BlockFluidClassic` 沿用模组流体开关。仅同属 `Material.water` 的已接管邻块需要额外的原版水边界。不同材质保留原面，未匹配的流体不触发补面。AE2 仅读取发光信息时允许自动生成材质，启用材质包的镜面贴图时保留作者数据。

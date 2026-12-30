@@ -1139,3 +1139,10 @@ JVM 固定场景中 8 盏指示灯或装饰灯在 20 / 64 格边界各整组跳�
 `4c28712` 隔离 GTNH 2.9.0，Angelica 2.2.43、2555bbc3、5070 / 621.24。681 个正式 class 与 QA 包逐字节一致，QA 另有 3 个控制类。机房 2560×1440 和 2560×1361，DLSS 质量、RR 开、FG 关、128 灯，启用 pass0HiddenHand、reachableLights、nativeHandRegions 和 reuseWaterPassDepth，保留玩家投影。`p0entry30A` 六段使用 boundary start 到 finalStats 差值，每段 132 帧。普通、重载、玻璃水告示牌活动机器共 396 帧由 HAND 阻止提前提交；隐藏手部、隐藏后缩放、隐藏手部带玻璃水共 396 帧由 PLAYER_SHADOW 阻止。全部 792 帧完成同帧合成，无提前提交，手部与世界各 396 帧借用深度，仍有 792 次最终颜色复制。4 次尺寸变化、1 次资源重载（与一次缩放同段），含启动共 5 次地形确认。另有离屏任务同时运行，不作 FPS 对比。
 
 纯玻璃扩展基于上述版本继续开发，570 项 JVM 通过。5070 离屏的 4 个深度与材质组合逐像素对照通过，包括水散射与玻璃区分；此实验未进入上述游戏测试。
+
+## 2026-12-31 · Antigravity 视觉更新与 P0 整合审查
+
+- 在三个独立检出目录使用 Java 25、GTNH 2.9.3 依赖与 Gradle 离线任务 `:renderer-core:test :test :reobfJar`。截图版 `ab59e6c` 通过 567 项，整合版 `551a3b5` 通过 580 项。对整合版加回归测试，26 个共享燃烧状态的部件原先返回 26 个灯光候选，热量 101 的高级炼金炉没有灯。修复后分别返回 1 个和 1 个。该结果是 JVM 模拟对象测试，不代表 GPU 帧率。
+- 修正版 `ae76e2b` 及强制重跑均通过 399 项宿主测试和 187 项核心测试，失败、错误、跳过均为 0。两次正式包 SHA-256 均为 `D64FCF74CE15FAB62041BC533256FE2FBBB1E5B6C0E7C4788532A91CC9DF61C9`。检查了 ZIP 完整性、维度配置、Mixin 映射及测试类隔离。
+- RTX 5070 离屏运行 `tools/fixtures/RenderOwnershipProbe.java`，默认、稀疏区域、混合区域禁借深度和旧版回退四种配置各记录 65 项通过，含纯水与纯玻璃的 24 位和 32F 深度对照。另运行 `NightCutoutProbe.java`，夜间对比 224/224。离屏结果不等于 RTX Runtime 游戏实测。
+- 复核 Antigravity 已有的 `ab_parity_v1` 6 项、`merged_1f62901_v1` 4 项记录。两份客户端日志均有夹具未找到 `etfuturum:sea_lantern` 的警告，该方块未验证。检查时实例内 JAR 的 class 与整合版一致，5 个配置文件仅有换行差异。修正版未进游戏，未新增 FPS 或帧时间数据。
