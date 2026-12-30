@@ -606,3 +606,7 @@ GTNH 2.9.3 与 Angelica 2.2.53 依赖下已完成构建和离屏检查。自定�
 P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面灯的区段沿用逐灯路径。关闭距离筛选时不建缓存。
 
 隐藏手部实验仅供配对验证。两组都设置 -Drtxremix.gtnh.firstPersonPlayerShadow=false，B 组额外设置 -Drtxremix.gtnh.pass0HiddenHand=true。前者会去掉本地玩家投影，不建议日常关闭。保留 captureFirstPerson=true。默认投影开启时 F1 保留后期路径。
+
+## 2026-12-30 · P0-1 混合灯组与独立距离预算
+
+仅 `reachableLights=true` 且启用功率筛选、区段至少 4 盏灯时使用。继续区分 `range`、`power`、`muted`，保留指示灯与装饰灯预算、合并面灯和原有默认值。

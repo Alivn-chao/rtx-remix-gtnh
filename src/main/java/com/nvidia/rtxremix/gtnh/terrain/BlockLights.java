@@ -776,7 +776,7 @@ final class BlockLights {
         private int originX, originZ;
         private long generation = -1;
         private float peak;
-        private int muted;
+        private int muted, accents, maxAccentRange;
 
         private SectionReach(List<Source> lights) { this.lights = lights; }
 
@@ -787,14 +787,20 @@ final class BlockLights {
             minX = minY = minZ = Double.POSITIVE_INFINITY;
             maxX = maxY = maxZ = Double.NEGATIVE_INFINITY;
             peak = 0;
-            muted = 0;
+            muted = accents = maxAccentRange = 0;
             for (var source : lights) {
                 float scale = intensityScale(source);
                 if (scale <= 0) {
                     muted++;
                     continue;
                 }
-                peak = Math.max(peak, power(source) * scale);
+                boolean budgeted = source.usesBlockLightBudget();
+                if (budgeted) {
+                    peak = Math.max(peak, power(source) * scale);
+                } else {
+                    accents++;
+                    maxAccentRange = Math.max(maxAccentRange, accentRange(source));
+                }
                 var lamp = source.lamp();
                 var rule = source.ruleLight();
                 double x, y, z, radius = 0;
@@ -803,7 +809,9 @@ final class BlockLights {
                     y = lamp.y();
                     z = lamp.z();
                     // The sum of the two half-extents bounds every axis of a rotated face.
-                    radius = (lamp.width() + (double) lamp.height()) * 0.5;
+                    if (budgeted || lamp.width() > 1f || lamp.height() > 1f) {
+                        radius = (lamp.width() + (double) lamp.height()) * 0.5;
+                    }
                 } else if (rule != null) {
                     x = rule.worldX();
                     y = rule.worldY();
@@ -832,7 +840,13 @@ final class BlockLights {
             double dy = Math.max(0, Math.max(minY - frame.cameraY, frame.cameraY - maxY));
             double dz = Math.max(0, Math.max(minZ - frame.cameraZ, frame.cameraZ - maxZ));
             double d2 = dx * dx + dy * dy + dz * dz;
-            // Give every candidate the full exit band, including previously unselected lights.
+            // Reject a mixed section only when *both* independent budgets miss. In
+            // particular, indicators have a fixed range even at arbitrarily low power.
+            if (accents > 0) {
+                if (!(d2 >= maxAccentRange * maxAccentRange)) return false;
+                if (muted + accents == lights.size()) return true;
+            }
+            // Give every ordinary candidate the full exit band, including previously unselected lights.
             return d2 > HELD_LOCAL_SQ && Float.isFinite(peak)
                     && !TerrainLightReach.shouldDraw(peak, d2, frame.threshold, true);
         }
@@ -840,8 +854,11 @@ final class BlockLights {
 
     SectionReach sectionReach(List<Source> lights) {
         if (threshold <= 0 || lights.size() < 4) return null;
-        for (var source : lights) if (!source.usesBlockLightBudget()) return null;
         return new SectionReach(lights);
+    }
+
+    private static int accentRange(Source source) {
+        return source.type() == Emitter.LAMP_FACE ? LAMP_FACE_RANGE : INDICATOR_RANGE;
     }
 
     void gather(List<Source> sources, int merged, SectionReach reach) {
@@ -849,7 +866,9 @@ final class BlockLights {
         mergedAway += merged;
         if (reach != null && reach.lights == sources && reach.outside(this)) {
             muted += reach.muted;
-            lowEnergy += sources.size() - reach.muted;
+            outOfRange += reach.accents;
+            hasRangedAccents |= reach.accents > 0; // Keep the two-block camera refresh even after a full miss.
+            lowEnergy += sources.size() - reach.muted - reach.accents;
             skippedBySection += sources.size();
             return;
         }
@@ -903,7 +922,7 @@ final class BlockLights {
             if (!budgeted) {
                 // A camera move can bring even the last culled accent back into range.
                 hasRangedAccents = true;
-                int range = light.type() == Emitter.LAMP_FACE ? LAMP_FACE_RANGE : INDICATOR_RANGE;
+                int range = accentRange(light);
                 if (distance >= range * range) {
                     outOfRange++;
                     continue;

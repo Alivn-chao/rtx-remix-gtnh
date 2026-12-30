@@ -1296,3 +1296,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - Porting Strategy — C。src/main/java/com/nvidia/rtxremix/gtnh/client/RemixSession.earlyBlocker 先判定是否仍有待处理手部，复用既有场景提交、GPU 检验与宿主回退。FramePathStats 区分 HAND、PLAYER_SHADOW 和 VIEW。
 - Required Differences — 1.7.10 的 EntityRenderer.renderHand 在地形之后。F1 阻止 renderItemInFirstPerson，但 ForgeHooksClient.renderFirstPersonHand 和覆盖层仍由宿主处理。RemixClient.renderOpaqueEntities 在地形后调用 OffFrustumEntityPass.sweep，玩家投影开启时不能靠隐藏 HUD 证明采集完整。后续若有同帧提前采集凭据可放宽。
 - Tests — EarlyEntityProbeTest 和 FramePathStatsTest 验证开关与计数。RenderOwnershipProbe.verifyEarlyPass0Fallback 独立检查同步帧 GPU 回退，未在游戏中验证 F1。
+
+## 2026-12-30 · P0-1 混合灯组与独立距离预算
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对源码 `bf4d8711020e01953bed13fa0eb13122ae79190e`，实装配对 Runtime `2555bbc3` / C API `0.19.0`。
+- **Reference Files**　`renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/` 下 `ChunkManager.draw`、`TerrainState.isColumnWithinLightCullRange`、`TerrainLight.shouldDraw/thresholdFor`，对应 `ChunkManagerLightCullDistanceTest`、`TerrainLightTest`。本地 `TerrainScene.upload/draw` → `BlockLights.gather/draw`。
+- **Porting Strategy**　B。沿用上游先按空间分组再逐灯的次序，普通灯继续调用 `TerrainLightReach.shouldDraw`，远处整个组都不可能入选时省去逐灯计算。
+- **Required Differences**　GTNH 机器指示灯和装饰面灯按独立固定距离入选，普通灯功率无法证明它们不可见。对同一包围盒同时验证最大有效范围与普通灯功率，合并矩形保留边缘余量。若统一为上游单预算，移除固定距离分支。
+- **Tests**　JVM 569 项通过。`BlockLightsTest` 对照逐灯范围、两格回程、低功率宽面灯、静音和混合组计数。灯组未做实机计时。

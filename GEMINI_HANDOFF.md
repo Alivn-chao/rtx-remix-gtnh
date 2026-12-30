@@ -906,3 +906,7 @@ Codex 已复核 Antigravity 的 `9ffcc02` 与 `713af04` 的合并结果。两处
 P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机需比较相同灯光预算的开销与画面。
 
 请审查隐藏手部和玩家投影的时序。5070 在同样投影设置下切 F1 前后核对 HAND、PLAYER_SHADOW、CANDIDATE、pass0WrittenSamples 和 pass0FallbackSamples。另测模组自定义手部、屏幕覆盖和半透明对象，不能仅凭候选计数判定直出。
+
+## 2026-12-30 · P0-1 混合灯组与独立距离预算
+
+从 `6394317` 继续。请复核 `SectionReach.outside` 混合预算与 `hasRangedAccents` 的回程重筛。另在未改动的 `6394317` 上遇到 5070 离屏 `verifyTerrainColorOwnership` 断言失败，单独调查。
