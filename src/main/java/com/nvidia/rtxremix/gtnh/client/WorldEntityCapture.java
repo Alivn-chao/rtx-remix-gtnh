@@ -369,6 +369,16 @@ final class WorldEntityCapture {
             if (blended) blendedParts++;
             if (onPublished != null) onPublished.run();
         } : onPublished;
+        // View models can share a GL albedo with a previously published entity (notably the player shadow).
+        // Keep standalone hand materials separate, while atlases retain the shared terrain/item mesh keys.
+        if (viewModel && (surface.state().mode() == EntitySurface.Mode.STANDARD
+                || surface.state().mode() == EntitySurface.Mode.DOUSED)
+                && surface.texture() != WHITE_TEXTURE_ID && !isItemAtlasTexture(surface.texture())
+                && (surface.texture() == 0 || blockAtlasAlbedo.applyAsLong(surface.texture()) == 0)
+                && !TextureMap.locationItemsTexture.equals(surface.name())
+                && !TextureMap.locationBlocksTexture.equals(surface.name())) {
+            surface = new Surface(surface.texture(), surface.name(), surface.state(), true);
+        }
         boolean captured = submitter.capture(owner, surface, effectiveGeometry, effectivePose, camera.originX(), camera.originZ(),
                 category, includeInDepth, receipt);
         if (captured && viewModel) pendingViewModelParts++;
@@ -932,12 +942,13 @@ final class WorldEntityCapture {
             return binding;
         }
         if (!glIsTexture(textureId)) return null;
-        var resolved = new Surface(textureId, null, surface.state());
+        var resolved = new Surface(textureId, null, surface.state(), surface.hand());
         var existing = materials.get(resolved);
         if (existing != null) return existing;
         if (materials.size() >= MAX_MATERIALS) return null;
         long albedo = blockAtlasAlbedo.applyAsLong(textureId);
         CutoutCoverage coverage = null;
+        AtlasMaterials handPbr = null;
         if (albedo == 0) {
             // The block atlas is uploaded and updated by terrain even when an entity is its first user this frame.
             var game = Minecraft.getMinecraft();
@@ -946,9 +957,10 @@ final class WorldEntityCapture {
             if (hostItemAtlas != null && hostItemAtlas.getGlTextureId() == textureId) {
                 albedo = itemAtlasAlbedo(textureId);
             } else {
-                var texture = textures.computeIfAbsent(textureId, this::uploadTexture);
+                var texture = standaloneTexture(textureId, surface.hand());
                 if (texture != null) {
                     albedo = texture.handle();
+                    if (surface.hand()) handPbr = texture.handPbr();
                     if (surface.state().alphaReference() >= 0 && surface.state().mode() == EntitySurface.Mode.STANDARD) {
                         coverage = texture.coverage();
                     }
@@ -963,6 +975,9 @@ final class WorldEntityCapture {
         var description = blockMatInfo;
         if (description == null && textureId == itemAtlasSource && itemPbr != null) {
             description = itemPbr.describeItem(matHash, albedo, surface.state());
+        }
+        if (description == null && handPbr != null) {
+            description = handPbr.describeItem(matHash, albedo, surface.state());
         }
         var material = scene.entityMaterials().create(
                 description != null ? description : surface.state().material(matHash, albedo));
@@ -1008,17 +1023,40 @@ final class WorldEntityCapture {
             replaced.add(entry.getValue().material());
             return true;
         });
-        submitter.invalidateMaterials(replaced, () -> scene.textures().destroy(removed.handle()));
+        submitter.invalidateMaterials(replaced, () -> releaseTexture(removed));
     }
 
-    private Texture uploadTexture(int glTexture) {
+    private void releaseTexture(Texture texture) {
+        SceneCleanup.runAll(() -> { if (texture.handPbr() != null) texture.handPbr().close(); },
+                () -> scene.textures().destroy(texture.handle()));
+    }
+
+    private Texture standaloneTexture(int glTexture, boolean hand) {
+        var existing = textures.get(glTexture);
+        if (existing != null && (!hand || existing.handChecked())) return existing;
         int width = glGetTextureLevelParameteri(glTexture, 0, GL_TEXTURE_WIDTH);
         int height = glGetTextureLevelParameteri(glTexture, 0, GL_TEXTURE_HEIGHT);
-        if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || textures.size() >= MAX_TEXTURES) return null;
+        if (width <= 0 || height <= 0 || width > 2048 || height > 2048) return null;
         int bytes = width * height * 4;
-        if (bytes > MAX_TEXTURE_BYTES - textureBytes) return null;
-        var texture = uploadTexture(glTexture, width, height, bytes, true);
-        textureBytes += bytes;
+        if (existing == null && (textures.size() >= MAX_TEXTURES || bytes > MAX_TEXTURE_BYTES - textureBytes)) return null;
+        HandTextureSource source = null;
+        // Allow for RG8 normals plus two R8 maps. An exhausted budget must still allow the original albedo.
+        if (hand && AtlasMaterials.wantsHandMaps(RemixClient.wantsAutoPbr())
+                && bytes <= MAX_TEXTURE_BYTES - textureBytes - (existing == null ? bytes : 0)) {
+            try {
+                source = HandTextureSource.find(Minecraft.getMinecraft(), glTexture);
+            } catch (RuntimeException | LinkageError unavailable) {
+                RemixClient.LOG.debug("Unable to identify a standalone hand texture.", unavailable);
+            }
+        }
+        Texture texture;
+        if (existing != null && source == null) {
+            texture = new Texture(existing.handle(), existing.bytes(), existing.coverage(), true, null);
+        } else {
+            texture = uploadTexture(glTexture, width, height, hand ? TextureUse.HAND : TextureUse.WORLD, source, existing);
+        }
+        textureBytes += texture.bytes() - (existing == null ? 0 : existing.bytes());
+        textures.put(glTexture, texture);
         return texture;
     }
 
@@ -1030,7 +1068,7 @@ final class WorldEntityCapture {
         int bytes = itemAtlasBytes(width, height);
         if (bytes == 0) return 0;
         try {
-            itemAtlas = uploadTexture(glTexture, width, height, bytes, false).handle();
+            itemAtlas = uploadTexture(glTexture, width, height, TextureUse.ITEM_ATLAS, null, null).handle();
         } catch (RuntimeException | LinkageError error) {
             RemixClient.LOG.warn("RTX Remix cannot import the item atlas ({}×{}).", width, height, error);
         }
@@ -1052,7 +1090,11 @@ final class WorldEntityCapture {
         return itemAtlasAlbedo(glTex);
     }
 
-    private Texture uploadTexture(int glTexture, int width, int height, int bytes, boolean standalone) {
+    private enum TextureUse { ITEM_ATLAS, WORLD, HAND }
+
+    private Texture uploadTexture(int glTexture, int width, int height, TextureUse use,
+            HandTextureSource source, Texture existing) {
+        int bytes = width * height * 4;
         int packBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         int alignment = glGetInteger(GL_PACK_ALIGNMENT);
         int rowLength = glGetInteger(GL_PACK_ROW_LENGTH);
@@ -1066,11 +1108,13 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-            var coverage = standalone ? new CutoutCoverage(pixels, width, height) : null;
+            var coverage = existing != null ? existing.coverage()
+                    : use == TextureUse.ITEM_ATLAS ? null : new CutoutCoverage(pixels, width, height);
             int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
-            long handle = scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
-                    .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
-            if (!standalone && handle != 0) {
+            long handle = existing != null ? existing.handle()
+                    : scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
+                            .size(width, height).format(albedoFormat).purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+            if (use == TextureUse.ITEM_ATLAS && handle != 0) {
                 var game = Minecraft.getMinecraft();
                 var atlas = game.getTextureManager().getTexture(TextureMap.locationItemsTexture);
                 if (atlas instanceof TextureMapAccessor accessor) {
@@ -1089,7 +1133,16 @@ final class WorldEntityCapture {
                     }
                 }
             }
-            return new Texture(handle, bytes, coverage);
+            AtlasMaterials pbr = null;
+            if (source != null && handle != 0) {
+                try {
+                    pbr = AtlasMaterials.loadHand(Minecraft.getMinecraft(), scene.textures(), source.location(),
+                            source.skin(), width, height, NEXT_HASH::getAndIncrement, pixels, RemixClient.wantsAutoPbr());
+                } catch (RuntimeException | LinkageError error) {
+                    RemixClient.LOG.warn("RTX Remix hand PBR unavailable, retaining the original albedo.", error);
+                }
+            }
+            return new Texture(handle, pbr == null ? bytes : bytes * 2, coverage, use == TextureUse.HAND, pbr);
         } finally {
             glPixelStorei(GL_PACK_ALIGNMENT, alignment);
             glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
@@ -1136,7 +1189,7 @@ final class WorldEntityCapture {
         batches.clear();
         item2DMeshes.clear();
         var releases = textures.entrySet().stream().map(entry -> (Runnable) () -> {
-            scene.textures().destroy(entry.getValue().handle());
+            releaseTexture(entry.getValue());
             textureBytes -= entry.getValue().bytes();
             textures.remove(entry.getKey());
         }).toArray(Runnable[]::new);
@@ -1155,10 +1208,12 @@ final class WorldEntityCapture {
         });
     }
 
-    private record Surface(int texture, ResourceLocation name, EntitySurface state) {}
+    private record Surface(int texture, ResourceLocation name, EntitySurface state, boolean hand) {
+        Surface(int texture, ResourceLocation name, EntitySurface state) { this(texture, name, state, false); }
+    }
     private record Item2DLayerKey(int ownerIdentity, long poseHash) {}
     private record CoplanarQuadKey(int ownerIdentity, long poseHash, long planeKey) {}
-    private record Texture(long handle, int bytes, CutoutCoverage coverage) {}
+    private record Texture(long handle, int bytes, CutoutCoverage coverage, boolean handChecked, AtlasMaterials handPbr) {}
     private static final class ModelGeometry {
         final float scale;
         final CapturedEntityGeometry geometry;

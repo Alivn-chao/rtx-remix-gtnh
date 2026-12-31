@@ -8,6 +8,7 @@ import com.nvidia.rtxremix.core.FakeRendererScene;
 import com.nvidia.rtxremix.gtnh.mixin.TextureAtlasSpriteAccessor;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.data.AnimationMetadataSection;
+import net.minecraft.util.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.awt.image.BufferedImage;
@@ -185,6 +186,94 @@ class ItemAtlasPbrTest {
                 assertEquals(0, channels.get(channels.size() - 1));
             }
         }
+    }
+
+    @Test
+    void rectangularStandaloneToolUsesAllPixelsAndKeepsAlpha() {
+        var model = AtlasMaterials.handSpriteId(new ResourceLocation("gregtech:textures/models/ToolHeadWrench.png"));
+        assertEquals(new ResourceLocation("gregtech:models/ToolHeadWrench"), model);
+        var rgba = ByteBuffer.allocateDirect(128);
+        for (int i = 0; i < 32; i++) rgba.putInt(i * 4, i == 3 ? 0x10305000 : 0x203040ff);
+        var channels = new ArrayList<byte[]>();
+        var fake = new FakeRendererScene(false, info -> {
+            var data = new byte[info.pixelData.remaining()];
+            info.pixelData.duplicate().get(data);
+            channels.add(data);
+        });
+        try (var maps = AtlasMaterials.buildHand(fake.scene.textures(), model, false, 8, 4,
+                new AtomicLong(1)::getAndIncrement, rgba, true, null, null)) {
+            assertEquals(3, channels.size());
+            assertEquals(64, channels.get(0).length);
+            assertEquals(32, channels.get(1).length);
+            assertEquals(255, channels.get(2)[31] & 255);
+            assertEquals(0x10305000, rgba.getInt(12));
+            var desc = maps.describeItem(1, 18, new EntitySurface(32, false));
+            assertEquals(18, desc.albedoTexture);
+            assertEquals(32, desc.opaqueExt.alphaReferenceValue);
+            assertTrue(fake.liveTextures.contains(desc.normalTexture));
+        }
+        assertTrue(fake.liveTextures.isEmpty());
+    }
+
+    @Test
+    void skinIgnoresMetalInUsernameAndHonorsAuthoredChannels() {
+        var name = new ResourceLocation("skins/iron_wrench");
+        assertEquals(name, AtlasMaterials.handSpriteId(name));
+        assertNull(AtlasMaterials.handSpriteId(new ResourceLocation("dynamic/map_1")));
+        var rgba = ByteBuffer.allocateDirect(128);
+        for (int i = 0; i < 32; i++) rgba.putInt(i * 4, 0x987654ff);
+        var channels = new ArrayList<Integer>();
+        var fake = new FakeRendererScene(false, info -> channels.add(info.pixelData.get(0) & 255));
+        var hash = new AtomicLong(1);
+        try (var skin = AtlasMaterials.buildHand(fake.scene.textures(), name, true, 8, 4,
+                hash::getAndIncrement, rgba, true, null, null)) {
+            assertNotNull(skin);
+            assertEquals(0, channels.get(2));
+        }
+        channels.clear();
+        var spec = new BufferedImage(8, 4, BufferedImage.TYPE_INT_ARGB);
+        spec.setRGB(0, 0, 0xffffff00);
+        try (var skin = AtlasMaterials.buildHand(fake.scene.textures(), name, true, 8, 4,
+                hash::getAndIncrement, rgba, false, null, spec)) {
+            assertEquals(0, skin.normal());
+            assertEquals(List.of(0, 255), channels);
+        }
+        assertNull(AtlasMaterials.buildHand(fake.scene.textures(), name, true, 8, 4,
+                hash::getAndIncrement, rgba, false, null, null));
+        assertTrue(fake.liveTextures.isEmpty());
+    }
+
+    @Test
+    void sharedPlayerAlbedoOutlivesSeparateViewModelChannels() {
+        var fake = new FakeRendererScene(false);
+        var store = fake.scene.textures();
+        var materials = fake.scene.entityMaterials();
+        long albedo = store.createFromFile("skin");
+        var state = new EntitySurface(26, false);
+        try (var shadow = materials.create(state.material(30, albedo))) {
+            try (var skin = AtlasMaterials.buildHand(store, new ResourceLocation("skins/user"), true, 8, 4,
+                    new AtomicLong(1)::getAndIncrement, ByteBuffer.allocateDirect(128), true, null, null);
+                    var arm = materials.create(skin.describeItem(31, albedo, state))) {
+                assertNotEquals(materials.handleOf(shadow), materials.handleOf(arm));
+                assertThrows(IllegalStateException.class, () -> store.destroy(skin.normal()));
+                assertThrows(IllegalStateException.class, () -> store.destroy(albedo));
+            }
+            assertEquals(java.util.Set.of(albedo), fake.liveTextures);
+            assertThrows(IllegalStateException.class, () -> store.destroy(albedo));
+        }
+        store.destroy(albedo);
+        assertTrue(fake.liveTextures.isEmpty());
+    }
+
+    @Test
+    void failedHandMaterialUploadCannotLeakEarlierChannels() {
+        var fake = new FakeRendererScene(false, info -> {
+            if (info.purpose == TexturePurpose.DATA) throw new IllegalStateException("mock channel failure");
+        });
+        assertThrows(IllegalStateException.class, () -> AtlasMaterials.buildHand(fake.scene.textures(),
+                new ResourceLocation("models/iron_pickaxe"), false, 8, 4, new AtomicLong(1)::getAndIncrement,
+                ByteBuffer.allocateDirect(128), true, null, null));
+        assertTrue(fake.liveTextures.isEmpty());
     }
 
     @Test

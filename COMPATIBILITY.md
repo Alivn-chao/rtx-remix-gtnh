@@ -632,3 +632,7 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 ## 2026-12-31 · 手持物品图集动画
 
 物品动画依赖 TextureMap.updateAnimations 中的 TextureUtil.uploadTextureMipmap。Angelica 跳过的不可见帧不主动重播。独立 GL 动态纹理和直接写 GL 的模组动画不在此范围，上传失败保留最后成功的纹理。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+首批支持本机玩家活动皮肤以及 textures/items、item、models、model、tools 下具有唯一资源名的静态 SimpleTexture。玩家名不参与金属推断。附魔、地图、未识别或动态自定义贴图保留原路径。资源包可按 textures/skins/<标识>_n.png 与 _s.png 覆盖生成通道。

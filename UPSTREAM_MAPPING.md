@@ -1344,3 +1344,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类。GTNH `client/RemixClient.animateAtlas` 隔离图集。复用 `terrain/AtlasAnimations` 的批量更新和 `AtlasMaterials` 的条带解析与通道生成，在 `client/RemixSession.publishEntities` 刷新。
 - **Required Differences** 1.7.10 将物品图集独立拼接，上传时只暴露像素与位置。用图集身份、绑定、渲染线程及精灵矩形确认来源。Angelica 可只推进帧计数，因此随上传冻结伴随图帧号，去重也比较该帧。改用统一 SpriteContents 后可去掉此适配。绕开 TextureUtil 的自定义上传仍待覆盖。
 - **Tests** GTNH 2.9.3 离线 reobfJar 及 JVM 405 + 187 通过，含 ItemAtlasPbrTest。未启动游戏。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API 0.19.0），公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/{RemixFirstPersonPass,MinecraftEntityTextureSource}.java` 的手部采集、loadTexture 和 dynamicTexture；`renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的 tryCreateTextureSet、deriveLabPBRSpriteId 和 populateTextureSet，TextureLifetimeTest 与 aca09af（重载寿命）。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_CreateMaterial`。Angelica `client/rendering/TextureTracker.getTexture` 和 `entity/MixinTextureManager.angelica$trackBind`。1.7.10 ItemRenderer.renderItemInFirstPerson、AbstractClientPlayer.getLocationSkin、TextureManager.bindTexture、SimpleTexture.loadTexture。
+- **Porting Strategy** B 类复用上游纹理标识和分通道优先级。GTNH `terrain/AtlasMaterials.loadHand` 复用 Channels.blit 和 EntitySurface.material。C 类 `client/HandTextureSource`、`WorldEntityCapture.standaloneTexture` 仅为第一人称材质缓存缺失时查找当前纹理。E 类沿用 AutoPbrClassifier。
+- **Required Differences** 旧版实体批次可以只有 GL 名。Angelica TextureTracker 返回对象而不提供统一资源名，Forge 也无相同索引。共用 TextureManagerAccessor 与现有 AbstractTextureAccessor，读取已分配 ID，避免触发新分配。若宿主统一按资源名提交可移除反查。世界实体先导入同一贴图时，首次手部接入可补一次像素读取，复用原颜色句柄。原生接口与默认接管判定不变。
+- **Tests** 2.9.0、2.9.3 每组 410 + 187，HandTextureSourceTest、ItemAtlasPbrTest、重混淆与两组离屏合成通过。未做实机 PBR 验收。

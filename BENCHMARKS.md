@@ -1154,3 +1154,7 @@ Java 25 与 2.9.3 依赖离线构建 `:renderer-core:test :test :reobfJar`，187
 ## 2026-12-31 · 手持物品图集动画
 
 GTNH 2.9.3，JDK 25，离线 JVM 405 + 187 全过，reobfJar 成功。模拟上传验证同色异光泽切帧、重复帧去重、关闭 PBR、错误矩形、异线程及重载丢弃。每批使用 Host 上传数据，未新增逐帧 GL 读回。实际耗时与画面未测。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+JDK 25，2.9.0 / Angelica 2.2.43 和 2.9.3 / Angelica 2.2.53，分别 cleanTest、test、reobfJar，410 + 187 全过。检查 refmap 的 field_110585_a 与发行 JAR。AMD 离屏 RenderOwnershipProbe 默认及手部分区组合各 65 条 PASS，NightCutoutProbe 224 次比对通过。仅覆盖既有 GL 合成与状态，未测原生手部画面或性能。
