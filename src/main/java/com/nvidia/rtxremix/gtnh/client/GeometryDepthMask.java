@@ -347,9 +347,16 @@ final class GeometryDepthMask implements AutoCloseable {
             add(mesh, buffer, vertices, transform, DepthBounds.UNBOUNDED);
         }
 
-        void add(Object mesh, int buffer, int vertices, Matrix4fc transform, DepthBounds bounds) {
+        int add(Object mesh, int buffer, int vertices, Matrix4fc transform, DepthBounds bounds) {
             if (count == draws.size()) draws.add(new ShapeDraw());
             draws.get(count++).set(mesh, buffer, vertices, transform, bounds);
+            return count - 1;
+        }
+
+        boolean matches(int slot, Object mesh, Matrix4fc transform) {
+            if (slot < 0 || slot >= count) return false;
+            var draw = draws.get(slot);
+            return draw.mesh == mesh && draw.transform.equals(transform);
         }
 
         void copyFrom(ShapeBatch source) {

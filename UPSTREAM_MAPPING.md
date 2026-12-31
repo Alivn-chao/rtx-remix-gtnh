@@ -1416,3 +1416,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类。沿用按材质、网格和分类提交的原生实例。视野外投影、手持物品和仅用于提前提交的部件不使用晚期遮挡重放，允许省去各自首次上传的 GL 深度缓冲和深度位置展开。
 - **Required Differences** 同一网格可能稍后进入世界，甚至在同一帧被其他实例使用。首次需要时从同一不可变顶点数据建立深度，不重建原生网格。四边形与三角形共用现有索引和绕序。深度尚未建立时不能凭网格常驻跳过宿主颜色。原生接管全部遮挡后可移除额外缓冲。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待检查手持转掉落、视野外转入、提前提交转晚期回退、透明空层、材质失效和资源释放。区分推迟创建与彻底省去的上传。
+
+## 2027-01-01 · P0-3 · 实体多材质层共用位置缓冲和相同姿态的遮罩命令
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的 `submitEntity`、`createMeshWithMaterial`、`HashedMeshKey.equals` 和 `asset/RemixMeshStore.java`。本地 `RemixEntitySubmitter.mesh/invalidateMaterials/forgetMeshes`、`WorldEntityCapture.collectSubmittedDepth`、`EntityDepthMeshes`、`GeometryDepthMask.ShapeBatch`。
+- **Porting Strategy** C 类。保留上游按材质独立提交的 RTX 网格，只在 GTNH 晚期纯深度遮罩按展开三角形的完整位置位模式、顺序和绕序共用 VBO。每个驻留网格对应一次持有和释放。
+- **Required Differences** 上游没有这张宿主遮罩。会话内最多保留 4 MiB 坐标，超限或无有效包围盒时独立上传。上次槽位只是提示，当前批次中网格对象和完整裁剪矩阵都一致才省一条命令。关闭 `rtxremix.gtnh.reuseEntityDepth` 恢复独立上传并保留重复部件。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对照同形异材质、异姿态、释放后缓冲名复用、换肤与世界退出。计数为上传和入队前的部件，不能视为 GPU 调用数。
