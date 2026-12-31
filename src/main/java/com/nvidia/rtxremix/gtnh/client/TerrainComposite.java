@@ -1944,10 +1944,11 @@ final class TerrainComposite implements AutoCloseable {
     int weatherHostColor() {
         // On native RTX sky frames, copy the completed composite (including native sky,
         // DH aerial perspective, shaded LODs, and water scattering) on demand only when
-        // precipitation is pending. Fallback host-sky paths keep their pre-composite snapshot.
+        // rain needs refraction. Fallback host-sky paths keep their pre-composite snapshot.
         if (!weatherNativeSky) return tiledHostColor ? 0 : rasterColor;
         if (weatherCompositeColor == 0 || rasterColor == 0) return 0;
         copyHostColor(weatherCompositeColor, rasterColor, depthWidth, depthHeight);
+        if (frameStats != null) frameStats.weatherColorCopied();
         return rasterColor;
     }
     void markHandDrawn() { handDrawn = true; }
@@ -2344,7 +2345,15 @@ final class TerrainComposite implements AutoCloseable {
                 allowLiveDepth ? RasterAccess.LIVE_DEPTH : RasterAccess.COPIES, allowShapeColor);
     }
 
-    enum RasterAccess { COPIES, LIVE_DEPTH, LIVE_COLOR_AND_DEPTH }
+    enum RasterAccess {
+        COPIES, LIVE_DEPTH, LIVE_COLOR_AND_DEPTH, WEATHER;
+
+        boolean canBorrowDepth(boolean handDepth) {
+            // Weather samples an independent world depth after the composite.
+            // With the hand drawn, checkpointBeforeHand already saved that image.
+            return this != COPIES && (this != WEATHER || handDepth);
+        }
+    }
 
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster,
@@ -2512,7 +2521,8 @@ final class TerrainComposite implements AutoCloseable {
             // hand mask. The proof and weather still need the pre-hand world snapshot.
             boolean needHandDepth = hand && handDrawn;
             boolean needCurrentDepth = !early && (needHandDepth || (!water && !hand));
-            boolean borrow = BORROW_DEPTH && access != RasterAccess.COPIES && needCurrentDepth && preserveRaster && ownedTerrain
+            boolean borrow = BORROW_DEPTH && access.canBorrowDepth(needHandDepth)
+                    && needCurrentDepth && preserveRaster && ownedTerrain
                     && !writeDepth && !keepTerrainDepth && handoff == null && srcColor != 0
                     && glGetInteger(GL_DRAW_BUFFER1) == GL_NONE && hostDepth.begin(target, srcColor, depthCopyFormat);
             boolean liveWorldDepth = borrow && !hand;
@@ -2783,6 +2793,7 @@ final class TerrainComposite implements AutoCloseable {
                     frameStats.finalColor(sparseColor);
                     frameStats.finalDepth(liveWorldDepth, !hand && copyCurrentDepth);
                     if (needHandDepth) frameStats.handDepth(liveHandDepth);
+                    if (liveHandDepth && access == RasterAccess.WEATHER) frameStats.weatherHandBorrowed();
                 }
                 tiledHostColor = sparseColor;
                 weatherDepth = liveWorldDepth ? 0 : opaqueDepth;

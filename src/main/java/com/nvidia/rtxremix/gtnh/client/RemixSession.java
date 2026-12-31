@@ -1694,7 +1694,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 hostFar, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
                 requireTerrainCoverage, deferred, seedNativeDepth, output,
-                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.COPIES
+                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.WEATHER
                         : TerrainComposite.RasterAccess.LIVE_COLOR_AND_DEPTH, allowShapeColor)) {
             if (verifyNativeOutput) directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
@@ -1704,9 +1704,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         underwaterComposited = UnderwaterLook.ownsOverlay(underwaterLook.active(), previewDepth, terrainSections,
                 composite.matchedTerrain(), primaryTerrainCovered, partialTerrainVisible);
         if (weather.hasPendingDraws()) {
+            int weatherColor = weather.needsSceneColor(target) ? composite.weatherHostColor() : 0;
             weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
-                    composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha,
-                    composite.weatherColorIsComposite());
+                    composite.weatherWorldDepth(), weatherColor, checkNativeAlpha,
+                    weatherColor != 0 && composite.weatherColorIsComposite());
         }
         if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {

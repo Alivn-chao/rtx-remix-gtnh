@@ -1384,3 +1384,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。保留透明层归属与同帧前后深度，在已完整接管的单次纯水深度绘制旁单独生成镂空玻璃遮罩，复用 `GeometryDepthMask.renderPhysicalTranslucency` 的裁剪和缓存。GPU 证明和合成共用 `waterClearFront`。纯镂空玻璃、无宿主透明层时也允许第一人称检查点，仍走玻璃专用判断。
 - **Required Differences** 1.7.10 的镂空玻璃与透明层分开提交。仅深度严格变近表示有水。与玻璃等深时按原水先画、GL_LESS 的规则保留水。透明层内混合玻璃与水、未完成、未知或额外宿主绘制、遮罩不可用、潜水和 DH 继续完整重画或宿主回退。上游接管全部透明材质后可以移除此适配。
 - **Tests** `TranslucentDrawListTest` 逐个覆盖各归属状态的 128 种组合，`FramePathStatsTest` 独立计数。`RenderOwnershipProbe.verifyWaterAndClearGlass` 在 D24、D32F 下对照完整遮罩和分离遮罩，覆盖检查透明度与直出两条路径、前后遮挡、等深水面散射、晚期叠加和失效的深度对。
+
+## 2027-01-01 · 降水与手部的深度和颜色副本
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `RemixRenderer.renderAdditionalHostPasses`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`、`weather/RemixWeatherRenderer.renderRain/renderSnow`。本地 `RemixSession.compositeOpaque`、`TerrainComposite.checkpointBeforeHand/draw`、`ReadOnlyHostDepth.begin` 及 `rain_refraction.fsh#main`。
+- **Porting Strategy** B 类。按上游区分雨折射与雪的输入。沿用同帧预存世界深度与只绑定颜色的临时 FBO。降水存在且已画手时也允许只读手部深度。纯雪跳过原生天空合成后的折射颜色副本。
+- **Required Differences** GTNH 手部会先清深度，降水仍需独立的世界深度与当前手部遮挡。无手、写深度、附件不兼容或禁用借用时保留原有副本。混合雨雪只要有一批雨就保留原生天空或宿主天空颜色。若降水以后改为采样新输入，须同步更新输入判断。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待复核普通雨、纯雪、混合降水和 F1，分开核对 weatherBorrowedHandDepth 和 weatherColorCopies。

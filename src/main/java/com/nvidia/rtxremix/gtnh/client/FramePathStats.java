@@ -27,6 +27,7 @@ final class FramePathStats {
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
     private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames, waterWithClearGlassFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
+    private long weatherColorCopies, weatherBorrowedHandDepth;
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -153,6 +154,9 @@ final class FramePathStats {
         if (!tiles.needsBackground()) backgroundReleased++;
     }
 
+    void weatherColorCopied() { weatherColorCopies++; }
+    void weatherHandBorrowed() { weatherBorrowedHandDepth++; }
+
     void handDepth(boolean borrowed) {
         if (borrowed) borrowedHandDepth++; else handDepthCopies++;
     }
@@ -215,6 +219,8 @@ final class FramePathStats {
                 .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
                 .append(" finalColorCopies=").append(finalColorCopies).append(" tiledColorFrames=").append(tiledColorFrames)
                 .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
+                .append(" weatherColorCopies=").append(weatherColorCopies)
+                .append(" weatherBorrowedHandDepth=").append(weatherBorrowedHandDepth)
                 .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
                 .append(" waterWithClearGlassFrames=").append(waterWithClearGlassFrames)

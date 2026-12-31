@@ -324,6 +324,16 @@ final class RemixWeather implements AutoCloseable {
 
     boolean hasPendingDraws() { return !batches.isEmpty(); }
 
+    // Only rain reaches sceneColor in rain_refraction.fsh. Inspect the actual
+    // captured draws, including mixed biomes and instanced weather layers.
+    boolean needsSceneColor(CompositeDepthFrame.Target current) {
+        if (target == null || !target.equals(current)) return false;
+        for (int i = 0; i < batches.size(); i++) {
+            if (!batches.get(i).snow()) return true;
+        }
+        return false;
+    }
+
     @Override public void close() {
         reset();
         if (tessellatorProgram != null) glDeleteProgram(tessellatorProgram.id);
