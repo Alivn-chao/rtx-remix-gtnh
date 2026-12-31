@@ -1400,3 +1400,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。保留同帧捕获与实体提交。GTNH 静态视角的局部遮罩修复仍使用原投影、深度测试和缓存失效条件。相隔较远的变化可独立清理至多四块区域，对所有区域共用一份重放列表。
 - **Required Differences** GTNH 还需将实际宿主遮挡与提交模型匹配。单一包围矩形可把相距很远的模型中间的整片区域也清掉。各变化的旧、新覆盖范围均先清深度。重放仅写深度，使用 GL_LESS，间隙中的未变化对象已有最近深度。区域过多时退回原包围矩形，面积或指令数超限、投影失败时保留整层重放。宿主不再依赖遮罩后可移除。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待用 RenderOwnershipProbe 对照相距远的运动部件、重合遮挡物、离场、镜头跨越近裁面及裁剪状态恢复，核对逐像素深度和图元数。
+
+## 2027-01-01 · 可见区段局部变更时缩小遮罩重放
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.draw`、`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer`。本地 `SectionDepthBuffers.Page.write/release`、`GeometryDepthMask.SectionMask`、`renderWater/renderLeaves/renderTranslucentFallback/renderPhysicalTranslucency`。
+- **Porting Strategy** C 类。RTX 常驻区段提交顺序不变。把上一节的保守投影与变化区域复用于同视角深度遮罩。比较区段网格对象身份，包含旧位置与新位置。删除对象后仍重放所有可能露出的当前遮挡物。
+- **Required Differences** GTNH 需要另一份深度覆盖信息，区段释放后页缓冲区可复用。旧网格只读 CPU 边界，绝不重发旧缓冲。层、扩张、视角、远平面、尺寸及状态均须相符。少于 32 个可见网格、未决包围盒、变化区段过多、重放超过半数或修改面积超过四分之一时沿用原处理。颜色分类需同步清理两附件，单矩形并保持水、有色玻璃、镂空玻璃次序，另需开启 `partialOpticsDepth`。不影响 DH 远水。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对照插入、替换和删除网格、页内地址回收、雨天玻璃、动态液面与未知范围，分开核对遮罩更新次数、跳过的可见网格和实际图元。

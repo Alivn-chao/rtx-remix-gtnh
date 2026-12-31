@@ -44,14 +44,14 @@ final class ShapeDepthDamage {
         rectangles[count++].set(scratch);
     }
 
-    boolean finish(int width, int height) {
+    boolean finish(int width, int height, boolean allowSplit) {
         if (count == 0) return false;
         long area = 0;
         for (int i = 0; i < count; i++) area += rectangles[i].area();
         // Keep the original single clear for nearby motion or too many groups.
         // The quarter-frame budget applies to the area actually cleared.
         boolean small = bounds.small(width, height);
-        if (single || count == 1 || (small && area >= bounds.area() / 2)) {
+        if (!allowSplit || single || count == 1 || (small && area >= bounds.area() / 2)) {
             count = 1;
             rectangles[0].set(bounds);
             return small;

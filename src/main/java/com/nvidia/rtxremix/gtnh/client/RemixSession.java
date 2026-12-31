@@ -4090,7 +4090,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + " fallback terrain mask reuses")
                 + (pathStats == null ? "" : ", " + ((specialMask == null ? 0 : specialMask.savedSectionDraws())
                         + (fallbackTranslucencyMask == null ? 0 : fallbackTranslucencyMask.savedSectionDraws()))
-                        + " section draws batched")
+                        + " section draws batched"
+                        + (specialMask == null ? "" : ", optics " + specialMask.sectionRepairStats())
+                        + (leafMask == null ? "" : ", leaves " + leafMask.sectionRepairStats())
+                        + (fallbackTranslucencyMask == null ? "" : ", fallback " + fallbackTranslucencyMask.sectionRepairStats()))
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
