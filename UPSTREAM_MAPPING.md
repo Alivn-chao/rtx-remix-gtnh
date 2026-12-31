@@ -1448,3 +1448,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。保留与实际提交相同的 Pass 1 对象及材质分类，只检查独立的镂空玻璃。所有包围盒均有效且被同一光栅视锥剔除时，继续使用现有的同帧单材质深度。
 - **Required Differences** 沿用默认关闭的 `reuseWaterPassDepth` 或 `reuseGlassPassDepth`。不因空的遮罩结果判定不可见。透明层混合材质、未接管、未覆盖、缺少深度配对和可见镂空玻璃仍由原逻辑处理。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对照玻璃贴近视锥边缘和重新进入画面、失效包围盒、纯水和纯玻璃材质分类。命中计入 `offscreenCutoutFrames`，它是单材质复用的子集。
+
+## 2027-01-01 · P0-3 · 天气颜色副本省略时保留其他纹理绑定
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java#renderAdditionalHostPasses`，GTNH `RemixWeather.draw/drawInstanced/drawQuads`。
+- **Porting Strategy** C 类。在现有天气合成中只改变 GL_TEXTURE_2D，连续使用同一降水贴图时不重复绑定。
+- **Required Differences** 无宿主颜色时，对整个单元绑定零会影响其他目标。逐单元保存原有二维绑定与采样器，退出时恢复活动单元，保留天气批次的顺序和数量。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对比纯雪、雨雪切换和同纹理单元上其他目标的恢复。

@@ -211,13 +211,21 @@ final class RemixWeather implements AutoCloseable {
         int eqRgb = glGetInteger(GL_BLEND_EQUATION_RGB), eqAlpha = glGetInteger(GL_BLEND_EQUATION_ALPHA);
         int[] textures = {0, color, depth, lightmap, hostDepth, hostColor};
         int[] previousTextures = new int[textures.length], previousSamplers = new int[textures.length];
-        for (int i = 0; i < textures.length; i++) {
-            previousTextures[i] = boundTexture(i);
-            previousSamplers[i] = glGetIntegeri(GL_SAMPLER_BINDING, i);
-            glBindTextureUnit(i, textures[i]);
-            glBindSampler(i, 0);
-        }
+        int active = glGetInteger(GL_ACTIVE_TEXTURE);
+        int saved = 0;
         try {
+            // glBindTextureUnit(unit, 0) clears every target on that unit. Only touch
+            // 2D bindings, including when a snow-only frame needs no host color.
+            for (int i = 0; i < textures.length; i++) {
+                glActiveTexture(GL_TEXTURE0 + i);
+                previousTextures[i] = glGetInteger(GL_TEXTURE_BINDING_2D);
+                previousSamplers[i] = glGetIntegeri(GL_SAMPLER_BINDING, i);
+                saved++;
+                if (i != 0 && textures[i] != previousTextures[i]) glBindTexture(GL_TEXTURE_2D, textures[i]);
+                if (previousSamplers[i] != 0) glBindSampler(i, 0);
+            }
+            glActiveTexture(GL_TEXTURE0);
+            int precipitation = previousTextures[0];
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDepthMask(false);
@@ -241,7 +249,10 @@ final class RemixWeather implements AutoCloseable {
                 glProgramUniform1i(id, program.hostColorIsComposite,
                         hostColorIsComposite && hostColor != 0 && hostDepth != 0 ? 1 : 0);
                 glProgramUniform1i(id, program.snow, batch.snow() ? 1 : 0);
-                glBindTextureUnit(0, batch.texture());
+                if (batch.texture() != precipitation) {
+                    glBindTexture(GL_TEXTURE_2D, batch.texture());
+                    precipitation = batch.texture();
+                }
                 if (batch.data() == null) drawInstanced(batch, program, instancedLayout);
                 else drawQuads(batch.data());
             }
@@ -250,10 +261,14 @@ final class RemixWeather implements AutoCloseable {
                 loggedDraw = true;
             }
         } finally {
-            for (int i = 0; i < textures.length; i++) {
-                glBindTextureUnit(i, previousTextures[i]);
-                glBindSampler(i, previousSamplers[i]);
+            for (int i = 0; i < saved; i++) {
+                if (i == 0 || textures[i] != previousTextures[i]) {
+                    glActiveTexture(GL_TEXTURE0 + i);
+                    glBindTexture(GL_TEXTURE_2D, previousTextures[i]);
+                }
+                if (previousSamplers[i] != 0) glBindSampler(i, previousSamplers[i]);
             }
+            glActiveTexture(active);
             glUseProgram(previousProgram);
             glBindVertexArray(previousVao);
             glBindBuffer(GL_ARRAY_BUFFER, previousBuffer);
