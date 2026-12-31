@@ -628,3 +628,7 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 ## 2026-12-31 · 手持物品图集 PBR
 
 材质包优先读取对应物品精灵的 `textures/items/*_n.png` 与 `*_s.png`。缺失通道沿用 AutoPBR 开关，支持 GT 工具头和握柄等分层图标。附魔与自发光不套用此路径，加载失败保留原色。共用物品图集的掉落物也适用。未覆盖自带独立纹理的特殊模型或物品动画逐帧 PBR 更新。
+
+## 2026-12-31 · 手持物品图集动画
+
+物品动画依赖 TextureMap.updateAnimations 中的 TextureUtil.uploadTextureMipmap。Angelica 跳过的不可见帧不主动重播。独立 GL 动态纹理和直接写 GL 的模组动画不在此范围，上传失败保留最后成功的纹理。

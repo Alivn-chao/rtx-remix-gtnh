@@ -85,7 +85,8 @@ public final class RemixClient {
     private static String failure;
     private static boolean startOnJoin;
     private static boolean runtimeProbe;
-    private static boolean blockAtlasAnimation;
+    private enum AnimatedAtlas { BLOCKS, ITEMS }
+    private static final ThreadLocal<AnimatedAtlas> animatingAtlas = new ThreadLocal<>();
     private static GraphicsSettings graphicsSettings;
     private static volatile boolean autoPbrEnabled = true;
     private static volatile boolean nativeNetherPortalEnabled = true;
@@ -1126,18 +1127,31 @@ public final class RemixClient {
     }
 
     public static void animateAtlas(TextureMap atlas, Runnable animate) {
-        boolean previous = blockAtlasAnimation;
-        blockAtlasAnimation = wantsTerrain() && atlas == Minecraft.getMinecraft().getTextureMapBlocks();
+        var previous = animatingAtlas.get();
+        AnimatedAtlas target = null;
+        if (wantsTerrain()) {
+            var game = Minecraft.getMinecraft();
+            if (atlas == game.getTextureMapBlocks()) target = AnimatedAtlas.BLOCKS;
+            else if (atlas == game.getTextureManager().getTexture(TextureMap.locationItemsTexture)) {
+                target = AnimatedAtlas.ITEMS;
+            }
+        }
+        animatingAtlas.set(target);
         try {
             animate.run();
         } finally {
-            blockAtlasAnimation = previous;
+            if (previous == null) animatingAtlas.remove();
+            else animatingAtlas.set(previous);
         }
     }
 
     public static void atlasPixelsUploaded(int[][] levels, int width, int height, int x, int y) {
-        if (blockAtlasAnimation && wantsTerrain() && levels.length > 0) {
+        var target = animatingAtlas.get();
+        if (target == null || levels == null || levels.length == 0 || !wantsTerrain()) return;
+        if (target == AnimatedAtlas.BLOCKS) {
             session.terrain.recordAtlasUpload(levels[0], width, height, x, y);
+        } else {
+            session.recordItemAtlasUpload(levels[0], width, height, x, y);
         }
     }
 

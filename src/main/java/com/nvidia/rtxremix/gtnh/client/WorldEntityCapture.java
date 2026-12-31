@@ -1,6 +1,7 @@
 package com.nvidia.rtxremix.gtnh.client;
 
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
+import com.nvidia.rtxremix.gtnh.terrain.AtlasAnimations;
 import com.nvidia.rtxremix.gtnh.terrain.AtlasMaterials;
 import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
 
@@ -112,6 +113,7 @@ final class WorldEntityCapture {
     private int itemAtlasSource;
     private long itemAtlas;
     private AtlasMaterials itemPbr;
+    final AtlasAnimations itemAnimations;
     private long whiteTexture;
     private int blendedParts;
     private int cachedTesrParts;
@@ -130,7 +132,8 @@ final class WorldEntityCapture {
     private final Runnable countInstancedTemplatePart = () -> instancedTemplateParts++;
 
     WorldEntityCapture(MeshUploader uploader, RendererScene scene, boolean captureBlended, IntToLongFunction blockAtlasAlbedo,
-            BlockAtlasMaterialFactory blockAtlasMaterialFactory, EarlyEntityProbe earlyProbe) {
+            BlockAtlasMaterialFactory blockAtlasMaterialFactory, EarlyEntityProbe earlyProbe, AtlasAnimations itemAnimations) {
+        this.itemAnimations = itemAnimations;
         this.earlyProbe = earlyProbe;
         this.scene = scene;
         this.captureBlended = captureBlended;
@@ -1077,6 +1080,13 @@ final class WorldEntityCapture {
                     } catch (RuntimeException | LinkageError error) {
                         RemixClient.LOG.warn("RTX Remix item PBR unavailable, retaining the original item colors.", error);
                     }
+                    try {
+                        itemAnimations.bindItems(glTexture, handle, width, height, albedoFormat,
+                                itemPbr, accessor.remixGtnh$sprites().values());
+                    } catch (RuntimeException | LinkageError error) {
+                        itemAnimations.invalidate();
+                        RemixClient.LOG.warn("RTX Remix item animation unavailable, retaining the initial frame.", error);
+                    }
                 }
             }
             return new Texture(handle, bytes, coverage);
@@ -1130,7 +1140,7 @@ final class WorldEntityCapture {
             textureBytes -= entry.getValue().bytes();
             textures.remove(entry.getKey());
         }).toArray(Runnable[]::new);
-        SceneCleanup.runAll(() -> SceneCleanup.runAll(releases), () -> {
+        SceneCleanup.runAll(itemAnimations::invalidate, () -> SceneCleanup.runAll(releases), () -> {
             if (itemPbr != null) itemPbr.close();
             itemPbr = null;
         }, () -> {

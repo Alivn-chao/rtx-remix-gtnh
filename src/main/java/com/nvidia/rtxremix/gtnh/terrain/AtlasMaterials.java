@@ -156,6 +156,25 @@ public final class AtlasMaterials implements AutoCloseable {
                 if (n == null && s == null && surface == null) continue;
                 if (n != null || s != null) authored++;
                 if (surface != null) generated++;
+                if (sprite.getFrameCount() > 1) {
+                    long key = tileKey(sprite.getOriginX(), sprite.getOriginY());
+                    if (hasMultiFrameStrip(n) || hasMultiFrameStrip(s)) {
+                        var tile = buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, width, height,
+                                0, 0, n, s, false, false, false, false);
+                        if (tile != null) {
+                            animatedPbrTiles.put(key, tile);
+                            // Lazy item upload may first see a clock, compass or tool midway through a strip.
+                            int frame = AtlasAnimations.resolveSpriteFrameIndex(sprite, tile.frameCount());
+                            n = sidecarFrame(n, frame);
+                            s = sidecarFrame(s, frame);
+                        }
+                    }
+                    if (surface != null) {
+                        var tile = buildAnimatedAutoPbrTile(sprite, atlasWidth, atlasHeight, width, height,
+                                surface, n == null, s == null);
+                        if (tile != null) animatedAutoPbrTiles.put(key, tile);
+                    }
+                }
                 pixels.blit(sprite, atlasWidth, atlasHeight, n, s, null, true, false, false, false, false,
                         albedo, null, surface, null, EmissionMask.NONE, null);
             }
@@ -1288,6 +1307,12 @@ public final class AtlasMaterials implements AutoCloseable {
         return image.getHeight() / image.getWidth();
     }
 
+    private static BufferedImage sidecarFrame(BufferedImage image, int frame) {
+        if (!hasMultiFrameStrip(image)) return image;
+        int side = image.getWidth();
+        return image.getSubimage(0, Math.floorMod(frame, stripFrameCount(image)) * side, side, side);
+    }
+
     static int sampleSidecarFrame(BufferedImage image, int x, int y, int width, int height, int frameIndex) {
         int imageWidth = image.getWidth();
         int imageHeight = image.getHeight();
@@ -1579,6 +1604,7 @@ public final class AtlasMaterials implements AutoCloseable {
     public void close() {
         animatedIndicators.clear();
         animatedPbrTiles.clear();
+        animatedAutoPbrTiles.clear();
         lamps.clear();
         foliage.clear();
         decalSprites.clear();

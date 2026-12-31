@@ -1336,3 +1336,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用已移植的 AtlasMaterials.Channels.blit 和 EntitySurface。E 类补全 GT 多层物品分类。
 - **Required Differences** 1.7.10 共享物品图集的 GL 纹理名，按精灵 UV 选取材质。若宿主改为逐纹理发布完整通道，可移除该拼图适配。沿用实体资源重载和原色回退，不改配对接口。
 - **Tests** ItemAtlasPbrTest 及完整 JVM 测试通过，实机待验。
+
+## 2026-12-31 · 手持物品图集动画
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API 0.19.0），公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/AtlasAnimationForwarder.java` 的 beginAtlasUpload、addPatch、flush、clear（迁移历史 f45bac3）及同包 `versions/1.21.1/minecraft/test/java` 的 AtlasAnimationForwarderTest。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_UpdateTextureFromMemory` 按批复制输入。Angelica `src/mixin/java/com/gtnewhorizons/angelica/mixins/early/angelica/animation/MixinTextureMap.java#updateAnimations` 和 `MixinTextureAtlasSprite.java#angelica$tickAnimation`。1.7.10 TextureAtlasSprite、TextureCompass 和 TextureClock 的 uploadTextureMipmap。
+- **Porting Strategy** B 类。GTNH `client/RemixClient.animateAtlas` 隔离图集。复用 `terrain/AtlasAnimations` 的批量更新和 `AtlasMaterials` 的条带解析与通道生成，在 `client/RemixSession.publishEntities` 刷新。
+- **Required Differences** 1.7.10 将物品图集独立拼接，上传时只暴露像素与位置。用图集身份、绑定、渲染线程及精灵矩形确认来源。Angelica 可只推进帧计数，因此随上传冻结伴随图帧号，去重也比较该帧。改用统一 SpriteContents 后可去掉此适配。绕开 TextureUtil 的自定义上传仍待覆盖。
+- **Tests** GTNH 2.9.3 离线 reobfJar 及 JVM 405 + 187 通过，含 ItemAtlasPbrTest。未启动游戏。

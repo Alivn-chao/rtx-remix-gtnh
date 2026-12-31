@@ -1,10 +1,13 @@
 package com.nvidia.rtxremix.gtnh.terrain;
 
+import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.core.AutoPbrClassifier;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.FakeRendererScene;
+import com.nvidia.rtxremix.gtnh.mixin.TextureAtlasSpriteAccessor;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.data.AnimationMetadataSection;
 import org.junit.jupiter.api.Test;
 
 import java.awt.image.BufferedImage;
@@ -16,13 +19,119 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ItemAtlasPbrTest {
-    private static final class Icon extends TextureAtlasSprite {
+    private static class Icon extends TextureAtlasSprite {
         Icon(String name, int x) {
             super(name);
             setIconWidth(4);
             setIconHeight(4);
             initSprite(8, 4, x, 0, false);
         }
+    }
+
+    private static final class Tool extends Icon implements TextureAtlasSpriteAccessor {
+        int frame;
+        Tool() { super("minecraft:iron_sword", 4); }
+        @Override public int getFrameCount() { return 2; }
+        @Override public int remixGtnh$frameCounter() { return frame; }
+        @Override public int remixGtnh$tickCounter() { return 0; }
+        @Override public AnimationMetadataSection remixGtnh$animationMetadata() { return null; }
+    }
+
+    @Test
+    void animatedToolPatchesColorAndGeneratedChannelsTogetherAndDropsOldAtlas() throws InterruptedException {
+        var tool = new Tool();
+        var sprites = List.<TextureAtlasSprite>of(tool, new Icon("minecraft:stick", 0));
+        var fake = new FakeRendererScene(false);
+        var frame = new int[16];
+        java.util.Arrays.fill(frame, 0x80123456);
+        try (var atlas = new AtlasMaterials(fake.scene.textures())) {
+            atlas.loadItemSprites(sprites, 8, 4, new AtomicLong(1)::getAndIncrement,
+                    ByteBuffer.allocateDirect(128), true, null);
+            var batches = new ArrayList<Long>();
+            var anim = new AtlasAnimations(info -> {
+                for (var entry : info.entries) {
+                    batches.add(entry.handle);
+                    assertEquals(1, entry.patches.length);
+                    var patch = entry.patches[0];
+                    assertEquals(4, patch.dstX);
+                    assertEquals(4, patch.width);
+                    if (entry.handle == 99) {
+                        assertEquals(TextureFormat.RGBA8_UNORM, patch.format);
+                        assertEquals(0x12, patch.pixelData.get(0) & 255);
+                        assertEquals(0x80, patch.pixelData.get(3) & 255);
+                    }
+                    if (entry.handle == atlas.metallic()) assertEquals(255, patch.pixelData.get(0) & 255);
+                }
+            }, ByteBuffer::allocate, b -> {});
+            anim.bindItems(7, 99, 8, 4, TextureFormat.RGBA8_UNORM, atlas, sprites);
+            anim.recordChecked(frame, 4, 4, 0, 0); // static neighbor
+            anim.recordChecked(frame, 2, 2, 4, 0); // foreign rectangle
+            var worker = new Thread(() -> anim.recordChecked(frame, 4, 4, 4, 0));
+            worker.start();
+            worker.join();
+            anim.flush();
+            assertTrue(batches.isEmpty());
+            anim.recordChecked(frame, 4, 4, 4, 0);
+            frame[0] = 0;
+            anim.flush();
+            assertEquals(List.of(99L, atlas.normal(), atlas.roughness(), atlas.metallic()), batches);
+            anim.recordChecked(frame, 4, 4, 4, 0);
+            anim.invalidate();
+            anim.flush();
+            assertEquals(4, batches.size());
+        }
+        assertTrue(fake.liveTextures.isEmpty());
+    }
+
+    @Test
+    void identicalAlbedoCanAdvanceAuthoredSpecularWithoutResamplingAtFlush() {
+        var tool = new Tool();
+        tool.frame = 1;
+        var spec = new BufferedImage(4, 8, BufferedImage.TYPE_INT_ARGB);
+        spec.setRGB(0, 0, 0xff000000);
+        spec.setRGB(0, 4, 0xffffff00);
+        var initial = new ArrayList<Integer>();
+        var fake = new FakeRendererScene(false, info -> initial.add(info.pixelData.get(4) & 255));
+        try (var atlas = new AtlasMaterials(fake.scene.textures())) {
+            atlas.loadItemSprites(List.of(tool), 8, 4, new AtomicLong(1)::getAndIncrement,
+                    ByteBuffer.allocateDirect(128), true, (id, suffix) -> suffix.equals("_s") ? spec : null);
+            assertEquals(0, initial.get(1));
+            assertEquals(255, initial.get(2));
+            var metals = new ArrayList<Integer>();
+            var anim = new AtlasAnimations(info -> {
+                assertEquals(4, info.entries.length);
+                assertEquals(atlas.normal(), info.entries[1].handle);
+                assertEquals(atlas.metallic(), info.entries[3].handle);
+                metals.add(info.entries[3].patches[0].pixelData.get(0) & 255);
+            }, ByteBuffer::allocate, b -> {});
+            anim.bindItems(1, 100, 8, 4, TextureFormat.RGBA8_SRGB, atlas, List.of(tool));
+            var frame = new int[16];
+            tool.frame = 0;
+            anim.recordChecked(frame, 4, 4, 4, 0);
+            tool.frame = 1; // Angelica dry tick without a color upload
+            anim.flush();
+            anim.recordChecked(frame, 4, 4, 4, 0);
+            anim.flush();
+            anim.recordChecked(frame, 4, 4, 4, 0);
+            anim.flush();
+            assertEquals(List.of(0, 255), metals);
+            assertEquals(1, anim.skippedDuplicateUpdates());
+            anim.invalidate();
+        }
+    }
+
+    @Test
+    void animatedColorSurvivesBothPbrSourcesBeingDisabled() {
+        var colors = new ArrayList<Long>();
+        var anim = new AtlasAnimations(info -> {
+            assertEquals(1, info.entries.length);
+            colors.add(info.entries[0].handle);
+        }, ByteBuffer::allocate, b -> {});
+        anim.bindItems(7, 88, 8, 4, TextureFormat.RGBA8_SRGB, null, List.of(new Tool()));
+        anim.recordChecked(new int[16], 4, 4, 4, 0);
+        anim.flush();
+        assertEquals(List.of(88L), colors);
+        anim.invalidate();
     }
 
     @Test

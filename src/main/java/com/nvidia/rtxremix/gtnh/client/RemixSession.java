@@ -45,6 +45,7 @@ import com.nvidia.rtxremix.core.UnfocusedFrameratePolicy;
 import com.nvidia.rtxremix.gtnh.RemixGtnhMod;
 import com.nvidia.rtxremix.gtnh.mixin.TessellatorAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.TerrainScene;
+import com.nvidia.rtxremix.gtnh.terrain.AtlasAnimations;
 import com.nvidia.rtxremix.minecraft.cloud.CloudShadows;
 import com.nvidia.rtxremix.minecraft.gl.GlInterop;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
@@ -576,7 +577,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         godforge = GODFORGE_RTX ? new GodforgeScene(meshes, scene, terrain::createBlockAtlasEntityMaterial) : null;
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo,
-                        terrain::blockAtlasEntityMaterialInfo, earlyProbe) : null;
+                        terrain::blockAtlasEntityMaterialInfo, earlyProbe, new AtlasAnimations(api)) : null;
         offFrustumEntities = (OFF_FRUSTUM_ENTITIES || FIRST_PERSON_PLAYER_SHADOW) && worldEntities != null
                 ? new OffFrustumEntityPass(OFF_FRUSTUM_ENTITIES, FIRST_PERSON_PLAYER_SHADOW) : null;
         worldParticles = NATIVE_PARTICLES
@@ -1348,6 +1349,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public int publishEntities(OpaqueInput frame) {
+        if (worldEntities != null) worldEntities.itemAnimations.flush();
         if (earlyProbe != null && !stagedEntities) earlyProbe.finish();
         chestParts = submitChestParts(frame.minecraft());
         godforgeRingParts = submitGodforgeParts(frame.minecraft());
@@ -3664,6 +3666,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
         skyCelestials.reloadResources();
         scene.reloadResources(this);
+    }
+
+    void recordItemAtlasUpload(int[] argb, int width, int height, int x, int y) {
+        if (worldEntities != null) worldEntities.itemAnimations.record(argb, width, height, x, y);
     }
 
     void itemAtlasRestitched() {
