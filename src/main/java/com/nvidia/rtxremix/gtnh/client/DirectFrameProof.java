@@ -148,8 +148,7 @@ final class DirectFrameProof implements AutoCloseable {
                 return INVALID_FRAME;
             }
 
-            bool changedHostLayer(ivec2 pixel, vec4 current) {
-                vec3 cF = (compareBeforeHand ? texelFetch(beforeHandColor, pixel, 0) : current).rgb;
+            bool changedHostLayer(ivec2 pixel, vec3 cF) {
                 float dF = texelFetch(rasterDepth, pixel, 0).r;
                 float d0 = texelFetch(terrainDepth, pixel, 0).r;
                 vec3 c0 = texelFetch(terrainColor, pixel, 0).rgb;
@@ -251,9 +250,17 @@ final class DirectFrameProof implements AutoCloseable {
                     // The snapshot must remain complete even if an invalid RTX ray
                     // rejects the entire frame. Compare all four channels, including
                     // alpha used by the hybrid sky and transparency paths.
+                    // For hand frames the reference is the world just before the
+                    // hand draw. Fetch it once for both the snapshot and ownership.
+                    vec4 world = vec4(0.0);
+                    if (compareHost && compareBeforeHand && groupInvalid == 0u) {
+                        world = texelFetch(beforeHandColor, pixel, 0);
+                    }
                     if (trackColor) {
                         current = texelFetch(rasterColor, pixel, 0);
-                        if (any(notEqual(current, texelFetch(colorReference, pixel, 0)))) {
+                        vec4 reference = compareBeforeHand && groupInvalid == 0u
+                                ? world : texelFetch(colorReference, pixel, 0);
+                        if (any(notEqual(current, reference))) {
                             atomicOr(colorChanged, 1u);
                         }
                     } else if (compareHost && !compareBeforeHand && groupInvalid == 0u) {
@@ -263,7 +270,7 @@ final class DirectFrameProof implements AutoCloseable {
                         uint rejection = rayRejection(pixel, size, sharedDepthSize, sharedNativeDepth != 0u);
                         if (rejection != 0u) {
                             atomicOr(groupRejected, rejection);
-                        } else if (compareHost && changedHostLayer(pixel, current)) {
+                        } else if (compareHost && changedHostLayer(pixel, compareBeforeHand ? world.rgb : current.rgb)) {
                             atomicOr(groupRejected, 1u);
                         }
                     }
@@ -369,7 +376,8 @@ final class DirectFrameProof implements AutoCloseable {
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
         if (optics.vetoMasks != 0 && (!useRegions || shapes || !writesDepth || translucentDepthOnly)) return 0;
         boolean track = source != 0;
-        if (track && (texels > maxResultTexels || !compareSnapshots || source == destination)) return 0;
+        if (track && (texels > maxResultTexels || !compareSnapshots || source == destination
+                || (beforeHand && referenceUnit != 15))) return 0;
         ensureResult(useRegions || track ? texels : HEADER_TEXELS);
         var previousDestination = track ? ImageBinding.read(0) : null;
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);

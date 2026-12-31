@@ -1679,6 +1679,9 @@ final class RenderOwnershipProbe {
             Arrays.fill(worldDepth, OPAQUE);
             Arrays.fill(handDepth, 1f);
             handDepth[2] = 0.25f;
+            // The second tile has no RGBA changes. A depth-only hand in that
+            // tile still wins, independently of the colour-only hand in tile 0.
+            handDepth[WIDTH - 2] = 0.5f;
             Arrays.fill(low, 0.4f);
             depths(reduced, low);
             for (int trial = 0; trial < 16; trial++) {
@@ -1713,11 +1716,56 @@ final class RenderOwnershipProbe {
                 require(readColor(1) == (nativeHand && !invalid ? RTX : HOST_OVERLAY), "color-only hand " + label);
                 require(readColor(2) == (nativeHand ? RTX : HOST_BACKGROUND), "depth-only hand " + label);
                 require(Math.abs(readDepth(2) - 0.25f) < 1e-5f, "hand depth " + label);
+                require(readColor(WIDTH - 2) == (nativeHand ? RTX : HOST_BACKGROUND), "same-color tile " + label);
                 require(readColor(WIDTH - 1) == RTX, "unchanged world mistaken for hand " + label);
+                boolean isolated = direct && nativeHand && TerrainComposite.NATIVE_HAND_REGIONS;
+                require(stats.status().contains(" handChecks=" + (isolated ? 1 : 0) + " "), label + stats.status());
                 require(stats.status().contains("borrowedHandDepth=" + (live && BORROW_DEPTH ? 1 : 0)), stats.status());
                 require(glGetError() == GL_NO_ERROR, "hand GL error " + label);
             }
             System.out.println("PASS hand ownership, stale tiles, reduced depth and invalid alpha (16 cases)");
+            // No shape or optics mask. Only the hand experiment may localise
+            // a negative ray, and an unrelated late colour must still veto its tile.
+            Arrays.fill(background, HOST_BACKGROUND);
+            Arrays.fill(handDepth, 1f);
+            handDepth[0] = 0.25f;
+            low[0] = -0.08f;
+            colors(rays, ray);
+            for (int trial = 0; trial < 3; trial++) {
+                low[low.length - 1] = trial == 2 ? -0.08f : 0.4f;
+                depths(reduced, low);
+                colors(host, background);
+                depths(depth, worldDepth);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                if (trial == 1) {
+                    background[WIDTH - 1] = HOST_OVERLAY;
+                    colors(host, background);
+                    background[WIDTH - 1] = HOST_BACKGROUND;
+                }
+                require(composite.checkpointLateRaster(target), "plain late");
+                colors(host, background);
+                require(composite.checkpointBeforeHand(target), "plain hand");
+                depths(depth, handDepth);
+                composite.markHandDrawn();
+                composite.setNativeHandOwned(true);
+                var stats = new FramePathStats(1);
+                composite.frameStats(stats);
+                for (int draw = 0; draw < 2; draw++) {
+                    colors(host, background);
+                    require(composite.drawTerrain(target, rays, reduced, 0.05f, 256f, false, 0, 0, null,
+                            true, true, null, false, TerrainComposite.WorldOutput.DIRECT_IF_COVERED,
+                            LIVE, false), "plain hand draw");
+                    glFinish(); // Read the preceding proof only in this fixture.
+                }
+                String expected = !TerrainComposite.NATIVE_HAND_REGIONS ? " lateReject=1 "
+                        : trial == 2 ? " handInvalid=1 " : " handVerifiedGroups=" + (1 - trial) + " ";
+                require(stats.status().contains(expected), "plain hand " + trial + " " + stats.status());
+                require(readColor(0) == RTX && readDepth(0) == 0.25f, "plain hand output");
+                require(readColor(WIDTH - 1) == (trial == 0 ? RTX : HOST_BACKGROUND),
+                        "plain hand late/invalid " + trial);
+            }
+            require(glGetError() == GL_NO_ERROR, "plain hand proof GL error");
+            System.out.println("PASS plain native hand, missing shape mask, late colour and unmatched negative depth");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

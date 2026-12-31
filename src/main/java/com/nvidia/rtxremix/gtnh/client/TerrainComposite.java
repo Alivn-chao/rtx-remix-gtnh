@@ -1129,8 +1129,12 @@ final class TerrainComposite implements AutoCloseable {
             }
             """, """
             bool isHandPixel(ivec2 pixel) {
-                return (hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0)
-                        || any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb, rasterAt(pixel).rgb));
+                // A same-colour hand can still write depth. Only the colour test
+                // is redundant when the proof already compared the full RGBA tile.
+                if (hasHandDepth && texelFetch(solidLeafDepth, pixel, 0).r < 1.0) return true;
+                if (trackColor && (tileFlags(pixel) & 2u) != 0u) return false;
+                return any(notEqual(texelFetch(beforeHandColor, pixel, 0).rgb,
+                                    texelFetch(rasterColor, pixel, 0).rgb));
             }
             bool isViewModelEffectPixel(ivec2 pixel, float rawRemixDepth) {
                 if (!hasViewModelEffects || rawRemixDepth <= 0.0 || rawRemixDepth >= 1.0) return false;
@@ -2681,9 +2685,12 @@ final class TerrainComposite implements AutoCloseable {
                     : lateTranslucency.hostMaskOnly() ? DirectFrameProof.Optics.HOST_ONLY : DirectFrameProof.Optics.MIXED;
             // Plain opaque DLSS also keeps full-resolution host depth. No model or optical
             // mask can excuse a changed pixel in this case. Native depth writers stay atomic.
+            // The hand path only reuses unchanged checkpoints. It never selects
+            // raw opaque output, even in rooms without a shape or optical mask.
+            boolean handCandidate = NATIVE_HAND_REGIONS && ownedHand && needHandDepth;
             boolean regional = REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
                     && (compareShapes || compareOptics || checkUnchanged
-                            || (OPAQUE_TERRAIN_REGIONS && lateTranslucency == null));
+                            || ((OPAQUE_TERRAIN_REGIONS || handCandidate) && lateTranslucency == null));
             int reference = !sparseColor ? 0 : hand ? 15 : compareOptics ? 13 : 10;
             // Use texelFetch for both RGBA8 inputs. Normalized imageLoad can
             // round differently and falsely reject identical host snapshots.
@@ -2691,7 +2698,7 @@ final class TerrainComposite implements AutoCloseable {
                 glBindTextureUnit(6, srcColor);
                 glBindSampler(6, hostDepth.sampler());
             }
-            boolean isolateHand = regional && NATIVE_HAND_REGIONS && ownedHand && needHandDepth;
+            boolean isolateHand = regional && handCandidate;
             int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
                     isolateHand, compareShapes,
                     compareShapes && allowShapeColor, optics,

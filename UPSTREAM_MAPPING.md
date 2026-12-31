@@ -1368,3 +1368,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** E 类宿主兼容。将错落在 SpriteRect 上的类标记移回 Channels，保持贴图通道和参数原样。
 - **Required Differences** 逐类改写不继承外层注解。只有移除 LWJGL2 到 lwjglx 的替换器，或不再直接访问 MemoryUtil 时才能取消该标记。
 - **Tests** 在 5070 隔离机房复现 `432a33f` 首先失去物品 PBR，接着地形在同一位置抛出 `NoClassDefFoundError: org/lwjglx/system/MemoryUtil` 并停用 RTX。发行包中 28 个引用 LWJGL 系统接口的类由 1 个缺失降至 0 个。加入显式扫描嵌套类的 ItemAtlasPbrTest，604 项 JVM 测试通过。
+
+## 2026-12-31 · 普通机房的第一人称检查点
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `entity/RemixFirstPersonPass.java#capture`、`RemixRenderer.java#submitFrame`、`compositeHostOutput` 和 `renderAdditionalHostPasses`，以及 `mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer`。
+- **Porting Strategy** C 类。沿用同帧采集、RTX 提交、宿主最终输出的顺序。在只保留宿主深度的普通机房，复用已有 `DirectFrameProof` 分区检查，允许第一人称检查独立于普通地形分区。两个实验开关各自保持默认关闭。
+- **Required Differences** Forge 手部与其他晚期颜色写入共用目标。只允许当前帧已接管的手部在有对应深度的位置局部否决。越界、无对应手部的负深度和无效透明度继续否决整帧证明。手部检查通过仍走原混合着色。分块颜色与手部检查同时使用时共享手前颜色读取，整块 RGBA 相同仍检查手部深度。宿主层完全迁至上游回调后再移除。
+- **Tests** `tools/fixtures/RenderOwnershipProbe.java#verifyHandOwnership` 覆盖不带模型或光学遮罩的降分辨率手部、晚期改色后还原、负深度越界、手部仅写颜色或仅写深度。详见 BENCHMARKS.md。
