@@ -4091,6 +4091,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (pathStats == null ? "" : ", " + ((specialMask == null ? 0 : specialMask.savedSectionDraws())
                         + (fallbackTranslucencyMask == null ? 0 : fallbackTranslucencyMask.savedSectionDraws()))
                         + " section draws batched"
+                        + (worldEntities == null ? "" : ", " + worldEntities.depthUploadStats())
                         + (specialMask == null ? "" : ", optics " + specialMask.sectionRepairStats())
                         + (leafMask == null ? "" : ", leaves " + leafMask.sectionRepairStats())
                         + (fallbackTranslucencyMask == null ? "" : ", fallback " + fallbackTranslucencyMask.sectionRepairStats()))

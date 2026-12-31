@@ -84,7 +84,6 @@ public final class MeshUploader {
                 }
                 surface.vertexCount = count;
                 surface.flags = result.flags();
-                surface.indexCount = source.topology() == Topology.QUADS ? QuadIndexBuffer.indexCount(count) : count;
                 materials.add(result.material());
                 if (source.includeInDepth()) depthSurfaces.add(surface);
             }
@@ -92,17 +91,7 @@ public final class MeshUploader {
             indices.reserve(maxVertices);
             for (int i = 0; i < surfaces.size(); i++) {
                 var surface = surfaces.get(i);
-                if (sources.get(i).topology() == Topology.QUADS) {
-                    surface.indexBuffer = indices.prefix(surface.vertexCount);
-                } else {
-                    var buffer = allocate.apply(Math.multiplyExact(surface.indexCount, Integer.BYTES))
-                            .order(ByteOrder.nativeOrder());
-                    surface.indexBuffer = buffer;
-                    for (int v = 0; v < surface.vertexCount; v += 3) {
-                        buffer.putInt(v).putInt(v + 2).putInt(v + 1);
-                    }
-                    buffer.flip();
-                }
+                prepareIndices(surface, sources.get(i).topology());
                 meshBytes += (long) surface.vertexBuffer.remaining() + surface.indexBuffer.remaining();
             }
             var info = MeshInfo.builder().surfaces(surfaces.toArray(MeshInfoSurfaceTriangles[]::new)).build();
@@ -126,6 +115,38 @@ public final class MeshUploader {
                 }
             }
         }
+    }
+
+    // A view model or shadow can later become a visible world mesh. Only its
+    // position buffer is missing. Never recreate the native mesh or materials.
+    <D> D uploadEntityDepth(CapturedEntityGeometry geometry, Function<FloatBuffer, D> uploadDepth) {
+        var surface = new MeshInfoSurfaceTriangles();
+        surface.vertexBuffer = geometry.vertexView();
+        surface.vertexCount = geometry.vertexCount();
+        boolean quads = geometry.topology() == Topology.QUADS;
+        if (quads) indices.reserve(surface.vertexCount);
+        try {
+            prepareIndices(surface, geometry.topology());
+            return buildDepth(List.of(surface), DepthWinding.REMIX, uploadDepth);
+        } finally {
+            if (!quads && surface.indexBuffer != null) free.accept(surface.indexBuffer);
+        }
+    }
+
+    private void prepareIndices(MeshInfoSurfaceTriangles surface, Topology topology) {
+        surface.indexCount = topology == Topology.QUADS
+                ? QuadIndexBuffer.indexCount(surface.vertexCount) : surface.vertexCount;
+        if (topology == Topology.QUADS) {
+            surface.indexBuffer = indices.prefix(surface.vertexCount);
+            return;
+        }
+        var buffer = allocate.apply(Math.multiplyExact(surface.indexCount, Integer.BYTES))
+                .order(ByteOrder.nativeOrder());
+        surface.indexBuffer = buffer;
+        for (int v = 0; v < surface.vertexCount; v += 3) {
+            buffer.putInt(v).putInt(v + 2).putInt(v + 1);
+        }
+        buffer.flip();
     }
 
     private <D> D buildDepth(List<MeshInfoSurfaceTriangles> surfaces, DepthWinding winding,

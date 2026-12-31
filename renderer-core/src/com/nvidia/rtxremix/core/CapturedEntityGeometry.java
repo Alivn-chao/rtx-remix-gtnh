@@ -262,6 +262,10 @@ public final class CapturedEntityGeometry {
 
     void write(ByteBuffer destination) { destination.put(vertices).flip(); }
 
+    ByteBuffer vertexView() {
+        return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.nativeOrder());
+    }
+
     @Override
     public boolean equals(Object other) {
         return this == other || other instanceof CapturedEntityGeometry geometry && topology == geometry.topology

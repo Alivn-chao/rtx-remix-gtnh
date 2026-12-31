@@ -448,8 +448,10 @@ final class WorldEntityCapture {
     boolean captureEarlyPart(Object owner, int texture, CapturedEntityGeometry geometry, Matrix4fc pose,
             SceneCamera camera) {
         seenInFrustum.add(owner);
+        // Pass 0 either owns the frame or runs the original host draws. Neither
+        // path replays the late per-model depth mask.
         return submitter.capture(owner, new Surface(texture, null, new EntitySurface(26, false)), geometry,
-                pose, camera.originX(), camera.originZ());
+                pose, camera.originX(), camera.originZ(), 0, false, null);
     }
 
     boolean acceptsTemplate(boolean blended) {
@@ -827,6 +829,11 @@ final class WorldEntityCapture {
             loggedSubmission = true;
         }
         return parts;
+    }
+
+    String depthUploadStats() {
+        return submitter.deferredDepthMeshes() + " deferred entity depth uploads, "
+                + submitter.promotedDepthMeshes() + " later required";
     }
 
     void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
