@@ -940,3 +940,9 @@ P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机
 ## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
 
 请交叉核对 NVIDIA RemixEntityPass.captureOffFrustum 与旧版 RenderGlobal 时序、RenderPlayer 装备/附加层、视野外对象回退和 Forge pass 还原。关注 shadowPublished 与 GPU 结果的区别。六个部件与提交回执仅是前置条件，第三方原始 GL 或自定义模型仍需实机对照，暂不扩大默认接管。
+
+## 2026-12-31 · 第一人称手部与水面深度复用（RTX 5070）
+
+在独立分支 `codex/p0-dec31-ownership` 复核 `f873b13`、`b3a791c` 与 `5bf27c1`。基线为 `codex/held-item-pbr@432a33f`，无需再次合入 #2。请分别审查 LWJGL3ify 的类级注解、分块参考纹理与手部深度的独立性、无模型遮罩时的手部检查以及 `waterClearFront` 与 Angelica 深度精度。确认缺少配对深度和纯水判据时没有省掉原回退，并复查 NVIDIA 与 Angelica 对应方法，见 UPSTREAM_MAPPING.md。
+
+余项按 GOAL.md 执行。先测多层高灯数基地的切换和灯光稳定性，再核对配对 Runtime 的实际调度。P0-3 尚需同帧原始 RTX 与最终颜色、纯透明玻璃、关闭投影对照、装备与皮肤重载、失败恢复及 DH。保留分支和实验默认值，未合入主线。

@@ -640,3 +640,9 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 ## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
 
 在 Angelica 主场景额外同时开启 `-Drtxremix.gtnh.pass0HiddenHand=true -Drtxremix.gtnh.pass0PlayerShadow=true` 才尝试保留默认玩家投影的 F1 提前提交。可见手部、打开界面、立体模式、冷皮肤、缺部件、额外待采集对象和未通过的地形检查保留原顺序。未验证第三方自定义玩家绘制事件。两个实验开关均默认关闭。
+
+## 2026-12-31 · 第一人称手部与水面深度复用（RTX 5070）
+
+- 在隔离 GTNH 2.9.0 上复现 `432a33f` 运行时图集故障。LWJGL3ify 逐类处理，`SpriteRect` 上的标记不能保护 `Channels`。修复后物品图集生成及动画更新成功，RTX 地形恢复。GTNH 2.9.3 的 Angelica 2.2.53、GTNHLib 0.11.60、LWJGL3ify 3.1.0 用于正式构建，未用正式存档跑测试。
+- `nativeHandRegions` 和 `sparseHostColor` 各自默认关闭。前者在普通机房中不再依赖 `opaqueTerrainRegions`。后者仍要求可安全借用的附件，天气需要独立完整颜色时仍复制。
+- 新的 `-Drtxremix.gtnh.reuseWaterWithClearGlass=true` 同时要求 `-Drtxremix.gtnh.reuseWaterPassDepth=true`。仅覆盖 Angelica 单次、纯水、纯深度的透明层与另行捕获的镂空玻璃。水与有色玻璃都在透明层、DH、潜水、未知几何以及普通 Forge 都保留原路径。没有修改运行配置或默认选项。
