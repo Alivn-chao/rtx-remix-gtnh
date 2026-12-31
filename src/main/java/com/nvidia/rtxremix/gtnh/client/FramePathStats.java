@@ -28,7 +28,7 @@ final class FramePathStats {
     private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames, waterWithClearGlassFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
     private long hybridColorFrames, sampledHybridTiles, writtenHybridTiles;
-    private long weatherColorCopies, weatherBorrowedHandDepth;
+    private long weatherColorCopies, weatherBorrowedHandDepth, offscreenCutoutFrames;
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -139,6 +139,7 @@ final class FramePathStats {
     void shadowStaged() { playerShadowStaged++; }
     void shadowPublished() { playerShadowPublished++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+    void offscreenCutouts() { offscreenCutoutFrames++; }
     void passDepthReused(DeferredTranslucentPass.DepthSource source) {
         switch (source) {
             case WATER -> waterPassDepthFrames++;
@@ -235,6 +236,7 @@ final class FramePathStats {
                 .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
                 .append(" waterWithClearGlassFrames=").append(waterWithClearGlassFrames)
+                .append(" offscreenCutoutFrames=").append(offscreenCutoutFrames)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

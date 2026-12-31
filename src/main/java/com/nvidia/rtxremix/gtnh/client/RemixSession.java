@@ -1818,8 +1818,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             int waterPass = 0;
             if ((REUSE_WATER_DEPTH || REUSE_GLASS_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
                     && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0) {
+                boolean waterDrawn = !deferredWaterGeometry.isEmpty();
+                boolean glassDrawn = !deferredGlassGeometry.isEmpty();
+                // Only clear cutouts are external to Pass 1. Never prune the actual
+                // translucent draw list to make a mixed capture look homogeneous.
+                boolean cutoutsOutside = false;
+                if (clearGlass && translucentDepthOnly && coveredHostTranslucency
+                        && waterDrawn != glassDrawn && (waterDrawn ? REUSE_WATER_DEPTH : REUSE_GLASS_DEPTH)
+                        && deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()) {
+                    if (specialMask == null) specialMask = new GeometryDepthMask();
+                    cutoutsOutside = specialMask.outsideView(camera, terrain.visibleClearGlass());
+                }
                 var source = deferredPass.depthSource(translucentDepthOnly, coveredHostTranslucency,
-                        !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
+                        waterDrawn, glassDrawn, clearGlass && !cutoutsOutside,
                         !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
                 boolean enabled = switch (source) {
                     case WATER -> REUSE_WATER_DEPTH;
@@ -1838,7 +1849,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 } else {
                     mask = captured;
                 }
-                if (mask != 0 && pathStats != null) pathStats.passDepthReused(source);
+                if (mask != 0) {
+                    // A homogeneous depth texture has no surface IDs. Classify it by
+                    // the submitted Pass 1 material, never by an out-of-view cutout.
+                    if (cutoutsOutside) glass = glassDrawn;
+                    if (pathStats != null) {
+                        pathStats.passDepthReused(source);
+                        if (cutoutsOutside) pathStats.offscreenCutouts();
+                    }
+                }
             }
             if (mask == 0) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();

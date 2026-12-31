@@ -955,6 +955,19 @@ final class GeometryDepthMask implements AutoCloseable {
                 x + b.maxX() + pad, y + b.maxY() + pad, z + b.maxZ() + pad);
     }
 
+    // Only a positive culling result can remove the cutout layer. A failed mask draw
+    // or an unknown bound is not evidence that the material is absent.
+    boolean outsideView(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
+        var projection = camera.rasterProjection();
+        if (geometry == null || geometry.isEmpty() || !projection.isFinite()) return false;
+        frustum.set(projection);
+        for (var mesh : geometry) {
+            if (mesh.bounds() == null || !mesh.bounds().valid()
+                    || visibleMesh(camera, mesh) || !rasterOffset.isFinite()) return false;
+        }
+        return true;
+    }
+
     private boolean hasVisibleSection(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
         if (geometry == null || geometry.isEmpty()) return false;
         for (var mesh : geometry) {
