@@ -133,6 +133,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final WorldParticleCapture worldParticles;
     private final HeldTorchEffectsPass heldTorchEffects;
     private final EndPortalPass endPortals;
+    private final GtswnWirelessPass gtswnWireless;
     private final RainSurfacePass rainSurfaces;
     private final ShoreFoamPass shoreFoam;
     private boolean rainSurfacesFailed;
@@ -306,6 +307,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int heldTorchEffectQuads;
     private boolean endPortalFailed;
     private int endPortalQuads;
+    private int gtswnWirelessQuads;
     private int entityDepthOnlyParts;
     private long entityDepthOnlyFrames;
     private long sameFrameComposites;
@@ -602,6 +604,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         heldTorchEffects = NATIVE_HELD_TORCH_EFFECTS && worldParticles != null && worldEntities != null
                 ? new HeldTorchEffectsPass(meshes, scene) : null;
         endPortals = NATIVE_END_PORTAL ? new EndPortalPass(meshes, scene) : null;
+        gtswnWireless = PRIMARY_SCENE ? new GtswnWirelessPass(api, meshes, scene) : null;
         rainSurfaces = PRIMARY_SCENE ? new RainSurfacePass(api, meshes, scene) : null;
         shoreFoam = PRIMARY_SCENE ? new ShoreFoamPass(meshes, scene) : null;
         renderOrigin = new RenderOrigin(this::moveRemixWorldOrigin);
@@ -706,6 +709,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         heldTorchEffectQuads = 0;
         if (endPortals != null) endPortals.beginFrame();
         endPortalQuads = 0;
+        gtswnWirelessQuads = 0;
         lastNativeHandOwned = false;
         firstPersonState = "not-reached";
     }
@@ -1426,6 +1430,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.LOG.warn("RTX Remix native End Portal unavailable. Keeping host renderer.", error);
             }
         }
+        if (gtswnWireless != null) {
+            gtswnWirelessQuads = gtswnWireless.publish(frame.minecraft(), camera, frame.partialTicks());
+        }
         if (rainSurfaces != null && !rainSurfacesFailed) {
             try {
                 var world = frame.minecraft().theWorld;
@@ -1487,7 +1494,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         return chestParts + godforgeRingParts + entityParts + particleParts + outlineEdges + damageQuads + nameplateCount
-                + heldTorchEffectQuads + endPortalQuads;
+                + heldTorchEffectQuads + endPortalQuads + gtswnWirelessQuads;
     }
 
     @Override
@@ -1986,6 +1993,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             RemixClient.LOG.warn("RTX Remix native End Portal capture failed. Keeping host renderer.", error);
             return false;
         }
+    }
+
+    boolean ownsGtswnLinkNodeVisuals(Minecraft game) {
+        return gtswnWireless != null && !isCaptureOnlyActive() && gtswnWireless.ownsLinkNodeVisuals(game);
+    }
+
+    boolean ownsGtswnQuantumParticles(Minecraft game) {
+        return gtswnWireless != null && !isCaptureOnlyActive() && gtswnWireless.ownsQuantumParticles(game);
     }
 
     Object chestDepthOnlyMaterial(Object material) {
@@ -3615,6 +3630,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldNameplates != null) worldNameplates.clearWorld(); },
                 () -> { if (heldTorchEffects != null) heldTorchEffects.clearWorld(); },
                 () -> { if (endPortals != null) endPortals.clearWorld(); },
+                () -> { if (gtswnWireless != null) gtswnWireless.clearWorld(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.clearWorld(); },
                 () -> { if (shoreFoam != null) shoreFoam.clearWorld(); });
     }
@@ -3630,6 +3646,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldNameplates != null) worldNameplates.releaseTextures(); },
                 () -> { if (heldTorchEffects != null) heldTorchEffects.releaseTextures(); },
                 () -> { if (endPortals != null) endPortals.releaseTextures(); },
+                () -> { if (gtswnWireless != null) gtswnWireless.releaseTextures(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.releaseTextures(); },
                 () -> { if (shoreFoam != null) shoreFoam.releaseTextures(); },
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
@@ -4052,6 +4069,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + heldTorchEffects.lastFlameCount() + " total held torch flames ("
                                 + heldTorchEffects.lastSmokeCount() + " smoke)")
                 + (endPortalQuads == 0 ? "" : ", " + endPortalQuads + " End Portal quads")
+                + (gtswnWireless == null || (gtswnWireless.lastNodeCount() == 0 && gtswnWireless.lastCubeCount() == 0)
+                        ? ""
+                        : ", gtswn=" + gtswnWireless.lastNodeCount() + " nodes / " + gtswnWireless.lastCubeCount()
+                                + " cubes / " + gtswnWireless.lastLightCount() + " lights")
                 + (rainSurfaces == null || (rainSurfaces.wetnessLevel() == 0 && !rainSurfaces.ripplesActive()) ? ""
                         : ", rainWet=" + rainSurfaces.wetnessLevel() + "/" + WetSurfaceMath.LEVELS
                                 + " (puddles=" + rainSurfaces.puddleQuadCount()
@@ -4128,6 +4149,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldNameplates != null) worldNameplates.close(); },
                 () -> { if (heldTorchEffects != null) heldTorchEffects.close(); },
                 () -> { if (endPortals != null) endPortals.close(); },
+                () -> { if (gtswnWireless != null) gtswnWireless.close(); },
                 underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.

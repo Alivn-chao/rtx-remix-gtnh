@@ -384,6 +384,18 @@ public final class RemixClient {
         return active != null && active.captureEndPortal(tile);
     }
 
+    public static boolean ownsGtswnLinkNodeVisuals() {
+        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+        var active = session;
+        return active != null && active.ownsGtswnLinkNodeVisuals(Minecraft.getMinecraft());
+    }
+
+    public static boolean ownsGtswnQuantumParticles() {
+        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+        var active = session;
+        return active != null && active.ownsGtswnQuantumParticles(Minecraft.getMinecraft());
+    }
+
     static boolean isWindowFocused() {
         try {
             return Display.isActive();

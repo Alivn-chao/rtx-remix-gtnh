@@ -9,5 +9,6 @@
     "TileEntityRendererDispatcherMixin", "TileEntitySignRendererMixin", "TileEntityBeaconAccessor", "RenderEndPortalMixin", "RenderManagerMixin", "ModelRendererMixin", "TessellatorDrawMixin",
     "EffectRendererAccessor", "EntityFXAccessor", "EffectRendererMixin",
     "IrisShaderLoadMixin", "AngelicaModelPartMixin", "AngelicaEntityLayerMixin", "AngelicaTesrBatchMixin", "AngelicaTranslucencyLayersMixin",
+    "GtswnLinkNodeMixin", "GtswnQuantumParticleMixin",
     "ExplosionMixin", "FurnaceMinecartMixin", "LightningBoltAccessor"]
 }

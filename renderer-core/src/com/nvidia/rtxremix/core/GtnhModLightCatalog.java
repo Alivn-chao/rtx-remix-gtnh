@@ -377,6 +377,8 @@ public final class GtnhModLightCatalog {
             case "etfuturum" ->
                     p.equals("shroomlight") || p.equals("soul_fire_0") || p.equals("soul_fire_1")
                             || p.equals("soul_torch") || p.equals("end_rod");
+            case "gtswn" ->
+                    p.contains("wireless_connector") || p.startsWith("matrix/") || p.contains("blocks/matrix/");
             default -> false;
         };
     }
