@@ -1432,3 +1432,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。只在原有混合遮罩中处理机器区块发生局部替换而可见模型完全未变的帧。保留原来的区块提交和实例绘制，合并旧新投影，只重放涉及区域的机器及模型。等长区块表按实际改变的槽位计算上限。
 - **Required Differences** 同帧区块和模型一起变动、视角或 Forge 扩张改变、投影不可信、重放超过一半或可见数量不足，均全量重画。按对象身份追踪，名称重用不是命中。旧模型的投影按需计算，不修改 RTX 资源。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待核对静止箱体前后机器替换、移除后露出遮挡物、不规则视口和同时移动模型的全量回退。
+
+## 2027-01-01 · P0-3 · 混合帧只写出手部检查点之后变动的颜色块
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `renderer-core/src/com/nvidia/rtxremix/minecraft/RemixRenderer.java` 中的 `submitFrame`、`compositeHostOutput`、`renderAdditionalHostPasses`。本地 `TerrainComposite.draw/checkFrameTiles` 和 `DirectFrameProof.copyChangedHandTiles/dispatch`。
+- **Porting Strategy** C 类。延用宿主同帧合成，借用原有分块计算、颜色比较、SSBO 和延迟统计。新增的复制模式只比较手部检查点与当前 RGBA8，按块原样保留差异，不做射线验证。
+- **Required Differences** `rtxremix.gtnh.sparseHybridHandColor` 默认关闭，独立于直出的 `sparseHostColor`。要求手部前快照、可借深度、无区块表争用。需要完整宿主颜色的天气继续全量复制。该模式把验证头置无效，片段着色器直出组数恒为零。失败后恢复整幅复制。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对比混合场景有无变色、仅 alpha 变化、手部深度写入、遮挡、降雨、非整块尺寸和直出交替。单列 `hybridColorFrames`、`writtenHybridTiles` 和 `sampledHybridTiles`。
