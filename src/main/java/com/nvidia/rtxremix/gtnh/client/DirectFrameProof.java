@@ -11,7 +11,7 @@ final class DirectFrameProof implements AutoCloseable {
     // A verified host-only pass has no physical surface texture. Its fallback geometry
     // is still a veto even where alpha test, depth test or identical RGB hid the draw.
     enum Optics {
-        NONE(0), OWNED(0), HOST_ONLY(1), MIXED(2);
+        NONE(0), OWNED(0), WATER_WITH_CLEAR_GLASS(0), HOST_ONLY(1), MIXED(2);
 
         final int vetoMasks;
         Optics(int vetoMasks) { this.vetoMasks = vetoMasks; }
@@ -52,6 +52,7 @@ final class DirectFrameProof implements AutoCloseable {
             uniform bool allowShapeColorChange;
             uniform bool compareOptics;
             uniform int vetoMasks;
+            uniform bool waterWithClear;
             uniform bool deferredWaterWritesDepth;
             uniform bool hostTranslucentDepthOnly;
             uniform vec2 clipPlanes;
@@ -148,6 +149,7 @@ final class DirectFrameProof implements AutoCloseable {
                 return INVALID_FRAME;
             }
 
+            %s
             bool changedHostLayer(ivec2 pixel, vec3 cF) {
                 float dF = texelFetch(rasterDepth, pixel, 0).r;
                 float d0 = texelFetch(terrainDepth, pixel, 0).r;
@@ -189,6 +191,7 @@ final class DirectFrameProof implements AutoCloseable {
                 if (dW1 != dW0 || any(notEqual(cW1, cW0))) {
                     if (hostTranslucentDepthOnly && any(notEqual(cW1, cW0))) return true;
                     vec2 phys = texelFetch(waterMask, pixel, 0).rg;
+                    if (waterWithClear) phys = waterClearFront(phys, dW0, dW1);
                     if (!surface(phys.r) || phys.g >= 1.5 || phys.r >= dW0) return true;
                     if (deferredWaterWritesDepth) {
                         if (!surface(dW1)) return true;
@@ -293,7 +296,7 @@ final class DirectFrameProof implements AutoCloseable {
                     atomicAdd(completedGroups, 1u);
                 }
             }
-            """.formatted(WORKGROUP_SIZE, WORKGROUP_SIZE);
+            """.formatted(WORKGROUP_SIZE, WORKGROUP_SIZE, TerrainComposite.WATER_CLEAR_FRONT);
 
     private final int program = GlProgram.compute(SHADER);
     private final int trackColor = glGetUniformLocation(program, "trackColor");
@@ -305,6 +308,7 @@ final class DirectFrameProof implements AutoCloseable {
     private final int compareShapes = glGetUniformLocation(program, "compareShapes");
     private final int allowShapeColorChange = glGetUniformLocation(program, "allowShapeColorChange");
     private final int compareOptics = glGetUniformLocation(program, "compareOptics");
+    private final int waterWithClear = glGetUniformLocation(program, "waterWithClear");
     private final int vetoMasks = glGetUniformLocation(program, "vetoMasks");
     private final int deferredWaterWritesDepth = glGetUniformLocation(program, "deferredWaterWritesDepth");
     private final int hostTranslucentDepthOnly = glGetUniformLocation(program, "hostTranslucentDepthOnly");
@@ -400,6 +404,7 @@ final class DirectFrameProof implements AutoCloseable {
             glProgramUniform1i(program, allowShapeColorChange, allowShapeColor ? 1 : 0);
             glProgramUniform1i(program, compareOptics, optics != Optics.NONE ? 1 : 0);
             glProgramUniform1i(program, vetoMasks, optics.vetoMasks);
+            glProgramUniform1i(program, waterWithClear, optics == Optics.WATER_WITH_CLEAR_GLASS ? 1 : 0);
             glProgramUniform1i(program, deferredWaterWritesDepth, writesDepth ? 1 : 0);
             glProgramUniform1i(program, hostTranslucentDepthOnly, translucentDepthOnly ? 1 : 0);
             glProgramUniform2f(program, clipPlanes, near, far);

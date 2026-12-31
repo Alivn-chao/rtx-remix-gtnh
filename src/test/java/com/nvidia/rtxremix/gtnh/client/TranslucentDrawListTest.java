@@ -140,7 +140,7 @@ class TranslucentDrawListTest {
         for (int flag = 0; flag < 5; flag++) {
             int bit = flag;
             assertThrows(IllegalArgumentException.class, () -> new TerrainComposite.DeferredTranslucency(
-                    bit == 0 ? 3 : 0, 7, bit != 1, bit == 2, bit != 3, null, 0, 0, bit == 4, true));
+                    bit == 0 ? 3 : 0, 7, bit != 1, bit == 2, bit != 3, null, 0, 0, bit == 4, true, 0));
         }
     }
 
@@ -163,21 +163,39 @@ class TranslucentDrawListTest {
     }
 
     @Test
+    void waterDepthCannotStandInForTheClearGlassMask() {
+        var split = new TerrainComposite.DeferredTranslucency(3, 0, true, true, true, null, 0, 0, true, false, 8);
+        assertEquals(8, split.waterPass());
+        for (int flag = 0; flag < 8; flag++) {
+            int bit = flag;
+            assertThrows(IllegalArgumentException.class, () -> new TerrainComposite.DeferredTranslucency(
+                    bit == 0 ? 0 : 3, bit == 1 ? 7 : 0, bit != 2, bit != 3, bit != 4,
+                    null, 0, 0, bit != 5, bit == 6, bit == 7 ? 3 : 8));
+        }
+    }
+
+    @Test
     void onlySingleCompleteHomogeneousDrawCanReuseHostDepth() {
         var pass = new DeferredTranslucentPass();
-        assertFalse(pass.canReuseDepth(true, true, true, false, false, false, false));
+        assertEquals(DeferredTranslucentPass.DepthSource.REPLAY, pass.depthSource(true, true, true, false, false, false, false));
         for (var coverage : com.nvidia.rtxremix.core.ChunkManager.TranslucentCoverage.values()) {
             pass.reset();
             assertTrue(pass.begin());
-            assertFalse(pass.canReuseDepth(true, true, true, false, false, false, false));
+            assertEquals(DeferredTranslucentPass.DepthSource.REPLAY, pass.depthSource(true, true, true, false, false, false, false));
             pass.finish(coverage);
             for (int mask = 0; mask < 128; mask++) {
-                assertEquals(coverage == OWNED && (mask == 7 || mask == 11), pass.canReuseDepth(
+                var expected = switch (coverage == OWNED ? mask : 0) {
+                    case 7 -> DeferredTranslucentPass.DepthSource.WATER;
+                    case 11 -> DeferredTranslucentPass.DepthSource.GLASS;
+                    case 23 -> DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS;
+                    default -> DeferredTranslucentPass.DepthSource.REPLAY;
+                };
+                assertEquals(expected, pass.depthSource(
                         (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0,
                         (mask & 16) != 0, (mask & 32) != 0, (mask & 64) != 0), coverage + "/" + mask);
             }
             assertFalse(pass.begin());
-            assertFalse(pass.canReuseDepth(true, true, true, false, false, false, false));
+            assertEquals(DeferredTranslucentPass.DepthSource.REPLAY, pass.depthSource(true, true, true, false, false, false, false));
         }
     }
 

@@ -99,6 +99,10 @@ final class RenderOwnershipProbe {
                 for (boolean glass : new boolean[]{false, true}) {
                     verifyPassDepth(GL_DEPTH_COMPONENT24, glass);
                     verifyPassDepth(GL_DEPTH_COMPONENT32F, glass);
+                    if (!glass) {
+                        verifyWaterAndClearGlass(GL_DEPTH_COMPONENT24);
+                        verifyWaterAndClearGlass(GL_DEPTH_COMPONENT32F);
+                    }
                 }
                 verifyGrazingWater(40, 40, false);
                 verifyCutoutFrameOverOptics(true);
@@ -1088,6 +1092,88 @@ final class RenderOwnershipProbe {
     // plane, but at this angle half a screen pixel corresponds to several blocks.
     private static float riverDepth(float y) {
         return 0.99952f + 0.000012f * (y - 20f);
+    }
+
+    private static void verifyWaterAndClearGlass(int format) {
+        int fbo = glCreateFramebuffers();
+        int color = texture(GL_RGBA8), depth = texture(format);
+        int rays = texture(GL_RGBA8), traced = texture(GL_R32F), mask = texture(GL_RG32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, color, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            var camera = CameraInfoParameterizedEXT.builder().forward(0, -1, 0).right(1, 0, 0).up(0, 0, 1).build();
+            int[] host = new int[WIDTH], ray = new int[WIDTH], reference = new int[WIDTH];
+            float[] before = new float[WIDTH], clear = new float[WIDTH], water = new float[WIDTH];
+            float[] referenceDepth = new float[WIDTH];
+            Arrays.fill(ray, RTX);
+            colors(rays, ray);
+            Arrays.fill(before, OPAQUE);
+            Arrays.fill(clear, 1f);
+            Arrays.fill(water, 1f);
+            Arrays.fill(water, 6, 15, 0.75f);
+            before[6] = 0.45f; // opaque foreground
+            before[10] = 1f; // no bottom, scattering identifies the winning class
+            clear[2] = 0.55f;
+            clear[7] = 0.55f;
+            clear[8] = 0.875f;
+            clear[10] = water[10]; // tie goes to water (GL_LESS, drawn first)
+            float[] after = before.clone();
+            for (int x = 0; x < WIDTH; x++) after[x] = Math.min(before[x], water[x]);
+            depths(traced, after);
+            for (var output : new TerrainComposite.WorldOutput[] {
+                    TerrainComposite.WorldOutput.CHECK_ALPHA, TerrainComposite.WorldOutput.DIRECT_IF_COVERED}) {
+                for (boolean split : new boolean[] {false, true}) {
+                    Arrays.fill(host, HOST_BACKGROUND);
+                    colors(color, host);
+                    depths(depth, before);
+                    composite.captureTerrainPreview(target, true);
+                    require(composite.checkpointLateRaster(target), "split late");
+                    composite.captureDeferredTranslucency(target, false, false);
+                    depths(depth, after);
+                    composite.captureDeferredTranslucency(target, true, true);
+                    int captured = composite.translucentPassDepth(target);
+                    require(captured != 0, "split depth pair");
+                    float[] surfaces = new float[2 * WIDTH];
+                    for (int x = 0; x < WIDTH; x++) {
+                        boolean cutout = clear[x] < 1f && (split || clear[x] < water[x]);
+                        surfaces[2*x] = cutout ? clear[x] : split ? 1f : water[x];
+                        surfaces[2*x + 1] = cutout ? 2f : 0f;
+                    }
+                    glTextureSubImage2D(mask, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, surfaces);
+                    host[12] = HOST_OVERLAY;
+                    colors(color, host);
+                    var state = new TerrainComposite.DeferredTranslucency(mask, 0, true, true, true,
+                            camera, 1, 1, true, false, split ? captured : 0);
+                    require(composite.drawTerrain(target, rays, traced, 0.05f, 256f, false, 0, 0, null,
+                            true, true, state, false, output, LIVE, false), "split draw");
+                    for (int x = 0; x < WIDTH; x++) {
+                        if (!split) {
+                            reference[x] = readColor(x);
+                            referenceDepth[x] = readDepth(x);
+                        } else {
+                            require(readColor(x) == reference[x] && readDepth(x) == referenceDepth[x],
+                                    "split colour/depth " + format + " " + output + " x=" + x);
+                        }
+                    }
+                    require(readColor(12) == HOST_OVERLAY && readColor(10) != HOST_BACKGROUND
+                            && readColor(10) != RTX, "split overlay and water tie");
+                    if (split) {
+                        composite.captureDeferredTranslucency(target, true, true);
+                        require(!composite.drawTerrain(target, rays, traced, 0.05f, 256f, false, 0, 0, null,
+                                true, true, state, false, output, LIVE, false), "unpaired split rejected");
+                    }
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "split GL error");
+            System.out.println("PASS water pass depth and independent clear cutouts match combined replay " + format);
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {color, depth, rays, traced, mask});
+        }
     }
 
     private static void verifyPassDepth(int format, boolean glass) {

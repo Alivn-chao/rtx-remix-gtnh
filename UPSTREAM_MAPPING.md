@@ -1376,3 +1376,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。沿用同帧采集、RTX 提交、宿主最终输出的顺序。在只保留宿主深度的普通机房，复用已有 `DirectFrameProof` 分区检查，允许第一人称检查独立于普通地形分区。两个实验开关各自保持默认关闭。
 - **Required Differences** Forge 手部与其他晚期颜色写入共用目标。只允许当前帧已接管的手部在有对应深度的位置局部否决。越界、无对应手部的负深度和无效透明度继续否决整帧证明。手部检查通过仍走原混合着色。分块颜色与手部检查同时使用时共享手前颜色读取，整块 RGBA 相同仍检查手部深度。宿主层完全迁至上游回调后再移除。
 - **Tests** `tools/fixtures/RenderOwnershipProbe.java#verifyHandOwnership` 覆盖不带模型或光学遮罩的降分辨率手部、晚期改色后还原、负深度越界、手部仅写颜色或仅写深度。详见 BENCHMARKS.md。
+
+## 2026-12-31 · 水面深度与透明玻璃镂空分开处理
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** 上节 NVIDIA `WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer`、`RemixRenderer.java#compositeHostOutput`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer` 依次提交当前层的各个 pass。
+- **Porting Strategy** C 类。保留透明层归属与同帧前后深度，在已完整接管的单次纯水深度绘制旁单独生成镂空玻璃遮罩，复用 `GeometryDepthMask.renderPhysicalTranslucency` 的裁剪和缓存。GPU 证明和合成共用 `waterClearFront`。纯镂空玻璃、无宿主透明层时也允许第一人称检查点，仍走玻璃专用判断。
+- **Required Differences** 1.7.10 的镂空玻璃与透明层分开提交。仅深度严格变近表示有水。与玻璃等深时按原水先画、GL_LESS 的规则保留水。透明层内混合玻璃与水、未完成、未知或额外宿主绘制、遮罩不可用、潜水和 DH 继续完整重画或宿主回退。上游接管全部透明材质后可以移除此适配。
+- **Tests** `TranslucentDrawListTest` 逐个覆盖各归属状态的 128 种组合，`FramePathStatsTest` 独立计数。`RenderOwnershipProbe.verifyWaterAndClearGlass` 在 D24、D32F 下对照完整遮罩和分离遮罩，覆盖检查透明度与直出两条路径、前后遮挡、等深水面散射、晚期叠加和失效的深度对。

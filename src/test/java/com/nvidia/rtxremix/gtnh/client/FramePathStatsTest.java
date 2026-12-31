@@ -30,10 +30,12 @@ class FramePathStatsTest {
 
     @Test void reportsHomogeneousDepthReuseSeparately() {
         var stats = new FramePathStats();
-        stats.passDepthReused(false);
-        stats.passDepthReused(true);
-        stats.passDepthReused(true);
-        assertTrue(stats.status().contains("waterPassDepthFrames=1 glassPassDepthFrames=2"));
+        stats.passDepthReused(DeferredTranslucentPass.DepthSource.WATER);
+        stats.passDepthReused(DeferredTranslucentPass.DepthSource.GLASS);
+        stats.passDepthReused(DeferredTranslucentPass.DepthSource.GLASS);
+        stats.passDepthReused(DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS);
+        stats.passDepthReused(DeferredTranslucentPass.DepthSource.REPLAY);
+        assertTrue(stats.status().contains("waterPassDepthFrames=1 glassPassDepthFrames=2 waterWithClearGlassFrames=1"));
     }
 
     @Test void proofAndDrawSamplesAdvanceIndependently() {

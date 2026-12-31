@@ -25,7 +25,7 @@ final class FramePathStats {
     private long handChecks, handSamples, handInvalid, handVerifiedGroups, handTotalGroups;
     private final MaskStats mixed = new MaskStats(), hostOnly = new MaskStats();
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
-    private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames;
+    private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames, waterWithClearGlassFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
 
     FramePathStats() { this(32); }
@@ -129,8 +129,13 @@ final class FramePathStats {
     void shadowStaged() { playerShadowStaged++; }
     void shadowPublished() { playerShadowPublished++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
-    void passDepthReused(boolean glass) {
-        if (glass) glassPassDepthFrames++; else waterPassDepthFrames++;
+    void passDepthReused(DeferredTranslucentPass.DepthSource source) {
+        switch (source) {
+            case WATER -> waterPassDepthFrames++;
+            case GLASS -> glassPassDepthFrames++;
+            case WATER_WITH_CLEAR_GLASS -> waterWithClearGlassFrames++;
+            case REPLAY -> { }
+        }
     }
     void pass0Optics() { pass0OpticsCandidates++; }
     void pass0Translucent() { pass0TranslucentConditional++; }
@@ -212,6 +217,7 @@ final class FramePathStats {
                 .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
                 .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
+                .append(" waterWithClearGlassFrames=").append(waterWithClearGlassFrames)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

@@ -354,6 +354,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean ANGELICA_CHESTS = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.angelicaChests", PRIMARY_SCENE ? "true" : "false"));
     private static final boolean REUSE_WATER_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseWaterPassDepth");
+    private static final boolean REUSE_WATER_WITH_CLEAR_GLASS = REUSE_WATER_DEPTH
+            && Boolean.getBoolean("rtxremix.gtnh.reuseWaterWithClearGlass");
     private static final boolean REUSE_GLASS_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseGlassPassDepth");
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
@@ -1812,13 +1814,30 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
             int mask = 0;
-            if ((glass ? REUSE_GLASS_DEPTH : REUSE_WATER_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
-                    && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0
-                    && deferredPass.canReuseDepth(translucentDepthOnly, coveredHostTranslucency,
-                            !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
-                            !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty())) {
-                mask = composite.translucentPassDepth(target);
-                if (mask != 0 && pathStats != null) pathStats.passDepthReused(glass);
+            int waterPass = 0;
+            if ((REUSE_WATER_DEPTH || REUSE_GLASS_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
+                    && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0) {
+                var source = deferredPass.depthSource(translucentDepthOnly, coveredHostTranslucency,
+                        !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
+                        !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
+                boolean enabled = switch (source) {
+                    case WATER -> REUSE_WATER_DEPTH;
+                    case GLASS -> REUSE_GLASS_DEPTH;
+                    case WATER_WITH_CLEAR_GLASS -> REUSE_WATER_WITH_CLEAR_GLASS;
+                    case REPLAY -> false;
+                };
+                int captured = enabled ? composite.translucentPassDepth(target) : 0;
+                if (captured != 0 && source == DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS) {
+                    // Keep clear cutouts separate. A missing mask must fall back
+                    // to the combined geometry pass, never a water-only result.
+                    if (specialMask == null) specialMask = new GeometryDepthMask();
+                    mask = specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
+                            List.of(), List.of(), terrain.visibleClearGlass(), previewDepth, false);
+                    if (mask != 0) waterPass = captured;
+                } else {
+                    mask = captured;
+                }
+                if (mask != 0 && pathStats != null) pathStats.passDepthReused(source);
             }
             if (mask == 0) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
@@ -1833,7 +1852,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
             return new TerrainComposite.DeferredTranslucency(mask, fallback, celeritas, glass, coveredHostTranslucency,
                     camera.parameters(),
-                    waterDaylight(Minecraft.getMinecraft()), number(Option.WATER_SCATTERING) / 100f, translucentDepthOnly);
+                    waterDaylight(Minecraft.getMinecraft()), number(Option.WATER_SCATTERING) / 100f, translucentDepthOnly,
+                    false, waterPass);
         } catch (RuntimeException | LinkageError error) {
             failDeferredTranslucency(error);
             return null;

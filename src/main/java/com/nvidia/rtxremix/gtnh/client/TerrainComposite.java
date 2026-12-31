@@ -22,6 +22,13 @@ final class TerrainComposite implements AutoCloseable {
             && Boolean.getBoolean("rtxremix.gtnh.opaqueTerrainRegions");
     static final boolean MIXED_OPTICS_REGIONS = REGIONAL_DIRECT
             && Boolean.getBoolean("rtxremix.gtnh.mixedOpticsRegions");
+    // GeometryDepthMask draws water before clear cutouts with GL_LESS.
+    // Preserve that tie break and never turn unchanged world depth into water.
+    static final String WATER_CLEAR_FRONT = """
+            vec2 waterClearFront(vec2 cutout, float before, float after) {
+                return after < before && after <= cutout.r ? vec2(after, 0.0) : cutout;
+            }
+            """;
     private static final String FRAGMENT = String.join("", """
             #version 330 core
             #extension GL_ARB_texture_gather : require
@@ -61,7 +68,7 @@ final class TerrainComposite implements AutoCloseable {
             uniform bool deferredWaterWritesDepth;
             uniform bool hostTranslucentDepthOnly;
             uniform bool hasGlass;
-            uniform bool translucentPassDepth;
+            uniform int translucentPassDepth; // 0 geometry, 1 homogeneous, 2 water plus clear cutouts
             uniform bool hasTranslucentFallback;
             uniform vec2 clipPlanes;
             uniform float remixFarPlane;
@@ -312,14 +319,18 @@ final class TerrainComposite implements AutoCloseable {
             }
             // A verified single-material Pass 1 leaves the original opaque depth in
             // untouched pixels. Neighbor taps must also see no surface at those pixels.
+            """, WATER_CLEAR_FRONT, """
             vec2 opticalAt(ivec2 pixel) {
                 vec2 front = texelFetch(waterMask, pixel, 0).rg;
-                if (!translucentPassDepth) return front;
+                if (translucentPassDepth == 0) return front;
                 float before = texelFetch(opaqueDepth, pixel, 0).r;
+                if (translucentPassDepth == 2) {
+                    return waterClearFront(front, before, texelFetch(terrainBeforeEntities, pixel, 0).r);
+                }
                 return front.r < before ? vec2(front.r, hasGlass ? 1.0 : 0.0) : vec2(1.0, 0.0);
             }
             float opticalDepthAt(vec2 point) {
-                if (!translucentPassDepth) return texture(waterMask, point).r;
+                if (translucentPassDepth == 0) return texture(waterMask, point).r;
                 ivec2 size = textureSize(waterMask, 0);
                 return opticalAt(clamp(ivec2(point * vec2(size)), ivec2(0), size - 1)).r;
             }
@@ -1706,20 +1717,25 @@ final class TerrainComposite implements AutoCloseable {
     private record RasterCheckpoint(CompositeDepthFrame.Target target, int colorAttachment) {}
     record DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
                                CameraInfoParameterizedEXT camera,
-                               float daylight, float scattering, boolean hostDepthOnly, boolean hostMaskOnly) {
+                               float daylight, float scattering, boolean hostDepthOnly, boolean hostMaskOnly,
+                               int waterPass) {
         DeferredTranslucency {
+            if (waterPass != 0 && (mask == 0 || waterPass == mask || fallbackMask != 0 || !writesDepth
+                    || !glass || !hostDrawCaptured || !hostDepthOnly || hostMaskOnly)) {
+                throw new IllegalArgumentException("Water depth needs a separate clear mask and a complete depth-only draw");
+            }
             if (hostMaskOnly && (mask != 0 || fallbackMask == 0 || !writesDepth || glass || !hostDrawCaptured || hostDepthOnly)) {
                 throw new IllegalArgumentException("Host-only proof requires one complete full-color draw and a fallback mask");
             }
         }
 
         static DeferredTranslucency hostRegions(int fallbackMask) {
-            return new DeferredTranslucency(0, fallbackMask, true, false, true, null, 0f, 0f, false, true);
+            return new DeferredTranslucency(0, fallbackMask, true, false, true, null, 0f, 0f, false, true, 0);
         }
 
         DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
                 CameraInfoParameterizedEXT camera, float daylight, float scattering, boolean hostDepthOnly) {
-            this(mask, fallbackMask, writesDepth, glass, hostDrawCaptured, camera, daylight, scattering, hostDepthOnly, false);
+            this(mask, fallbackMask, writesDepth, glass, hostDrawCaptured, camera, daylight, scattering, hostDepthOnly, false, 0);
         }
 
         DeferredTranslucency(int mask, int fallbackMask, boolean writesDepth, boolean glass, boolean hostDrawCaptured,
@@ -2388,6 +2404,8 @@ final class TerrainComposite implements AutoCloseable {
         boolean water = mask != 0;
         boolean hand = preserveRaster && handBackground;
         boolean physicalMask = lateTranslucency != null && lateTranslucency.mask() != 0;
+        boolean waterWithClear = physicalMask && lateTranslucency.waterPass() != 0;
+        if (waterWithClear && lateTranslucency.waterPass() != translucentPassDepth(target)) return false;
         boolean ownedTerrain = !early && !special && !water && terrainPreviewDepth(target) != 0;
         boolean useSections = ownedTerrain && partialTerrainReady && terrainPreview != TerrainPreview.DEPTH_ONLY;
         int background = early && (nightSky != null || distantTerrain != null) ? rasterColorAttachment(target)
@@ -2614,7 +2632,8 @@ final class TerrainComposite implements AutoCloseable {
             glProgramUniform1i(program, hostTranslucentDepthOnly,
                     lateTranslucency != null && lateTranslucency.hostDepthOnly() ? 1 : 0);
             glProgramUniform1i(program, hasGlass, physicalMask && lateTranslucency.glass() ? 1 : 0);
-            glProgramUniform1i(program, translucentPassDepth, physicalMask && lateTranslucency.mask() == afterWaterDepth ? 1 : 0);
+            glProgramUniform1i(program, translucentPassDepth, waterWithClear ? 2
+                    : physicalMask && lateTranslucency.mask() == afterWaterDepth ? 1 : 0);
             glProgramUniform1i(program, repairEdges,
                     DIAGNOSTICS && Boolean.getBoolean("rtxremix.gtnh.debugDisableEdgeRepair") ? 0 : 1);
             glBindVertexArray(vao);
@@ -2681,6 +2700,7 @@ final class TerrainComposite implements AutoCloseable {
             boolean compareShapes = !early && !unchangedHost && shape != 0;
             boolean compareOptics = !early && lateTranslucency != null && lateTranslucency.hostDrawCaptured();
             var optics = !compareOptics ? DirectFrameProof.Optics.NONE
+                    : waterWithClear ? DirectFrameProof.Optics.WATER_WITH_CLEAR_GLASS
                     : !masked ? DirectFrameProof.Optics.OWNED
                     : lateTranslucency.hostMaskOnly() ? DirectFrameProof.Optics.HOST_ONLY : DirectFrameProof.Optics.MIXED;
             // Plain opaque DLSS also keeps full-resolution host depth. No model or optical
@@ -2690,7 +2710,8 @@ final class TerrainComposite implements AutoCloseable {
             boolean handCandidate = NATIVE_HAND_REGIONS && ownedHand && needHandDepth;
             boolean regional = REGIONAL_DIRECT && !writeDepth && terrainPreview == TerrainPreview.DEPTH_ONLY
                     && (compareShapes || compareOptics || checkUnchanged
-                            || ((OPAQUE_TERRAIN_REGIONS || handCandidate) && lateTranslucency == null));
+                            || (OPAQUE_TERRAIN_REGIONS && lateTranslucency == null)
+                            || (handCandidate && (lateTranslucency == null || (directOptics && lateTranslucency.glass()))));
             int reference = !sparseColor ? 0 : hand ? 15 : compareOptics ? 13 : 10;
             // Use texelFetch for both RGBA8 inputs. Normalized imageLoad can
             // round differently and falsely reject identical host snapshots.
