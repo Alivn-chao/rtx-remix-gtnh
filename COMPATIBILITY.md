@@ -636,3 +636,7 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 ## 2026-12-31 · 第一人称手臂与独立模型材质
 
 首批支持本机玩家活动皮肤以及 textures/items、item、models、model、tools 下具有唯一资源名的静态 SimpleTexture。玩家名不参与金属推断。附魔、地图、未识别或动态自定义贴图保留原路径。资源包可按 textures/skins/<标识>_n.png 与 _s.png 覆盖生成通道。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+在 Angelica 主场景额外同时开启 `-Drtxremix.gtnh.pass0HiddenHand=true -Drtxremix.gtnh.pass0PlayerShadow=true` 才尝试保留默认玩家投影的 F1 提前提交。可见手部、打开界面、立体模式、冷皮肤、缺部件、额外待采集对象和未通过的地形检查保留原顺序。未验证第三方自定义玩家绘制事件。两个实验开关均默认关闭。

@@ -1158,3 +1158,9 @@ GTNH 2.9.3，JDK 25，离线 JVM 405 + 187 全过，reobfJar 成功。模拟上�
 ## 2026-12-31 · 第一人称手臂与独立模型材质
 
 JDK 25，2.9.0 / Angelica 2.2.43 和 2.9.3 / Angelica 2.2.53，分别 cleanTest、test、reobfJar，410 + 187 全过。检查 refmap 的 field_110585_a 与发行 JAR。AMD 离屏 RenderOwnershipProbe 默认及手部分区组合各 65 条 PASS，NightCutoutProbe 224 次比对通过。仅覆盖既有 GL 合成与状态，未测原生手部画面或性能。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+JDK 25 离线执行 cleanTest、test、:renderer-core:cleanTest、:renderer-core:test、reobfJar。GTNH 2.9.0 与 2.9.3 分别通过 416 + 187 项，无跳过。JDK 21 在 AMD Radeon(TM) Graphics 上运行发布包的 RenderOwnershipProbe，默认和含两项提前开关的配置各 65 项通过，NightCutoutProbe 224 项通过。离屏仅覆盖合成与裁剪，未派发真实玩家。
+
+5070 待测。相同机位及 DLSS 设置依次比较常规 F1、仅隐藏手部并关闭玩家投影、隐藏手部并开启提前投影。查看 shadowPublished、gpuProofEarlyPass、earlyReject 和回退，移动时检查影子、手持火把、护甲、箱子及视野外机器。恢复 HUD 后应停止提前采集。无帧时间或游戏画质结论。

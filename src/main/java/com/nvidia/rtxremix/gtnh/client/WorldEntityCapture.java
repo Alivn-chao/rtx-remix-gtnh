@@ -125,6 +125,7 @@ final class WorldEntityCapture {
     private boolean firstPersonFallbackRequired;
     private String lastFirstPersonReject = "none";
     private int offFrustumParts;
+    private EarlyPlayerShadow earlyShadow;
     private boolean offFrustumActive;
     private int offFrustumCategory;
     private boolean loggedSubmission;
@@ -194,6 +195,8 @@ final class WorldEntityCapture {
             if (owner == viewModelOwner) lastFirstPersonReject = "model-capture-false";
             return false;
         }
+        if (earlyShadow != null) earlyShadow.model(model, surface.texture(),
+                !surface.state().blended() && surface.state().mode() == EntitySurface.Mode.STANDARD);
         return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
     }
 
@@ -362,6 +365,16 @@ final class WorldEntityCapture {
             if (earlyProbe != null) earlyProbe.observe(owner, effectivePose, effectiveGeometry, surface.texture(), surface.state());
         }
         int category = viewModel ? InstanceCategoryBit.VIEW_MODEL : (offFrustum ? offFrustumCategory : 0);
+        if (earlyShadow != null && surface.state().alphaReference() >= 0
+                && surface.state().mode() == EntitySurface.Mode.STANDARD) {
+            // The submitter intentionally drops fully transparent outer skins. Do not count a draw
+            // which cannot produce a receipt, and never let an empty base limb prove the body.
+            var cached = textures.get(surface.texture());
+            if (cached != null && cached.coverage() != null && cached.coverage().empty(effectiveGeometry)) {
+                earlyShadow.verifiedEmpty();
+                return false;
+            }
+        }
         boolean includeInDepth = !viewModel && !offFrustum;
         Runnable receipt = viewModel || blended || offFrustum ? () -> {
             if (viewModel) viewModelParts++;
@@ -381,6 +394,7 @@ final class WorldEntityCapture {
         }
         boolean captured = submitter.capture(owner, surface, effectiveGeometry, effectivePose, camera.originX(), camera.originZ(),
                 category, includeInDepth, receipt);
+        if (earlyShadow != null) earlyShadow.record(owner, category, captured);
         if (captured && viewModel) pendingViewModelParts++;
         return captured;
     }
@@ -433,6 +447,7 @@ final class WorldEntityCapture {
 
     boolean captureEarlyPart(Object owner, int texture, CapturedEntityGeometry geometry, Matrix4fc pose,
             SceneCamera camera) {
+        seenInFrustum.add(owner);
         return submitter.capture(owner, new Surface(texture, null, new EntitySurface(26, false)), geometry,
                 pose, camera.originX(), camera.originZ());
     }
@@ -879,6 +894,10 @@ final class WorldEntityCapture {
 
     boolean isOffFrustumActive() { return offFrustumActive; }
     int offFrustumCategory() { return offFrustumCategory; }
+
+    boolean hasShadowSkin(int id) { return id > 0 && textures.containsKey(id); }
+    EarlyPlayerShadow earlyShadow() { return earlyShadow; }
+    void observeEarlyShadow(EarlyPlayerShadow proof) { earlyShadow = proof; }
 
     void beginFirstPersonCapture(boolean forceHostFallback) {
         item2DLayers.clear();

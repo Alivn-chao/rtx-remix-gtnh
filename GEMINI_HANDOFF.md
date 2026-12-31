@@ -936,3 +936,7 @@ P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机
 ## 2026-12-31 · 第一人称手臂与独立模型材质
 
 请核对 HandTextureSource 的活动皮肤与静态模型边界，重点看玩家投影先上传时的材质分键、GL 名回收与异常释放。对照 NVIDIA deriveLabPBRSpriteId 以及 1.7.10 的 skins/<玩家标识>。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+请交叉核对 NVIDIA RemixEntityPass.captureOffFrustum 与旧版 RenderGlobal 时序、RenderPlayer 装备/附加层、视野外对象回退和 Forge pass 还原。关注 shadowPublished 与 GPU 结果的区别。六个部件与提交回执仅是前置条件，第三方原始 GL 或自定义模型仍需实机对照，暂不扩大默认接管。

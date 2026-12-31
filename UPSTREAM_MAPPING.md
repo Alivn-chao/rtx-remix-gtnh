@@ -1352,3 +1352,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用上游纹理标识和分通道优先级。GTNH `terrain/AtlasMaterials.loadHand` 复用 Channels.blit 和 EntitySurface.material。C 类 `client/HandTextureSource`、`WorldEntityCapture.standaloneTexture` 仅为第一人称材质缓存缺失时查找当前纹理。E 类沿用 AutoPbrClassifier。
 - **Required Differences** 旧版实体批次可以只有 GL 名。Angelica TextureTracker 返回对象而不提供统一资源名，Forge 也无相同索引。共用 TextureManagerAccessor 与现有 AbstractTextureAccessor，读取已分配 ID，避免触发新分配。若宿主统一按资源名提交可移除反查。世界实体先导入同一贴图时，首次手部接入可补一次像素读取，复用原颜色句柄。原生接口与默认接管判定不变。
 - **Tests** 2.9.0、2.9.3 每组 410 + 187，HandTextureSourceTest、ItemAtlasPbrTest、重混淆与两组离屏合成通过。未做实机 PBR 验收。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API 0.19.0），公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。 对照 Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，NVIDIA 玩家投影历史 `f45bac3daf623d5b7f101308d99154f14e819b2f`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/{RemixRenderer,entity/RemixEntityPass,light/FirstPersonShadowModelPlacement}.java` 的 finishFrame、captureOffFrustum、玩家避光偏移，以及 `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java#baseCategoryFlags`。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp` 的第三人称分类。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer`、ModelPartBatcher 和 GLSMAttribStack。1.7.10 RenderGlobal.renderEntities、RenderManager.cacheActiveRenderInfo、RenderPlayer.doRender、ModelBiped.render。
+- **Porting Strategy** B 类沿用 OffFrustumEntityPass.sweep、FirstPersonShadowModelPlacement、隐藏玩家分类和原有实体提交。C 类 `src/main/java/com/nvidia/rtxremix/gtnh/client/{RemixSession,OffFrustumEntityPass,EarlyPlayerShadow,WorldEntityCapture,EarlyEntityProbe}.java` 在 Angelica 地形绘制前临时准备本帧玩家视角，验证皮肤、六个基础部件、其他可观察批次和实际提交数量。
+- **Required Differences** 旧版地形 Pass 0 早于 RenderGlobal 设置派发器，F1 只隐藏第一人称手部，不能推断玩家模型已提交。借用同一世界已初始化的 RenderManager，恢复相机、Forge pass 和 GL 状态。未完成时撤销暂存，保留晚期分派及 GPU 回退。统一宿主场景遍历后可移除双阶段检查。未改 Runtime、默认投影或接管范围。
+- **Tests** EarlyPlayerShadowTest、EarlyEntityProbeTest、双版本 JVM 与重混淆、离屏合成通过。派发器事件和真实投影需 5070 验证。

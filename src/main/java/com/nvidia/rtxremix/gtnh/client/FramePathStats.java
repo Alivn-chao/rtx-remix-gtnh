@@ -19,6 +19,7 @@ final class FramePathStats {
     private final int sampleInterval;
     private int untilSample, untilDraw;
     private long pass0Written, pass0Fallback;
+    private long playerShadowStaged, playerShadowPublished;
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
     private long handChecks, handSamples, handInvalid, handVerifiedGroups, handTotalGroups;
@@ -125,6 +126,8 @@ final class FramePathStats {
     }
 
     void early(Early reason) { early[reason.ordinal()]++; }
+    void shadowStaged() { playerShadowStaged++; }
+    void shadowPublished() { playerShadowPublished++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
     void passDepthReused(boolean glass) {
         if (glass) glassPassDepthFrames++; else waterPassDepthFrames++;
@@ -192,6 +195,9 @@ final class FramePathStats {
             result.append(' ').append(reason).append('=').append(passes[reason.ordinal()]);
         }
         summary(result, ", early decisions", Early.values(), early);
+        if (playerShadowStaged != 0) {
+            result.append(" shadowPublished=").append(playerShadowPublished).append('/').append(playerShadowStaged);
+        }
         summary(result, ", opaque batches", Opaque.values(), opaque);
         summary(result, ", tile lists", BlockEntityCandidates.Stop.values(), tileStops);
         result.append(" opaqueModelLists=").append(opaqueModelLists)

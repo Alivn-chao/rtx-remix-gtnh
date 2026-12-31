@@ -230,6 +230,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean pass0Attempted;
     private boolean submittingPass0;
     private boolean stagedEntities;
+    private int stagedPlayerShadowParts;
+    private boolean earlyShadowFailed;
     private boolean earlyEntityFailed;
     private long machineCandidates, conditionalLayers;
     private CompositeDepthFrame.Target pass0Target;
@@ -374,6 +376,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean CAPTURE_FIRST_PERSON = PRIMARY_SCENE
             && RemixClient.booleanProperty("rtxremix.gtnh.captureFirstPerson", true);
     private static final boolean PASS0_HIDDEN_HAND = Boolean.getBoolean("rtxremix.gtnh.pass0HiddenHand");
+    private static final boolean PASS0_PLAYER_SHADOW = PASS0_HIDDEN_HAND && CAPTURE_FIRST_PERSON
+            && Boolean.getBoolean("rtxremix.gtnh.pass0PlayerShadow");
     private static final boolean NATIVE_FIRST_PERSON_HAND = CAPTURE_FIRST_PERSON
             && RemixClient.booleanProperty("rtxremix.gtnh.nativeFirstPersonHand", true);
     private static final boolean TESSELLATOR_RTX_COLOR = !PRIMARY_SCENE && Boolean.getBoolean("rtxremix.gtnh.tessellatorRtxColor");
@@ -658,6 +662,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         directTerrainCoverage = null;
         pass0Attempted = false;
         stagedEntities = false;
+        stagedPlayerShadowParts = 0;
         if (earlyProbe != null) earlyProbe.reset();
         pass0Target = null;
         pass0OwnedOptics = false;
@@ -900,10 +905,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     // A missing checkpoint, empty inventory slot or failed capture proves nothing.
     static Early firstPersonBlocker(boolean capture, boolean hiddenHandPass0, boolean hideGui,
             boolean screenOpen, boolean anaglyph, boolean playerShadow) {
+        return firstPersonBlocker(capture, hiddenHandPass0, hideGui, screenOpen, anaglyph, playerShadow, false);
+    }
+
+    static Early firstPersonBlocker(boolean capture, boolean hiddenHandPass0, boolean hideGui,
+            boolean screenOpen, boolean anaglyph, boolean playerShadow, boolean canStageShadow) {
         if (!capture) return null; // Existing explicit no-hand experiment.
         if (!hiddenHandPass0 || !hideGui || screenOpen || anaglyph) return Early.HAND;
         // F1 does not suppress the local player's off-frustum shadow pass.
-        return playerShadow ? Early.PLAYER_SHADOW : null;
+        return playerShadow && !canStageShadow ? Early.PLAYER_SHADOW : null;
     }
 
     private Early earlyBlocker(Minecraft game, TerrainSection.TranslucentDraw translucentDraws) {
@@ -923,7 +933,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 || game.renderViewEntity != game.thePlayer || !supportsAtmosphere(game)
                 || !(game.theWorld.getRainStrength(primaryTerrainTicks) <= 0f)) return Early.VIEW;
         var pending = firstPersonBlocker(CAPTURE_FIRST_PERSON, PASS0_HIDDEN_HAND, game.gameSettings.hideGUI,
-                game.currentScreen != null, game.gameSettings.anaglyph, FIRST_PERSON_PLAYER_SHADOW);
+                game.currentScreen != null, game.gameSettings.anaglyph, FIRST_PERSON_PLAYER_SHADOW,
+                PASS0_PLAYER_SHADOW && !earlyShadowFailed && entityCaptureReady && chestCaptureReady
+                        && offFrustumEntities != null);
         if (pending != null) return pending;
         if (game.theWorld.loadedEntityList.size() - 1 > EarlyEntityProbe.LIMIT) return Early.ENTITIES;
         var builds = pass0Translucency.capture(translucentDraws);
@@ -1039,6 +1051,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
             stagedEntities = true;
         }
+        if (PASS0_PLAYER_SHADOW && FIRST_PERSON_PLAYER_SHADOW && !stagePlayerShadow(game)) {
+            countEarly(Early.PLAYER_SHADOW);
+            return;
+        }
         submittingPass0 = true;
         try {
             worldFrame.submitCapturedOpaque();
@@ -1049,6 +1065,28 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             countEarly(pass0Target == null ? Early.FAILED : Early.CANDIDATE);
             if (pass0Target == null) angelicaDepthOnlyTarget = null;
         }
+    }
+
+    private boolean stagePlayerShadow(Minecraft game) {
+        try {
+            stagedPlayerShadowParts = offFrustumEntities.stagePlayerShadow(game, primaryTerrainTicks, camera,
+                    worldEntities, chests, terrain::ownsEntityLight, terrain.firstPersonLightConstraints());
+            if (stagedPlayerShadowParts > 0) {
+                if (pathStats != null) pathStats.shadowStaged();
+                return true;
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            earlyShadowFailed = true;
+            RemixClient.LOG.warn("Early player capture unavailable. Retaining normal entity traversal.", failure);
+        }
+        // Nothing has been submitted. Drop the whole speculative set, so normal traversal can capture
+        // the real player, machines and chests exactly once without inheriting any staged owner.
+        stagedEntities = false;
+        stagedPlayerShadowParts = 0;
+        worldEntities.discardCapture();
+        chests.discardCapture();
+        if (heldTorchEffects != null) heldTorchEffects.discardCapture();
+        return false;
     }
 
     void drawAngelicaOpaqueTerrain(Runnable draw) {
@@ -1540,7 +1578,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         float hostFar = hostFarPlane > 0f ? hostFarPlane : camera.parameters().farPlane;
         if (submittingPass0) {
             var params = camera.parameters();
-            if (stagedEntities && !earlyProbe.published(entityParts, chestParts)) return false;
+            int visibleParts = entityParts;
+            if (stagedPlayerShadowParts != 0) {
+                if (!entityCaptureReady) return false;
+                visibleParts = EarlyPlayerShadow.visibleParts(stagedPlayerShadowParts,
+                        worldEntities.offFrustumParts(), entityParts);
+                if (visibleParts < 0) return false;
+                if (!stagedEntities && (visibleParts != 0 || chestParts != 0)) return false;
+                if (pathStats != null) pathStats.shadowPublished();
+            }
+            if (stagedEntities && !earlyProbe.published(visibleParts, chestParts)) return false;
             boolean waterOk = waterAllowed(Minecraft.getMinecraft());
             boolean glassOk = glassAllowed(Minecraft.getMinecraft());
             boolean coverageOk = pass0OwnedOptics
@@ -1864,6 +1911,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     boolean captureWorldModel(Object owner, ModelRenderer model, float scale, boolean allowDepthOnly) {
+        var proof = worldEntities.earlyShadow();
+        int before = proof == null || model.cubeList.isEmpty() ? -1 : proof.checkpoint();
         try {
             // Keep the full-color fallback layer during EarlyEntityProbe learning frames so
             // VerifiedEntityLayer approves the exact layer that queuePass0Fallback submits later.
@@ -1873,17 +1922,23 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
             return false;
+        } finally {
+            if (before >= 0) proof.verifyDraw(before);
         }
     }
 
     boolean captureWorldItemIn2D(Object owner, float u1, float v1, float u2, float v2,
             int iconWidth, int iconHeight, float thickness) {
+        var proof = worldEntities.earlyShadow();
+        int before = proof == null ? -1 : proof.checkpoint();
         try {
             return worldEntities.captureItemIn2D(owner, u1, v1, u2, v2, iconWidth, iconHeight, thickness,
                     cameraCapture, camera);
         } catch (RuntimeException | LinkageError error) {
             disableWorldEntityCapture(error);
             return false;
+        } finally {
+            if (proof != null) proof.verifyDraw(before);
         }
     }
 
@@ -1932,9 +1987,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     Object captureAngelicaTemplate(Object owner, Object template, ResourceLocation texture, Object material,
             boolean usesTextureMatrix, boolean tesr, boolean depthOnlyQueued) {
-        if (templateCaptureFailed) return material;
+        var proof = worldEntities.earlyShadow();
+        int before = proof == null ? -1 : proof.checkpoint();
         try {
-            if (!RemixClient.canCheckpointWorldRaster()) return material;
+            if (templateCaptureFailed || !RemixClient.canCheckpointWorldRaster()) return material;
             if (angelicaTemplates == null) angelicaTemplates = new AngelicaTemplateCapture(worldEntities, cameraCapture, camera);
             boolean allowDepthOnly = tesr && wantsAngelicaEntityDepthOnly() && !isCaptureOnlyActive();
             var effective = angelicaTemplates.capture(owner, template, texture, material, usesTextureMatrix, tesr,
@@ -1942,9 +1998,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             if ((tesr && effective != material) || (!tesr && depthOnlyQueued)) entityDepthOnlyParts++;
             return effective;
         } catch (RuntimeException | LinkageError error) {
+            if (proof != null) {
+                proof.reject();
+                return material;
+            }
             templateCaptureFailed = true;
             RemixClient.LOG.warn("RTX Remix cannot import Angelica's cached geometry.", error);
             return material;
+        } finally {
+            if (proof != null) proof.verifyDraw(before);
         }
     }
 
@@ -1969,6 +2031,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void captureOffFrustumEntities(Minecraft game, float partialTicks) {
+        if (stagedPlayerShadowParts != 0) return; // the early sweep has already run and consumed this frame
         if (offFrustumEntities == null || !entityCaptureReady || entityCaptureFailed || worldEntities == null) return;
         offFrustumEntities.sweep(game, partialTicks, camera, worldEntities, chestCaptureReady ? chests : null,
                 terrain::ownsEntityLight, terrain.firstPersonLightConstraints());
@@ -1976,7 +2039,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     int drawWorldTessellator(Object owner, TessellatorAccessor batch, IntSupplier draw) {
         if (worldEntities != null && worldEntities.isOffFrustumActive()) {
+            var proof = worldEntities.earlyShadow();
+            int before = proof == null || batch.remixGtnh$usedInts() == 0 ? -1 : proof.checkpoint();
             captureWorldTessellator(owner, batch, null);
+            if (before >= 0) proof.verifyDraw(before);
             batch.remixGtnh$setDrawing(false);
             batch.remixGtnh$resetDraw();
             return 0;
@@ -2038,6 +2104,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void disableWorldEntityCapture(Throwable error) {
+        if (worldEntities.earlyShadow() != null) {
+            worldEntities.earlyShadow().reject();
+            return;
+        }
         entityCaptureReady = false;
         entityCaptureFailed = true;
         worldEntities.discardCapture();
@@ -3602,6 +3672,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         profileDriver.clearWorld();
         waterRapids.resetWorld();
         if (offFrustumEntities != null) offFrustumEntities.resetWorld();
+        earlyShadowFailed = false;
         SceneCleanup.runAll(this::restoreMachineBloom,
                 () -> { if (atmosphere != null) atmosphere.resetDome(); }, this::resetWorldCoverage);
     }
