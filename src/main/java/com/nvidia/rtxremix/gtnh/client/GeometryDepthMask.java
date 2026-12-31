@@ -111,11 +111,11 @@ final class GeometryDepthMask implements AutoCloseable {
     private int height;
     private final ShapeBatch cachedShapes = new ShapeBatch();
     private final ShapeBatch partialShapes = new ShapeBatch();
-    private final ShapeDepthRegion dirtyRegion = new ShapeDepthRegion();
+    private final ShapeDepthDamage dirtyRegion = new ShapeDepthDamage();
     private final ShapeDepthRegion projected = new ShapeDepthRegion();
     private static final boolean PARTIAL_SHAPE_DEPTH = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
-    private long partialShapeMasks, skippedShapeParts, skippedMachineSections;
+    private long partialShapeMasks, splitShapeMasks, skippedShapeParts, skippedMachineSections;
     private final List<TerrainScene.DepthGeometry> partialSections = new ArrayList<>();
     private final SectionMask cachedSections = new SectionMask();
     private long reusedTranslucentMasks;
@@ -190,6 +190,7 @@ final class GeometryDepthMask implements AutoCloseable {
                             if (rendered != 0) {
                                 cachedShapes.replaceChanged(models, partialShapes);
                                 partialShapeMasks++;
+                                if (dirtyRegion.count() > 1) splitShapeMasks++;
                                 skippedShapeParts += models.count - partialShapes.count;
                                 skippedMachineSections += visible - partialSections.size();
                             } else invalidateCache();
@@ -224,14 +225,14 @@ final class GeometryDepthMask implements AutoCloseable {
             if (!visibleMesh(camera, mesh)) continue;
             visible++;
             if (projected.project(width, height, camera.rasterProjection(), mesh.bounds(), rasterOffset)
-                    && !projected.overlaps(dirtyRegion)) continue;
+                    && !dirtyRegion.overlaps(projected)) continue;
             partialSections.add(mesh);
         }
         return visible;
     }
 
     private int renderShapeLayer(SceneCamera camera, List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion,
-            ShapeBatch models, ShapeDepthRegion region, int frameWidth, int frameHeight) {
+            ShapeBatch models, ShapeDepthDamage region, int frameWidth, int frameHeight) {
         boolean withSections = !sections.isEmpty();
         return render(frameWidth, frameHeight, withSections, withSections && forgeExpansion,
                 SurfaceMode.DEPTH_ONLY, region, () -> {
@@ -252,6 +253,7 @@ final class GeometryDepthMask implements AutoCloseable {
     long skippedMachineSections() { return skippedMachineSections; }
     long reusedShapeMasks() { return reusedShapeMasks; }
     long partialShapeMasks() { return partialShapeMasks; }
+    long splitShapeMasks() { return splitShapeMasks; }
     long skippedShapeParts() { return skippedShapeParts; }
     long reusedSectionMasks() { return reusedSectionMasks; }
 
@@ -407,7 +409,7 @@ final class GeometryDepthMask implements AutoCloseable {
 
         // Scratch state is caller-owned. Only a small, well-bounded change can repair an
         // existing depth texture. Additions and removals may shift an unchanged suffix.
-        boolean collectPartial(ShapeBatch old, int first, ShapeBatch replay, ShapeDepthRegion dirty,
+        boolean collectPartial(ShapeBatch old, int first, ShapeBatch replay, ShapeDepthDamage dirty,
                 ShapeDepthRegion scratch, int width, int height, int commands) {
             int end = count, oldEnd = old.count;
             while (end > first && oldEnd > first && draws.get(end - 1).same(old.draws.get(oldEnd - 1))) {
@@ -437,7 +439,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 if (!draws.get(i).project(scratch, width, height)) return false;
                 dirty.include(scratch);
             }
-            if (!dirty.small(width, height)) return false;
+            if (!dirty.finish(width, height)) return false;
             // A departing part can uncover an unchanged part. Replay every possible occluder
             // in the dirty rectangle, preserving the original order and the instancing path.
             int slot = 0;
@@ -477,7 +479,7 @@ final class GeometryDepthMask implements AutoCloseable {
             }
 
             // Called only on matching cached commands at the same viewport dimensions.
-            boolean outside(ShapeDepthRegion dirty, int width, int height) {
+            boolean outside(ShapeDepthDamage dirty, int width, int height) {
                 if (!projected) {
                     if (projection == null) projection = new ShapeDepthRegion();
                     projected = project(projection, width, height);
@@ -1030,7 +1032,7 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
-            SurfaceMode mode, ShapeDepthRegion region, Runnable drawGeometry) {
+            SurfaceMode mode, ShapeDepthDamage region, Runnable drawGeometry) {
         // A partial update keeps the unchanged cache entries. Its caller invalidates on failure.
         if (region == null) invalidateCache();
         boolean classify = mode != SurfaceMode.DEPTH_ONLY;
@@ -1097,10 +1099,8 @@ final class GeometryDepthMask implements AutoCloseable {
                 if (chunkGeometry) glEnable(GL_CULL_FACE);
                 else glDisable(GL_CULL_FACE);
                 glDisable(GL_STENCIL_TEST);
-                if (region != null) {
-                    glScissorIndexed(0, region.left, region.bottom, region.width(), region.height());
-                    glEnablei(GL_SCISSOR_TEST, 0);
-                } else if (scissor) glDisablei(GL_SCISSOR_TEST, 0);
+                if (region != null) glEnablei(GL_SCISSOR_TEST, 0);
+                else if (scissor) glDisablei(GL_SCISSOR_TEST, 0);
                 glDisable(GL_COLOR_LOGIC_OP);
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 glDisable(GL_RASTERIZER_DISCARD);
@@ -1115,7 +1115,20 @@ final class GeometryDepthMask implements AutoCloseable {
                     glColorMaski(0, true, true, true, true);
                     glClearNamedFramebufferfv(framebuffer, GL_COLOR, 0, stack.floats(1f, 0f, 0f, 0f));
                 }
-                glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
+                var farDepth = stack.floats(1f);
+                if (region == null) {
+                    glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, farDepth);
+                } else {
+                    // Only renderShapes supplies damage, and only to a depth-only
+                    // target. Every modified footprint lies inside a clear. In
+                    // the gaps GL_LESS cannot lower the cached nearest depth with
+                    // the same unchanged occluders. Replay each occluder just once.
+                    for (int i = 0; i < region.count(); i++) {
+                        scissorTo(region.get(i));
+                        glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, farDepth);
+                    }
+                    if (region.count() > 1) scissorTo(region.bounds());
+                }
                 glUseProgram(program);
                 glUniform1f(glassSurface, 0f);
                 glUniform1i(sectionBatch, 0);
@@ -1151,6 +1164,10 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         }
         return classify ? targetColorTexture : depth;
+    }
+
+    private static void scissorTo(ShapeDepthRegion box) {
+        glScissorIndexed(0, box.left, box.bottom, box.width(), box.height());
     }
 
     void setTransform(Matrix4fc modelToClip) {

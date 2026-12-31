@@ -1392,3 +1392,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类。按上游区分雨折射与雪的输入。沿用同帧预存世界深度与只绑定颜色的临时 FBO。降水存在且已画手时也允许只读手部深度。纯雪跳过原生天空合成后的折射颜色副本。
 - **Required Differences** GTNH 手部会先清深度，降水仍需独立的世界深度与当前手部遮挡。无手、写深度、附件不兼容或禁用借用时保留原有副本。混合雨雪只要有一批雨就保留原生天空或宿主天空颜色。若降水以后改为采样新输入，须同步更新输入判断。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待复核普通雨、纯雪、混合降水和 F1，分开核对 weatherBorrowedHandDepth 和 weatherColorCopies。
+
+## 2027-01-01 · 离散动画部件的深度遮罩
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `mixin/BlockEntityRenderDispatcherMixin.rtxremix$captureBlockEntityInPlace`、`entity/RemixBlockEntityPass.capture/submit`、`entity/RemixEntityPass.captureOffFrustum`。本地 `RemixSession.prepareShapeDepth`、`GeometryDepthMask.renderShapes/ShapeBatch.collectPartial`、`ShapeDepthRegion.project`。
+- **Porting Strategy** C 类。保留同帧捕获与实体提交。GTNH 静态视角的局部遮罩修复仍使用原投影、深度测试和缓存失效条件。相隔较远的变化可独立清理至多四块区域，对所有区域共用一份重放列表。
+- **Required Differences** GTNH 还需将实际宿主遮挡与提交模型匹配。单一包围矩形可把相距很远的模型中间的整片区域也清掉。各变化的旧、新覆盖范围均先清深度。重放仅写深度，使用 GL_LESS，间隙中的未变化对象已有最近深度。区域过多时退回原包围矩形，面积或指令数超限、投影失败时保留整层重放。宿主不再依赖遮罩后可移除。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待用 RenderOwnershipProbe 对照相距远的运动部件、重合遮挡物、离场、镜头跨越近裁面及裁剪状态恢复，核对逐像素深度和图元数。
