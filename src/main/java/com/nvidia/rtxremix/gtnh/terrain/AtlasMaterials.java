@@ -1683,7 +1683,6 @@ public final class AtlasMaterials implements AutoCloseable {
         return Math.min(atlasSide, MAX_EMISSION_ATLAS_SIDE);
     }
 
-    @Lwjgl3Aware
     private record SpriteRect(int x, int y, int endX, int endY, int iconWidth, int iconHeight, int frames) {
         static SpriteRect of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight) {
             // Minecraft can add eight texels around each sprite for anisotropic filtering.
@@ -1694,6 +1693,8 @@ public final class AtlasMaterials implements AutoCloseable {
         }
     }
 
+    // LWJGL3ify transforms each class independently, including private nested classes.
+    @Lwjgl3Aware
     private static final class Channels implements AutoCloseable {
         private final int width;
         private final int height;

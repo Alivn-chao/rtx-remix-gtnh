@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.awt.image.BufferedImage;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -20,6 +21,29 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ItemAtlasPbrTest {
+    @Test
+    void eachAtlasEncoderUsingNativeMemoryCarriesItsOwnLwjgl3ifyExemption() throws Exception {
+        // The host transformer reads the class file before loading it. The annotation type itself
+        // is supplied by LWJGL3ify at launch and need not be on the unit-test runtime classpath.
+        var classes = new ArrayList<Class<?>>();
+        classes.add(AtlasMaterials.class);
+        classes.add(AtlasAnimations.class);
+        int checked = 0;
+        for (int i = 0; i < classes.size(); i++) {
+            var type = classes.get(i);
+            classes.addAll(List.of(type.getDeclaredClasses()));
+            String path = "/" + type.getName().replace('.', '/') + ".class";
+            try (var bytes = type.getResourceAsStream(path)) {
+                assertNotNull(bytes, path);
+                String raw = new String(bytes.readAllBytes(), StandardCharsets.ISO_8859_1);
+                if (!raw.contains("org/lwjgl/system/")) continue;
+                checked++;
+                assertTrue(raw.contains("Lme/eigenraven/lwjgl3ify/api/Lwjgl3Aware;"), path);
+            }
+        }
+        assertTrue(checked > 0);
+    }
+
     private static class Icon extends TextureAtlasSprite {
         Icon(String name, int x) {
             super(name);

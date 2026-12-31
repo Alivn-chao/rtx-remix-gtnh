@@ -1360,3 +1360,11 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类沿用 OffFrustumEntityPass.sweep、FirstPersonShadowModelPlacement、隐藏玩家分类和原有实体提交。C 类 `src/main/java/com/nvidia/rtxremix/gtnh/client/{RemixSession,OffFrustumEntityPass,EarlyPlayerShadow,WorldEntityCapture,EarlyEntityProbe}.java` 在 Angelica 地形绘制前临时准备本帧玩家视角，验证皮肤、六个基础部件、其他可观察批次和实际提交数量。
 - **Required Differences** 旧版地形 Pass 0 早于 RenderGlobal 设置派发器，F1 只隐藏第一人称手部，不能推断玩家模型已提交。借用同一世界已初始化的 RenderManager，恢复相机、Forge pass 和 GL 状态。未完成时撤销暂存，保留晚期分派及 GPU 回退。统一宿主场景遍历后可移除双阶段检查。未改 Runtime、默认投影或接管范围。
 - **Tests** EarlyPlayerShadowTest、EarlyEntityProbeTest、双版本 JVM 与重混淆、离屏合成通过。派发器事件和真实投影需 5070 验证。
+
+## 2026-12-31 · 修复图集嵌套类的 LWJGL3ify 重写
+
+- **Upstream Reference** GTNewHorizons/lwjgl3ify 3.0.42 `9de770ffe669b1b3912ae7e972e9da3bc0ac8653` 与 3.1.0 `b2545808e6e6a50f8b7f84a0388532a9d4076f61`。沿用上节 NVIDIA 材质通道及发行配对。
+- **Reference Files** 两版 `LwjglRedirectTransformer.java#visitAnnotation`、`api/Lwjgl3Aware.java` 与本地 `AtlasMaterials.Channels.blit`、`loadItemSprites`、`load`。
+- **Porting Strategy** E 类宿主兼容。将错落在 SpriteRect 上的类标记移回 Channels，保持贴图通道和参数原样。
+- **Required Differences** 逐类改写不继承外层注解。只有移除 LWJGL2 到 lwjglx 的替换器，或不再直接访问 MemoryUtil 时才能取消该标记。
+- **Tests** 在 5070 隔离机房复现 `432a33f` 首先失去物品 PBR，接着地形在同一位置抛出 `NoClassDefFoundError: org/lwjglx/system/MemoryUtil` 并停用 RTX。发行包中 28 个引用 LWJGL 系统接口的类由 1 个缺失降至 0 个。加入显式扫描嵌套类的 ItemAtlasPbrTest，604 项 JVM 测试通过。
