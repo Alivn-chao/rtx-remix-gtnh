@@ -172,26 +172,38 @@ final class GeometryDepthMask implements AutoCloseable {
         boolean sameSections = cacheSections && sameSize
                 && cachedSections.matchesLayer(camera, Layer.MACHINES, sections, forgeExpansion);
         boolean cacheModels = modelCandidate && standardSectionDepthState();
-        if (sameSections || (cacheModels && sameSize && !cachedSections.hasView)) {
+        boolean changedSections = !sameSections && PARTIAL_SHAPE_DEPTH && cacheSections && sameSize
+                && cachedSections.layer == Layer.MACHINES && cachedSections.texture != 0
+                && cachedSections.forgeExpansion == forgeExpansion && cachedSections.matchesView(camera);
+        if (sameSections || changedSections || (cacheModels && sameSize && !cachedSections.hasView)) {
             int first = cachedShapes.commonPrefix(models);
-            if (first == models.count && first == cachedShapes.count) {
+            boolean sameModels = first == models.count && first == cachedShapes.count;
+            if (!changedSections && sameModels) {
                 if (sameSections) reusedSectionMasks++;
                 else reusedShapeMasks++;
                 return depth;
             }
-            int commands = models.count + (sameSections ? sections.size() : 0);
-            if (PARTIAL_SHAPE_DEPTH && commands >= 32 && (sameSections || !cachedShapes.isEmpty())) {
+            int commands = models.count + (hasSections ? sections.size() : 0);
+            // One changed source at a time. A section rebuild plus a moving model still takes the full path.
+            boolean canRepair = changedSections ? sameModels : sameSections || !cachedShapes.isEmpty();
+            if (PARTIAL_SHAPE_DEPTH && commands >= 32 && canRepair) {
                 try {
-                    if (models.collectPartial(cachedShapes, first, partialShapes, dirtyRegion, projected,
-                            width, height, commands)) {
-                        int visible = sameSections ? collectPartialSections(camera, sections, partialSections) : 0;
+                    dirtyRegion.reset(width, height);
+                    if ((!changedSections || includeChanges(camera, cachedSections.primary, sections))
+                            && models.collectPartial(cachedShapes, first, partialShapes, dirtyRegion, projected,
+                                    width, height, commands)) {
+                        int visible = hasSections ? collectPartialSections(camera, sections, partialSections) : 0;
                         int total = visible + models.count;
                         // Hidden sections must not make an expensive repair look cheap.
                         if (total >= 32 && partialSections.size() + partialShapes.count <= total / 2) {
                             int rendered = renderShapeLayer(camera, partialSections, forgeExpansion, partialShapes,
                                     dirtyRegion, width, height);
                             if (rendered != 0) {
-                                cachedShapes.replaceChanged(models, partialShapes);
+                                if (changedSections) {
+                                    recordSectionLayer(camera, Layer.MACHINES, sections, forgeExpansion, true);
+                                } else {
+                                    cachedShapes.replaceChanged(models, partialShapes);
+                                }
                                 partialShapeMasks++;
                                 if (dirtyRegion.count() > 1) splitShapeMasks++;
                                 skippedShapeParts += models.count - partialShapes.count;
@@ -440,7 +452,7 @@ final class GeometryDepthMask implements AutoCloseable {
                     replay.changed[replay.changes++] = i;
                 }
             }
-            dirty.reset(width, height);
+            // The caller may already have included changed machine sections.
             for (int j = 0; j < (shifted ? oldEnd - first : replay.changes); j++) {
                 int i = shifted ? first + j : replay.changed[j];
                 if (!old.draws.get(i).project(scratch, width, height)) return false;
@@ -642,9 +654,11 @@ final class GeometryDepthMask implements AutoCloseable {
             b--;
         }
         int end = Math.max(a, b);
-        if (end - first > 16) return false;
+        if (a != b && end - first > 16) return false;
+        int changes = 0;
         for (int i = first; i < end; i++) {
             if (a == b && old.get(i) == next.get(i)) continue;
+            if (++changes > 16) return false;
             if (i < a && !includeSection(camera, old.get(i))) return false;
             if (i < b && !includeSection(camera, next.get(i))) return false;
         }
