@@ -64,4 +64,29 @@ class TerrainSectionStoreTest {
         assertEquals(0, store.size());
         assertEquals(100, cleared.size());
     }
+
+    @Test
+    void pacedRetirementCannotRemoveAReplacementAtTheSameCoordinates() {
+        var retired = new ArrayList<String>();
+        var store = new TerrainSectionStore<String>(retired::add, ignored -> fail(), ignored -> {}, (a, b) -> {});
+        var queue = new PacedUnloadQueue();
+        var disposed = new AtomicBoolean();
+        for (int x = 0; x < 3; x++) {
+            var section = new TerrainSection(x * 16, 32, 0, new Object(), disposed::get);
+            String asset = "old-" + x;
+            store.publish(section, 100, () -> asset);
+        }
+        disposed.set(true);
+        assertEquals(1, store.pruneDisposedPaced(queue, 1));
+        assertEquals(2, queue.size());
+        var replacement = new TerrainSection(16, 32, 0, new Object(), () -> false);
+        store.publish(replacement, 1, () -> "new");
+        store.pruneDisposedPaced(queue, 8);
+        assertEquals(0, queue.size());
+        assertEquals(1, store.size());
+        assertSame(replacement, store.resident(replacement.key()).section());
+        assertEquals("new", store.resident(replacement.key()).assets());
+        assertEquals(3, retired.size());
+        assertFalse(retired.contains("new"));
+    }
 }

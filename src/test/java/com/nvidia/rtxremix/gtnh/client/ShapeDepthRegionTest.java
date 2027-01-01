@@ -90,4 +90,32 @@ class ShapeDepthRegionTest {
         assertTrue(region.overlaps(scratch));
         assertFalse(region.small(321, 137));
     }
+
+    @Test void splitDamageKeepsBothEndsAndFallsBackForUnboundedOrClassifiedRepairs() {
+        var dirty = new ShapeDepthDamage();
+        var scratch = new ShapeDepthRegion();
+        for (boolean split : new boolean[]{true, false}) {
+            dirty.reset(100, 100);
+            scratch.left = 2; scratch.bottom = 2; scratch.right = 7; scratch.top = 7;
+            dirty.include(scratch);
+            scratch.left = 94; scratch.bottom = 94; scratch.right = 99; scratch.top = 99;
+            dirty.include(scratch);
+            assertEquals(split, dirty.finish(100, 100, split));
+            if (split) {
+                assertEquals(2, dirty.count());
+                assertTrue(dirty.overlaps(scratch));
+                scratch.left = 4; scratch.bottom = 4; scratch.right = 9; scratch.top = 9;
+                assertTrue(dirty.overlaps(scratch));
+                scratch.left = 44; scratch.bottom = 44; scratch.right = 55; scratch.top = 55;
+                assertFalse(dirty.overlaps(scratch));
+            }
+        }
+        dirty.reset(100, 100);
+        for (int i = 0; i < 5; ++i) {
+            scratch.left = scratch.bottom = i * 20;
+            scratch.top = scratch.right = i * 20 + 1;
+            dirty.include(scratch);
+        }
+        assertFalse(dirty.finish(100, 100, true));
+    }
 }

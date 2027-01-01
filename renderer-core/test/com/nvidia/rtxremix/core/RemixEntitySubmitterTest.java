@@ -348,4 +348,67 @@ class RemixEntitySubmitterTest {
         }
         @Override public void remove(long instance) { calls.add("remove " + instance); }
     }
+
+    @Test
+    void earlyAndHandMeshesPromoteDepthOnceWithOriginalWindingAndNoSecondNativeUpload() {
+        for (var topology : MeshUploader.Topology.values()) {
+            var backend = new RecordingBackend();
+            backend.expectedVertices = topology.verticesPerFace();
+            var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+            var meshes = new RemixMeshStore(backend, materialStore, false);
+            var streams = new ArrayList<List<Float>>();
+            var released = new ArrayList<Object>();
+            var depthHost = new RemixEntitySubmitter.DepthHost<String>() {
+                public boolean includeInDepth(String key) { return true; }
+                public Object uploadDepth(FloatBuffer positions) {
+                    var xs = new ArrayList<Float>();
+                    while (positions.hasRemaining()) {
+                        xs.add(positions.get());
+                        assertEquals(2.5f, positions.get());
+                        assertEquals(-7.25f, positions.get());
+                    }
+                    streams.add(xs);
+                    return xs;
+                }
+                public void releaseDepth(Object mesh) { released.add(mesh); }
+            };
+            try (var material = materialStore.create(new MaterialInfo());
+                 var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, buffer -> {})) {
+                var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, buffer -> {});
+                var submitter = new RemixEntitySubmitter<>(uploader, meshes, depthHost);
+                var bytes = ByteBuffer.allocate(backend.expectedVertices * HardcodedVertex.STRIDE)
+                        .order(java.nio.ByteOrder.nativeOrder());
+                for (int i = 0; i < backend.expectedVertices; i++) {
+                    int start = i * HardcodedVertex.STRIDE;
+                    bytes.putFloat(start, i).putFloat(start + 4, 2.5f).putFloat(start + 8, -7.25f);
+                }
+                var geometry = new CapturedEntityGeometry(bytes, topology);
+                var owner = new Object();
+                var pose = new Matrix4f();
+                assertTrue(submitter.capture(owner, "skin", geometry, pose, 0, 0, 0, false, null));
+                assertTrue(submitter.capture(new Object(), "skin", geometry, pose, 0, 0,
+                        InstanceCategoryBit.VIEW_MODEL, null));
+                assertEquals(2, submitter.publish(o -> true,
+                        key -> new RemixEntitySubmitter.SurfaceBinding(material, 23), 0, 0));
+                assertTrue(streams.isEmpty());
+                assertFalse(submitter.hasResidentDepthMesh("skin", geometry));
+                assertEquals(1, submitter.deferredDepthMeshes());
+                for (int i = 0; i < 2; i++) {
+                    assertTrue(submitter.capture(owner, "skin", geometry, pose, 0, 0));
+                    assertEquals(1, submitter.publish(o -> true, key -> fail("material already resolved"), 0, 0));
+                    assertEquals(1, submitter.submittedDepth().size());
+                    assertSame(streams.get(0), submitter.submittedDepth().get(0).geometry());
+                }
+                assertEquals(1, Collections.frequency(backend.calls, "mesh"));
+                assertEquals(1, submitter.promotedDepthMeshes());
+                assertEquals(1, streams.size());
+                assertEquals(topology == MeshUploader.Topology.QUADS
+                        ? List.of(0f, 2f, 1f, 2f, 0f, 3f) : List.of(0f, 2f, 1f), streams.get(0));
+                submitter.clearWorld();
+                meshes.clear();
+                submitter.forgetMeshes();
+                assertEquals(streams, released);
+            }
+        }
+    }
 }
