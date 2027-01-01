@@ -1598,6 +1598,7 @@ final class TerrainComposite implements AutoCloseable {
     private final int directProofGroups, handRegions, upstreamColor, nativeRtxSky;
     private final int trackColor, colorReference;
     static final boolean SPARSE_HOST_COLOR = Boolean.getBoolean("rtxremix.gtnh.sparseHostColor");
+    private static final boolean SPARSE_HYBRID_HAND = Boolean.getBoolean("rtxremix.gtnh.sparseHybridHandColor");
     private final int earlyPass0, hostTerrainColor;
     private final int preserveBackground, nightCutouts, reconstructedTerrain;
     private boolean reconstruction;
@@ -1944,10 +1945,11 @@ final class TerrainComposite implements AutoCloseable {
     int weatherHostColor() {
         // On native RTX sky frames, copy the completed composite (including native sky,
         // DH aerial perspective, shaded LODs, and water scattering) on demand only when
-        // precipitation is pending. Fallback host-sky paths keep their pre-composite snapshot.
+        // rain needs refraction. Fallback host-sky paths keep their pre-composite snapshot.
         if (!weatherNativeSky) return tiledHostColor ? 0 : rasterColor;
         if (weatherCompositeColor == 0 || rasterColor == 0) return 0;
         copyHostColor(weatherCompositeColor, rasterColor, depthWidth, depthHeight);
+        if (frameStats != null) frameStats.weatherColorCopied();
         return rasterColor;
     }
     void markHandDrawn() { handDrawn = true; }
@@ -2344,7 +2346,15 @@ final class TerrainComposite implements AutoCloseable {
                 allowLiveDepth ? RasterAccess.LIVE_DEPTH : RasterAccess.COPIES, allowShapeColor);
     }
 
-    enum RasterAccess { COPIES, LIVE_DEPTH, LIVE_COLOR_AND_DEPTH }
+    enum RasterAccess {
+        COPIES, LIVE_DEPTH, LIVE_COLOR_AND_DEPTH, WEATHER;
+
+        boolean canBorrowDepth(boolean handDepth) {
+            // Weather samples an independent world depth after the composite.
+            // With the hand drawn, checkpointBeforeHand already saved that image.
+            return this != COPIES && (this != WEATHER || handDepth);
+        }
+    }
 
     boolean drawTerrain(CompositeDepthFrame.Target target, int color, int depth, float near, float far,
             boolean keepTerrainDepth, int machines, int leaves, TessellatorColorHandoff handoff, boolean preserveRaster,
@@ -2484,7 +2494,12 @@ final class TerrainComposite implements AutoCloseable {
                 || (glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_WIDTH) == width
                         && glGetTextureLevelParameteri(depth, 0, GL_TEXTURE_HEIGHT) == height));
         boolean allowReducedDirectDepth = early || terrainPreview != TerrainPreview.UNVERIFIED;
-        if (direct) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
+        // A hybrid frame may need its section table on unit 18. Never replace it with tile flags.
+        // Native-sky rain takes its own post-composite snapshot. Other weather needs complete host color.
+        boolean hybridTiles = SPARSE_HYBRID_HAND && !direct && !directProofFailed && !strictDepth && hand && handDrawn
+                && !useSections && ownedTerrain && beforeHandColor != 0
+                && (access == RasterAccess.LIVE_COLOR_AND_DEPTH || (access == RasterAccess.WEATHER && rtxSkyActive));
+        if (direct || hybridTiles) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         boolean seedDepth = candidateSeed && standardClip;
         boolean writeDepth = leaves != 0 || seedDepth
                 || (direct && (early || (nativeDirectDepth && !unchangedHost && shape == 0 && lateTranslucency == null)));
@@ -2512,7 +2527,8 @@ final class TerrainComposite implements AutoCloseable {
             // hand mask. The proof and weather still need the pre-hand world snapshot.
             boolean needHandDepth = hand && handDrawn;
             boolean needCurrentDepth = !early && (needHandDepth || (!water && !hand));
-            boolean borrow = BORROW_DEPTH && access != RasterAccess.COPIES && needCurrentDepth && preserveRaster && ownedTerrain
+            boolean borrow = BORROW_DEPTH && access.canBorrowDepth(needHandDepth)
+                    && needCurrentDepth && preserveRaster && ownedTerrain
                     && !writeDepth && !keepTerrainDepth && handoff == null && srcColor != 0
                     && glGetInteger(GL_DRAW_BUFFER1) == GL_NONE && hostDepth.begin(target, srcColor, depthCopyFormat);
             boolean liveWorldDepth = borrow && !hand;
@@ -2543,8 +2559,8 @@ final class TerrainComposite implements AutoCloseable {
             }
             // The caller opts in to live attachments only when weather does not
             // need an independent, complete copy of the pre-composite framebuffer.
-            boolean sparseColor = SPARSE_HOST_COLOR && access == RasterAccess.LIVE_COLOR_AND_DEPTH
-                    && direct && !early && borrow
+            boolean sparseColor = borrow && !early && (hybridTiles
+                    || (SPARSE_HOST_COLOR && access == RasterAccess.LIVE_COLOR_AND_DEPTH && direct))
                     && canSampleColor(srcColor, width, height);
             if (needsRasterColor) {
                 if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
@@ -2720,25 +2736,30 @@ final class TerrainComposite implements AutoCloseable {
                 glBindSampler(6, hostDepth.sampler());
             }
             boolean isolateHand = regional && handCandidate;
-            int proof = direct ? checkDirectFrame(width, height, !early, allowReducedDirectDepth, hand,
+            int flags = (direct || sparseColor) ? checkFrameTiles(width, height, !early, allowReducedDirectDepth, hand,
                     isolateHand, compareShapes,
                     compareShapes && allowShapeColor, optics,
                     lateTranslucency != null && lateTranslucency.writesDepth(),
                     lateTranslucency != null && lateTranslucency.hostDepthOnly(),
-                    regional, near, far, sparseColor ? srcColor : 0, reference) : 0;
-            if (early && proof == 0) return false;
+                    regional, near, far, sparseColor ? srcColor : 0, reference, !direct) : 0;
+            if (early && flags == 0) return false;
             if (sparseColor) {
                 glBindTextureUnit(6, rasterColor);
                 glBindSampler(6, 0);
-                if (proof == 0) {
+                if (flags == 0) {
                     copyHostColor(srcColor, rasterColor, width, height);
                     sparseColor = false;
                 }
             }
             glProgramUniform1i(program, trackColor, sparseColor ? 1 : 0);
             glProgramUniform1i(program, colorReference, reference);
-            if (proof != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, proof);
-            int proofGroups = proof != 0 ? DirectFrameProof.groupCount(width, height) : 0;
+            if (flags != 0) glBindTextureUnit(SECTION_TEXTURE_UNIT, flags);
+            int groups = flags != 0 ? DirectFrameProof.groupCount(width, height) : 0;
+            // A color comparison alone never grants access to a direct-output branch.
+            int proofGroups = direct ? groups : 0;
+            if (!direct && groups != 0 && frameStats != null) {
+                directProof.sample(frameStats, FramePathStats.Proof.HYBRID_COLOR, groups, true);
+            }
             if (proofGroups != 0 && frameStats != null) {
                 // Classify the same eligible subset with the experiment on or off.
                 boolean plainTerrain = output == WorldOutput.DIRECT_IF_COVERED && !writeDepth
@@ -2783,6 +2804,7 @@ final class TerrainComposite implements AutoCloseable {
                     frameStats.finalColor(sparseColor);
                     frameStats.finalDepth(liveWorldDepth, !hand && copyCurrentDepth);
                     if (needHandDepth) frameStats.handDepth(liveHandDepth);
+                    if (liveHandDepth && access == RasterAccess.WEATHER) frameStats.weatherHandBorrowed();
                 }
                 tiledHostColor = sparseColor;
                 weatherDepth = liveWorldDepth ? 0 : opaqueDepth;
@@ -2856,13 +2878,14 @@ final class TerrainComposite implements AutoCloseable {
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    private int checkDirectFrame(int width, int height, boolean compareSnapshots, boolean allowReducedDepth,
+    private int checkFrameTiles(int width, int height, boolean compareSnapshots, boolean allowReducedDepth,
             boolean beforeHand, boolean nativeHand, boolean compareShapes, boolean allowShapeColor,
             DirectFrameProof.Optics optics,
             boolean writesDepth, boolean translucentDepthOnly, boolean allowRegions, float near, float far,
-            int source, int reference) {
+            int source, int reference, boolean snapshotOnly) {
         try {
             if (directProof == null) directProof = new DirectFrameProof();
+            if (snapshotOnly) return directProof.copyChangedHandTiles(width, height, source, rasterColor);
             return directProof.check(width, height, compareSnapshots, allowReducedDepth, beforeHand, nativeHand,
                     compareShapes, allowShapeColor, optics, writesDepth, translucentDepthOnly, allowRegions, near, far,
                     source, rasterColor, reference);

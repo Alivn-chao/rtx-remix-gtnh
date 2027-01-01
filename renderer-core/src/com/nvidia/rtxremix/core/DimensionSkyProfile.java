@@ -14,6 +14,8 @@ import java.util.Locale;
 public final class DimensionSkyProfile {
     public enum Kind {
         OVERWORLD_ATMOSPHERIC,
+        NETHER,
+        THE_END,
         SPACE_AIRLESS,
         SPACE_ATMOSPHERE,
         TWILIGHT_FOREST,
@@ -37,7 +39,12 @@ public final class DimensionSkyProfile {
             boolean drawAurora) {
 
         public boolean isCustomRtxSky() {
-            return kind == Kind.SPACE_AIRLESS || kind == Kind.SPACE_ATMOSPHERE || kind == Kind.TWILIGHT_FOREST;
+            return kind == Kind.SPACE_AIRLESS || kind == Kind.SPACE_ATMOSPHERE
+                    || kind == Kind.TWILIGHT_FOREST || kind == Kind.NETHER || kind == Kind.THE_END;
+        }
+
+        public boolean hasDirectionalStarLight() {
+            return kind != Kind.NETHER && kind != Kind.THE_END && kind != Kind.GENERIC_DIMENSION;
         }
     }
 
@@ -66,12 +73,42 @@ public final class DimensionSkyProfile {
             boolean galacticraftProvider, boolean hasSpaceAtmosphere,
             float solarSize, double meteorFrequency,
             float skyR, float skyG, float skyB) {
-        if (hasNoSky) return GENERIC;
         String name = providerClassName == null ? "" : providerClassName;
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (dimensionId == -1 || lower.contains("worldproviderhell") || lower.contains("nether")) {
+            return new Profile(
+                    Kind.NETHER,
+                    "nether",
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    0.48f,
+                    0.0f,
+                    0.0f,
+                    0.32f, 0.085f, 0.045f,
+                    false,
+                    false,
+                    false);
+        }
+        if (dimensionId == 1 || lower.contains("worldproviderend")) {
+            return new Profile(
+                    Kind.THE_END,
+                    "the_end",
+                    0.0f,
+                    0.0f,
+                    1.0f,
+                    0.30f,
+                    0.90f,
+                    0.35f,
+                    0.045f, 0.025f, 0.095f,
+                    false,
+                    false,
+                    false);
+        }
+        if (hasNoSky) return GENERIC;
         if (dimensionId == 0 || name.equals("me.eigenraven.personalspace.world.PersonalWorldProvider")) {
             return OVERWORLD;
         }
-        String lower = name.toLowerCase(Locale.ROOT);
         if (lower.contains("twilightforest") || lower.endsWith(".worldprovidertwilightforest")) {
             return new Profile(
                     Kind.TWILIGHT_FOREST,

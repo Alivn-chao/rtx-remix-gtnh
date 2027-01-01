@@ -79,6 +79,7 @@ final class GtswnWirelessPass implements AutoCloseable {
     private static final int MAX_CUBES = GtswnOwnershipPolicy.MAX_CUBES;
     private static final int MAX_VARIANTS = GtswnOwnershipPolicy.MAX_VARIANTS;
     private static final double TEXTURE_UPDATE_MIN_DT = 1.0 / 60.0;
+    private static final double RELIEF_UPDATE_MIN_DT = 1.0 / 20.0;
     private static final AtomicLong NEXT_HASH = new AtomicLong((1L << 55) + 0x7400L);
 
     private static final String LINK_MIXIN_METHOD = "remixGtnh$wrapHostLinkNodeRender";
@@ -142,7 +143,12 @@ final class GtswnWirelessPass implements AutoCloseable {
     private final int[] glowArgbScratch = new int[GtswnWirelessVisualMath.HEX_TEX_PIXELS];
     private final float[] lightRgbScratch = new float[3];
 
-    // Per-frame active instances and meshes retired cleanly on next frame or world unload.
+    private final NodeMeshCache reliefCache = new NodeMeshCache();
+    private double lastReliefTime = Double.NaN;
+    private int lastReliefVoltage;
+    private float lastReliefOpacity;
+
+    // Retire placements first, then dynamic meshes and evicted cache entries.
     private final List<Instance> activeInstances = new ArrayList<>();
     private final List<Mesh> activeMeshes = new ArrayList<>();
     private final List<StagedDraw> stagedLinkDraws = new ArrayList<>();
@@ -608,13 +614,12 @@ final class GtswnWirelessPass implements AutoCloseable {
             ensureSharedMaterials();
             if (highMode && !frameNodes.isEmpty()) {
                 ensureGeometry(b, b.linkNodeDepth(), b.linkNodeRelief());
-                b.fillBrightness(timeSeconds, cellLightScratch);
                 if (!prepareAndUpdateHexTextures(b, timeSeconds, linkOpacity)) {
                     discardStagedDraws(stagedLinkDraws);
                     return;
                 }
                 if (!stageHexCapMeshes(b, originX, originZ)
-                        || !stageReliefWallMesh(linkOpacity, voltagePercent, originX, originZ)) {
+                        || !stageReliefWallMesh(timeSeconds, linkOpacity, voltagePercent, originX, originZ)) {
                     discardStagedDraws(stagedLinkDraws);
                     linkRejectReason = RejectReason.MESH_UPLOAD_FAILED;
                     return;
@@ -933,6 +938,11 @@ final class GtswnWirelessPass implements AutoCloseable {
                 return false;
             }
 
+            if (asset.caps.matches(nodes, originX, originZ)) {
+                stagedLinkDraws.add(asset.caps.draw);
+                continue;
+            }
+            asset.caps.evict(activeMeshes);
             int quadCount = 0;
             for (int n = 0; n < nodes.size(); n++) {
                 NodeEntry node = nodes.get(n);
@@ -985,12 +995,21 @@ final class GtswnWirelessPass implements AutoCloseable {
             if (mesh == null || !mesh.available()) {
                 return false;
             }
-            stagedLinkDraws.add(new StagedDraw(mesh, alphaEmissiveBlendPtr, quadCount));
+            stagedLinkDraws.add(asset.caps.store(nodes, originX, originZ, mesh, alphaEmissiveBlendPtr, quadCount));
         }
         return true;
     }
 
-    private boolean stageReliefWallMesh(float opacity, int voltagePercent, int originX, int originZ) {
+    private boolean stageReliefWallMesh(double timeSeconds, float opacity, int voltagePercent,
+                                        int originX, int originZ) {
+        if (lastReliefVoltage == voltagePercent && lastReliefOpacity == opacity
+                && timeSeconds >= lastReliefTime && timeSeconds - lastReliefTime < RELIEF_UPDATE_MIN_DT
+                && reliefCache.matches(frameNodes, originX, originZ)) {
+            stagedLinkDraws.add(reliefCache.draw);
+            return true;
+        }
+        reliefCache.evict(activeMeshes);
+        bridge.fillBrightness(timeSeconds, cellLightScratch);
         int cellCount = bridge.cellCount;
         int[] rings = bridge.cellRing;
         int quadCount = 0;
@@ -1056,7 +1075,10 @@ final class GtswnWirelessPass implements AutoCloseable {
 
         Mesh mesh = uploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
         if (mesh == null || !mesh.available()) return false;
-        stagedLinkDraws.add(new StagedDraw(mesh, alphaEmissiveBlendPtr, quadCount));
+        stagedLinkDraws.add(reliefCache.store(frameNodes, originX, originZ, mesh, alphaEmissiveBlendPtr, quadCount));
+        lastReliefTime = timeSeconds;
+        lastReliefVoltage = voltagePercent;
+        lastReliefOpacity = opacity;
         return true;
     }
 
@@ -1225,6 +1247,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         if (capCoords != null && Double.compare(cachedDepth, depth) == 0 && Double.compare(cachedRelief, relief) == 0) {
             return;
         }
+        evictNodeMeshes();
         Object geom = b.newGeometry(depth, relief);
         int cellCount = b.cellCount;
         capCoords = new float[6][cellCount][24];
@@ -1414,6 +1437,11 @@ final class GtswnWirelessPass implements AutoCloseable {
         return entry;
     }
 
+    private void evictNodeMeshes() {
+        reliefCache.evict(activeMeshes);
+        for (var asset : variants.values()) asset.caps.evict(activeMeshes);
+    }
+
     private void retireFrameMeshes() {
         GtswnBatchCommitter.retireActive(activeInstances, activeMeshes);
     }
@@ -1481,6 +1509,7 @@ final class GtswnWirelessPass implements AutoCloseable {
 
     void clearWorld() {
         resetFrameState();
+        evictNodeMeshes();
         SceneCleanup.runAll(
                 () -> cleanupGuard.cleanupExplicitly(activeInstances, activeMeshes, stagedLinkDraws, stagedQuantumDraws),
                 this::releaseVariants,
@@ -1490,6 +1519,7 @@ final class GtswnWirelessPass implements AutoCloseable {
 
     void releaseTextures() {
         resetFrameState();
+        evictNodeMeshes();
         SceneCleanup.runAll(
                 () -> cleanupGuard.cleanupExplicitly(activeInstances, activeMeshes, stagedLinkDraws, stagedQuantumDraws),
                 this::closeSharedMaterials,
@@ -1554,6 +1584,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         float lastOpacity = -1f;
         float pulseAvg;
         boolean scratchFreed;
+        final NodeMeshCache caps = new NodeMeshCache();
 
         VariantAsset(long albedoTex, long emissiveTex, int albedoFormat, Material material,
                 ByteBuffer albedoScratch, ByteBuffer emissiveScratch) {
@@ -1595,7 +1626,47 @@ final class GtswnWirelessPass implements AutoCloseable {
         }
     }
 
-    private record NodeEntry(int x, int y, int z, int side, boolean energy, int voltageRgb, int rings,
+    // Positions are relative to the render origin. Camera distance only orders lights.
+    // Keep immutable node records and compare the geometry exactly, including the install fade.
+    private static final class NodeMeshCache {
+        private StagedDraw draw;
+        private List<NodeEntry> layout = List.of();
+        private int originX;
+        private int originZ;
+
+        boolean matches(List<NodeEntry> nodes, int x, int z) {
+            return draw != null && draw.mesh().available() && originX == x && originZ == z
+                    && sameLayout(layout, nodes);
+        }
+
+        StagedDraw store(List<NodeEntry> nodes, int x, int z, Mesh mesh, long blend, int quads) {
+            layout = List.copyOf(nodes);
+            originX = x;
+            originZ = z;
+            draw = new StagedDraw(mesh, blend, quads, true);
+            return draw;
+        }
+
+        void evict(List<Mesh> retireAfterInstances) {
+            if (draw == null) return;
+            retireAfterInstances.add(draw.mesh());
+            draw = null;
+            layout = List.of();
+        }
+    }
+
+    static boolean sameLayout(List<NodeEntry> previous, List<NodeEntry> current) {
+        if (previous.size() != current.size()) return false;
+        for (int i = 0; i < previous.size(); i++) {
+            NodeEntry a = previous.get(i), b = current.get(i);
+            if (a.x != b.x || a.y != b.y || a.z != b.z || a.side != b.side || a.energy != b.energy
+                    || a.voltageRgb != b.voltageRgb || a.rings != b.rings || a.variantKey != b.variantKey
+                    || a.a0 != b.a0 || a.a1 != b.a1 || a.a2 != b.a2 || a.a3 != b.a3) return false;
+        }
+        return true;
+    }
+
+    record NodeEntry(int x, int y, int z, int side, boolean energy, int voltageRgb, int rings,
                              int variantKey, double distSq, float a0, float a1, float a2, float a3) {
         float ringAlpha(int ring) {
             return switch (ring) {

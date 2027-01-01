@@ -5,7 +5,7 @@ import com.nvidia.rtxremix.core.ChunkManager;
 /** Optional diagnostics. Delayed proof samples never decide visibility. */
 final class FramePathStats {
     private final long[] passes = new long[ChunkManager.TranslucentCoverage.values().length];
-    enum Proof { EARLY, LATE, MIXED, HOST_OPTICS, OPAQUE_TERRAIN, HAND_CHECKPOINTS }
+    enum Proof { EARLY, LATE, MIXED, HOST_OPTICS, OPAQUE_TERRAIN, HAND_CHECKPOINTS, HYBRID_COLOR }
     enum Early { OPTICS, COVERAGE, VIEW, HAND, PLAYER_SHADOW, ENTITIES, TRANSLUCENT, TILES, NOT_READY, STAGING, FAILED, CANDIDATE }
     enum Opaque { QUERY, UNAVAILABLE, DISTANT, PREVIEW, TILE_BACKGROUND, COVERAGE, ALPHA, NATIVE, DEPTH_ONLY, SKIPPED }
     private final long[] early = new long[Early.values().length];
@@ -27,6 +27,8 @@ final class FramePathStats {
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
     private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames, waterWithClearGlassFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
+    private long hybridColorFrames, sampledHybridTiles, writtenHybridTiles;
+    private long weatherColorCopies, weatherBorrowedHandDepth, offscreenCutoutFrames;
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -54,6 +56,7 @@ final class FramePathStats {
     }
 
     void check(Proof path) {
+        if (path == Proof.HYBRID_COLOR) hybridColorFrames++;
         if (path == Proof.MIXED) mixed.checks++;
         if (path == Proof.HOST_OPTICS) hostOnly.checks++;
         if (path == Proof.OPAQUE_TERRAIN) terrainChecks++;
@@ -61,6 +64,7 @@ final class FramePathStats {
     }
 
     void proof(Proof path, int rejected, int completed, int expected) {
+        if (path == Proof.HYBRID_COLOR) return;
         if (path == Proof.HAND_CHECKPOINTS) {
             // These groups reuse validation, not raw RTX color. Include fully
             // rejected frames in the denominator rather than overstating coverage.
@@ -119,6 +123,12 @@ final class FramePathStats {
         else finalColorCopies++;
     }
 
+    void hybridColorTiles(int copied, int completed, int expected) {
+        if (expected <= 0 || completed != expected || copied < 0 || copied > expected) return;
+        sampledHybridTiles += expected;
+        writtenHybridTiles += copied;
+    }
+
     void colorTiles(int copied, int completed, int expected) {
         if (expected <= 0 || completed != expected || copied < 0 || copied > expected) return;
         sampledColorTiles += expected;
@@ -129,6 +139,7 @@ final class FramePathStats {
     void shadowStaged() { playerShadowStaged++; }
     void shadowPublished() { playerShadowPublished++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
+    void offscreenCutouts() { offscreenCutoutFrames++; }
     void passDepthReused(DeferredTranslucentPass.DepthSource source) {
         switch (source) {
             case WATER -> waterPassDepthFrames++;
@@ -152,6 +163,9 @@ final class FramePathStats {
         if (tiles.hostOpaque() > 0) hostOpaqueLists++;
         if (!tiles.needsBackground()) backgroundReleased++;
     }
+
+    void weatherColorCopied() { weatherColorCopies++; }
+    void weatherHandBorrowed() { weatherBorrowedHandDepth++; }
 
     void handDepth(boolean borrowed) {
         if (borrowed) borrowedHandDepth++; else handDepthCopies++;
@@ -215,9 +229,14 @@ final class FramePathStats {
                 .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
                 .append(" finalColorCopies=").append(finalColorCopies).append(" tiledColorFrames=").append(tiledColorFrames)
                 .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
+                .append(" hybridColorFrames=").append(hybridColorFrames)
+                .append(" writtenHybridTiles=").append(writtenHybridTiles).append(" sampledHybridTiles=").append(sampledHybridTiles)
+                .append(" weatherColorCopies=").append(weatherColorCopies)
+                .append(" weatherBorrowedHandDepth=").append(weatherBorrowedHandDepth)
                 .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
                 .append(" waterWithClearGlassFrames=").append(waterWithClearGlassFrames)
+                .append(" offscreenCutoutFrames=").append(offscreenCutoutFrames)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

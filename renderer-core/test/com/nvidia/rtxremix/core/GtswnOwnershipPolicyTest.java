@@ -998,4 +998,64 @@ final class GtswnOwnershipPolicyTest {
         assertEquals(Set.of(100L, 101L), new LinkedHashSet<>(session.mesh.destroyedMeshes));
         assertEquals(2, session.mesh.destroyedMeshes.size());
     }
+
+    @Test
+    void reusableNodesStillUseRemovableInstancesAndSurviveHostFallback() {
+        var harness = new RecordingMeshHarness();
+        var transform = new Transform();
+        transform.setIdentity();
+        var instances = new ArrayList<Instance>();
+        var transientMeshes = new ArrayList<Mesh>();
+        var cache = new StagedDraw(harness.stageDraw(10L, 12).mesh(), 10L, 12, true);
+        var staged = new ArrayList<>(List.of(cache));
+        GtswnBatchCommitter.discardStaged(staged);
+        assertTrue(staged.isEmpty());
+        assertTrue(cache.mesh().available());
+
+        for (int frame = 0; frame < 2; frame++) {
+            staged.add(cache);
+            staged.add(harness.stageDraw(11L, 3));
+            assertEquals(15, GtswnBatchCommitter.commitBatch(harness.store, staged, transform,
+                    InstanceCategoryBit.PARTICLE, instances, transientMeshes));
+            assertEquals(2, harness.activeInstances.size());
+            assertEquals(1, transientMeshes.size());
+            GtswnBatchCommitter.retireActive(instances, transientMeshes);
+            assertTrue(harness.activeInstances.isEmpty());
+            assertEquals(Set.of(100L), harness.liveMeshes);
+        }
+        transientMeshes.add(cache.mesh());
+        GtswnBatchCommitter.retireActive(instances, transientMeshes);
+        assertTrue(harness.liveMeshes.isEmpty());
+        assertEquals(3, harness.destroyedMeshes.size());
+    }
+
+    @Test
+    void failedMixedBatchKeepsCachedMeshUntilOutstandingPlacementIsRemoved() {
+        var harness = new RecordingMeshHarness();
+        var transform = new Transform();
+        transform.setIdentity();
+        var instances = new ArrayList<Instance>();
+        var meshes = new ArrayList<Mesh>();
+        var guard = new CleanupGuard();
+        var cache = new StagedDraw(harness.stageDraw(10L, 12).mesh(), 10L, 12, true);
+        var staged = new ArrayList<>(List.of(cache, harness.stageDraw(11L, 4), harness.stageDraw(12L, 7)));
+        harness.failOnAddCall = 3;
+        harness.failRemoveForHandle.put(1000L, 2);
+        assertThrows(PartialRollbackException.class, () -> GtswnBatchCommitter.commitBatch(
+                harness.store, staged, transform, InstanceCategoryBit.PARTICLE, instances, meshes));
+        assertTrue(staged.isEmpty());
+        assertEquals(1, instances.size());
+        assertTrue(meshes.isEmpty());
+        assertEquals(Set.of(100L), harness.liveMeshes);
+        meshes.add(cache.mesh()); // Explicit eviction during a world change.
+        assertThrows(IllegalStateException.class,
+                () -> guard.cleanupExplicitly(instances, meshes, staged, List.of()));
+        assertTrue(guard.hasUnremovedInstances());
+        assertTrue(cache.mesh().available());
+        assertNull(guard.retryAtFrameBoundary(instances, meshes, staged, List.of()));
+        assertFalse(guard.hasUnremovedInstances());
+        assertTrue(harness.activeInstances.isEmpty());
+        assertTrue(harness.liveMeshes.isEmpty());
+        assertEquals(3, harness.destroyedMeshes.size());
+    }
 }

@@ -90,6 +90,7 @@ public final class RemixClient {
     private static final ThreadLocal<AnimatedAtlas> animatingAtlas = new ThreadLocal<>();
     private static GraphicsSettings graphicsSettings;
     private static volatile boolean autoPbrEnabled = true;
+    private static volatile boolean autoSssEnabled = true;
     private static volatile boolean nativeNetherPortalEnabled = true;
     private static boolean blockLightsLoaded;
     private static boolean graphicsMenuRequested;
@@ -212,6 +213,8 @@ public final class RemixClient {
             graphicsSettings = new GraphicsSettings(dir);
             autoPbrEnabled = Boolean.parseBoolean(graphicsSettings.values().getOrDefault(
                     GraphicsSettings.Option.AUTO_PBR, GraphicsSettings.Option.AUTO_PBR.defaultValue));
+            autoSssEnabled = Boolean.parseBoolean(graphicsSettings.values().getOrDefault(
+                    GraphicsSettings.Option.AUTO_SSS, GraphicsSettings.Option.AUTO_SSS.defaultValue));
             nativeNetherPortalEnabled = Boolean.parseBoolean(graphicsSettings.values().getOrDefault(
                     GraphicsSettings.Option.NATIVE_NETHER_PORTAL,
                     GraphicsSettings.Option.NATIVE_NETHER_PORTAL.defaultValue));
@@ -230,6 +233,14 @@ public final class RemixClient {
 
     static void setAutoPbrEnabled(boolean enabled) {
         autoPbrEnabled = enabled;
+    }
+
+    public static boolean wantsAutoSss() {
+        return autoSssEnabled && !Boolean.getBoolean("rtxremix.gtnh.disableAutoSss");
+    }
+
+    static void setAutoSssEnabled(boolean enabled) {
+        autoSssEnabled = enabled;
     }
 
     public static boolean wantsNativeNetherPortal() {
@@ -332,6 +343,14 @@ public final class RemixClient {
 
     static String defineZone(String[] args, int offset) {
         return wantsTerrain() ? session.defineZone(args, offset) : "RTX Remix: turn on ray tracing first.";
+    }
+
+    static String defineQuickZone(String name, String preset, double radius) {
+        return wantsTerrain() ? session.defineQuickZone(name, preset, radius) : "RTX Remix: turn on ray tracing first.";
+    }
+
+    static String handleBenchCommand(String[] args) {
+        return wantsTerrain() ? session.handleBenchCommand(args) : "RTX Remix: turn on ray tracing first.";
     }
 
     static String removeZone(String name) {

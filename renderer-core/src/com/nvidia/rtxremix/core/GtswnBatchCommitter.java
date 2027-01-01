@@ -30,7 +30,11 @@ public final class GtswnBatchCommitter {
     /** Maximum automatic per-frame cleanup retries after an instance/mesh teardown failure. */
     public static final int MAX_AUTO_CLEANUP_RETRIES = 3;
 
-    public record StagedDraw(Mesh mesh, long blendPtr, int quadCount) {}
+    public record StagedDraw(Mesh mesh, long blendPtr, int quadCount, boolean cached) {
+        public StagedDraw(Mesh mesh, long blendPtr, int quadCount) {
+            this(mesh, blendPtr, quadCount, false);
+        }
+    }
 
     /** Raised when a mid-batch rollback or active-instance retirement fails to clear native state. */
     public static final class PartialRollbackException extends RuntimeException {
@@ -306,7 +310,6 @@ public final class GtswnBatchCommitter {
             return 0;
         }
         var batchInstances = new ArrayList<Instance>(staged.size());
-        var submittedMeshes = new ArrayList<Mesh>(staged.size());
         int totalQuads = 0;
         try {
             for (int i = 0, n = staged.size(); i < n; i++) {
@@ -314,11 +317,13 @@ public final class GtswnBatchCommitter {
                 var instance = store.newInstance();
                 instance.showDoubleSided(draw.mesh(), transform, category, draw.blendPtr());
                 batchInstances.add(instance);
-                submittedMeshes.add(draw.mesh());
                 totalQuads += draw.quadCount();
             }
             activeInstances.addAll(batchInstances);
-            activeMeshes.addAll(submittedMeshes);
+            // Every placement is removable. The cache owns its mesh until eviction, even on rollback.
+            for (StagedDraw draw : staged) {
+                if (!draw.cached()) activeMeshes.add(draw.mesh());
+            }
             staged.clear();
             return totalQuads;
         } catch (RuntimeException | LinkageError failure) {
@@ -332,12 +337,17 @@ public final class GtswnBatchCommitter {
                     rollbackError = combineFailure(rollbackError, closeError);
                 }
             }
-            int submittedCount = submittedMeshes.size();
+            int submittedCount = batchInstances.size();
             int index = 0;
             Iterator<StagedDraw> stagedIt = staged.iterator();
             while (stagedIt.hasNext()) {
-                Mesh mesh = stagedIt.next().mesh();
+                StagedDraw draw = stagedIt.next();
                 boolean wasSubmitted = index++ < submittedCount;
+                if (draw.cached()) {
+                    stagedIt.remove();
+                    continue;
+                }
+                Mesh mesh = draw.mesh();
                 try {
                     if (mesh.available()) {
                         if (wasSubmitted) {
@@ -559,9 +569,10 @@ public final class GtswnBatchCommitter {
         if (staged.isEmpty()) return;
         Throwable failure = null;
         for (int i = staged.size() - 1; i >= 0; i--) {
-            Mesh mesh = staged.get(i).mesh();
+            StagedDraw draw = staged.get(i);
+            Mesh mesh = draw.mesh();
             try {
-                if (mesh.available()) {
+                if (!draw.cached() && mesh.available()) {
                     mesh.discard();
                 }
                 staged.remove(i);

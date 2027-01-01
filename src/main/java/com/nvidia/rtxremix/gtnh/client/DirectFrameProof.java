@@ -44,6 +44,7 @@ final class DirectFrameProof implements AutoCloseable {
             layout(rgba8, binding = 0) writeonly uniform image2D changedColor;
             uniform sampler2D colorReference;
             uniform bool trackColor;
+            uniform bool copyOnly;
             uniform bool compareHost;
             uniform bool allowReducedDepth;
             uniform bool compareBeforeHand;
@@ -216,7 +217,9 @@ final class DirectFrameProof implements AutoCloseable {
                     sharedDepthSize = depthSize;
                     bool nativeDepth = all(equal(size, depthSize));
                     sharedNativeDepth = nativeDepth ? 1u : 0u;
-                    bool invalid = any(notEqual(size, textureSize(remixColor, 0)))
+                    // Snapshot-only work cannot qualify any pixel for direct output. It skips
+                    // the ray and layer tests but still compares every RGBA component below.
+                    bool invalid = copyOnly || any(notEqual(size, textureSize(remixColor, 0)))
                             || any(lessThanEqual(depthSize, ivec2(0)))
                             || (!nativeDepth && !allowReducedDepth)
                             || (regional && uint(flags.length()) < gl_NumWorkGroups.x * gl_NumWorkGroups.y);
@@ -289,7 +292,7 @@ final class DirectFrameProof implements AutoCloseable {
                         flags[index] = (groupRejected == 0u ? 1u : 0u)
                                 | (trackColor && colorChanged == 0u ? 2u : 0u);
                     }
-                    if (groupRejected != 0u) {
+                    if (!copyOnly && groupRejected != 0u) {
                         if (!regional || (groupRejected & INVALID_FRAME) != 0u) atomicOr(rejected, INVALID_FRAME);
                         else atomicAdd(rejected, 1u);
                     }
@@ -300,6 +303,7 @@ final class DirectFrameProof implements AutoCloseable {
 
     private final int program = GlProgram.compute(SHADER);
     private final int trackColor = glGetUniformLocation(program, "trackColor");
+    private final int copyOnly = glGetUniformLocation(program, "copyOnly");
     private final int colorReference = glGetUniformLocation(program, "colorReference");
     private final int compareHost = glGetUniformLocation(program, "compareHost");
     private final int allowReducedDepth = glGetUniformLocation(program, "allowReducedDepth");
@@ -341,7 +345,9 @@ final class DirectFrameProof implements AutoCloseable {
                     var words = stack.mallocInt(HEADER_BYTES / Integer.BYTES);
                     glGetNamedBufferSubData(snapshot, 0, words);
                     stats.proof(sampledPath, words.get(0), words.get(1), expectedGroups);
-                    if (sampledColor) stats.colorTiles(words.get(2), words.get(1), expectedGroups);
+                    if (sampledPath == FramePathStats.Proof.HYBRID_COLOR) {
+                        stats.hybridColorTiles(words.get(2), words.get(1), expectedGroups);
+                    } else if (sampledColor) stats.colorTiles(words.get(2), words.get(1), expectedGroups);
                 }
             }
         }
@@ -376,6 +382,23 @@ final class DirectFrameProof implements AutoCloseable {
     int check(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed, boolean beforeHand,
             boolean nativeHand, boolean shapes, boolean allowShapeColor, Optics optics, boolean writesDepth, boolean translucentDepthOnly,
             boolean allowRegions, float near, float far, int source, int destination, int referenceUnit) {
+        return dispatch(width, height, compareSnapshots, reducedDepthAllowed, beforeHand, nativeHand,
+                shapes, allowShapeColor, optics, writesDepth, translucentDepthOnly, allowRegions, near, far,
+                source, destination, referenceUnit, false);
+    }
+
+    // Unit 15 contains this frame's complete pre-hand snapshot. The live attachment
+    // is sampled on unit 6 while only the scratch image is writable by this dispatch.
+    int copyChangedHandTiles(int width, int height, int source, int destination) {
+        if (source == 0 || destination == 0) return 0;
+        return dispatch(width, height, true, false, true, false, false, false, Optics.NONE,
+                false, false, false, 0f, 0f, source, destination, 15, true);
+    }
+
+    private int dispatch(int width, int height, boolean compareSnapshots, boolean reducedDepthAllowed,
+            boolean beforeHand, boolean nativeHand, boolean shapes, boolean allowShapeColor, Optics optics,
+            boolean writesDepth, boolean translucentDepthOnly, boolean allowRegions, float near, float far,
+            int source, int destination, int referenceUnit, boolean snapshotOnly) {
         int texels = HEADER_TEXELS + (groupCount(width, height) + 1) / 2;
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
         if (optics.vetoMasks != 0 && (!useRegions || shapes || !writesDepth || translucentDepthOnly)) return 0;
@@ -386,13 +409,15 @@ final class DirectFrameProof implements AutoCloseable {
         var previousDestination = track ? ImageBinding.read(0) : null;
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
         try (var binding = new Binding(); var stack = MemoryStack.stackPush()) {
-            glNamedBufferSubData(result, 0, stack.ints(0, 0, 0, 0));
+            // Match INVALID_FRAME in the shader even if a caller accidentally treats this as a proof.
+            glNamedBufferSubData(result, 0, stack.ints(snapshotOnly ? Integer.MIN_VALUE : 0, 0, 0, 0));
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, result);
             glUseProgram(program);
             if (track) {
                 glBindImageTexture(0, destination, 0, false, 0, GL_WRITE_ONLY, GL_RGBA8);
                 glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
             }
+            glProgramUniform1i(program, copyOnly, snapshotOnly ? 1 : 0);
             glProgramUniform1i(program, trackColor, track ? 1 : 0);
             glProgramUniform1i(program, colorReference, referenceUnit);
             glProgramUniform1i(program, regional, useRegions ? 1 : 0);

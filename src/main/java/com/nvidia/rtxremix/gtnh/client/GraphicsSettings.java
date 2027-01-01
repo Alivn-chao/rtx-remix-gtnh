@@ -77,7 +77,11 @@ final class GraphicsSettings {
         METEORS("meteors", "True", "True", "False"),
         SHORE_FOAM("shoreFoam", "True", "True", "False"),
         AUTO_PBR("autoPbr", "True", "True", "False"),
-        NATIVE_NETHER_PORTAL("nativeNetherPortal", "True", "True", "False");
+        AUTO_SSS("autoSss", "True", "True", "False"),
+        NATIVE_NETHER_PORTAL("nativeNetherPortal", "True", "True", "False"),
+        VOLUMETRIC_QUALITY("volumetricQuality", "1", "0", "1", "2"),
+        MOTION_BLUR("motionBlur", "0", "0", "1", "2", "3", "4"),
+        NATIVE_WEATHER("nativeRtxWeather", "True", "True", "False");
 
         final String key;
         final String defaultValue;
@@ -124,15 +128,16 @@ final class GraphicsSettings {
         Category category() {
             return switch (this) {
                 case PRESET, UPSCALER, DLSS_MODE, RECONSTRUCTION, RR_MODEL, FRAME_GENERATION, FG_FRAME_PACING,
-                        INDIRECT_BOUNCES, UNFOCUSED_FPS -> Category.QUALITY;
+                        INDIRECT_BOUNCES, VOLUMETRIC_QUALITY, UNFOCUSED_FPS -> Category.QUALITY;
                 case SUN_STRENGTH, SUN_SOFTNESS, SKY_FILL, SHADOW_TONE, LOW_LIGHT_EV, BLOCK_LIGHT_LIMIT,
                         UNDERWATER_TORCHES, FIRST_PERSON_SMOKE -> Category.LIGHT;
-                case BRIGHTNESS, VIVID, SATURATION, BLOOM -> Category.COLOR;
-                case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS, RAIN_WET_SURFACES,
+                case BRIGHTNESS, VIVID, SATURATION, BLOOM, MOTION_BLUR -> Category.COLOR;
+                case FOG, VOLUME_CLOUDS, CLOUD_COVERAGE, CLOUD_SHADOWS, RAIN_WET_SURFACES, NATIVE_WEATHER,
                         LIGHTNING_FLASH, SUN_SHAFTS, ROUND_SUN, METEORS -> Category.ATMOSPHERE;
                 case REFRACTIVE_WATER, WATER_ANIMATION, WATER_WAVES, WATER_SCATTERING, WATER_RAPIDS,
                         SHORE_FOAM -> Category.WATER;
-                case NORMAL_STRENGTH, ROUGHNESS, SOLID_LEAVES, AUTO_PBR, NATIVE_NETHER_PORTAL -> Category.MATERIAL;
+                case NORMAL_STRENGTH, ROUGHNESS, SOLID_LEAVES, AUTO_PBR, AUTO_SSS,
+                        NATIVE_NETHER_PORTAL -> Category.MATERIAL;
             };
         }
 

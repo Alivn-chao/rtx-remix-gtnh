@@ -82,6 +82,33 @@ public final class TerrainSectionStore<A> {
         }
     }
 
+    /**
+     * Paces retirement of disposed sections through {@code queue} up to {@code budget} per frame
+     * so rapid flight or dimension travel does not stall a single render frame.
+     */
+    public int pruneDisposedPaced(PacedUnloadQueue queue, int budget) {
+        if (queue == null || budget <= 0) {
+            pruneDisposed();
+            return 0;
+        }
+        for (int i = 0, n = list.size(); i < n; i++) {
+            var resident = list.get(i);
+            if (resident.section().isDisposed()) {
+                queue.enqueue(resident.section().key());
+            }
+        }
+        if (queue.size() == 0) return 0;
+        return queue.drain(budget, null, key -> {
+            int idx = indexByKey.get(key);
+            if (idx < 0) return;
+            var resident = list.get(idx);
+            if (!resident.section().isDisposed()) return;
+            retire.accept(resident.assets());
+            removeAt(idx, key);
+            changed.accept(resident.assets(), null);
+        });
+    }
+
     public List<Resident<A>> residents() { return residents; }
 
     Resident<A> resident(long sectionKey) {

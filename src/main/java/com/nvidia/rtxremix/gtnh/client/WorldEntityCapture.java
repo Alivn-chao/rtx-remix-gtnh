@@ -3,7 +3,6 @@ package com.nvidia.rtxremix.gtnh.client;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
 import com.nvidia.rtxremix.gtnh.terrain.AtlasAnimations;
 import com.nvidia.rtxremix.gtnh.terrain.AtlasMaterials;
-import com.nvidia.rtxremix.gtnh.terrain.DepthBounds;
 
 import com.gtnewhorizons.angelica.glsm.GLStateManager;
 import com.gtnewhorizons.angelica.glsm.GLSMEnable;
@@ -98,6 +97,7 @@ final class WorldEntityCapture {
     private final IntToLongFunction blockAtlasAlbedo;
     private final BlockAtlasMaterialFactory blockAtlasMaterialFactory;
     private final RemixEntitySubmitter<Surface> submitter;
+    private final EntityDepthMeshes depthMeshes = new EntityDepthMeshes();
     private final LegacyEntityVertices.BatchCache batches = new LegacyEntityVertices.BatchCache();
     private final Item2DMeshBuilder item2DMeshes = new Item2DMeshBuilder();
     private final Map<ModelRenderer, ModelGeometry> models = new WeakHashMap<>();
@@ -148,12 +148,12 @@ final class WorldEntityCapture {
 
             @Override
             public Object uploadDepth(FloatBuffer positions) {
-                return uploadDepthGeometry(positions);
+                return depthMeshes.retain(positions);
             }
 
             @Override
             public void releaseDepth(Object depth) {
-                releaseDepthGeometry(depth);
+                depthMeshes.release(depth);
             }
         });
     }
@@ -448,8 +448,10 @@ final class WorldEntityCapture {
     boolean captureEarlyPart(Object owner, int texture, CapturedEntityGeometry geometry, Matrix4fc pose,
             SceneCamera camera) {
         seenInFrustum.add(owner);
+        // Pass 0 either owns the frame or runs the original host draws. Neither
+        // path replays the late per-model depth mask.
         return submitter.capture(owner, new Surface(texture, null, new EntitySurface(26, false)), geometry,
-                pose, camera.originX(), camera.originZ());
+                pose, camera.originX(), camera.originZ(), 0, false, null);
     }
 
     boolean acceptsTemplate(boolean blended) {
@@ -829,37 +831,18 @@ final class WorldEntityCapture {
         return parts;
     }
 
+    String depthUploadStats() {
+        return submitter.deferredDepthMeshes() + " deferred entity depth uploads, "
+                + submitter.promotedDepthMeshes() + " later required, " + depthMeshes.stats();
+    }
+
     void collectSubmittedDepth(GeometryDepthMask.ShapeBatch shapes, SceneCamera camera) {
         var parts = submitter.submittedDepth();
         for (int i = 0, count = parts.size(); i < count; i++) {
             var part = parts.get(i);
-            var mesh = (DepthMesh) part.geometry();
             camera.modelToRaster(part.pose(), part.originX(), part.originZ(), partToClip);
-            if (GeometryDepthMask.boxInClipFrustum(partToClip, mesh.bounds())) {
-                shapes.add(mesh, mesh.buffer(), mesh.vertices(), partToClip, mesh.bounds());
-            }
+            depthMeshes.collect(shapes, (EntityDepthMeshes.Mesh) part.geometry(), partToClip);
         }
-    }
-
-    private static DepthMesh uploadDepthGeometry(FloatBuffer positions) {
-        var bounds = DepthBounds.read(positions);
-        int buffer = glCreateBuffers();
-        if (buffer == 0) throw new IllegalStateException("Unable to allocate entity depth geometry");
-        try {
-            glNamedBufferData(buffer, positions, GL_STATIC_DRAW);
-            return new DepthMesh(buffer, positions.remaining() / 3, bounds);
-        } catch (RuntimeException | LinkageError error) {
-            try {
-                glDeleteBuffers(buffer);
-            } catch (RuntimeException | LinkageError cleanup) {
-                if (cleanup != error) error.addSuppressed(cleanup);
-            }
-            throw error;
-        }
-    }
-
-    private static void releaseDepthGeometry(Object depth) {
-        if (depth instanceof DepthMesh mesh && mesh.buffer() != 0) glDeleteBuffers(mesh.buffer());
     }
 
     void beginFrame() {
@@ -1262,5 +1245,4 @@ final class WorldEntityCapture {
             return lastTinted;
         }
     }
-    private record DepthMesh(int buffer, int vertices, DepthBounds bounds) {}
 }

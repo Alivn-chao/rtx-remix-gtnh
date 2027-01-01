@@ -9,8 +9,10 @@ import java.util.List;
 final class RemixCommand extends CommandBase {
     private static final String[] PRESETS = {"ultra", "high", "medium", "low"};
     private static final String[] LIGHTS_ACTIONS = {"reload", "status"};
-    private static final String[] ZONE_ACTIONS = {"define", "remove", "list"};
+    private static final String[] ZONE_ACTIONS = {"define", "quick", "remove", "list"};
+    private static final String[] ZONE_PRESETS = {"reactor", "warm_hall", "cave"};
     private static final String[] CONF_ACTIONS = {"reload", "status"};
+    private static final String[] BENCH_ACTIONS = {"start", "stop", "status", "path"};
     private static final String[] CAM_ACTIONS = {"record", "add", "save", "play", "pause", "resume", "seek", "stop", "list", "delete", "status"};
     private static final String[] SHOT_ACTIONS = {"mark", "goto", "snap", "list", "remove"};
 
@@ -19,7 +21,7 @@ final class RemixCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/rtxremix <on|off|status|settings|lights [reload|status]|heldlights|preset <...>|zone <...>|conf <...>|cam <...>|shot <...>>";
+        return "/rtxremix <on|off|status|settings|lights [reload|status]|heldlights|preset <...>|zone <...>|conf <...>|bench <...>|cam <...>|shot <...>>";
     }
 
     @Override
@@ -54,6 +56,8 @@ final class RemixCommand extends CommandBase {
             message = setPreset(arguments[1], sender);
         } else if (arguments.length >= 2 && arguments[0].equals("zone")) {
             message = handleZone(arguments);
+        } else if (arguments.length >= 2 && arguments[0].equals("bench")) {
+            message = RemixClient.handleBenchCommand(arguments);
         } else if (arguments.length >= 2 && arguments[0].equals("cam")) {
             message = RemixClient.handleCamCommand(arguments);
         } else if (arguments.length >= 2 && arguments[0].equals("shot")) {
@@ -75,12 +79,28 @@ final class RemixCommand extends CommandBase {
             case "define" -> arguments.length >= 3
                     ? RemixClient.defineZone(arguments, 2)
                     : "Usage: /rtxremix zone define <name> [--inner r] [--outer r] [--center x y z] | [--box x1 y1 z1 x2 y2 z2 --fade d] [--dim <id|any>] [--channel <stem>]";
+            case "quick" -> handleQuickZone(arguments);
             case "remove" -> arguments.length == 3
                     ? RemixClient.removeZone(arguments[2])
                     : "Usage: /rtxremix zone remove <name>";
             case "list" -> RemixClient.listZones();
-            default -> "Usage: /rtxremix zone <define|remove|list>";
+            default -> "Usage: /rtxremix zone <define|quick|remove|list>";
         };
+    }
+
+    private String handleQuickZone(String[] arguments) {
+        if (arguments.length < 4 || arguments.length > 5) {
+            return "Usage: /rtxremix zone quick <name> <reactor|warm_hall|cave|stem> [radius]";
+        }
+        double radius = 16.0;
+        if (arguments.length == 5) {
+            try {
+                radius = Double.parseDouble(arguments[4]);
+            } catch (NumberFormatException ignored) {
+                return "RTX Remix zone error: invalid radius '" + arguments[4] + "'.";
+            }
+        }
+        return RemixClient.defineQuickZone(arguments[2], arguments[3], radius);
     }
 
     private String setPreset(String name, ICommandSender sender) {
@@ -94,7 +114,7 @@ final class RemixCommand extends CommandBase {
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] arguments) {
         if (arguments.length == 1) {
             return getListOfStringsMatchingLastWord(arguments,
-                    "on", "off", "status", "settings", "lights", "heldlights", "preset", "zone", "conf", "cam", "shot");
+                    "on", "off", "status", "settings", "lights", "heldlights", "preset", "zone", "conf", "bench", "cam", "shot");
         }
         if (arguments.length == 2) {
             return switch (arguments[0]) {
@@ -102,10 +122,14 @@ final class RemixCommand extends CommandBase {
                 case "preset" -> getListOfStringsMatchingLastWord(arguments, PRESETS);
                 case "zone" -> getListOfStringsMatchingLastWord(arguments, ZONE_ACTIONS);
                 case "conf" -> getListOfStringsMatchingLastWord(arguments, CONF_ACTIONS);
+                case "bench" -> getListOfStringsMatchingLastWord(arguments, BENCH_ACTIONS);
                 case "cam" -> getListOfStringsMatchingLastWord(arguments, CAM_ACTIONS);
                 case "shot" -> getListOfStringsMatchingLastWord(arguments, SHOT_ACTIONS);
                 default -> List.of();
             };
+        }
+        if (arguments.length == 4 && arguments[0].equals("zone") && arguments[1].equals("quick")) {
+            return getListOfStringsMatchingLastWord(arguments, ZONE_PRESETS);
         }
         if (arguments.length >= 4 && arguments[0].equals("zone") && arguments[1].equals("define")) {
             return getListOfStringsMatchingLastWord(arguments,
