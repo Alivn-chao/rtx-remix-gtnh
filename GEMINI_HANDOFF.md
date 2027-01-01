@@ -2,6 +2,31 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  独立本地实现，尚未交叉审查或合入远端。
 
+## 2027-01-01 · 任务 A：GTSWN 原生 RTX 同帧回退、渲染所有权与长存档动画精度（`gemini/gtswn-ownership-fix`，基线 `7c07d35`）
+
+- **工作树与分支**：`D:\workmainGemini\rtx-gtswn-ownership` · 分支 `gemini/gtswn-ownership-fix`（基线 `7c07d35be2e921bd3af636aa7f0a0aa43ed30d97`，独立于 Codex P0 分支与任务 B，未推送、未合并、未改动正式 293 实例）。
+- **核心问题与修复**：
+  1. **真实调用时序核查（对照 `gtswn-v2.2.31.jar`）**：确认 `LinkNodeVisualHandler.render` 与 `QuantumVoxelParticleHandler.render` 均挂在 `RenderWorldLastEvent`。提前提交（Pass 0、`afterEntities`、`beforeRenderLast`）早于该事件；而默认第一人称持手路径（`wantsStockHand=true`）中 `RenderWorldLastEvent` 早于最终提交（`afterForgeHand` / `afterFirstPersonItem` / `finishWorldFrame`）。
+  2. **按批次全有或全无接管（`GtswnOwnershipPolicy` + `GtswnWirelessPass`）**：
+     - 独立判定 `LINK_NODES`（含 `high` 面板/浮雕壁及链接粒子）与 `QUANTUM_PARTICLES`（量子立方体粒子）；不再使用上一帧计数或入口直接 `ci.cancel()`。
+     - 严格校验 `128/129` 节点上限（仅 `high` 模式生效，非 `high` 模式宿主不画节点面板）、`24/25` 变体上限（已缓存 + 新增）、共享 `512/513` 立方体名额（链接批未通过或失败时释放全部名额给量子批，互不污染）。
+     - 灯光预算（`24` 节点矩形灯 / `12` 量子球灯）与几何完整性完全解耦。
+     - 先执行 `api.updateTextureFromMemory`（失败不推进 `lastTime`/`lastOpacity`/`pulseAvg`），再将全批网格上传至暂存列表并校验 `mesh != null && mesh.available()`，任一失败立即 `discard()` 全部暂存网格，杜绝部分 RTX + 宿主叠画。
+     - 双重校验可选 `@Pseudo` Mixin（类声明检查 + 同帧回调观测），任一 Mixin 未命中即停止对应原生几何。
+     - 第一人称早回调路径下，先校验帧缓冲/互通/直出状态与整批预上传，通过才暂缓宿主并保存同帧世界矩阵与可执行回退回调；若 `afterForgeHand` / `beforeRenderLast` / `finishWorldFrame` 提交失败且世界深度未被 `renderHand` 清除，直接同帧回放宿主；若深度已清除后发生异常或前置无法证明安全，停止对应原生几何并交由宿主完整绘制，直至后续帧合成恢复。
+     - 对齐 `Config.tapRenderDistance` / `quantumRenderDistance` 的 `[1, 256]` 范围；`clearWorld`/`releaseTextures`/`close` 清理暂存网格、按序释放变体材质与防双释放离堆缓冲。
+  3. **长存档动画精度（`GtswnWirelessVisualMath.worldTicks/worldTimeSeconds`）**：对照 NVIDIA `HeldItemFlame.worldTicks` 与本地 `HeldTorchEffectsPass.publish`，将 `world.getTotalWorldTime() + (double) partialTicks` 提升至 `double` 后再除以 `20.0`，脉冲亮度与 64×64 六边形贴图刷新共用同一 `double` 时基；量子粒子 `ageF` 同步使用 `double`。
+  4. **未改动 P0**：未修改 `TerrainComposite`、`DirectFrameProof`、`GeometryDepthMask` 或任何 P0 直出/采样策略。
+- **回退条件与开关**：`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全停用原生 GTSWN 通道；单批超限、贴图更新失败、网格上传失败、可选 Mixin 未命中、换世界或资源重载均自动按批次同帧回退宿主并在下一帧恢复。
+- **本轮验证状态与待验证清单（本轮按要求未运行编译、测试与游戏）**：
+  - 已完成：源码交叉审查、字节码对照、`git diff --check`。
+  - **待 Codex 复核并执行**：
+    1. **JVM 单测**：运行 `:renderer-core:test` 与 `test`，重点核对 `GtswnOwnershipPolicyTest`（`128/129`、`512/513` 独立/共享、`24/25`、灯光与非 `high` 模式解耦、Mixin 未命中、换世界、早/晚提交决策与回放安全）及 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds`。
+    2. **正常路径实机**：GTNH 2.9.3（含 `gtswn-v2.2.31.jar`）第一人称持手（Path D）、F1 隐藏手部/第三人称（Path C）与 Pass 0 提前直出（Path A）下，核对无线节点六边形面板、浮雕壁、链接/量子立方体及彩色面光/球灯均单次绘制、无叠画。
+    3. **失败与边界实机**：分别构造 128 vs 129 节点、24 vs 25 电压/环数变体、512 vs 513 粒子（含 300 链接 + 213 量子）、资源重载（`F3+T`）、切换维度（主世界↔下界）、禁用单个 Mixin 或模拟贴图更新失败，确认失败批次完全由宿主绘制且无部分 RTX 残影。
+    4. **下一帧恢复**：从 129→128 节点、513→512 粒子、资源重载结束或瞬态失败后的下一帧，确认原生 RTX 接管自动恢复且无句柄/显存泄漏。
+    5. **旧世界长时运行**：使用 `/time` 或修改 `TotalTime` ≥ `40_000_000L`（超过 `2^25`）的存档副本，确认六边形面板脉冲与 64×64 贴图平滑连续更新，不出现冻结或 4-tick 跳步。
+
 ## 2026-12-27 · P0-3 扩大 RTX 整帧直出与渲染所有权（`gemini/p0-optics-ownership`，基线 `2ff4391`）
 
 - **目标与配置**：RTX 5070 Desktop、2560×1440、DLSS Quality（`1707×960`）、Ray Reconstruction ON、Frame Generation OFF、128 灯预算、最多 3 次反弹（`min=1`），保持全部画质与 GPU 覆盖证明不变。

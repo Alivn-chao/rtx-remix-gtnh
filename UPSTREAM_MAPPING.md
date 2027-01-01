@@ -2,6 +2,24 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
+## 2027-01-01 GTSWN 原生 RTX 渲染所有权、同帧回退与长存档动画精度（`gemini/gtswn-ownership-fix`，基于 `7c07d35`）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `106a11a1be95714b9321a28eec35bbcdff5f9abe`（发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`、Runtime `2555bbc3`、C API `0.19.0`）；GTNH `GT-Simple-Wireless-Network` `gtswn-v2.2.31.jar`（实读字节码 `LinkNodeVisualHandler.render`、`QuantumVoxelParticleHandler.render`、`LinkNodeVisuals`、`LinkNodeInstallAnimation`、`Config`）；本地参考 `HeldTorchEffectsPass.publish`（基线 `51d6cde78b11160e087014ee490f89795361c953` / `7c07d35be2e921bd3af636aa7f0a0aa43ed30d97`）。
+- **Reference Files**
+  - 上游：`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/HeldItemFlame.java#worldTicks`（`gameTime + (double) partialTick`，防止 16.7M/33.5M tick 后 `float` 精度量化导致动画冻结或跳步）。
+  - 宿主模组字节码：`gtswn-v2.2.31.jar` 内 `com.miaokatze.gtswn.client.LinkNodeVisualHandler#render(RenderWorldLastEvent),prepareParticles,withinDistance,texture`、`com.miaokatze.gtswn.client.QuantumVoxelParticleHandler#render(RenderWorldLastEvent),prepareParticles`、`com.miaokatze.gtswn.client.render.LinkNodeVisuals#usesEffects,phase,fillBrightness,writeFrame`、`com.miaokatze.gtswn.config.Config#tapRenderDistance,quantumRenderDistance`（有效范围 `[1, 256]`）。
+  - 本地实现：`renderer-core/src/com/nvidia/rtxremix/core/{GtswnOwnershipPolicy,GtswnWirelessVisualMath,RendererFrameCoordinator}.java`、`src/main/java/com/nvidia/rtxremix/gtnh/mixin/{GtswnLinkNodeMixin,GtswnQuantumParticleMixin}.java`、`src/main/java/com/nvidia/rtxremix/gtnh/client/{GtswnWirelessPass,RemixClient,RemixSession}.java`、`renderer-core/test/com/nvidia/rtxremix/core/{GtswnOwnershipPolicyTest,GtswnWirelessVisualMathTest}.java`。
+- **Porting Strategy（A–E 分类）**
+  - **B 类（逻辑适配）**：复用上游 `HeldItemFlame.worldTicks(long, float)` 与本地 `HeldTorchEffectsPass.publish` 的 `double` 时基公式至 `GtswnWirelessVisualMath.worldTicks/worldTimeSeconds`，统一驱动 `fillBrightness` 浮雕脉冲与 `writeFrame`/`TEXTURE_UPDATE_MIN_DT` 64×64 六边形贴图刷新；保留原提交 `7c07d35` 全部配置项、材质模式（`high` / `old` / `oldplus`）、粒子强度、颜色、光照与关停路径。
+  - **E 类（GTNH 特有模组适配与所有权桥接）**：`GtswnWirelessPass`（含原提交 `7c07d35` 的零编译依赖反射桥、六边形面板/浮雕壁/能量与量子立方体网格和矩形/球形原生灯）及新增 `GtswnOwnershipPolicy`。实查 `EntityRenderer.renderWorld` 顺序确认存在两类时序：提前提交（Early Pass 0、`afterEntities`、`beforeRenderLast`）早于 `RenderWorldLastEvent`，而默认第一人称持手路径（`wantsStockHand=true`）中 `RenderWorldLastEvent` 早于最终提交（`afterForgeHand` / `afterFirstPersonItem` / `finishWorldFrame`）。现将两类宿主回调由入口直接 `ci.cancel()` 改为 `@WrapMethod(method="render", require=0)` 包装并分别做同帧全有或全无判定：
+    1. 收集全量节点与粒子后再校验 `128` 节点、`24` 变体（缓存 + 新增）与共享 `512` 立方体名额，杜绝静默截断；灯光预算（`24` 节点面灯 / `12` 量子球灯）与几何完整性解耦。
+    2. 变体贴图 `api.updateTextureFromMemory` 先行且失败时不推进 `lastTime`/`lastOpacity`/`pulseAvg`；网格上传全量暂存后再统一 `drawDoubleSided`，任一变体/浮雕/核心/光晕上传失败立即 `discard()` 全部暂存网格，避免部分 RTX 叠加宿主重画。
+    3. 静态检查目标类注入方法 + 同帧 `RenderWorldLastEvent` 观测双校验可选 `@Pseudo` Mixin，任一 Mixin 未命中即停止对应批次原生几何。
+    4. 宿主早于最终提交时（第一人称路径），仅在目标帧缓冲、互通纹理与直出状态就绪且整批已预上传后暂缓宿主并保存同帧世界矩阵与回退回调；若 `afterForgeHand` / `beforeRenderLast` / `finishWorldFrame` 提交失败且世界深度未被 `renderHand` 清除，直接同帧回放宿主绘制；若无法证明安全或已清除深度后发生异常，立即停止原生几何并回退宿主直至下一帧合成恢复。
+    5. 移除上限为 128 的渲染距离硬截断，对齐 `Config` 实际 `[1, 256]` 范围；`clearWorld`/`releaseTextures`/`close` 均清理暂存网格、按依赖顺序关闭材质并防双释放离堆缓冲。
+- **Required Differences** 上游 1.21.1 无 1.7.10 `gtswn` 模组与 Forge `RenderWorldLastEvent` 晚期叠层；当前仅通过反射桥与 `@Pseudo` Mixin 接管 `gtswn-v2.2.31` 渲染并保留 `-Drtxremix.gtnh.disableGtswnVisuals=true` 开关与自动回退。若未来 `gtswn` 提供原生材质/几何扩展接口或更改内部类名/方法签名，可移除对应反射桥或自动回退宿主。未改动任何 P0 直出、深度遮罩或采样策略。
+- **Tests** 本轮按任务要求仅完成代码开发、静态审阅与 `git diff --check`，**尚未执行** Gradle 编译、JVM 单测、离屏探针或 RTX 5070 实机测试；新增 `GtswnOwnershipPolicyTest` 与 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds` 待 Codex 复核并执行（详见 [GEMINI_HANDOFF.md](GEMINI_HANDOFF.md)）。
+
 ## 2026-12-20 上游大气散射倍率、sRGB 天体纹理与午夜水面合成修复
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3` / C API `0.19.0`）与 CE `CloudSkyCompositor.java`、`SkyRenderer.java`、`AtmosphericSkyGenerator.java`。

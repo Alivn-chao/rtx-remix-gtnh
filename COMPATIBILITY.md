@@ -2,6 +2,13 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
 
+### 2027-01-01 GT-Simple-Wireless-Network（`gtswn-v2.2.31`）所有权与同帧回退
+
+- 目标模组：`gtswn-v2.2.31.jar`（零编译依赖反射桥 + `@Pseudo` 可选 Mixin，未安装时静默跳过；`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全关闭）。
+- 批次边界与自动回退：`LinkNodeVisualHandler.render` 与 `QuantumVoxelParticleHandler.render` 分开判定，超 `128` 节点（`high` 模式）、超 `24` 变体、超共享 `512` 立方体名额、贴图更新失败、网格上传返回空、可选 Mixin 未命中、提交未执行、换世界或资源重载时，仅对应批次安全回退至宿主完整绘制并停掉对应原生几何，不产生部分 RTX 叠画。
+- 动画精度：无线节点脉冲与 64×64 六边形贴图刷新统一使用 `world.getTotalWorldTime() + (double) partialTicks` 除以 `20.0`，长存档（>16.7M / >33.5M tick）不再丢失小数 tick。
+- 验证状态：本轮仅完成代码实现、字节码对照与 `git diff --check`，单测、边界回归（128/129、512/513、24/25）、下一帧恢复与旧世界实机待 Codex 复核执行。
+
 ### 2026-12-20 天体、阴云、DH 雨滴与 DH 夜空修复验证
 
 - 目标环境：GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42 与 Runtime `2555bbc3`（C API `0.19.0`）；旧版 Runtime 不能只换此 JAR。
