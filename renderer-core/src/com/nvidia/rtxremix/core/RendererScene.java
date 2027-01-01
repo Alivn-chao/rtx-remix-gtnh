@@ -94,12 +94,21 @@ public final class RendererScene {
         return submitter;
     }
 
-    /** Clears world placements after the host releases shared images. Suspension also drops the block atlas. */
+    /**
+     * Clears world placements after the host releases shared images. Explicit suspension
+     * ({@code releaseAtlas == true}) also unbinds terrain/entity materials and releases unreferenced
+     * persistent block-atlas textures while keeping the session and native device open.
+     */
     public void clearWorld(HostResources host, boolean releaseAtlas) {
         if (closed) return;
         host.finishPendingFrame();
         Runnable clearEntities = releaseAtlas ? () -> releaseEntities(host) : () -> clearEntityPlacements(host);
         SceneCleanup.runAll(clearEntities, () -> clearWorldTerrain(host, releaseAtlas),
+                () -> {
+                    if (releaseAtlas && blockAtlasTextures != null) {
+                        blockAtlasTextures.releaseUnreferenced();
+                    }
+                },
                 host::clearCloudShadows, () -> clearSkyLights(host), host::resetWorldState);
     }
 

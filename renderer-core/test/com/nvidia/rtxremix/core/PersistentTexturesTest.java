@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.MaterialInfo;
@@ -19,6 +23,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/**
+ * Unit tests for {@link PersistentTextures}, ported from upstream PR #172 ({@code aca09af})
+ * {@code PersistentTexturesTest} and {@code BlockTextureManagerAtlasLifetimeTest} and extended for
+ * GTNH's per-scene {@link RendererScene} reload, explicit suspension, reference safety, and shutdown.
+ */
 class PersistentTexturesTest {
     private static final int RGBA_UNORM = TextureFormat.RGBA8_UNORM;
     private static final int RGBA_SRGB = TextureFormat.RGBA8_SRGB;
@@ -521,5 +530,242 @@ class PersistentTexturesTest {
         assertEquals(0, persistent.slotCount());
         assertEquals(0, persistent.retiredCount());
         assertEquals(Map.of(albedo, 1, normal, 1, rough, 1), destroyCounts);
+    }
+
+    @Test
+    void reloadReusesHandlesWhileExplicitSuspendReleasesAndAllowsCleanReenableAndClose() {
+        var nextTex = new AtomicLong(2000);
+        var destroyCounts = new LinkedHashMap<Long, Integer>();
+        var liveTextures = new LinkedHashSet<Long>();
+        var patches = new ArrayList<TexturePatch>();
+        var textures = new RemixTextureStore(
+                info -> {
+                    long h = nextTex.getAndIncrement();
+                    liveTextures.add(h);
+                    return h;
+                },
+                path -> {
+                    long h = nextTex.getAndIncrement();
+                    liveTextures.add(h);
+                    return h;
+                },
+                handle -> {
+                    assertTrue(liveTextures.remove(handle), "double destroy of handle " + handle);
+                    destroyCounts.merge(handle, 1, Integer::sum);
+                });
+        var nextMat = new AtomicLong(1);
+        var materials = new RemixMaterialStore(info -> nextMat.getAndIncrement(), handle -> {}, textures);
+        var backend = new RemixMeshStore.Backend() {
+            @Override public long create(MeshInfo description) { return 1L; }
+            @Override public void destroy(long mesh) {}
+            @Override public void draw(long mesh, Transform transform, int category, long blend) {}
+            @Override public long add(long mesh, Transform transform, int category, long blend) { return 1L; }
+            @Override public void update(long instance, long mesh, Transform transform, int category, long blend) {}
+            @Override public void remove(long instance) {}
+        };
+        var terrainLights = new RemixLightStore(textures, 1L << 59, info -> 1L, h -> {}, h -> {});
+        var skyLights = new RemixLightStore(textures, 1L << 60, info -> 1L, h -> {}, h -> {});
+        var scene = new RendererScene(materials, backend, false, terrainLights, skyLights, info -> {
+            for (var entry : info.entries) {
+                patches.addAll(List.of(entry.patches));
+            }
+        });
+
+        var persistent = scene.blockAtlasTextures();
+        assertNotNull(persistent);
+        var terrainMats = new ArrayList<RemixMaterialStore.Material>();
+        var host = new RendererScene.HostResources() {
+            @Override public void finishPendingFrame() {}
+            @Override public void clearSpecialEntityPlacements() {}
+            @Override public void releaseEntityTextures() {}
+            @Override public void resetTerrainState() {}
+            @Override public void releaseBlockAtlas() {
+                for (var m : terrainMats) m.close();
+                terrainMats.clear();
+            }
+            @Override public void releaseWaterMaterials() {}
+            @Override public void closeTerrainHostResources() {}
+            @Override public void clearCloudShadows() {}
+            @Override public void closeCloudShadows() {}
+            @Override public void resetSkyLightState() {}
+            @Override public void resetWorldState() {}
+            @Override public void resetWorldCoverage() {}
+            @Override public void closeHostResources() {}
+        };
+
+        // 1. Initial upload (albedo + normal + roughness) and bind terrain + entity materials.
+        persistent.beginReload();
+        long albedo1 = persistent.upload(PersistentTextures.ATLAS_ALBEDO, directBytes(8 * 4 * 4, (byte) 1),
+                8, 4, 1L, RGBA_UNORM, COLOR);
+        long normal1 = persistent.upload(PersistentTextures.ATLAS_NORMAL, directBytes(8 * 4 * 2, (byte) 2),
+                8, 4, 2L, RG8, NORMAL_OTH);
+        long rough1 = persistent.upload(PersistentTextures.ATLAS_ROUGHNESS, directBytes(8 * 4, (byte) 3),
+                8, 4, 3L, R8, DATA);
+        terrainMats.add(scene.materials().create(MaterialInfo.builder()
+                .albedoTexture(albedo1).normalTexture(normal1).build()));
+        scene.entityMaterials().create(MaterialInfo.builder().albedoTexture(albedo1).build());
+        persistent.releaseUnclaimed();
+
+        // 2. Normal world switch (clearWorld(..., false)) keeps block atlas and materials intact.
+        scene.clearWorld(host, false);
+        assertEquals(3, persistent.slotCount());
+        assertEquals(Set.of(albedo1, normal1, rough1), liveTextures);
+        assertTrue(destroyCounts.isEmpty());
+
+        // 3. F3+T resource reload (reloadResources) reuses the exact same handles via in-place overwrite.
+        scene.reloadResources(host);
+        assertEquals(3, persistent.slotCount());
+        assertTrue(destroyCounts.isEmpty(), "reloadResources must retain persistent slots for overwrite");
+        persistent.beginReload();
+        assertEquals(albedo1, persistent.upload(PersistentTextures.ATLAS_ALBEDO, directBytes(8 * 4 * 4, (byte) 4),
+                8, 4, 4L, RGBA_UNORM, COLOR));
+        assertEquals(normal1, persistent.upload(PersistentTextures.ATLAS_NORMAL, directBytes(8 * 4 * 2, (byte) 5),
+                8, 4, 5L, RG8, NORMAL_OTH));
+        assertEquals(rough1, persistent.upload(PersistentTextures.ATLAS_ROUGHNESS, directBytes(8 * 4, (byte) 6),
+                8, 4, 6L, R8, DATA));
+        terrainMats.add(scene.materials().create(MaterialInfo.builder()
+                .albedoTexture(albedo1).normalTexture(normal1).build()));
+        scene.entityMaterials().create(MaterialInfo.builder().albedoTexture(albedo1).build());
+        persistent.releaseUnclaimed();
+        assertEquals(3, persistent.createdCount());
+        assertEquals(3, persistent.overwrittenCount());
+        assertEquals(3, patches.size());
+        assertTrue(destroyCounts.isEmpty());
+
+        // 4. Explicit suspension (/rtxremix off -> clearWorld(..., true)) releases unreferenced block-atlas
+        //    handles immediately while keeping the scene/device open. Repeated suspend is a safe no-op.
+        scene.clearWorld(host, true);
+        scene.clearWorld(host, true);
+        assertEquals(0, persistent.slotCount());
+        assertEquals(0, persistent.retiredCount());
+        assertTrue(liveTextures.isEmpty(), "explicit suspend must not keep holding previous block atlas");
+        assertEquals(Map.of(albedo1, 1, normal1, 1, rough1, 1), destroyCounts);
+
+        // 5. Re-enable (/rtxremix on) creates fresh handles, and a subsequent F3+T reload overwrites them.
+        persistent.beginReload();
+        long albedo2 = persistent.upload(PersistentTextures.ATLAS_ALBEDO, directBytes(8 * 4 * 4, (byte) 7),
+                8, 4, 7L, RGBA_UNORM, COLOR);
+        long normal2 = persistent.upload(PersistentTextures.ATLAS_NORMAL, directBytes(8 * 4 * 2, (byte) 8),
+                8, 4, 8L, RG8, NORMAL_OTH);
+        long rough2 = persistent.upload(PersistentTextures.ATLAS_ROUGHNESS, directBytes(8 * 4, (byte) 9),
+                8, 4, 9L, R8, DATA);
+        assertNotEquals(albedo1, albedo2);
+        assertNotEquals(normal1, normal2);
+        assertNotEquals(rough1, rough2);
+        terrainMats.add(scene.materials().create(MaterialInfo.builder()
+                .albedoTexture(albedo2).normalTexture(normal2).build()));
+        persistent.releaseUnclaimed();
+
+        scene.reloadResources(host);
+        persistent.beginReload();
+        assertEquals(albedo2, persistent.upload(PersistentTextures.ATLAS_ALBEDO, directBytes(8 * 4 * 4, (byte) 10),
+                8, 4, 10L, RGBA_UNORM, COLOR));
+        assertEquals(normal2, persistent.upload(PersistentTextures.ATLAS_NORMAL, directBytes(8 * 4 * 2, (byte) 11),
+                8, 4, 11L, RG8, NORMAL_OTH));
+        assertEquals(rough2, persistent.upload(PersistentTextures.ATLAS_ROUGHNESS, directBytes(8 * 4, (byte) 12),
+                8, 4, 12L, R8, DATA));
+        terrainMats.add(scene.materials().create(MaterialInfo.builder()
+                .albedoTexture(albedo2).normalTexture(normal2).build()));
+        persistent.releaseUnclaimed();
+        assertEquals(6, persistent.createdCount());
+        assertEquals(6, persistent.overwrittenCount());
+        assertEquals(6, patches.size());
+
+        // 6. Final shutdown (after suspend or directly) destroys every handle across both sessions once.
+        scene.clearWorld(host, true);
+        assertTrue(liveTextures.isEmpty());
+        scene.close(host);
+        scene.close(host);
+        assertEquals(0, persistent.slotCount());
+        assertEquals(0, persistent.retiredCount());
+        assertEquals(Map.of(albedo1, 1, normal1, 1, rough1, 1, albedo2, 1, normal2, 1, rough2, 1), destroyCounts);
+        assertEquals(6, persistent.destroyedCount());
+    }
+
+    @Test
+    void explicitSuspendDoesNotPrematurelyDestroyStillReferencedPersistentHandles() {
+        var nextTex = new AtomicLong(3000);
+        var destroyCounts = new LinkedHashMap<Long, Integer>();
+        var liveTextures = new LinkedHashSet<Long>();
+        var textures = new RemixTextureStore(
+                info -> {
+                    long h = nextTex.getAndIncrement();
+                    liveTextures.add(h);
+                    return h;
+                },
+                path -> {
+                    long h = nextTex.getAndIncrement();
+                    liveTextures.add(h);
+                    return h;
+                },
+                handle -> {
+                    assertTrue(liveTextures.remove(handle), "double destroy of handle " + handle);
+                    destroyCounts.merge(handle, 1, Integer::sum);
+                });
+        var nextMat = new AtomicLong(1);
+        var materials = new RemixMaterialStore(info -> nextMat.getAndIncrement(), handle -> {}, textures);
+        var backend = new RemixMeshStore.Backend() {
+            @Override public long create(MeshInfo description) { return 1L; }
+            @Override public void destroy(long mesh) {}
+            @Override public void draw(long mesh, Transform transform, int category, long blend) {}
+            @Override public long add(long mesh, Transform transform, int category, long blend) { return 1L; }
+            @Override public void update(long instance, long mesh, Transform transform, int category, long blend) {}
+            @Override public void remove(long instance) {}
+        };
+        var terrainLights = new RemixLightStore(textures, 1L << 59, info -> 1L, h -> {}, h -> {});
+        var skyLights = new RemixLightStore(textures, 1L << 60, info -> 1L, h -> {}, h -> {});
+        var scene = new RendererScene(materials, backend, false, terrainLights, skyLights, patch -> {});
+        var persistent = scene.blockAtlasTextures();
+        var warnings = new ArrayList<String>();
+        persistent.setWarningListener((msg, err) -> warnings.add(msg));
+
+        var host = new RendererScene.HostResources() {
+            @Override public void finishPendingFrame() {}
+            @Override public void clearSpecialEntityPlacements() {}
+            @Override public void releaseEntityTextures() {}
+            @Override public void resetTerrainState() {}
+            @Override public void releaseBlockAtlas() {}
+            @Override public void releaseWaterMaterials() {}
+            @Override public void closeTerrainHostResources() {}
+            @Override public void clearCloudShadows() {}
+            @Override public void closeCloudShadows() {}
+            @Override public void resetSkyLightState() {}
+            @Override public void resetWorldState() {}
+            @Override public void resetWorldCoverage() {}
+            @Override public void closeHostResources() {}
+        };
+
+        persistent.beginReload();
+        long albedo1 = persistent.upload(PersistentTextures.ATLAS_ALBEDO, directBytes(8 * 4 * 4, (byte) 1),
+                8, 4, 1L, RGBA_UNORM, COLOR);
+        long normal1 = persistent.upload(PersistentTextures.ATLAS_NORMAL, directBytes(8 * 4 * 2, (byte) 2),
+                8, 4, 2L, RG8, NORMAL_OTH);
+        persistent.releaseUnclaimed();
+
+        // A stray material in scene.materials() still holds a reference to albedo1 during suspend.
+        var stray = scene.materials().create(MaterialInfo.builder().albedoTexture(albedo1).build());
+
+        scene.clearWorld(host, true);
+        assertFalse(textures.isLive(normal1), "unreferenced channel must be released on suspend");
+        assertTrue(textures.isLive(albedo1), "still-referenced channel must NOT be destroyed early on suspend");
+        assertEquals(0, persistent.slotCount());
+        assertEquals(1, persistent.retiredCount());
+        assertEquals(1, warnings.size());
+        assertEquals(Map.of(normal1, 1), destroyCounts);
+
+        // Repeated suspend while still referenced stays safe; re-enabling allocates a fresh handle.
+        scene.clearWorld(host, true);
+        assertTrue(textures.isLive(albedo1));
+        persistent.beginReload();
+        long albedo2 = persistent.upload(PersistentTextures.ATLAS_ALBEDO, directBytes(8 * 4 * 4, (byte) 3),
+                8, 4, 3L, RGBA_UNORM, COLOR);
+        persistent.releaseUnclaimed();
+        assertNotEquals(albedo1, albedo2);
+
+        // Closing the stray material lets suspend or final scene.close destroy albedo1 cleanly once.
+        stray.close();
+        scene.close(host);
+        assertTrue(liveTextures.isEmpty());
+        assertEquals(Map.of(normal1, 1, albedo1, 1, albedo2, 1), destroyCounts);
     }
 }

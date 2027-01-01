@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
 package com.nvidia.rtxremix.core;
 
 import com.nvidia.rtxremix.TextureBatchEntry;
@@ -8,9 +12,11 @@ import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -243,6 +249,47 @@ public final class PersistentTextures {
                 it.remove();
                 destroyLiveHandle(handle);
             }
+        }
+    }
+
+    /**
+     * Releases every tracked and retired block-atlas handle that currently has zero live scene
+     * references (for example when RTX Remix is explicitly suspended via {@code /rtxremix off}
+     * while keeping the session and native device open). Any handle that still has live scene
+     * references is not destroyed early; it is deferred to {@code retiredHandles} until its
+     * references drop to zero.
+     */
+    public void releaseUnreferenced() {
+        inReload = false;
+        uploadedSinceRelease = false;
+        drainRetired();
+        if (slots.isEmpty()) {
+            return;
+        }
+        List<Long> toDestroy = new ArrayList<>();
+        Iterator<Map.Entry<String, Slot>> it = slots.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Slot> entry = it.next();
+            Slot slot = entry.getValue();
+            slot.claimed = false;
+            slot.createdInCurrentReload = false;
+            it.remove();
+            if (slot.handle == 0L || !uploader.isLive(slot.handle)) {
+                continue;
+            }
+            int refs = uploader.referenceCount(slot.handle);
+            if (refs > 0) {
+                retiredHandles.add(slot.handle);
+                warn("Persistent texture " + entry.getKey() + " (handle=" + slot.handle + ") still has "
+                        + refs + " live reference(s) during suspend; deferring destruction until unreferenced.", null);
+            } else {
+                toDestroy.add(slot.handle);
+            }
+        }
+        if (!toDestroy.isEmpty()) {
+            SceneCleanup.runAll(toDestroy.stream()
+                    .map(handle -> (Runnable) () -> destroyIfLive(handle))
+                    .toArray(Runnable[]::new));
         }
     }
 

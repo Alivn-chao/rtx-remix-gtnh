@@ -8,7 +8,7 @@
 - **既有兼容与格式差异保留**：
   - Angelica（`RGBA8_UNORM`）与纯 Forge（`RGBA8_SRGB`）块图集颜色格式、mip 级别选择及 `>8192` 2x 降采样回退全部保留；格式或尺寸变化时自动销毁旧槽位并退回重建。
   - 块图集法线沿用 GTNH 既有 `OctahedralNormal`（`RG8_UNORM + TexturePurpose.NORMAL_OTH`），满足 `updateTextureFromMemory` 就地覆写条件；`NORMAL_DX` / `NORMAL_OGL` 永不尝试就地覆写。
-  - `F3+T` 资源重载、切换资源包、`AutoPBR` 开关及 `/rtxremix off`→`on` 期间若通道消失，待新块图集与基础材质全部建立后再由 `releaseUnclaimed()` 释放未认领槽位；若构图失败则通过 `abortReload()` 回收本次新建槽位并清零认领标记，避免残留半套通道。
+  - `F3+T` 资源重载、切换资源包与 `AutoPBR` 开关期间复用兼容句柄，待新块图集与基础材质全部建立后再由 `releaseUnclaimed()` 释放消失通道；若构图失败则通过 `abortReload()` 回收本次新建槽位并清零认领标记，避免残留半套通道。显式停用（`/rtxremix off` 切回 Iris 等场景，调用 `clearWorld(host, true)`）在旧帧、实体与地形材质解绑后立即通过 `releaseUnreferenced()` 释放无引用块图集句柄并保留设备，重复停用、再次 `/rtxremix on` 及最终 `close` 均安全且不会提前销毁仍有活引用的句柄。
   - 若外部材质意外仍持有旧块图集引用（`referenceCount > 0`），拒绝就地覆写并将旧句柄转入延迟退役集合，待引用归零后释放，避免崩溃或污染在用贴图；同句柄跨重载时的动画补丁由 `AtlasAnimations.invalidate()` + `bindGeneration` 隔离。
 - **未验证范围**：本轮未运行 Gradle/JVM 测试、离屏探针与游戏实机；F3+T 连续重载显存曲线、纯 Forge 与 Angelica 实机、动态方块动画跨重载复原与退出释放均待 Codex 验证。
 
