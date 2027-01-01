@@ -19,6 +19,7 @@ import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.RemixException;
 import com.nvidia.rtxremix.StartupInfo;
 import com.nvidia.rtxremix.TextureFormat;
+import com.nvidia.rtxremix.core.CameraEffectsSettings;
 import com.nvidia.rtxremix.core.ChunkManager;
 import com.nvidia.rtxremix.core.CrashReportTags;
 import com.nvidia.rtxremix.core.DimensionSkyProfile;
@@ -26,7 +27,9 @@ import com.nvidia.rtxremix.core.FrameGenPacing;
 import com.nvidia.rtxremix.core.GtswnBatchCommitter;
 import com.nvidia.rtxremix.core.GtswnOwnershipPolicy.BatchKind;
 import com.nvidia.rtxremix.core.HeldLightPolicy;
+import com.nvidia.rtxremix.core.JoinBurstHold;
 import com.nvidia.rtxremix.core.PresentWaitPolicy;
+import com.nvidia.rtxremix.core.VolumetricQualitySettings;
 import com.nvidia.rtxremix.core.WetSurfaceMath;
 import com.nvidia.rtxremix.core.RemixBlockOutlinePass;
 import com.nvidia.rtxremix.core.RemixDomeLight;
@@ -140,8 +143,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final GtswnWirelessPass gtswnWireless;
     private final RainSurfacePass rainSurfaces;
     private final ShoreFoamPass shoreFoam;
+    private final NativeWeatherPass nativeWeather;
+    private final VolumetricQualitySettings volumetricQuality;
+    private final CameraEffectsSettings cameraEffects;
+    private final JoinBurstHold joinBurstHold = new JoinBurstHold();
+    private final BenchmarkSession benchmark = new BenchmarkSession();
     private boolean rainSurfacesFailed;
     private boolean shoreFoamFailed;
+    private boolean nativeWeatherFailed;
+    private int nativeWeatherParticles;
+    private int reapplyPostPresetFrames;
     private float lightningFlashLevel;
     private boolean lightningOvercastActive;
     private long lastLightningUpdateNanos;
@@ -615,6 +626,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         gtswnWireless = PRIMARY_SCENE ? new GtswnWirelessPass(api, meshes, scene) : null;
         rainSurfaces = PRIMARY_SCENE ? new RainSurfacePass(api, meshes, scene) : null;
         shoreFoam = PRIMARY_SCENE ? new ShoreFoamPass(meshes, scene) : null;
+        nativeWeather = PRIMARY_SCENE ? new NativeWeatherPass(meshes, scene) : null;
+        volumetricQuality = new VolumetricQualitySettings(api::setConfigVariable);
+        cameraEffects = new CameraEffectsSettings(api::setConfigVariable, api::getConfigVariableResolved);
         renderOrigin = new RenderOrigin(this::moveRemixWorldOrigin);
         tessellatorColor = TESSELLATOR_RTX_COLOR && !PRIMARY_SCENE && !RemixClient.angelicaLoaded()
                 ? new TessellatorColorHandoff() : null;
@@ -637,10 +651,16 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int quietTerrainFrames;
 
     boolean hasTerrainHeadroom() {
-        return quietTerrainFrames >= 3 && composite.matchedTerrain();
+        return !joinBurstHold.isHolding() && quietTerrainFrames >= 3 && composite.matchedTerrain();
     }
 
     void beginWorldFrame() {
+        boolean burstHolding = joinBurstHold.update(System.nanoTime());
+        terrain.setBurstHold(burstHolding);
+        if (reapplyPostPresetFrames > 0 && --reapplyPostPresetFrames == 0) {
+            volumetricQuality.reapply();
+            cameraEffects.reapply();
+        }
         var mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null && mc.renderViewEntity != null) {
             var viewer = mc.renderViewEntity;
@@ -1480,6 +1500,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.LOG.warn("RTX Remix water shore foam unavailable.", error);
             }
         }
+        nativeWeatherParticles = 0;
+        if (nativeWeather != null && !nativeWeatherFailed) {
+            try {
+                nativeWeatherParticles = nativeWeather.updateAndDraw(frame.minecraft().theWorld, camera,
+                        frame.partialTicks(), enabled(Option.NATIVE_WEATHER) && !frame.minecraft().gameSettings.anaglyph);
+            } catch (RuntimeException | LinkageError error) {
+                nativeWeatherFailed = true;
+                nativeWeather.clearWorld();
+                RemixClient.LOG.warn("RTX Remix native lit weather unavailable.", error);
+            }
+        }
         if (worldParticles != null && !particleCaptureFailed) {
             try {
                 particleParts = worldParticles.publish(camera.originX(), camera.originZ());
@@ -1517,13 +1548,20 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         return chestParts + godforgeRingParts + entityParts + particleParts + outlineEdges + damageQuads + nameplateCount
-                + heldTorchEffectQuads + endPortalQuads + gtswnWirelessQuads;
+                + heldTorchEffectQuads + endPortalQuads + gtswnWirelessQuads + nativeWeatherParticles;
     }
 
     @Override
     public void prepareEnvironment(OpaqueInput frame, CompositeDepthFrame.Target target) {
         var game = frame.minecraft();
         var world = game.theWorld;
+        long nowNanos = System.nanoTime();
+        if (game.renderViewEntity != null) {
+            var viewer = game.renderViewEntity;
+            cameraEffects.setFrameGeneration(nativePresent && cachedFgEnabled);
+            cameraEffects.onFrame(nowNanos, viewer.rotationYaw, viewer.rotationPitch,
+                    camera.parameters().fovYInDegrees, target.width());
+        }
         boolean atmospheric = supportsAtmosphere(game) && !atmosphereFailed;
         var dimSky = atmospheric ? DimensionSkyProfile.OVERWORLD : DimensionSkyAdapter.inspect(world);
         if (pendingGraphics.isEmpty()) {
@@ -1533,7 +1571,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     world.getWorldTime(),
                     world.getRainStrength(frame.partialTicks()), world.getWeightedThunderStrength(frame.partialTicks()),
                     cameraUnderwater, isInCave(game), currentBiomeName(game),
-                    game.gameSettings.renderDistanceChunks, distantTerrain, System.nanoTime());
+                    game.gameSettings.renderDistanceChunks, distantTerrain, nowNanos);
             if (!profileDriver.active() && !cameraUnderwater) {
                 if (weatherLook == null) weatherLook = new WeatherLook(api);
                 weatherLook.update(world.getRainStrength(frame.partialTicks()),
@@ -1725,7 +1763,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 hostFar, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
                 requireTerrainCoverage, deferred, seedNativeDepth, output,
-                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.COPIES
+                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.WEATHER
                         : TerrainComposite.RasterAccess.LIVE_COLOR_AND_DEPTH, allowShapeColor)) {
             if (verifyNativeOutput) directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
@@ -1735,9 +1773,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         underwaterComposited = UnderwaterLook.ownsOverlay(underwaterLook.active(), previewDepth, terrainSections,
                 composite.matchedTerrain(), primaryTerrainCovered, partialTerrainVisible);
         if (weather.hasPendingDraws()) {
+            int weatherColor = weather.needsSceneColor(target) ? composite.weatherHostColor() : 0;
             weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
-                    composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha,
-                    composite.weatherColorIsComposite());
+                    composite.weatherWorldDepth(), weatherColor, checkNativeAlpha,
+                    weatherColor != 0 && composite.weatherColorIsComposite());
         }
         if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {
@@ -1849,8 +1888,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             int waterPass = 0;
             if ((REUSE_WATER_DEPTH || REUSE_GLASS_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
                     && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0) {
+                boolean waterDrawn = !deferredWaterGeometry.isEmpty();
+                boolean glassDrawn = !deferredGlassGeometry.isEmpty();
+                // Only clear cutouts are external to Pass 1. Never prune the actual
+                // translucent draw list to make a mixed capture look homogeneous.
+                boolean cutoutsOutside = false;
+                if (clearGlass && translucentDepthOnly && coveredHostTranslucency
+                        && waterDrawn != glassDrawn && (waterDrawn ? REUSE_WATER_DEPTH : REUSE_GLASS_DEPTH)
+                        && deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()) {
+                    if (specialMask == null) specialMask = new GeometryDepthMask();
+                    cutoutsOutside = specialMask.outsideView(camera, terrain.visibleClearGlass());
+                }
                 var source = deferredPass.depthSource(translucentDepthOnly, coveredHostTranslucency,
-                        !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
+                        waterDrawn, glassDrawn, clearGlass && !cutoutsOutside,
                         !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
                 boolean enabled = switch (source) {
                     case WATER -> REUSE_WATER_DEPTH;
@@ -1869,7 +1919,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 } else {
                     mask = captured;
                 }
-                if (mask != 0 && pathStats != null) pathStats.passDepthReused(source);
+                if (mask != 0) {
+                    // A homogeneous depth texture has no surface IDs. Classify it by
+                    // the submitted Pass 1 material, never by an out-of-view cutout.
+                    if (cutoutsOutside) glass = glassDrawn;
+                    if (pathStats != null) {
+                        pathStats.passDepthReused(source);
+                        if (cutoutsOutside) pathStats.offscreenCutouts();
+                    }
+                }
             }
             if (mask == 0) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
@@ -2935,6 +2993,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void presentFrame(Minecraft game) {
+        benchmark.onFrame(System.nanoTime());
         if (!nativePresent) {
             frameGenPacing.afterPresent(false);
             return;
@@ -3080,14 +3139,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private void submitSky(Minecraft game, float partialTicks) {
-        if (game.theWorld.provider.hasNoSky) {
+        boolean atmospheric = supportsAtmosphere(game) && !atmosphereFailed;
+        var dimSky = atmospheric
+                ? DimensionSkyProfile.OVERWORLD : DimensionSkyAdapter.inspect(game.theWorld);
+        if (game.theWorld.provider.hasNoSky && !dimSky.isCustomRtxSky()) {
             composite.setNativeRtxSky(false);
             return;
         }
-        var dimSky = supportsAtmosphere(game) && !atmosphereFailed
-                ? DimensionSkyProfile.OVERWORLD : DimensionSkyAdapter.inspect(game.theWorld);
         prepareSky(game, partialTicks, dimSky);
-        boolean atmospheric = supportsAtmosphere(game) && !atmosphereFailed;
+        atmospheric = supportsAtmosphere(game) && !atmosphereFailed;
         boolean customDimSky = !atmospheric && dimSky.isCustomRtxSky();
         composite.setNativeRtxSky(NATIVE_RTX_SKY && ((atmospheric && atmosphere != null && atmosphere.canDraw())
                 || customDimSky));
@@ -3100,14 +3160,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             float sunCloudT = atmospheric && atmosphere != null ? atmosphere.sunDiscTransmittance() : 1f;
             float moonCloudT = atmospheric && atmosphere != null ? atmosphere.moonDiscTransmittance() : 1f;
             long worldDay = Math.floorDiv(game.theWorld.getWorldTime(), 24000L);
-            float stars = customDimSky
-                    ? Math.max(dimSky.starBrightnessFloor(), game.theWorld.getStarBrightness(partialTicks))
-                    : game.theWorld.getStarBrightness(partialTicks);
+            float stars = dimSky.kind() == DimensionSkyProfile.Kind.NETHER
+                    ? 0f
+                    : customDimSky
+                            ? Math.max(dimSky.starBrightnessFloor(), game.theWorld.getStarBrightness(partialTicks))
+                            : game.theWorld.getStarBrightness(partialTicks);
+            boolean allowMeteors = enabled(Option.METEORS) && dimSky.meteorFrequencyScale() > 0f;
             float weatherOp = atmospheric ? lastWeatherOpacity : 0f;
             skyCelestials.draw(game, camera.eyeX(), camera.eyeY(), camera.eyeZ(), camera.originX(), camera.originZ(),
                     lastSkyAngle, sunX, sunY, sunZ, game.theWorld.getMoonPhase(),
                     stars, weatherOp, sunCloudT, moonCloudT,
-                    enabled(Option.ROUND_SUN), enabled(Option.METEORS),
+                    enabled(Option.ROUND_SUN), allowMeteors,
                     lastSunTintR, lastSunTintG, lastSunTintB, dimSky.solarSizeScale(),
                     worldDay, dimSky.meteorFrequencyScale(), System.nanoTime(),
                     dimSky.drawMoon(), dimSky.drawEarthDisc(), dimSky.drawAurora());
@@ -3248,6 +3311,23 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             float sunStrengthScale) {
         lastWeatherOpacity = 0f;
         lastWeatherIntensity = 0f;
+        if (!dimSky.hasDirectionalStarLight()) {
+            sunX = 0f;
+            sunY = -1f;
+            sunZ = 0f;
+            lastSunTintR = dimSky.skyTintR();
+            lastSunTintG = dimSky.skyTintG();
+            lastSunTintB = dimSky.skyTintB();
+            if (sunLightActive) {
+                directionalLights.remove(DirectionalLight.SUN);
+                sunLightActive = false;
+            }
+            if (moonLightActive) {
+                directionalLights.remove(DirectionalLight.MOON);
+                moonLightActive = false;
+            }
+            return;
+        }
         if (dimSky.kind() == DimensionSkyProfile.Kind.TWILIGHT_FOREST) {
             sunX = -0.68f;
             sunY = 0.24f;
@@ -3572,13 +3652,25 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             var image = stack.malloc(width * height * 4 * Float.BYTES);
             boolean twilight = dimSky.kind() == DimensionSkyProfile.Kind.TWILIGHT_FOREST;
             boolean airless = dimSky.kind() == DimensionSkyProfile.Kind.SPACE_AIRLESS;
+            boolean nether = dimSky.kind() == DimensionSkyProfile.Kind.NETHER;
+            boolean theEnd = dimSky.kind() == DimensionSkyProfile.Kind.THE_END;
             for (int y = 0; y < height; y++) {
                 float v = (y + 0.5f) / height;
                 float horizon = (float) Math.exp(-Math.pow((v - 0.5) * 6.0, 2.0));
                 float upper = v < 0.5f ? 1.0f : 0.12f;
                 for (int x = 0; x < width; x++) {
                     float r, g, b;
-                    if (airless) {
+                    if (nether) {
+                        float magmaGlow = (v > 0.45f ? 0.55f : 0.25f) + 0.75f * horizon;
+                        r = dimSky.skyTintR() * magmaGlow * 1.45f;
+                        g = dimSky.skyTintG() * magmaGlow * 1.15f;
+                        b = dimSky.skyTintB() * magmaGlow * 0.90f;
+                    } else if (theEnd) {
+                        float nebula = 0.22f + 0.40f * upper + 0.85f * horizon;
+                        r = dimSky.skyTintR() * nebula * 1.10f;
+                        g = dimSky.skyTintG() * nebula * 1.05f;
+                        b = dimSky.skyTintB() * nebula * 1.35f;
+                    } else if (airless) {
                         r = dimSky.skyTintR() * upper;
                         g = dimSky.skyTintG() * upper;
                         b = dimSky.skyTintB() * upper;
@@ -3650,6 +3742,41 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         return profileDriver.defineZone(args, offset, px, py, pz, dim);
     }
 
+    String defineQuickZone(String name, String preset, double radius) {
+        var game = Minecraft.getMinecraft();
+        profileDriver.setWorldRoot(resolveSinglePlayerWorldDir(game));
+        double px = game != null && game.thePlayer != null ? game.thePlayer.posX : camera.eyeX();
+        double py = game != null && game.thePlayer != null ? game.thePlayer.posY : camera.eyeY();
+        double pz = game != null && game.thePlayer != null ? game.thePlayer.posZ : camera.eyeZ();
+        int dim = game != null && game.theWorld != null ? game.theWorld.provider.dimensionId : 0;
+        return profileDriver.defineQuickZone(name, preset, radius, px, py, pz, dim);
+    }
+
+    String handleBenchCommand(String[] args) {
+        if (args.length < 2) {
+            return "Usage: /rtxremix bench <start [seconds]|stop|status|path <name>>";
+        }
+        return switch (args[1]) {
+            case "start" -> {
+                double seconds = 15.0;
+                if (args.length >= 3) {
+                    try {
+                        seconds = Double.parseDouble(args[2]);
+                    } catch (NumberFormatException ignored) {
+                        yield "RTX Remix bench error: invalid duration '" + args[2] + "'.";
+                    }
+                }
+                yield benchmark.startTimed(seconds);
+            }
+            case "stop" -> benchmark.stop();
+            case "status" -> benchmark.status();
+            case "path" -> args.length >= 3
+                    ? benchmark.startCameraPath(args[2])
+                    : "Usage: /rtxremix bench path <name>";
+            default -> "Usage: /rtxremix bench <start [seconds]|stop|status|path <name>>";
+        };
+    }
+
     String removeZone(String name) {
         var game = Minecraft.getMinecraft();
         profileDriver.setWorldRoot(resolveSinglePlayerWorldDir(game));
@@ -3708,7 +3835,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (endPortals != null) endPortals.clearWorld(); },
                 () -> { if (gtswnWireless != null) gtswnWireless.clearWorld(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.clearWorld(); },
-                () -> { if (shoreFoam != null) shoreFoam.clearWorld(); });
+                () -> { if (shoreFoam != null) shoreFoam.clearWorld(); },
+                () -> { if (nativeWeather != null) nativeWeather.clearWorld(); });
     }
 
     @Override
@@ -3727,6 +3855,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (gtswnWireless != null) gtswnWireless.releaseTextures(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.releaseTextures(); },
                 () -> { if (shoreFoam != null) shoreFoam.releaseTextures(); },
+                () -> {
+                    if (nativeWeather != null) nativeWeather.releaseTextures();
+                    nativeWeatherFailed = false;
+                },
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
     @Override public void resetTerrainState() {
@@ -3786,6 +3918,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         sunX = sunY = sunZ = 0;
         profileDriver.clearWorld();
         waterRapids.resetWorld();
+        joinBurstHold.begin(System.nanoTime());
+        terrain.setBurstHold(true);
         if (offFrustumEntities != null) offFrustumEntities.resetWorld();
         earlyShadowFailed = false;
         SceneCleanup.runAll(this::restoreMachineBloom,
@@ -3837,6 +3971,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         nameplateCount = 0;
         heldTorchEffectQuads = 0;
         endPortalQuads = 0;
+        nativeWeatherParticles = 0;
         entityDepthOnlyParts = 0;
         entityDepthOnlyFrames = 0;
         frameGenPacing.reset();
@@ -3868,6 +4003,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void setGraphicsPreset(int preset) {
         api.setConfigVariable("rtx.graphicsPreset", Integer.toString(preset));
         upscaler.settingsChanged();
+        reapplyPostPresetFrames = 2;
     }
 
     void invalidateBlockLights() {
@@ -3877,6 +4013,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void queueGraphicsSettings(Map<GraphicsSettings.Option, String> values) {
         var updated = new EnumMap<GraphicsSettings.Option, String>(GraphicsSettings.Option.class);
         updated.putAll(values);
+        boolean reloadAtlas = false;
         for (var option : Option.values()) {
             if (!option.local()) continue;
             boolean explicit = updated.containsKey(option);
@@ -3897,16 +4034,24 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 frameGenPacing.setEnabled(Boolean.parseBoolean(value));
             } else if (option == Option.AUTO_PBR) {
                 boolean nextAutoPbr = Boolean.parseBoolean(value);
-                if (nextAutoPbr != RemixClient.wantsAutoPbr()) {
-                    RemixClient.setAutoPbrEnabled(nextAutoPbr);
-                    if (!previous.equals(value)) atlasRestitched();
-                }
+                boolean wasEnabled = RemixClient.wantsAutoPbr();
+                RemixClient.setAutoPbrEnabled(nextAutoPbr);
+                reloadAtlas |= wasEnabled != RemixClient.wantsAutoPbr();
+            } else if (option == Option.AUTO_SSS) {
+                boolean nextAutoSss = Boolean.parseBoolean(value);
+                boolean wasEnabled = RemixClient.wantsAutoSss();
+                RemixClient.setAutoSssEnabled(nextAutoSss);
+                reloadAtlas |= wasEnabled != RemixClient.wantsAutoSss();
             } else if (option == Option.NATIVE_NETHER_PORTAL) {
                 boolean nextPortal = Boolean.parseBoolean(value);
                 if (nextPortal != RemixClient.wantsNativeNetherPortal()) {
                     RemixClient.setNativeNetherPortalEnabled(nextPortal);
                     if (!previous.equals(value)) terrain.resetHostState();
                 }
+            } else if (option == Option.VOLUMETRIC_QUALITY) {
+                volumetricQuality.setQuality(Integer.parseInt(value));
+            } else if (option == Option.MOTION_BLUR) {
+                cameraEffects.setQuality(Integer.parseInt(value));
             }
             if (!previous.equals(value)) {
                 localGraphics.put(option, value);
@@ -3918,6 +4063,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 }
             }
         }
+        if (reloadAtlas) atlasRestitched();
         // Let upstream rtx.conf (shadows=1.4) + rain/thunder option-layers own SHADOW_TONE
         // when the player has not explicitly customized it; default LOW_LIGHT_EV and SATURATION still apply.
         for (var option : List.of(GraphicsSettings.Option.LOW_LIGHT_EV, GraphicsSettings.Option.SATURATION)) {
@@ -3994,6 +4140,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             RemixClient.LOG.warn("Unable to apply saved RTX Remix graphics settings.", error);
         }
         if (preset != null || pendingGraphics.containsKey(Option.UPSCALER)) upscaler.settingsChanged();
+        if (preset != null) {
+            reapplyPostPresetFrames = 2;
+        } else {
+            volumetricQuality.reapply();
+            cameraEffects.reapply();
+        }
         pendingGraphics = Map.of();
     }
 
@@ -4157,6 +4309,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + ", ripples=" + rainSurfaces.rippleQuadCount() + ")")
                 + (shoreFoam == null || shoreFoam.stripCount() == 0 ? ""
                         : ", shoreFoam=" + shoreFoam.stripCount())
+                + (nativeWeatherParticles == 0 ? "" : ", litWeather=" + nativeWeatherParticles)
                 + ", origin=(" + camera.originX() + "," + camera.originZ() + ") originMoves=" + renderOrigin.moveCount()
                 + (waterRapids.totalSpawned() == 0 ? "" : ", " + waterRapids.totalSpawned() + " rapid foam particles")
                 + (outlineEdges == 0 ? "" : ", " + outlineEdges + " outline edges")
@@ -4179,6 +4332,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + machineMask.savedShapeDraws() + " batched depth draws avoided, "
                         + machineMask.reusedSectionMasks() + " machine section mask reuses, "
                         + machineMask.partialShapeMasks() + " partial depth updates, "
+                        + machineMask.splitShapeMasks() + " multi-region depth updates, "
                         + machineMask.skippedShapeParts() + " unchanged depth parts skipped, "
                         + machineMask.skippedMachineSections() + " unaffected machine sections skipped")
                 + (leafMask == null ? "" : ", " + leafMask.reusedSectionMasks() + " leaf section mask reuses")
@@ -4187,7 +4341,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + " fallback terrain mask reuses")
                 + (pathStats == null ? "" : ", " + ((specialMask == null ? 0 : specialMask.savedSectionDraws())
                         + (fallbackTranslucencyMask == null ? 0 : fallbackTranslucencyMask.savedSectionDraws()))
-                        + " section draws batched")
+                        + " section draws batched"
+                        + (worldEntities == null ? "" : ", " + worldEntities.depthUploadStats())
+                        + (specialMask == null ? "" : ", optics " + specialMask.sectionRepairStats())
+                        + (leafMask == null ? "" : ", leaves " + leafMask.sectionRepairStats())
+                        + (fallbackTranslucencyMask == null ? "" : ", fallback " + fallbackTranslucencyMask.sectionRepairStats()))
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight
@@ -4228,6 +4386,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (heldTorchEffects != null) heldTorchEffects.close(); },
                 () -> { if (endPortals != null) endPortals.close(); },
                 () -> { if (gtswnWireless != null) gtswnWireless.close(); },
+                () -> { if (rainSurfaces != null) rainSurfaces.close(); },
+                () -> { if (shoreFoam != null) shoreFoam.close(); },
+                () -> { if (nativeWeather != null) nativeWeather.close(); },
+                benchmark::reset, joinBurstHold::reset,
                 underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.

@@ -247,7 +247,9 @@ final class GuiRemixGraphics extends GuiScreen {
         }
         if (range != null) return name + "  " + range.display(range.ticks(value));
         if (option == Option.INDIRECT_BOUNCES || option == Option.BLOCK_LIGHT_LIMIT) return name + "  " + value;
-        if (option.ordinal() >= Option.VOLUME_CLOUDS.ordinal()) {
+        if (option.ordinal() >= Option.VOLUME_CLOUDS.ordinal()
+                && option != Option.VOLUMETRIC_QUALITY
+                && option != Option.MOTION_BLUR) {
             return name + "  " + I18n.format(Boolean.parseBoolean(value) ? "options.on" : "options.off");
         }
         return name + "  " + I18n.format(key + "." + value.toLowerCase(Locale.ROOT));

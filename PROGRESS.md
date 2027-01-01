@@ -2,6 +2,8 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  本地七轮改动与尚待复核项目。
 
+2027-01-01 复核 `b951770` 和 `2fe3346`，在 `7a405c2` 上集成 P0、图集复用、GTSWN 静态网格、视觉与基准工具。合并前 654 项单测与正式包预构建通过，详见[复核记录](GEMINI_HANDOFF.md)。
+
 2027-01-01 在独立工作树分支 `gemini/atlas-reload-172`（基线 `51d6cde`）独立移植 NVIDIA PR #172（`aca09af`，明确区别于 #173 `e5a631c`）的块图集纹理持久化机制，并完成 Codex 静态审查收尾修正：在 `renderer-core` 新增逐场景 `PersistentTextures`（保留上游 NVIDIA SPDX 版权声明）并接入 `RendererScene.blockAtlasTextures()`，为 `RemixTextureStore` 补充 `isLive`/`referenceCount` 查询；明确区分普通换世界（保留）、`F3+T` 资源重载（就地 `updateTextureFromMemory` 覆写，零整图堆拷贝）、显式停用 `/rtxremix off`（`clearWorld(host, true)` 在旧帧与材质解绑后调用 `releaseUnreferenced()` 释放无引用块图集句柄并保留设备，有活引用时不提前销毁）与最终 `close`（恰好释放一次）；保留 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`）、LabPBR 动画、AutoPBR、Angelica/Forge 颜色格式差异、mip 降级与 `>8192` 2x 降采样回退，并保持物品/手部/实体/粒子/GTSWN/P0 合成完全隔离；同时为 `AtlasAnimations` 补齐 `bindGeneration` 与完整 `invalidate()` 清理以隔离同句柄跨重载旧补丁。已补齐 `PersistentTexturesTest`（含复用→停用→重启→关停及活引用保护）、`AtlasAnimationsTest` 与 `ItemAtlasPbrTest` 边界单测并完成静态审查与 `git diff --check`；集成单元测试已通过，实机显存变化仍待测量。见[源码映射](UPSTREAM_MAPPING.md#2027-01-01-上游-172-块图集纹理持久化与重载显存优化geminiatlas-reload-172)与[交接文档](GEMINI_HANDOFF.md)。
 
 2027-01-01 在独立分支 `gemini/gtswn-ownership-fix`（基线 `7c07d35`）完成两轮 Codex 静态审查收尾：`GT-Simple-Wireless-Network`（`gtswn-v2.2.31`）原生 RTX 通道拆分为 `LINK_NODES` 与 `QUANTUM_PARTICLES` 两个全有或全无批次，严格校验 `128` 节点、`24` 变体与共享 `512` 立方体名额（与灯光预算及灯光异常完全解耦）；改经 `RemixMeshStore.Instance#showDoubleSided` 与 `GtswnBatchCommitter` 支持中间 draw 失败真回滚，并在 `retireActive`/`discardStaged`/`commitBatch` 中改为仅在单项释放成功后移除追踪记录、保留失败项强引用与有界自动重试（`CleanupGuard`，最多 3 次自动重试且显式 `clearWorld`/`close` 可继续释放）、防止 `discardStaged` 掩盖 `PartialRollbackException`；未证明原生实例残留已清除前通过 `worldFrame.invalidate()` + `composite.resetCoverage()` 及帧采集守卫阻止残留原生帧提交/合成，不因可恢复单次失败永久关闭 RTX；提前 Pass 0 接入既有无阻塞 `composite.drawPass0Fallback` GPU 条件回退；第一人称清深度前晚提交路径在原回调立即执行宿主绘制并禁用本帧原生几何，同时在 `prepareFrame` 跳过已强制走宿主批次的无用粒子与变体分组（保留解析光）；修正可选 Mixin 失效标记使 `runtimeMissing` 优先阻止历史命中/反射绕过；统一改用 `double` 世界时间时基。已补齐状态序列与失败注入调用链回归测试，集成版本的 638 项单元测试全部通过，游戏内画面待验证。见[源码映射](UPSTREAM_MAPPING.md#2027-01-01-gtswn-原生-rtx-渲染所有权同帧回退与长存档动画精度gemini/gtswn-ownership-fix基于-7c07d35)与[交接文档](GEMINI_HANDOFF.md)。
@@ -554,3 +556,17 @@ P0-1 扩展到机房混合区段，省去整组越界时的逐盏处理。JVM 38
 ## 2026-12-31 · 第一人称手部与水面深度复用（RTX 5070）
 
 从 `130a0b9` 和手部工作 `432a33f` 继续，独立分支 `codex/p0-dec31-ownership`。修复嵌套材质类的 LWJGL3ify 重写，扩展第一人称检查点，加入水与镂空玻璃分开取深度的实验。正式依赖全量重跑 605 项通过，5070 离屏 6 组各 68 项及夜间 224 项通过。隔离实机最后 8 段共 800 个帧间隔，其中 600 帧通过分块省去最终整幅颜色复制，300 帧在保留玻璃遮罩的同时复用水深。后者是前者的子集。尚未证实大型基地帧时间改善。详见 BENCHMARKS.md。
+
+## 2027-01-01 · P0-3 · 减少重复深度绘制和整幅副本（待实机验证）
+
+本轮从 `codex/p0-dec31-ownership` 的 `51d6cde` 建立 `codex/p0-jan01-render-reuse`。开工时按北京时间核对 GitHub 当天提交，远端尚无 1 月 1 日的新提交。开发提交按功能排列如下。
+
+| 范围 | 提交 | 本轮处理 |
+| --- | --- | --- |
+| 降水 | `fde8d00`、`99b5149` | 只读借用手部深度，纯雪省略折射颜色副本，仅更改二维纹理绑定 |
+| 区块与模型 | `29898b8`、`dcec729`、`3e96a03` | 分离相距较远的变化区域，支持静止视角下机器、水、远叶和回退遮罩的局部重画 |
+| 实体 | `a7e9150`、`197f6ef` | 延后创建未使用的深度网格，跨材质共享相同位置缓冲，省略同一批次中可确认的重复姿态 |
+| 混合帧 | `5c1d618` | 实验性复用手部前未变化的颜色块，保留混合合成 |
+| 透明层 | `4a23eec` | 镂空玻璃全部可确认在视锥外时，允许原有单材质深度复用 |
+
+本轮开发时只审阅源码与 Git 差异，后续集成的编译、单测和打包结果见本文开头。P0-1 和 P0-2 的实机验收、P0-3 的同帧对照及帧时间结论均保留。

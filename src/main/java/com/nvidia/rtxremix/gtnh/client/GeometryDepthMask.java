@@ -111,13 +111,16 @@ final class GeometryDepthMask implements AutoCloseable {
     private int height;
     private final ShapeBatch cachedShapes = new ShapeBatch();
     private final ShapeBatch partialShapes = new ShapeBatch();
-    private final ShapeDepthRegion dirtyRegion = new ShapeDepthRegion();
+    private final ShapeDepthDamage dirtyRegion = new ShapeDepthDamage();
     private final ShapeDepthRegion projected = new ShapeDepthRegion();
     private static final boolean PARTIAL_SHAPE_DEPTH = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
-    private long partialShapeMasks, skippedShapeParts, skippedMachineSections;
+    private long partialShapeMasks, splitShapeMasks, skippedShapeParts, skippedMachineSections;
     private final List<TerrainScene.DepthGeometry> partialSections = new ArrayList<>();
     private final SectionMask cachedSections = new SectionMask();
+    private static final boolean PARTIAL_OPTICS = Boolean.getBoolean("rtxremix.gtnh.partialOpticsDepth");
+    private final List<TerrainScene.DepthGeometry> partialGlass = new ArrayList<>(), partialClear = new ArrayList<>();
+    private long partialSectionMasks, skippedSectionMeshes;
     private long reusedTranslucentMasks;
     private long reusedDistantWaterMasks;
     private long distantWaterDraws;
@@ -169,27 +172,40 @@ final class GeometryDepthMask implements AutoCloseable {
         boolean sameSections = cacheSections && sameSize
                 && cachedSections.matchesLayer(camera, Layer.MACHINES, sections, forgeExpansion);
         boolean cacheModels = modelCandidate && standardSectionDepthState();
-        if (sameSections || (cacheModels && sameSize && !cachedSections.hasView)) {
+        boolean changedSections = !sameSections && PARTIAL_SHAPE_DEPTH && cacheSections && sameSize
+                && cachedSections.layer == Layer.MACHINES && cachedSections.texture != 0
+                && cachedSections.forgeExpansion == forgeExpansion && cachedSections.matchesView(camera);
+        if (sameSections || changedSections || (cacheModels && sameSize && !cachedSections.hasView)) {
             int first = cachedShapes.commonPrefix(models);
-            if (first == models.count && first == cachedShapes.count) {
+            boolean sameModels = first == models.count && first == cachedShapes.count;
+            if (!changedSections && sameModels) {
                 if (sameSections) reusedSectionMasks++;
                 else reusedShapeMasks++;
                 return depth;
             }
-            int commands = models.count + (sameSections ? sections.size() : 0);
-            if (PARTIAL_SHAPE_DEPTH && commands >= 32 && (sameSections || !cachedShapes.isEmpty())) {
+            int commands = models.count + (hasSections ? sections.size() : 0);
+            // One changed source at a time. A section rebuild plus a moving model still takes the full path.
+            boolean canRepair = changedSections ? sameModels : sameSections || !cachedShapes.isEmpty();
+            if (PARTIAL_SHAPE_DEPTH && commands >= 32 && canRepair) {
                 try {
-                    if (models.collectPartial(cachedShapes, first, partialShapes, dirtyRegion, projected,
-                            width, height, commands)) {
-                        int visible = sameSections ? collectPartialSections(camera, sections) : 0;
+                    dirtyRegion.reset(width, height);
+                    if ((!changedSections || includeChanges(camera, cachedSections.primary, sections))
+                            && models.collectPartial(cachedShapes, first, partialShapes, dirtyRegion, projected,
+                                    width, height, commands)) {
+                        int visible = hasSections ? collectPartialSections(camera, sections, partialSections) : 0;
                         int total = visible + models.count;
                         // Hidden sections must not make an expensive repair look cheap.
                         if (total >= 32 && partialSections.size() + partialShapes.count <= total / 2) {
                             int rendered = renderShapeLayer(camera, partialSections, forgeExpansion, partialShapes,
                                     dirtyRegion, width, height);
                             if (rendered != 0) {
-                                cachedShapes.replaceChanged(models, partialShapes);
+                                if (changedSections) {
+                                    recordSectionLayer(camera, Layer.MACHINES, sections, forgeExpansion, true);
+                                } else {
+                                    cachedShapes.replaceChanged(models, partialShapes);
+                                }
                                 partialShapeMasks++;
+                                if (dirtyRegion.count() > 1) splitShapeMasks++;
                                 skippedShapeParts += models.count - partialShapes.count;
                                 skippedMachineSections += visible - partialSections.size();
                             } else invalidateCache();
@@ -216,22 +232,24 @@ final class GeometryDepthMask implements AutoCloseable {
         return rendered;
     }
 
-    // The view and every visible section are identical. A moving model may uncover a
-    // stationary machine, so redraw every section that could touch the cleared rectangle.
-    private int collectPartialSections(SceneCamera camera, List<TerrainScene.DepthGeometry> sections) {
+    // Removed geometry may uncover any unchanged occluder in the cleared area.
+    // Retain unprojectable candidates and preserve each material's draw order.
+    private int collectPartialSections(SceneCamera camera, List<TerrainScene.DepthGeometry> sections,
+            List<TerrainScene.DepthGeometry> output) {
+        if (sections == null) return 0;
         int visible = 0;
         for (var mesh : sections) {
             if (!visibleMesh(camera, mesh)) continue;
             visible++;
             if (projected.project(width, height, camera.rasterProjection(), mesh.bounds(), rasterOffset)
-                    && !projected.overlaps(dirtyRegion)) continue;
-            partialSections.add(mesh);
+                    && !dirtyRegion.overlaps(projected)) continue;
+            output.add(mesh);
         }
         return visible;
     }
 
     private int renderShapeLayer(SceneCamera camera, List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion,
-            ShapeBatch models, ShapeDepthRegion region, int frameWidth, int frameHeight) {
+            ShapeBatch models, ShapeDepthDamage region, int frameWidth, int frameHeight) {
         boolean withSections = !sections.isEmpty();
         return render(frameWidth, frameHeight, withSections, withSections && forgeExpansion,
                 SurfaceMode.DEPTH_ONLY, region, () -> {
@@ -252,6 +270,7 @@ final class GeometryDepthMask implements AutoCloseable {
     long skippedMachineSections() { return skippedMachineSections; }
     long reusedShapeMasks() { return reusedShapeMasks; }
     long partialShapeMasks() { return partialShapeMasks; }
+    long splitShapeMasks() { return splitShapeMasks; }
     long skippedShapeParts() { return skippedShapeParts; }
     long reusedSectionMasks() { return reusedSectionMasks; }
 
@@ -340,9 +359,16 @@ final class GeometryDepthMask implements AutoCloseable {
             add(mesh, buffer, vertices, transform, DepthBounds.UNBOUNDED);
         }
 
-        void add(Object mesh, int buffer, int vertices, Matrix4fc transform, DepthBounds bounds) {
+        int add(Object mesh, int buffer, int vertices, Matrix4fc transform, DepthBounds bounds) {
             if (count == draws.size()) draws.add(new ShapeDraw());
             draws.get(count++).set(mesh, buffer, vertices, transform, bounds);
+            return count - 1;
+        }
+
+        boolean matches(int slot, Object mesh, Matrix4fc transform) {
+            if (slot < 0 || slot >= count) return false;
+            var draw = draws.get(slot);
+            return draw.mesh == mesh && draw.transform.equals(transform);
         }
 
         void copyFrom(ShapeBatch source) {
@@ -407,7 +433,7 @@ final class GeometryDepthMask implements AutoCloseable {
 
         // Scratch state is caller-owned. Only a small, well-bounded change can repair an
         // existing depth texture. Additions and removals may shift an unchanged suffix.
-        boolean collectPartial(ShapeBatch old, int first, ShapeBatch replay, ShapeDepthRegion dirty,
+        boolean collectPartial(ShapeBatch old, int first, ShapeBatch replay, ShapeDepthDamage dirty,
                 ShapeDepthRegion scratch, int width, int height, int commands) {
             int end = count, oldEnd = old.count;
             while (end > first && oldEnd > first && draws.get(end - 1).same(old.draws.get(oldEnd - 1))) {
@@ -426,7 +452,7 @@ final class GeometryDepthMask implements AutoCloseable {
                     replay.changed[replay.changes++] = i;
                 }
             }
-            dirty.reset(width, height);
+            // The caller may already have included changed machine sections.
             for (int j = 0; j < (shifted ? oldEnd - first : replay.changes); j++) {
                 int i = shifted ? first + j : replay.changed[j];
                 if (!old.draws.get(i).project(scratch, width, height)) return false;
@@ -437,7 +463,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 if (!draws.get(i).project(scratch, width, height)) return false;
                 dirty.include(scratch);
             }
-            if (!dirty.small(width, height)) return false;
+            if (!dirty.finish(width, height, true)) return false;
             // A departing part can uncover an unchanged part. Replay every possible occluder
             // in the dirty rectangle, preserving the original order and the instancing path.
             int slot = 0;
@@ -477,7 +503,7 @@ final class GeometryDepthMask implements AutoCloseable {
             }
 
             // Called only on matching cached commands at the same viewport dimensions.
-            boolean outside(ShapeDepthRegion dirty, int width, int height) {
+            boolean outside(ShapeDepthDamage dirty, int width, int height) {
                 if (!projected) {
                     if (projection == null) projection = new ShapeDepthRegion();
                     projected = project(projection, width, height);
@@ -511,7 +537,9 @@ final class GeometryDepthMask implements AutoCloseable {
         if (cacheable && cachedSections.matches(camera, geometry, List.of(), List.of(), forgeExpansion, SurfaceMode.DEPTH_ONLY, 0f)) {
             return reusedTranslucentMask();
         }
-        int mask = render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
+        int mask = cacheable ? repairSections(camera, Layer.OPTICS, forgeExpansion, SurfaceMode.DEPTH_ONLY,
+                geometry, null, null) : 0;
+        if (mask == 0) mask = render(frameWidth, frameHeight, camera, geometry, forgeExpansion);
         if (mask != 0 && reuseTranslucentMasks) {
             cachedSections.recordView(camera);
             if (cacheable || (width == frameWidth && height == frameHeight && standardSectionDepthState())) {
@@ -537,21 +565,13 @@ final class GeometryDepthMask implements AutoCloseable {
         boolean hasGlass = hasVisibleSection(camera, glass);
         boolean hasClearGlass = !activeClearGlass.isEmpty() && hasVisibleSection(camera, activeClearGlass);
         if (!hasWater && !hasGlass && !hasClearGlass) return 0;
-        int mask = render(frameWidth, frameHeight, true, forgeExpansion, SurfaceMode.WATER_GLASS, () -> {
-            setTransform(projection);
-            if (hasWater) {
-                glUniform1f(glassSurface, 0f);
-                drawSections(camera, water, true);
-            }
-            if (hasGlass) {
-                glUniform1f(glassSurface, 1f);
-                drawSections(camera, glass, true);
-            }
-            if (hasClearGlass) {
-                glUniform1f(glassSurface, 2f);
-                drawSections(camera, activeClearGlass, true);
-            }
-        });
+        int mask = cacheable && PARTIAL_OPTICS ? repairSections(camera, Layer.OPTICS, forgeExpansion,
+                SurfaceMode.WATER_GLASS, water, glass, activeClearGlass) : 0;
+        if (mask == 0) {
+            mask = render(frameWidth, frameHeight, true, forgeExpansion, SurfaceMode.WATER_GLASS,
+                    () -> drawSectionLayers(camera, hasWater ? water : null, hasGlass ? glass : null,
+                            hasClearGlass ? activeClearGlass : null, true));
+        }
         if (reuseTranslucentMasks) {
             cachedSections.recordView(camera);
             if (mask != 0 && (cacheable || (width == frameWidth && height == frameHeight && standardSectionDepthState()))) {
@@ -559,6 +579,97 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         }
         return mask;
+    }
+
+    private void drawSectionLayers(SceneCamera camera, List<TerrainScene.DepthGeometry> primary,
+            List<TerrainScene.DepthGeometry> glass, List<TerrainScene.DepthGeometry> clear, boolean cull) {
+        setTransform(camera.rasterProjection());
+        // GL_LESS resolves ties in this exact order for full and partial replays.
+        if (sizeOf(primary) > 0) drawSections(camera, primary, cull);
+        if (sizeOf(glass) > 0) {
+            glUniform1f(glassSurface, 1f);
+            drawSections(camera, glass, cull);
+        }
+        if (sizeOf(clear) > 0) {
+            glUniform1f(glassSurface, 2f);
+            drawSections(camera, clear, cull);
+        }
+    }
+
+    String sectionRepairStats() {
+        return partialSectionMasks + " repairs / " + skippedSectionMeshes + " visible meshes skipped";
+    }
+
+    // Only called after a complete-mask miss at the same size and with standard
+    // raster state. No view, storage or material transition may reuse old pixels.
+    private int repairSections(SceneCamera camera, Layer layer, boolean expanded, SurfaceMode mode,
+            List<TerrainScene.DepthGeometry> primary, List<TerrainScene.DepthGeometry> glass,
+            List<TerrainScene.DepthGeometry> clear) {
+        if (!PARTIAL_SHAPE_DEPTH || cachedSections.layer != layer || !cachedSections.matchesView(camera)
+                || cachedSections.texture == 0 || cachedSections.mode != mode || cachedSections.farPlane != 0f
+                || cachedSections.forgeExpansion != expanded) return 0;
+        int size = sizeOf(primary) + sizeOf(glass) + sizeOf(clear);
+        if (size < 32) return 0;
+        frustum.set(camera.rasterProjection());
+        dirtyRegion.reset(width, height);
+        if (!includeChanges(camera, cachedSections.primary, primary)
+                || !includeChanges(camera, cachedSections.glass, glass)
+                || !includeChanges(camera, cachedSections.clearGlass, clear)
+                || !dirtyRegion.finish(width, height, mode == SurfaceMode.DEPTH_ONLY)) return 0;
+        try {
+            int visible = collectPartialSections(camera, primary, partialSections)
+                    + collectPartialSections(camera, glass, partialGlass)
+                    + collectPartialSections(camera, clear, partialClear);
+            int replay = partialSections.size() + partialGlass.size() + partialClear.size();
+            if (visible < 32 || replay > visible / 2) return 0;
+            // The caller publishes all current mesh identities only after drawing.
+            cachedSections.texture = 0;
+            int result = render(width, height, layer != Layer.FALLBACK, expanded, mode, dirtyRegion,
+                    () -> drawSectionLayers(camera, partialSections, partialGlass, partialClear, false));
+            if (result != 0) {
+                partialSectionMasks++;
+                skippedSectionMeshes += visible - replay;
+            }
+            return result;
+        } catch (RuntimeException | Error failure) {
+            invalidateCache();
+            throw failure;
+        } finally {
+            partialSections.clear();
+            partialGlass.clear();
+            partialClear.clear();
+        }
+    }
+
+    private static int sizeOf(List<?> items) { return items == null ? 0 : items.size(); }
+
+    // Match immutable mesh identities, never recycled GL names or page offsets.
+    // A shifted middle span is deliberately treated as entirely changed.
+    private boolean includeChanges(SceneCamera camera, List<TerrainScene.DepthGeometry> old,
+            List<TerrainScene.DepthGeometry> next) {
+        int first = 0, a = old.size(), b = sizeOf(next);
+        while (first < a && first < b && old.get(first) == next.get(first)) first++;
+        while (a > first && b > first && old.get(a - 1) == next.get(b - 1)) {
+            a--;
+            b--;
+        }
+        int end = Math.max(a, b);
+        if (a != b && end - first > 16) return false;
+        int changes = 0;
+        for (int i = first; i < end; i++) {
+            if (a == b && old.get(i) == next.get(i)) continue;
+            if (++changes > 16) return false;
+            if (i < a && !includeSection(camera, old.get(i))) return false;
+            if (i < b && !includeSection(camera, next.get(i))) return false;
+        }
+        return true;
+    }
+
+    private boolean includeSection(SceneCamera camera, TerrainScene.DepthGeometry mesh) {
+        if (!visibleMesh(camera, mesh)) return true;
+        if (!projected.project(width, height, camera.rasterProjection(), mesh.bounds(), rasterOffset)) return false;
+        dirtyRegion.include(projected);
+        return true;
     }
 
     private boolean stableSectionView(int frameWidth, int frameHeight, SceneCamera camera) {
@@ -741,11 +852,16 @@ final class GeometryDepthMask implements AutoCloseable {
         boolean hasGeometry = hasVisibleSection(camera, geometry);
         boolean hasUnresolved = hasVisibleBounds(camera, unresolved);
         if (!hasGeometry && !hasUnresolved) return 0;
-        int mask = render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
-            setTransform(projection);
-            if (hasGeometry) drawSections(camera, geometry, true);
-            if (hasUnresolved) drawSectionBounds(camera, unresolved);
-        });
+        int mask = cache && width == frameWidth && height == frameHeight
+                && (unresolved == null || unresolved.isEmpty()) && cachedSections.boxCount == 0
+                ? repairSections(camera, Layer.FALLBACK, forgeExpansion, SurfaceMode.DEPTH_ONLY, geometry, null, null) : 0;
+        if (mask == 0) {
+            mask = render(frameWidth, frameHeight, false, forgeExpansion, SurfaceMode.DEPTH_ONLY, () -> {
+                setTransform(projection);
+                if (hasGeometry) drawSections(camera, geometry, true);
+                if (hasUnresolved) drawSectionBounds(camera, unresolved);
+            });
+        }
         if (reuseTranslucentMasks && mask != 0) {
             recordSectionLayer(camera, Layer.FALLBACK, geometry, forgeExpansion, cache);
             if (cache) cachedSections.saveBounds(unresolved);
@@ -839,6 +955,19 @@ final class GeometryDepthMask implements AutoCloseable {
                 x + b.maxX() + pad, y + b.maxY() + pad, z + b.maxZ() + pad);
     }
 
+    // Only a positive culling result can remove the cutout layer. A failed mask draw
+    // or an unknown bound is not evidence that the material is absent.
+    boolean outsideView(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
+        var projection = camera.rasterProjection();
+        if (geometry == null || geometry.isEmpty() || !projection.isFinite()) return false;
+        frustum.set(projection);
+        for (var mesh : geometry) {
+            if (mesh.bounds() == null || !mesh.bounds().valid()
+                    || visibleMesh(camera, mesh) || !rasterOffset.isFinite()) return false;
+        }
+        return true;
+    }
+
     private boolean hasVisibleSection(SceneCamera camera, List<TerrainScene.DepthGeometry> geometry) {
         if (geometry == null || geometry.isEmpty()) return false;
         for (var mesh : geometry) {
@@ -863,7 +992,9 @@ final class GeometryDepthMask implements AutoCloseable {
             reusedSectionMasks++;
             return depth;
         }
-        int rendered = renderSections(frameWidth, frameHeight, camera, geometry, true, true, true);
+        int rendered = cache && width == frameWidth && height == frameHeight
+                ? repairSections(camera, Layer.LEAVES, true, SurfaceMode.DEPTH_ONLY, geometry, null, null) : 0;
+        if (rendered == 0) rendered = renderSections(frameWidth, frameHeight, camera, geometry, true, true, true);
         if (rendered != 0 && REUSE_SECTION_MASKS) recordSectionLayer(camera, Layer.LEAVES, geometry, true, cache);
         return rendered;
     }
@@ -1030,7 +1161,7 @@ final class GeometryDepthMask implements AutoCloseable {
     }
 
     private int render(int frameWidth, int frameHeight, boolean chunkGeometry, boolean forgeExpansion,
-            SurfaceMode mode, ShapeDepthRegion region, Runnable drawGeometry) {
+            SurfaceMode mode, ShapeDepthDamage region, Runnable drawGeometry) {
         // A partial update keeps the unchanged cache entries. Its caller invalidates on failure.
         if (region == null) invalidateCache();
         boolean classify = mode != SurfaceMode.DEPTH_ONLY;
@@ -1098,8 +1229,9 @@ final class GeometryDepthMask implements AutoCloseable {
                 else glDisable(GL_CULL_FACE);
                 glDisable(GL_STENCIL_TEST);
                 if (region != null) {
-                    glScissorIndexed(0, region.left, region.bottom, region.width(), region.height());
                     glEnablei(GL_SCISSOR_TEST, 0);
+                    // Classified layers use one rectangle for both attachments.
+                    scissorTo(region.get(0));
                 } else if (scissor) glDisablei(GL_SCISSOR_TEST, 0);
                 glDisable(GL_COLOR_LOGIC_OP);
                 glDisable(GL_POLYGON_OFFSET_FILL);
@@ -1115,7 +1247,20 @@ final class GeometryDepthMask implements AutoCloseable {
                     glColorMaski(0, true, true, true, true);
                     glClearNamedFramebufferfv(framebuffer, GL_COLOR, 0, stack.floats(1f, 0f, 0f, 0f));
                 }
-                glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, stack.floats(1f));
+                var farDepth = stack.floats(1f);
+                if (region == null) {
+                    glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, farDepth);
+                } else {
+                    // Only depth-only masks use multiple clears.
+                    // Every modified footprint lies inside a clear. In
+                    // the gaps GL_LESS cannot lower the cached nearest depth with
+                    // the same unchanged occluders. Replay each occluder just once.
+                    for (int i = 0; i < region.count(); i++) {
+                        if (i != 0) scissorTo(region.get(i));
+                        glClearNamedFramebufferfv(framebuffer, GL_DEPTH, 0, farDepth);
+                    }
+                    if (region.count() > 1) scissorTo(region.bounds());
+                }
                 glUseProgram(program);
                 glUniform1f(glassSurface, 0f);
                 glUniform1i(sectionBatch, 0);
@@ -1151,6 +1296,10 @@ final class GeometryDepthMask implements AutoCloseable {
             }
         }
         return classify ? targetColorTexture : depth;
+    }
+
+    private static void scissorTo(ShapeDepthRegion box) {
+        glScissorIndexed(0, box.left, box.bottom, box.width(), box.height());
     }
 
     void setTransform(Matrix4fc modelToClip) {

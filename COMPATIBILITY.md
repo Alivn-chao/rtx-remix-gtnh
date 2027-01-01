@@ -2,6 +2,12 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
 
+### 2027-01-01 视觉工具与合并后的 P0
+
+- 目标依赖为 GTNH 2.9.3、Angelica 2.2.53、LWJGL3ify 3.1.0、GTNHLib 0.11.60 与 GTSWN 2.2.31。运行时沿用 `2555bbc3`。已有配置和资源包保持原样。
+- 运动模糊默认关闭。近场受光雨雪和自动次表面散射可独立关闭。自定义天气渲染器和立体模式下跳过近场补充粒子。纯雪仍走现有宿主采样路径。
+- 需实机观察第一人称晚提交、换维度、雨雪切换、光照配置过渡、连续重载以及长期运行的资源回收。
+
 ### 2027-01-01 块图集纹理持久化与资源重载兼容性（`gemini/atlas-reload-172`，待实机验证）
 
 - **作用范围**：仅覆盖地形块图集 8 通道（`atlas_albedo`、`atlas_normal`、`atlas_height`、`atlas_roughness`、`atlas_metallic`、`atlas_emissive`、`atlas_sss`、`atlas_sss_albedo`），由每个 `RendererScene` 实例独立持有，不触碰物品图集、手持物、实体、粒子、天空穹顶、水面或 GTSWN 纹理。
@@ -663,3 +669,18 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 - 在隔离 GTNH 2.9.0 上复现 `432a33f` 运行时图集故障。LWJGL3ify 逐类处理，`SpriteRect` 上的标记不能保护 `Channels`。修复后物品图集生成及动画更新成功，RTX 地形恢复。GTNH 2.9.3 的 Angelica 2.2.53、GTNHLib 0.11.60、LWJGL3ify 3.1.0 用于正式构建，未用正式存档跑测试。
 - `nativeHandRegions` 和 `sparseHostColor` 各自默认关闭。前者在普通机房中不再依赖 `opaqueTerrainRegions`。后者仍要求可安全借用的附件，天气需要独立完整颜色时仍复制。
 - 新的 `-Drtxremix.gtnh.reuseWaterWithClearGlass=true` 同时要求 `-Drtxremix.gtnh.reuseWaterPassDepth=true`。仅覆盖 Angelica 单次、纯水、纯深度的透明层与另行捕获的镂空玻璃。水与有色玻璃都在透明层、DH、潜水、未知几何以及普通 Forge 都保留原路径。没有修改运行配置或默认选项。
+
+## 2027-01-01 · P0-3 · 减少重复深度绘制和整幅副本（待实机验证）
+
+所有开关使用 `rtxremix.gtnh.` 前缀。下表为代码条件，本轮未实测。
+
+| 选项 | 默认 | 作用与边界 |
+| --- | --- | --- |
+| `reuseEntityDepth` | 开 | 共用完全相同的实体位置缓冲和相同姿态的遮罩命令。关闭后仍按需创建深度 |
+| `partialShapeDepth` | 开 | 控制局部更新。继续遵守各层原有缓存开关。变动过大、投影不可靠或可能漏遮挡时整层重画 |
+| `partialOpticsDepth` | 关 | 额外允许对水和玻璃的分类遮罩局部重画，要求 `partialShapeDepth` 和 `reuseTranslucentMasks` 同时启用 |
+| `borrowHostDepth` | 开 | 有天气和手部时，只有世界深度已独立保存且附件允许借用才省略手部副本 |
+| `sparseHybridHandColor` | 关 | 混合帧单独使用，要求手部检查点、RGBA8、可借用的深度且区块表空闲。与直出实验 `sparseHostColor` 独立 |
+| `reuseWaterPassDepth`、`reuseGlassPassDepth` | 关 | 独立镂空玻璃全在视锥外时，沿用各自单材质路径。Pass 1 的材质、完整覆盖、深度对及回退限制不变 |
+
+没有调整运行时采样、反弹、分辨率、灯数、玩家投影、DH 远水或 HUD。

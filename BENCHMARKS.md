@@ -2,6 +2,10 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  RTX 4070 Ti 的同机位短采样、灯光排序和离屏记录。
 
+## 2027-01-01 合并版本的测量口径
+
+`/rtxremix bench start 15` 统计连续两次 `presentFrame` 调用之间的时间。`/rtxremix bench path <name>` 可按路线采样。分位数使用 0.25 ms 桶上界，100 ms 及以上的溢出桶取观测最大值。1% Low 和 0.1% Low 按 P99 和 P99.9 的倒数报告。这些数据反映客户端帧间隔，无法直接给出 GPU 各阶段耗时。合并版本未采集游戏性能数据。
+
 ## 2026-12-20 夜间水面纯黑、月亮巨型蓝晕与清晨暗云修复
 
 RTX 5070（驱动 621.24）、GTNH 2.9.0 隔离实例、Runtime `2555bbc3`（C API `0.19.0`）、1280×720 自定义预设（DH 开启）。干净发布包：`rtxremixgtnh-0.1.0-alpha.1-20261220-7.jar`（`1,136,948` bytes，零 QA 类，SHA-256 `6AB7A92DAFD4EAE668013B2C89769CE7892FE9E99DF72272EB11CEFBB1C9804E`）。
@@ -1193,3 +1197,11 @@ JDK 25 离线执行 cleanTest、test、:renderer-core:cleanTest、:renderer-core
 Java 25 用 2.9.3 正式依赖全量执行 418 + 187 项，重混淆产物与隔离测试的 704 个正式 class 字节一致，另 3 个测试控制类未打入正式包。离屏 RenderOwnershipProbe 默认、手部、手部加分块、稀疏加混合与不透明分区、混合且不借深度、禁分区与深度借用各 68 项。另 224 项夜间裁剪对照。D24、D32F 的完整与分离遮罩颜色和深度逐像素相等。
 
 当前 Runtime 回读 `gpuResidentScene=True`、稀疏开关开、RTXDI 时空复用开。公开源码推算门限前比例 0.22054158，不表示实际 dispatch。该小场景的灯数未逼近预算，不用于灯光筛选验收。
+
+## 2027-01-01 · P0-3 · 减少重复深度绘制和整幅副本（待实机验证）
+
+本轮无新增测试或性能数据。此前 5070 的记录仅适用于对应旧构建。后续应按同机位、同分辨率和相同采样设置分别测量，等待资源稳定后比较帧时间和同帧输出。
+
+- 模型与机器记录局部更新数、多区域更新数、跳过的部件和区块。光学、远叶和回退层分别记录修复次数与省略的可见网格。逐像素核对完整深度，分类层还要比对两个颜色通道。
+- 实体区分延后上传、已补齐、共享上传和省略入队的部件。部件数不等于实际 GPU 绘制调用。需要对比材质切换和多实例复用时的资源占用。
+- 颜色复制记录 `finalColorCopies`、`tiledColorFrames`、`hybridColorFrames`。混合帧单独看 `writtenHybridTiles / sampledHybridTiles`，不可将其计入直出命中。另看 `weatherColorCopies`、`weatherBorrowedHandDepth`。透明层的 `offscreenCutoutFrames` 已包含在单材质计数内，不重复相加。

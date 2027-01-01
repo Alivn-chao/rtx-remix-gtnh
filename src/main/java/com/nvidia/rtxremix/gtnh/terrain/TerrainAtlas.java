@@ -449,10 +449,10 @@ final class TerrainAtlas implements AutoCloseable {
         long scatterAlbedo = sssAlbedoTexture != 0 ? sssAlbedoTexture : albedoTexture;
         return builder.diffusionProfile(false)
                 .thicknessTexture(sssThicknessTexture)
-                .singleScatteringAlbedo(0.5f, 0.5f, 0.5f)
+                .singleScatteringAlbedo(0.55f, 0.55f, 0.55f)
                 .singleScatteringAlbedoTexture(scatterAlbedo)
                 .measurementDistance(AtlasMaterials.THIN_SSS_MEASUREMENT_DISTANCE)
-                .volumetricAnisotropy(0.0f)
+                .volumetricAnisotropy(0.35f)
                 .build();
     }
 

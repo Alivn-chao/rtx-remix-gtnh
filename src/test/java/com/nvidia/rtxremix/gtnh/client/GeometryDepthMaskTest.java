@@ -89,4 +89,26 @@ class GeometryDepthMaskTest {
         assertFalse(DepthBounds.read(FloatBuffer.wrap(new float[] { Float.NaN, 0f, 0f })).valid(),
                 "non-finite vertices must degrade to unbounded");
     }
+
+    @Test
+    void duplicateDepthPlacementsRequireTheSameLiveMeshAndExactPose() {
+        var batch = new GeometryDepthMask.ShapeBatch();
+        var mesh = new Object();
+        var pose = new Matrix4f().translation(1, 2, 3);
+        int slot = batch.add(mesh, 7, 6, pose, DepthBounds.UNBOUNDED);
+        assertTrue(batch.matches(slot, mesh, new Matrix4f(pose)));
+        assertFalse(batch.matches(slot, mesh, new Matrix4f(pose).m30(Math.nextUp(1f))));
+        batch.clear();
+        assertFalse(batch.matches(slot, mesh, pose));
+        batch.add(new Object(), 7, 6, pose, DepthBounds.UNBOUNDED);
+        assertFalse(batch.matches(slot, mesh, pose));
+    }
+
+    @Test
+    void weatherOnlyBorrowsTheHandAttachmentWhenWorldDepthWasSavedSeparately() {
+        assertTrue(TerrainComposite.RasterAccess.WEATHER.canBorrowDepth(true));
+        assertFalse(TerrainComposite.RasterAccess.WEATHER.canBorrowDepth(false));
+        assertFalse(TerrainComposite.RasterAccess.COPIES.canBorrowDepth(true));
+        assertTrue(TerrainComposite.RasterAccess.LIVE_COLOR_AND_DEPTH.canBorrowDepth(false));
+    }
 }

@@ -17,8 +17,17 @@ final class ShapeDepthRegion {
     int width() { return right - left; }
     int height() { return top - bottom; }
 
+    long area() { return (long) width() * height(); }
+
     boolean small(int width, int height) {
-        return left < right && bottom < top && (long) width() * height() <= (long) width * height / 4;
+        return left < right && bottom < top && area() <= (long) width * height / 4;
+    }
+
+    void set(ShapeDepthRegion other) {
+        left = other.left;
+        bottom = other.bottom;
+        right = other.right;
+        top = other.top;
     }
 
     boolean overlaps(ShapeDepthRegion other) {

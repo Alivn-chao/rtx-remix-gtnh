@@ -258,6 +258,10 @@ public final class TerrainScene {
         return chunks.update(game, x, y, z);
     }
 
+    public void setBurstHold(boolean holding) {
+        chunks.setBurstHold(holding);
+    }
+
     public void drawEntityLights(Minecraft game, SceneCamera camera, float partialTicks) {
         entityLights.draw(game, camera, partialTicks, atlas == null ? null : atlas.pbr);
         modTileLights.draw(game, camera, partialTicks);
