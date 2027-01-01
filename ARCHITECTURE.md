@@ -2,6 +2,12 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  区段队列、几何缓存、发光层及缩放时的资源归属。
 
+## 2027-01-01 方块图集和无线节点的资源生命周期
+
+`RendererScene` 持有方块图集的 `PersistentTextures`。普通换世界保留纹理，资源重载只在尺寸、格式、用途和引用条件允许时覆写。`AtlasAnimations` 在重新绑定时丢弃上一代待写入的补丁。显式停用时先解绑材质，再释放无引用的图集纹理。有活引用的句柄延后回收。物品和手部使用独立的纹理。
+
+`GtswnWirelessPass` 按批次决定是否提交原生几何。第一人称手部会在晚提交前清空世界深度，此时由宿主绘制几何并跳过对应的几何准备，保留光源采集。提前 Pass 0 继续使用 GPU 条件回退。`GtswnBatchCommitter.CleanupGuard` 只移除成功清理的记录。原生实例删除失败时阻止残留画面参与合成，自动重试最多 3 次，之后仍允许显式清理。
+
 ## 2026-12-20 天体顶点、阴云归属、降水合成与 DH 夜空修复
 
 `SkyCelestials` 通过 `HardcodedVertex.writeTo` 写入完整的 64 字节结构体并在提交前校验实际写入字节数（修复手写 36 字节步长导致月旁红蓝三角畸变）。`OvercastDome` 通过 `RendererScene.textures()` 加载 DDS 并与保留天空灯共享引用计数，场景先清灯光再调用 `resetSkyLightState` 释放阴云纹理（修复首次降雨触发 `Texture is outside this scene`）。

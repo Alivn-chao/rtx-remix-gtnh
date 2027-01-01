@@ -24,9 +24,9 @@
   5. **重载事务与未认领槽位释放时机**：新增 `beginReload()` / `abortReload()`。仅在 `TerrainAtlas.acquire` 完成所有块图集通道上传、`solid`/`cutout` 材质创建及 `AtlasAnimations.bind` 之后才调用 `releaseUnclaimed()` 销毁消失的通道；若中途任意步骤失败，`catch` 先关闭 `TerrainAtlas` 释放部分材质引用再调用 `abortReload()` 销毁本次失败新建槽位并清零旧槽位认领标记，确保不留可见半套新旧通道或脏认领状态；对 `>8192` 降采样探测失败保留已有降采样槽位以便 2x 回退时就地复用。
   6. **同句柄跨重载动画补丁隔离**：`AtlasAnimations` 增加单调 `bindGeneration` 并在 `invalidate()` 完整清零尺寸、绑定状态与 `lastUploaded` 缓存，防止就地复用相同纹理句柄后旧动画补丁串入或误把重载后首帧当作重复帧跳过。
 - **Tests**
-  - **本轮执行状态**：按任务书约束，本轮**未运行 Gradle 构建、未运行 JVM 单测、未运行离屏探针、未启动游戏**，仅完成源码实现、新增单测编写、人工静态审查与 `git diff --check`。
-  - **新增/更新单测（待 Codex 执行）**：`PersistentTexturesTest`（连续重载就地覆写、通道消失与恢复、尺寸/格式/用途变更、`NORMAL_DX`/`NORMAL_OGL` 禁覆写与 `NORMAL_OTH` 覆写、覆写抛错回退、`>8192` 探测失败保留降采样槽位、仍有引用拒覆写与解引用后退役销毁、中途失败回滚、空释放不误删、`RendererScene.reloadResources` + `close` 精确单次释放、以及基于真实 `scene.blockAtlasTextures()` 的“初建 → 普通换世界保留 → F3+T 复用 → 显式停用释放 → 重复停用安全 → 重新开启新建并复用 → 最终关闭精确单次销毁”与“停用时仍有活引用不提前销毁”）、`AtlasAnimationsTest#sameHandleReloadDropsStalePatchesAndReuploadsIdenticalPixelsAfterRebind`、`ItemAtlasPbrTest`（物品/手部与 `blockAtlasTextures` 隔离断言）。
-  - **显存说明**：本分支**尚未执行本机实机显存观测**，不引用上游 PR #172 的 MiB 数字作为本地结果；F3+T 连续重载显存趋势、资源包增删 PBR 通道/尺寸变化、`AutoPBR` 开关、`/rtxremix off/on` 及纯 Forge 与 Angelica 双路径实机验证均待 Codex 审核后执行。
+  - 集成版本 `a0e1b66` 使用 JDK 25 和 GTNH 2.9.3 依赖通过 `:renderer-core:test` 与 `:test`，共 638 项。未运行离屏探针或游戏。
+  - **新增/更新单测（已通过）**：`PersistentTexturesTest`（连续重载就地覆写、通道消失与恢复、尺寸/格式/用途变更、`NORMAL_DX`/`NORMAL_OGL` 禁覆写与 `NORMAL_OTH` 覆写、覆写抛错回退、`>8192` 探测失败保留降采样槽位、仍有引用拒覆写与解引用后退役销毁、中途失败回滚、空释放不误删、`RendererScene.reloadResources` + `close` 精确单次释放、以及基于真实 `scene.blockAtlasTextures()` 的“初建 → 普通换世界保留 → F3+T 复用 → 显式停用释放 → 重复停用安全 → 重新开启新建并复用 → 最终关闭精确单次销毁”与“停用时仍有活引用不提前销毁”）、`AtlasAnimationsTest#sameHandleReloadDropsStalePatchesAndReuploadsIdenticalPixelsAfterRebind`、`ItemAtlasPbrTest`（物品/手部与 `blockAtlasTextures` 隔离断言）。
+  - **显存说明**：本分支**尚未执行本机实机显存观测**，不引用上游 PR #172 的 MiB 数字作为本地结果；F3+T 连续重载显存趋势、资源包增删 PBR 通道/尺寸变化、`AutoPBR` 开关、`/rtxremix off/on` 及纯 Forge 与 Angelica 双路径表现仍待实机验证。
 
 ## 2027-01-01 GTSWN 原生 RTX 渲染所有权、同帧回退与长存档动画精度（`gemini/gtswn-ownership-fix`，基于 `7c07d35`）
 
@@ -45,7 +45,7 @@
     5. 可选 `@Pseudo` Mixin 采用 `GtswnBatchCommitter.MixinTracker`：`isMixinVerified` 优先检查 `runtimeMissing`，一旦发现某批运行时漏拦截（无论是否曾历史命中 `observedEver` 或反射检测到方法名），立即禁用该批原生几何，直到该批重新真正收到 Mixin 回调才清除 `runtimeMissing` 恢复。
     6. 移除上限为 128 的渲染距离硬截断，对齐 `Config` 实际 `[1, 256]` 范围；`clearWorld`/`releaseTextures`/`close` 经 `SceneCleanup.runAll` 先关闭全部 `activeInstances` 再退役 `activeMeshes`、关闭变体材质（失败项移入 `retiredVariants` 避免重用已释放离堆缓冲）与防双释放离堆缓冲。
 - **Required Differences & 仍有限制的场景** 上游 1.21.1 无 1.7.10 `gtswn` 模组与 Forge `RenderWorldLastEvent` 晚期叠层；当前通过反射桥与 `@Pseudo` Mixin 接管 `gtswn-v2.2.31` 并保留 `-Drtxremix.gtnh.disableGtswnVisuals=true` 开关。**仍有限制的场景**：在默认第一人称可见手部且未走提前 Pass 0 的帧上，因 `EntityRenderer.renderHand` 必然在最终提交前清空宿主世界深度且本任务不修改 P0 合成/深度策略，该类帧上的 GTSWN 几何走安全宿主路径（仅单次宿主可见，零漏画、零叠画，彩色解析光仍可独立保留）；若 `sceneInstanceRemove` 持续失败耗尽 3 次自动重试，系统停止逐帧重试并保持纯宿主画面直至换世界、资源重载、停用或关闭时显式重试清理。未改动任何 P0 画质、深度策略或默认开关。
-- **Tests** 本轮按任务要求仅完成代码开发、静态审阅与 `git diff --check`，**尚未执行** Gradle 编译、JVM 单测、离屏探针或 RTX 5070 实机测试；已更新 `GtswnOwnershipPolicyTest`（含真实 `RemixMeshStore` + `RendererFrameCoordinator` 假后端的可注入调用链与失败注入用例：第一人称清深度后提交失败与下一帧恢复、提前 Pass 0 零样本/非零样本/目标失配、第 2 个 draw 失败回滚、第 2 批失败保第 1 批、灯光失败保双批、命中过又缺失的可选 Mixin 拦截与恢复、连续两次 `remove` 失败后第 3 次恢复、正常换帧退役多实例仅失败一个、清理已提交批次同时丢弃另一批也抛错、持续 `remove` 失败有界重试及显式关闭释放）与 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds`，待 Codex 复核并执行（详见 [GEMINI_HANDOFF.md](GEMINI_HANDOFF.md)）。
+- **Tests** 集成版本已通过编译与 JVM 单元测试，离屏探针和实机画面尚待验证。已通过的用例包括 `GtswnOwnershipPolicyTest`（含真实 `RemixMeshStore` + `RendererFrameCoordinator` 假后端的可注入调用链与失败注入用例：第一人称清深度后提交失败与下一帧恢复、提前 Pass 0 零样本/非零样本/目标失配、第 2 个 draw 失败回滚、第 2 批失败保第 1 批、灯光失败保双批、命中过又缺失的可选 Mixin 拦截与恢复、连续两次 `remove` 失败后第 3 次恢复、正常换帧退役多实例仅失败一个、清理已提交批次同时丢弃另一批也抛错、持续 `remove` 失败有界重试及显式关闭释放）与 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds`（详见 [GEMINI_HANDOFF.md](GEMINI_HANDOFF.md)）。
 
 ## 2026-12-20 上游大气散射倍率、sRGB 天体纹理与午夜水面合成修复
 
