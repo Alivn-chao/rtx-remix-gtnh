@@ -48,14 +48,18 @@ public final class ChunkManager<F, S, D, M> {
         }
     }
 
+    private static final int MAX_UNLOADS_PER_FRAME = 24;
+    private static final int MAX_UNLOADS_DURING_BURST = 8;
     private final RemixMeshStore meshes;
     private final Host<F, S, D, M> host;
     private final SectionCapture<S> capture;
     private final TerrainSectionStore<TerrainSectionMeshes<D, M>> sections;
+    private final PacedUnloadQueue unloadQueue = new PacedUnloadQueue();
     private final Transform placement = new Transform();
     private long generation;
     private int submittedDistance;
     private boolean releaseReadyPending = true;
+    private boolean burstHold;
 
     ChunkManager(RemixMeshStore meshes, Host<F, S, D, M> host, boolean asynchronous, UnaryOperator<S> prepare) {
         this.meshes = meshes;
@@ -271,6 +275,10 @@ public final class ChunkManager<F, S, D, M> {
         releaseReadyPending = true;
     }
 
+    public void setBurstHold(boolean holding) {
+        this.burstHold = holding;
+    }
+
     /** Runs before draw. A reentrant scene transition invalidates the old frame. */
     public boolean update(F frame, double x, double y, double z) {
         long frameGeneration = generation;
@@ -279,7 +287,7 @@ public final class ChunkManager<F, S, D, M> {
             meshes.releaseReady();
         }
         capture.pruneDisposed();
-        sections.pruneDisposed();
+        sections.pruneDisposedPaced(unloadQueue, burstHold ? MAX_UNLOADS_DURING_BURST : MAX_UNLOADS_PER_FRAME);
         if (capture.pendingCount() != 0 && host.prepareMaterials(frame) && generation == frameGeneration) {
             capture.upload(x, y, z, meshes::hasUploadBudget, host::splitSurfaces,
                     capture.async() ? host.workerSplit() : null, (snapshot, surfaces) ->
@@ -313,6 +321,10 @@ public final class ChunkManager<F, S, D, M> {
             var resident = residentList.get(i);
             var section = resident.section();
             var assets = resident.assets();
+            if (section.isDisposed()) {
+                assets.hideInstances();
+                continue;
+            }
             if (withinRange != null && !withinRange.test(section)) {
                 assets.hideInstances();
                 // Light selection has its own distance budget and also visits sections with no mesh.
@@ -423,6 +435,7 @@ public final class ChunkManager<F, S, D, M> {
 
     void releaseResidents() {
         submittedDistance = 0;
+        unloadQueue.clear();
         sections.clearHostResources();
     }
 

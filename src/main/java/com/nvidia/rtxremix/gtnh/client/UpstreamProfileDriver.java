@@ -76,6 +76,14 @@ final class UpstreamProfileDriver implements AutoCloseable {
             "zones/reactor.conf",
             "zones/warm_hall.conf",
             "biomes/plains.conf",
+            "biomes/desert.conf",
+            "biomes/snow.conf",
+            "biomes/swamp.conf",
+            "biomes/jungle.conf",
+            "biomes/taiga.conf",
+            "biomes/mesa.conf",
+            "dimensions/nether.conf",
+            "dimensions/the_end.conf",
             "dimensions/space.conf",
             "dimensions/space_atmosphere.conf",
             "dimensions/twilight_forest.conf");
@@ -324,7 +332,7 @@ final class UpstreamProfileDriver implements AutoCloseable {
         float viewDistStrength = distantHorizonsActive ? 0f : viewDistanceStrength(renderDistanceChunks);
         float autoCaveTarget = atmospheric && !underwater && inCave ? 1.0f : 0.0f;
         String activeBiomeChannel = atmospheric && biomeKey != null
-                ? "mc.biome." + biomeKey.toLowerCase(Locale.ROOT) : "";
+                ? resolveBiomeChannel(biomeKey) : "";
         String activeDimChannel = "mc.dim." + dimensionId;
         String namedDimChannel = dimensionProfileChannel != null && !dimensionProfileChannel.isEmpty()
                 ? "mc.dim." + dimensionProfileChannel.toLowerCase(Locale.ROOT) : "";
@@ -389,6 +397,48 @@ final class UpstreamProfileDriver implements AutoCloseable {
         }
     }
 
+    String defineQuickZone(String name, String preset, double radius, double x, double y, double z, int dimId) {
+        double inner = Math.max(2.0, Math.min(256.0, radius));
+        double outer = inner * 1.4;
+        String stem = preset == null || preset.isBlank() ? "warm_hall" : preset.trim().toLowerCase(Locale.ROOT);
+        String[] args = {
+                name,
+                "--inner", String.format(Locale.ROOT, "%.1f", inner),
+                "--outer", String.format(Locale.ROOT, "%.1f", outer),
+                "--dim", Integer.toString(dimId),
+                "--channel", stem
+        };
+        return defineZone(args, 0, x, y, z, dimId);
+    }
+
+    private String resolveBiomeChannel(String biomeKey) {
+        String lower = biomeKey.toLowerCase(Locale.ROOT);
+        String exact = "mc.biome." + lower;
+        if (hasAcquiredChannel(exact)) return exact;
+        if (lower.contains("desert") || lower.contains("dune") || lower.contains("oasis") || lower.contains("outback")) {
+            return "mc.biome.desert";
+        }
+        if (lower.contains("mesa") || lower.contains("badland") || lower.contains("canyon") || lower.contains("red_rock")) {
+            return "mc.biome.mesa";
+        }
+        if (lower.contains("snow") || lower.contains("ice") || lower.contains("frozen") || lower.contains("glacier")
+                || lower.contains("alps") || lower.contains("tundra") || lower.contains("arctic") || lower.contains("cold")) {
+            return "mc.biome.snow";
+        }
+        if (lower.contains("swamp") || lower.contains("bayou") || lower.contains("marsh") || lower.contains("bog")
+                || lower.contains("fen") || lower.contains("sludge") || lower.contains("quagmire")) {
+            return "mc.biome.swamp";
+        }
+        if (lower.contains("jungle") || lower.contains("tropical") || lower.contains("rainforest") || lower.contains("bamboo")) {
+            return "mc.biome.jungle";
+        }
+        if (lower.contains("taiga") || lower.contains("pine") || lower.contains("spruce") || lower.contains("conifer")
+                || lower.contains("boreal") || lower.contains("redwood")) {
+            return "mc.biome.taiga";
+        }
+        return exact;
+    }
+
     String removeZone(String name) {
         try {
             if (!zonesLoaded) loadZonesQuietly();
@@ -431,7 +481,7 @@ final class UpstreamProfileDriver implements AutoCloseable {
     }
 
     private boolean hasAcquiredChannel(String channel) {
-        for (LiveLayer layer : zoneLayers) {
+        for (LiveLayer layer : layers.values()) {
             if (layer.handle != 0 && layer.channel.equals(channel)) return true;
         }
         return false;

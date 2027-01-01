@@ -176,7 +176,7 @@ public final class AtlasMaterials implements AutoCloseable {
                     }
                 }
                 pixels.blit(SpriteRect.of(sprite, atlasWidth, atlasHeight), atlasWidth, atlasHeight,
-                        n, s, null, true, false, false, false, false,
+                        n, s, null, true, false, false, false, false, null,
                         albedo, null, surface, null, EmissionMask.NONE, null);
             }
             uploadItemChannels(pixels, width, height, nextHash);
@@ -234,7 +234,7 @@ public final class AtlasMaterials implements AutoCloseable {
         var result = new AtlasMaterials(textures);
         try (var pixels = new Channels(width, height, width, height)) {
             pixels.blit(new SpriteRect(0, 0, width, height, width, height, 1), width, height,
-                    normalMap, specular, null, true, false, false, false, false,
+                    normalMap, specular, null, true, false, false, false, false, null,
                     rgba, null, surface, null, EmissionMask.NONE, null);
             result.uploadItemChannels(pixels, width, height, nextHash);
             return result;
@@ -266,6 +266,7 @@ public final class AtlasMaterials implements AutoCloseable {
             float maxHeightUvScale = 0f;
             int authoredAoCount = 0;
             int authoredSssCount = 0;
+            int autoSssCount = 0;
             int generated = 0;
             int indicators = 0;
             int lampSprites = 0;
@@ -317,7 +318,12 @@ public final class AtlasMaterials implements AutoCloseable {
                                 sprite.getIconHeight(), albedo);
                     }
                 }
-                if (normalMap == null && specular == null && sssMap == null
+                boolean authoredSss = (loadAuthoredPbr && specular != null && hasAuthoredSss(specular))
+                        || sssMap != null;
+                AutoPbrClassifier.SubsurfaceProfile autoSss = !authoredSss
+                        && com.nvidia.rtxremix.gtnh.client.RemixClient.wantsAutoSss()
+                        ? AutoPbrClassifier.classifySubsurface(id.getResourceDomain(), id.getResourcePath()) : null;
+                if (normalMap == null && specular == null && sssMap == null && autoSss == null
                         && relief == null && autoPbr == null && glassNormal == null && !hasMask) {
                     continue;
                 }
@@ -325,16 +331,14 @@ public final class AtlasMaterials implements AutoCloseable {
                         && supportsPomHeight(sprite.getIconWidth(), sprite.getIconHeight())
                         && hasAuthoredHeight(normalMap);
                 boolean authoredAo = loadAuthoredPbr && normalMap != null && hasAuthoredAo(normalMap);
-                boolean authoredSss = (loadAuthoredPbr && specular != null && hasAuthoredSss(specular))
-                        || sssMap != null;
-                if (authoredSss) indexSssSprite(sprite);
+                if (authoredSss || autoSss != null) indexSssSprite(sprite);
                 boolean animated = hasMask && sprite.getFrameCount() > 1;
                 BufferedImage indicatorImage = hasMask && !animated && !mask.isLampSurface()
                         && mask != EmissionMask.HEATING_COIL ? read(game, id, "") : null;
                 paddedLeafPixels += pixels.blit(SpriteRect.of(sprite, atlasWidth, atlasHeight), atlasWidth, atlasHeight,
                         normalMap, specular, sssMap,
-                        loadAuthoredPbr, !vertexTintedAe2, authoredHeight, authoredAo, authoredSss, albedo, relief,
-                        autoPbr, glassNormal, mask, indicatorImage);
+                        loadAuthoredPbr, !vertexTintedAe2, authoredHeight, authoredAo, authoredSss, autoSss, albedo,
+                        relief, autoPbr, glassNormal, mask, indicatorImage);
                 if (sprite.getFrameCount() > 1 && loadAuthoredPbr
                         && (hasMultiFrameStrip(normalMap) || hasMultiFrameStrip(specular))) {
                     var pbrTile = buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, width, height,
@@ -380,10 +384,11 @@ public final class AtlasMaterials implements AutoCloseable {
                 }
                 if (authoredAo) authoredAoCount++;
                 if (authoredSss) authoredSssCount++;
+                if (autoSss != null) autoSssCount++;
                 if (((relief != null || autoPbr != null) && (normalMap == null || specular == null))
                         || (glassNormal != null && normalMap == null)) generated++;
             }
-            if (authored == 0 && generated == 0 && indicators == 0) return;
+            if (authored == 0 && generated == 0 && indicators == 0 && autoSssCount == 0) return;
             if (pixels.normal != null) {
                 // RG8_UNORM + NORMAL_OTH halves normal-atlas VRAM and enables live updateTextureFromMemory patching.
                 normal = upload(pixels.normal, width, height, nextHash.getAsLong(), TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
@@ -411,9 +416,9 @@ public final class AtlasMaterials implements AutoCloseable {
                         TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
             }
             LogManager.getLogger("RTXRemixGTNH").info(
-                    "RTX Remix atlas materials: {} authored LabPBR sprites ({} height, displaceIn={}, {} AO, {} SSS, {} animated PBR, {}x{} NORMAL_OTH PBR atlas), {} with AutoPBR/generated detail.",
+                    "RTX Remix atlas materials: {} authored LabPBR sprites ({} height, displaceIn={}, {} AO, {} SSS, {} Auto-SSS, {} animated PBR, {}x{} NORMAL_OTH PBR atlas), {} with AutoPBR/generated detail.",
                     authored, authoredHeightCount, String.format(Locale.ROOT, "%.5f", atlasPomDisplaceIn()),
-                    authoredAoCount, authoredSssCount, animatedPbrTiles.size(), width, height, generated);
+                    authoredAoCount, authoredSssCount, autoSssCount, animatedPbrTiles.size(), width, height, generated);
             if (paddedLeafPixels != 0) {
                 LogManager.getLogger("RTXRemixGTNH").info("RTX Remix filled RGB behind {} transparent leaf pixels.", paddedLeafPixels);
             }
@@ -1746,7 +1751,8 @@ public final class AtlasMaterials implements AutoCloseable {
 
         int blit(SpriteRect sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
                 BufferedImage sssMap, boolean writeAuthoredSpecular, boolean writeAuthoredEmission,
-                boolean authoredHeight, boolean authoredAo, boolean authoredSss, ByteBuffer albedo,
+                boolean authoredHeight, boolean authoredAo, boolean authoredSss,
+                AutoPbrClassifier.SubsurfaceProfile autoSss, ByteBuffer albedo,
                 SurfaceRelief relief, AutoPbrClassifier.Surface autoPbr, GlassFinish glassNormal,
                 EmissionMask mask, BufferedImage indicatorImage) {
             boolean indicator = mask != EmissionMask.NONE;
@@ -1782,6 +1788,7 @@ public final class AtlasMaterials implements AutoCloseable {
             boolean writeHeight = authoredHeight && n != null && inPbrBounds;
             boolean writeRoughness = ((s != null && writeAuthoredSpecular) || relief != null || autoPbr != null) && inPbrBounds;
             boolean writeSss = authoredSss && inPbrBounds;
+            boolean writeAutoSss = !authoredSss && autoSss != null && inPbrBounds;
             if (writeNormal && normal == null) {
                 normal = MemoryUtil.memAlloc(width * height * 2);
                 MemoryUtil.memSet(normal, 128);
@@ -1799,12 +1806,16 @@ public final class AtlasMaterials implements AutoCloseable {
                 metallic = MemoryUtil.memCalloc(width * height);
                 MemoryUtil.memSet(roughness, 230);
             }
-            if (writeSss && sssThickness == null) {
+            if ((writeSss || writeAutoSss) && sssThickness == null) {
                 sssThickness = MemoryUtil.memAlloc(width * height * 4);
                 fillIntBuffer(sssThickness, THIN_SSS_DEFAULT_RGBA);
             }
-            if (writeSss && sssMap != null) {
+            if ((writeSss && sssMap != null) || writeAutoSss) {
                 ensureSssAlbedo(albedo, atlasWidth, atlasHeight);
+            }
+            if (writeAutoSss) {
+                AutoPbrClassifier.writeAutoSubsurface(autoSss, sssThickness, sssAlbedo, width,
+                        left, top, right, bottom, albedo, atlasWidth, atlasHeight, originX, originY, endX, endY);
             }
             if (authoredAo && n != null && sssAlbedo != null && inPbrBounds) {
                 for (int y = top; y < bottom; y++) {

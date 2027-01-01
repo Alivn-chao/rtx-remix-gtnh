@@ -67,6 +67,7 @@ final class GtswnWirelessPass implements AutoCloseable {
     private static final int MAX_CUBES = 512;
     private static final int MAX_VARIANTS = 24;
     private static final double TEXTURE_UPDATE_MIN_DT = 1.0 / 60.0;
+    private static final double RELIEF_UPDATE_MIN_DT = 1.0 / 20.0;
     private static final AtomicLong NEXT_HASH = new AtomicLong((1L << 55) + 0x7400L);
 
     private static final Comparator<NodeEntry> NEAREST_NODE =
@@ -115,8 +116,13 @@ final class GtswnWirelessPass implements AutoCloseable {
     private final int[] glowArgbScratch = new int[GtswnWirelessVisualMath.HEX_TEX_PIXELS];
     private final float[] lightRgbScratch = new float[3];
 
-    // Per-frame active meshes retired cleanly on next frame or world unload.
+    // Per-frame dynamic meshes (floating cubes) retired cleanly on next frame or world unload.
     private final List<Mesh> activeMeshes = new ArrayList<>();
+    // Cached resident relief-wall mesh rebuilt only on layout change or throttled brightness step.
+    private Mesh cachedReliefMesh;
+    private long cachedReliefSig;
+    private int cachedReliefQuads;
+    private double lastReliefTime = Double.NaN;
     private final List<NodeEntry> frameNodes = new ArrayList<>();
     private final Map<Integer, List<NodeEntry>> nodesByVariant = new HashMap<>();
     private final List<CubeEntry> frameCubes = new ArrayList<>();
@@ -170,11 +176,13 @@ final class GtswnWirelessPass implements AutoCloseable {
         lastCubeCount = 0;
         lastLightCount = 0;
         if (!ENABLED || failed || game == null || game.theWorld == null || camera == null) {
+            retireStaticNodeMeshes();
             clearLights();
             return 0;
         }
         Bridge b = ensureBridge();
         if (b == null) {
+            retireStaticNodeMeshes();
             clearLights();
             return 0;
         }
@@ -237,11 +245,15 @@ final class GtswnWirelessPass implements AutoCloseable {
                 transform.setIdentity();
                 if (highMode && !frameNodes.isEmpty()) {
                     totalQuads += submitHexCaps(b, timeSeconds, linkOpacity, originX, originZ);
-                    totalQuads += submitReliefWalls(linkOpacity, voltagePercent, originX, originZ);
+                    totalQuads += submitReliefWalls(timeSeconds, linkOpacity, voltagePercent, originX, originZ);
+                } else {
+                    retireStaticNodeMeshes();
                 }
                 if (!frameCubes.isEmpty()) {
                     totalQuads += submitGlowingCubes(originX, originZ);
                 }
+            } else {
+                retireStaticNodeMeshes();
             }
 
             updateNodeLights(originX, originZ, voltagePercent);
@@ -441,6 +453,13 @@ final class GtswnWirelessPass implements AutoCloseable {
         int totalQuads = 0;
         int cellCount = b.cellCount;
 
+        for (var entry : variants.entrySet()) {
+            List<NodeEntry> activeNodes = nodesByVariant.get(entry.getKey());
+            if (activeNodes == null || activeNodes.isEmpty()) {
+                entry.getValue().retireCachedCap();
+            }
+        }
+
         for (var mapEntry : nodesByVariant.entrySet()) {
             List<NodeEntry> nodes = mapEntry.getValue();
             if (nodes.isEmpty()) continue;
@@ -459,6 +478,15 @@ final class GtswnWirelessPass implements AutoCloseable {
                 patchEntries.add(singlePatchEntry(asset.albedoTex, asset.albedoFormat, asset.albedoScratch));
                 patchEntries.add(singlePatchEntry(asset.emissiveTex, TextureFormat.RGBA8_UNORM, asset.emissiveScratch));
             }
+
+            long layoutSig = computeNodesSignature(nodes, originX, originZ);
+            if (asset.cachedCapMesh != null && asset.cachedCapSig == layoutSig
+                    && asset.cachedCapCount == nodes.size()) {
+                asset.cachedCapMesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
+                totalQuads += asset.cachedCapQuads;
+                continue;
+            }
+            asset.retireCachedCap();
 
             int quadCount = 0;
             for (int n = 0; n < nodes.size(); n++) {
@@ -513,7 +541,10 @@ final class GtswnWirelessPass implements AutoCloseable {
 
             Mesh mesh = uploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
             if (mesh != null) {
-                activeMeshes.add(mesh);
+                asset.cachedCapMesh = mesh;
+                asset.cachedCapSig = layoutSig;
+                asset.cachedCapCount = nodes.size();
+                asset.cachedCapQuads = quadCount;
                 mesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
                 totalQuads += quadCount;
             }
@@ -527,7 +558,17 @@ final class GtswnWirelessPass implements AutoCloseable {
         return totalQuads;
     }
 
-    private int submitReliefWalls(float opacity, int voltagePercent, int originX, int originZ) {
+    private int submitReliefWalls(double timeSeconds, float opacity, int voltagePercent, int originX, int originZ) {
+        long sig = computeNodesSignature(frameNodes, originX, originZ);
+        sig = sig * 31L + voltagePercent;
+        sig = sig * 31L + Math.round(opacity * 100f);
+        if (cachedReliefMesh != null && cachedReliefSig == sig && !Double.isNaN(lastReliefTime)
+                && Math.abs(timeSeconds - lastReliefTime) < RELIEF_UPDATE_MIN_DT) {
+            cachedReliefMesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
+            return cachedReliefQuads;
+        }
+        retireCachedRelief();
+
         int cellCount = bridge.cellCount;
         int[] rings = bridge.cellRing;
         int quadCount = 0;
@@ -593,9 +634,33 @@ final class GtswnWirelessPass implements AutoCloseable {
 
         Mesh mesh = uploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
         if (mesh == null) return 0;
-        activeMeshes.add(mesh);
+        cachedReliefMesh = mesh;
+        cachedReliefSig = sig;
+        cachedReliefQuads = quadCount;
+        lastReliefTime = timeSeconds;
         mesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
         return quadCount;
+    }
+
+    private static long computeNodesSignature(List<NodeEntry> nodes, int originX, int originZ) {
+        long h = 0x9E3779B97F4A7C15L;
+        h = h * 31L + originX;
+        h = h * 31L + originZ;
+        h = h * 31L + nodes.size();
+        for (int i = 0, n = nodes.size(); i < n; i++) {
+            NodeEntry e = nodes.get(i);
+            h = h * 31L + e.x();
+            h = h * 31L + e.y();
+            h = h * 31L + e.z();
+            h = h * 31L + (e.side() << 1 | (e.energy() ? 1 : 0));
+            h = h * 31L + e.voltageRgb();
+            int qa = (Math.round(e.a0() * 255f) & 0xFF)
+                    | ((Math.round(e.a1() * 255f) & 0xFF) << 8)
+                    | ((Math.round(e.a2() * 255f) & 0xFF) << 16)
+                    | ((Math.round(e.a3() * 255f) & 0xFF) << 24);
+            h = h * 31L + qa;
+        }
+        return h;
     }
 
     private int submitGlowingCubes(int originX, int originZ) {
@@ -751,6 +816,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         }
         cachedDepth = depth;
         cachedRelief = relief;
+        retireStaticNodeMeshes();
     }
 
     private void ensureSharedMaterials() {
@@ -898,8 +964,25 @@ final class GtswnWirelessPass implements AutoCloseable {
         activeMeshes.clear();
     }
 
+    private void retireCachedRelief() {
+        if (cachedReliefMesh != null) {
+            cachedReliefMesh.retire();
+            cachedReliefMesh = null;
+        }
+        cachedReliefQuads = 0;
+        lastReliefTime = Double.NaN;
+    }
+
+    private void retireStaticNodeMeshes() {
+        retireCachedRelief();
+        for (var asset : variants.values()) {
+            asset.retireCachedCap();
+        }
+    }
+
     void clearWorld() {
         retireFrameMeshes();
+        retireStaticNodeMeshes();
         clearLights();
         frameNodes.clear();
         for (var list : nodesByVariant.values()) list.clear();
@@ -911,6 +994,7 @@ final class GtswnWirelessPass implements AutoCloseable {
 
     void releaseTextures() {
         retireFrameMeshes();
+        retireStaticNodeMeshes();
         reliefMaterial = null;
         cubeCoreMaterial = null;
         cubeHaloMaterial = null;
@@ -967,6 +1051,10 @@ final class GtswnWirelessPass implements AutoCloseable {
         double lastTime = Double.NaN;
         float lastOpacity = -1f;
         float pulseAvg;
+        Mesh cachedCapMesh;
+        long cachedCapSig;
+        int cachedCapCount;
+        int cachedCapQuads;
 
         VariantAsset(long albedoTex, long emissiveTex, int albedoFormat, Material material,
                 ByteBuffer albedoScratch, ByteBuffer emissiveScratch) {
@@ -978,7 +1066,17 @@ final class GtswnWirelessPass implements AutoCloseable {
             this.emissiveScratch = emissiveScratch;
         }
 
+        void retireCachedCap() {
+            if (cachedCapMesh != null) {
+                cachedCapMesh.retire();
+                cachedCapMesh = null;
+            }
+            cachedCapCount = 0;
+            cachedCapQuads = 0;
+        }
+
         void release(RendererScene scene) {
+            retireCachedCap();
             if (albedoTex != 0) try { scene.textures().destroy(albedoTex); } catch (RuntimeException ignored) {}
             if (emissiveTex != 0) try { scene.textures().destroy(emissiveTex); } catch (RuntimeException ignored) {}
             MemoryUtil.memFree(albedoScratch);

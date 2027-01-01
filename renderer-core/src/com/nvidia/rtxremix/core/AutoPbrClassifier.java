@@ -25,11 +25,34 @@ public final class AutoPbrClassifier {
         }
     }
 
+    /**
+     * Heuristic subsurface scattering profile for sprites lacking authored LabPBR SSS maps.
+     *
+     * @param thickness       normalized thickness byte [0..1] (lower = more translucent)
+     * @param fallbackTintRgb sRGB 0xRRGGBB scattering color used when the sprite is grayscale
+     *                        (e.g. biome-tinted vanilla leaves/grass)
+     * @param useSpriteColor  true to derive scattering color from non-grayscale sprite RGB
+     * @param warmBoost       extra warm golden-green lift for backlit sunlit foliage
+     */
+    public record SubsurfaceProfile(float thickness, int fallbackTintRgb, boolean useSpriteColor, float warmBoost) {}
+
+    private static final SubsurfaceProfile SSS_FOLIAGE = new SubsurfaceProfile(0.42f, 0x72C442, true, 0.22f);
+    private static final SubsurfaceProfile SSS_CROP_FLOWER = new SubsurfaceProfile(0.44f, 0x9AD448, true, 0.20f);
+    private static final SubsurfaceProfile SSS_SNOW = new SubsurfaceProfile(0.56f, 0xD4ECFF, false, 0.0f);
+    private static final SubsurfaceProfile SSS_HONEY = new SubsurfaceProfile(0.48f, 0xFFB82E, false, 0.12f);
+    private static final SubsurfaceProfile SSS_SLIME = new SubsurfaceProfile(0.46f, 0x62EB52, false, 0.08f);
+    private static final SubsurfaceProfile SSS_WAX_MUSHROOM = new SubsurfaceProfile(0.52f, 0xE6D8B8, true, 0.10f);
+
     private static final Surface ITEM = new Surface(0.70f, false, 0.55f, 0.08f);
     private static final Surface GOLD = new Surface(0.16f, true, 0.35f, 0.08f);
     private static final Surface IRON = new Surface(0.16f, true, 0.15f, 0.04f);
     private static final Surface PRECIOUS_METAL = new Surface(0.18f, true, 0.35f, 0.08f);
+    private static final Surface BRUSHED_ALLOY = new Surface(0.22f, true, 0.42f, 0.08f);
+    private static final Surface COIL_METAL = new Surface(0.24f, true, 0.50f, 0.10f);
     private static final Surface INDUSTRIAL_METAL = new Surface(0.28f, true, 0.55f, 0.10f);
+    private static final Surface CIRCUIT_BOARD = new Surface(0.32f, false, 0.65f, 0.10f);
+    private static final Surface CERAMIC_TILE = new Surface(0.34f, false, 0.40f, 0.06f);
+    private static final Surface DARK_STONE = new Surface(0.58f, false, 1.15f, 0.10f);
     private static final Surface COPPER = new Surface(0.28f, true, 0.40f, 0.10f);
     private static final Surface TARNISHED_COPPER = new Surface(0.45f, true, 0.60f, 0.12f);
     private static final Surface PATINA = new Surface(0.72f, false, 1.00f, 0.10f);
@@ -120,24 +143,48 @@ public final class AutoPbrClassifier {
         // Ores (vanilla + GregTech + modded) -> rock host + metallic/gem vein glint
         if (isOrePath(p, leaf)) return ORE;
 
-        // Industrial / GregTech / AE2 / tech mod surfaces
+        // Industrial / GregTech / AE2 / tech mod surfaces (upgraded for GTNH 2.9.3 factory materials)
         if (isIndustrialDomain(dom)) {
-            if (containsAny(p, "gold", "silver", "chrome", "platinum", "iridium", "osmium",
-                    "stainless", "neutronium", "infinity", "electrum")) {
+            if (containsAny(p, "gold", "silver", "chrome", "stainless", "platinum", "iridium", "osmium",
+                    "rhodium", "americium", "neutronium", "infinity", "electrum", "draconium", "awakened")) {
                 return PRECIOUS_METAL;
             }
-            if (containsAny(p, "bronze", "brass", "coil")) {
-                return COPPER;
+            if (containsAny(p, "titanium", "tungstensteel", "naquadah", "tritanium",
+                    "hsse", "hsss", "hssg", "osmiridium", "duranium", "trinium", "manyullyn")) {
+                return BRUSHED_ALLOY;
             }
-            if (containsAny(p, "certus", "fluix", "crystal", "quantum")) {
+            if (containsAny(p, "bronze", "brass", "coil", "kanthal", "nichrome", "cupronickel", "red_alloy")) {
+                return COIL_METAL;
+            }
+            if (containsAny(p, "certus", "fluix", "crystal", "quantum", "amethyst", "tanzanite", "olivine")) {
                 return CRYSTAL;
             }
-            if (containsAny(p, "casing", "machine", "hull", "turbine", "gearbox", "pipe",
-                    "wire", "cable", "frame", "metal", "alloy", "plating", "steel", "iron",
-                    "titanium", "tungsten", "alumin", "invar", "nickel", "cobalt", "tin",
-                    "lead", "zinc", "vent", "grate", "controller", "drive", "energycell")) {
+            if (containsAny(p, "circuit", "board", "chip", "wafer", "solar", "screen", "monitor")) {
+                return CIRCUIT_BOARD;
+            }
+            if (containsAny(p, "ceramic", "porcelain", "firebrick", "cleanroom", "plascrete")) {
+                return CERAMIC_TILE;
+            }
+            if (containsAny(p, "granite", "basalt", "komatiite", "migmatite", "abyssal", "quarried")) {
+                return DARK_STONE;
+            }
+            if (containsAny(p, "casing", "machine", "hull", "hatch", "muffler", "dynamo", "maintenance",
+                    "bus", "turbine", "gearbox", "pipe", "wire", "cable", "frame", "metal", "alloy",
+                    "plating", "steel", "iron", "tungsten", "alumin", "invar", "nickel", "cobalt",
+                    "tin", "lead", "zinc", "vent", "grate", "controller", "drive", "energycell")) {
                 return INDUSTRIAL_METAL;
             }
+        }
+
+        // Magic & Tinkers mod metals/stones (Thaumcraft, Botania, TConstruct, Blood Magic)
+        if (containsAny(p, "terrasteel", "elementium", "manasteel", "thaumium", "voidmetal", "ardite", "alumite")) {
+            return BRUSHED_ALLOY;
+        }
+        if (containsAny(p, "livingrock", "arcane_stone", "seared", "holystone", "bloodstone")) {
+            return POLISHED;
+        }
+        if (containsAny(p, "livingwood", "dreamwood", "greatwood", "silverwood")) {
+            return WOOD;
         }
 
         // Chisel / Ztones architectural & metallic blocks
@@ -145,8 +192,11 @@ public final class AutoPbrClassifier {
             if (containsAny(p, "factory", "tyrian", "technical", "metal", "iron", "steel", "copper", "gold")) {
                 return INDUSTRIAL_METAL;
             }
-            if (containsAny(p, "laboratory", "futura", "marble", "limestone", "korp", "bitt", "iszm", "lair")) {
+            if (containsAny(p, "laboratory", "futura", "marble", "limestone", "korp", "bitt", "iszm", "lair", "porcelain")) {
                 return LAB_TILE;
+            }
+            if (containsAny(p, "basalt", "obsidian", "voidstone", "grimstone")) {
+                return DARK_STONE;
             }
         }
 
@@ -303,7 +353,119 @@ public final class AutoPbrClassifier {
                 || dom.equals("enderio") || dom.startsWith("galacticraft")
                 || dom.equals("bartworks") || dom.equals("goodgenerator")
                 || dom.equals("tectech") || dom.equals("kekztech")
-                || dom.equals("miscutils") || dom.equals("gregicality");
+                || dom.equals("miscutils") || dom.equals("gregicality")
+                || dom.equals("gtswn") || dom.equals("opencomputers")
+                || dom.equals("draconicevolution") || dom.equals("tconstruct");
+    }
+
+    /**
+     * Classifies whether a block sprite should receive procedural AutoPBR subsurface scattering
+     * when no authored LabPBR {@code _s}/{@code _sss} map exists.
+     */
+    public static SubsurfaceProfile classifySubsurface(String domain, String path) {
+        if (path == null || path.isEmpty()) return null;
+        String dom = domain == null ? "minecraft" : domain.toLowerCase(Locale.ROOT);
+        String p = path.toLowerCase(Locale.ROOT);
+        if (p.equals("missingno") || p.contains("water") || p.contains("lava")
+                || p.contains("fire") || p.contains("portal") || p.contains("glass")
+                || p.contains("overlay") || p.contains("ore")) {
+            return null;
+        }
+        String leaf = p;
+        int slash = p.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < p.length()) leaf = p.substring(slash + 1);
+
+        if (isFoliagePath(dom, p, leaf)) return SSS_FOLIAGE;
+        if (containsAny(p, "tallgrass", "fern", "vine", "sapling", "double_plant", "reeds", "sugar_cane",
+                "lilypad", "waterlily", "bush", "clover", "moss", "foliage")) {
+            return SSS_FOLIAGE;
+        }
+        if (containsAny(p, "wheat", "carrots", "potatoes", "nether_wart", "flower", "rose", "tulip",
+                "orchid", "daisy", "poppy", "dandelion", "petal", "crop", "berry", "plant")) {
+            return SSS_CROP_FLOWER;
+        }
+        if (leaf.equals("snow") || leaf.startsWith("snow_") || leaf.endsWith("_snow")) {
+            return SSS_SNOW;
+        }
+        if (p.contains("honey") && !p.contains("comb_empty")) return SSS_HONEY;
+        if (p.contains("slime") && !p.contains("ore")) return SSS_SLIME;
+        if (containsAny(p, "mushroom", "wax", "candles", "coral")) return SSS_WAX_MUSHROOM;
+        return null;
+    }
+
+    /**
+     * Writes procedural RGBA8 {@code sssThickness} and {@code sssAlbedo} pixels for a sprite.
+     * Grayscale biome-tinted foliage sprites automatically receive warm sunlit foliage green in
+     * {@code sssAlbedo} so backlit canopies glow naturally instead of transmitting untinted grey.
+     */
+    public static void writeAutoSubsurface(SubsurfaceProfile profile, ByteBuffer thicknessOut, ByteBuffer sssAlbedoOut,
+            int pbrWidth, int left, int top, int right, int bottom,
+            ByteBuffer albedo, int atlasWidth, int atlasHeight,
+            int originX, int originY, int endX, int endY) {
+        if (profile == null || thicknessOut == null || sssAlbedoOut == null) return;
+        int pbrHeight = thicknessOut.capacity() / (pbrWidth * 4);
+        int thickByte = Math.max(16, Math.min(245, Math.round(profile.thickness() * 255.0f)));
+        int fbR = (profile.fallbackTintRgb() >>> 16) & 0xFF;
+        int fbG = (profile.fallbackTintRgb() >>> 8) & 0xFF;
+        int fbB = profile.fallbackTintRgb() & 0xFF;
+
+        // Detect whether the sprite is grayscale (biome-tinted vanilla/mod leaves/grass).
+        boolean spriteGrayscale = true;
+        if (profile.useSpriteColor()) {
+            int chromaSum = 0;
+            int samples = 0;
+            for (int ay = originY; ay < endY; ay++) {
+                int row = ay * atlasWidth;
+                for (int ax = originX; ax < endX; ax++) {
+                    int off = (row + ax) * 4;
+                    if (Byte.toUnsignedInt(albedo.get(off + 3)) < 128) continue;
+                    int r = Byte.toUnsignedInt(albedo.get(off));
+                    int g = Byte.toUnsignedInt(albedo.get(off + 1));
+                    int b = Byte.toUnsignedInt(albedo.get(off + 2));
+                    chromaSum += Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                    samples++;
+                }
+            }
+            spriteGrayscale = samples == 0 || (chromaSum / (float) samples) < 14.0f;
+        }
+
+        float warm = profile.warmBoost();
+        for (int y = top; y < bottom; y++) {
+            int sourceY = Math.max(originY, Math.min(endY - 1, y * atlasHeight / pbrHeight));
+            int dstRow = y * pbrWidth;
+            for (int x = left; x < right; x++) {
+                int sourceX = Math.max(originX, Math.min(endX - 1, x * atlasWidth / pbrWidth));
+                int off = (sourceY * atlasWidth + sourceX) * 4;
+                int dst = (dstRow + x) * 4;
+                if (Byte.toUnsignedInt(albedo.get(off + 3)) < 24) {
+                    thicknessOut.putInt(dst, 0);
+                    sssAlbedoOut.putInt(dst, 0);
+                    continue;
+                }
+                int r = Byte.toUnsignedInt(albedo.get(off));
+                int g = Byte.toUnsignedInt(albedo.get(off + 1));
+                int b = Byte.toUnsignedInt(albedo.get(off + 2));
+                int sr, sg, sb;
+                if (!profile.useSpriteColor() || spriteGrayscale) {
+                    float lum = Math.max(0.35f, Math.min(1.15f, (0.299f * r + 0.587f * g + 0.114f * b) / 190.0f));
+                    sr = Math.min(255, Math.round(fbR * lum));
+                    sg = Math.min(255, Math.round(fbG * lum));
+                    sb = Math.min(255, Math.round(fbB * lum));
+                } else {
+                    sr = Math.min(255, Math.round(r * (1.0f + warm * 0.7f)));
+                    sg = Math.min(255, Math.round(g * (1.0f + warm)));
+                    sb = Math.min(255, Math.round(b * (1.0f - warm * 0.2f)));
+                }
+                thicknessOut.put(dst, (byte) thickByte);
+                thicknessOut.put(dst + 1, (byte) thickByte);
+                thicknessOut.put(dst + 2, (byte) thickByte);
+                thicknessOut.put(dst + 3, (byte) 0xFF);
+                sssAlbedoOut.put(dst, (byte) sr);
+                sssAlbedoOut.put(dst + 1, (byte) sg);
+                sssAlbedoOut.put(dst + 2, (byte) sb);
+                sssAlbedoOut.put(dst + 3, (byte) 0xFF);
+            }
+        }
     }
 
     private static boolean containsAny(String haystack, String... needles) {

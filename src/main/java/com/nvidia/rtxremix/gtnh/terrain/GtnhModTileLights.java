@@ -58,6 +58,7 @@ final class GtnhModTileLights {
     private static final int MAX_MOD_LIGHTS = 32;
     private static final int MAX_BEACON_LIGHTS = 12;
     private static final int MAX_ORBS = 24;
+    private static final long RESCAN_INTERVAL_TICKS = 20L;
     private static final AtomicLong NEXT_HASH = new AtomicLong((1L << 55) + 0x5200L);
     private static final Comparator<Candidate> NEAREST = Comparator.comparingDouble(Candidate::distanceSquared)
             .thenComparingInt(c -> c.key().x())
@@ -80,8 +81,14 @@ final class GtnhModTileLights {
     private final List<Candidate> candidates = new ArrayList<>();
     private final List<BeaconCandidate> beaconCandidates = new ArrayList<>();
     private final List<OrbInstance> orbs = new ArrayList<>();
+    private final List<TileEntity> trackedLuminous = new ArrayList<>();
+    private final List<TileEntityBeacon> trackedBeacons = new ArrayList<>();
     private final float[] beaconRgbScratch = new float[3];
     private final Transform orbTransform = new Transform();
+
+    private World trackedWorld;
+    private int trackedLoadedSize = -1;
+    private long lastScanWorldTime = Long.MIN_VALUE;
 
     private final Map<OrbPalette, Mesh> orbMeshes = new EnumMap<>(OrbPalette.class);
     private final Map<OrbPalette, Material> orbMaterials = new EnumMap<>(OrbPalette.class);
@@ -119,13 +126,15 @@ final class GtnhModTileLights {
         long worldTime = world.getTotalWorldTime();
         List<?> loaded = world.loadedTileEntityList;
         if (loaded != null && scale > 0f) {
-            for (int i = 0, n = loaded.size(); i < n; i++) {
-                Object entry = loaded.get(i);
-                if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) continue;
-                if (tile instanceof TileEntityBeacon beacon) {
-                    collectBeaconLight(world, beacon, camera, scale);
-                    continue;
-                }
+            refreshTrackedTiles(world, loaded, worldTime);
+            for (int i = 0, n = trackedBeacons.size(); i < n; i++) {
+                TileEntityBeacon beacon = trackedBeacons.get(i);
+                if (beacon.isInvalid() || beacon.getWorldObj() != world) continue;
+                collectBeaconLight(world, beacon, camera, scale);
+            }
+            for (int i = 0, n = trackedLuminous.size(); i < n; i++) {
+                TileEntity tile = trackedLuminous.get(i);
+                if (tile.isInvalid() || tile.getWorldObj() != world) continue;
                 TileInspector inspector = INSPECTORS.get(tile.getClass());
                 if (inspector.kind == Kind.NONE) continue;
                 LightProfile profile = inspector.evaluate(tile, worldTime);
@@ -181,6 +190,33 @@ final class GtnhModTileLights {
             activeBeacons.drawAll();
         }
         submitOrbs(worldTime + partialTicks);
+    }
+
+    private void refreshTrackedTiles(World world, List<?> loaded, long worldTime) {
+        int size = loaded.size();
+        if (trackedWorld == world && trackedLoadedSize == size
+                && lastScanWorldTime != Long.MIN_VALUE
+                && Math.abs(worldTime - lastScanWorldTime) < RESCAN_INTERVAL_TICKS) {
+            return;
+        }
+        trackedWorld = world;
+        trackedLoadedSize = size;
+        lastScanWorldTime = worldTime;
+        trackedBeacons.clear();
+        trackedLuminous.clear();
+        for (int i = 0; i < size; i++) {
+            Object entry = loaded.get(i);
+            if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) continue;
+            if (tile instanceof TileEntityBeacon beacon) {
+                trackedBeacons.add(beacon);
+            } else if (INSPECTORS.get(tile.getClass()).kind != Kind.NONE) {
+                trackedLuminous.add(tile);
+            }
+        }
+    }
+
+    int trackedTileCount() {
+        return trackedBeacons.size() + trackedLuminous.size();
     }
 
     private void collectBeaconLight(World world, TileEntityBeacon beacon, SceneCamera camera, float scale) {
@@ -351,6 +387,11 @@ final class GtnhModTileLights {
         candidates.clear();
         beaconCandidates.clear();
         orbs.clear();
+        trackedLuminous.clear();
+        trackedBeacons.clear();
+        trackedWorld = null;
+        trackedLoadedSize = -1;
+        lastScanWorldTime = Long.MIN_VALUE;
         lastSubmittedOrbs = 0;
         orbMeshes.clear();
         orbMaterials.clear();
