@@ -100,6 +100,9 @@ final class VisualOptToolsHostTest {
         var bench = new BenchmarkSession();
         String started = bench.startTimed(10.0);
         assertTrue(started.contains("started"));
+        assertFalse(bench.startTimed(Double.NaN).contains("started"));
+        assertFalse(bench.startTimed(Double.POSITIVE_INFINITY).contains("started"));
+        assertFalse(bench.startTimed(-1.0).contains("started"));
         long t = System.nanoTime();
         for (int i = 0; i <= 25; i++) {
             bench.onFrame(t + i * 16_000_000L);
@@ -108,6 +111,8 @@ final class VisualOptToolsHostTest {
         assertTrue(summary.contains("25 frames"), summary);
         assertTrue(summary.contains("Avg"), summary);
         assertTrue(summary.contains("1% Low"), summary);
+        assertTrue(summary.contains("P95"), summary);
+        assertTrue(summary.contains("P99.9"), summary);
     }
 
     private static float strengthFor(Map<Long, String> paths, Map<Long, Float> strengths, String suffix) {

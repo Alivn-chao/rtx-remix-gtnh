@@ -74,7 +74,8 @@ final class NativeWeatherPass implements AutoCloseable {
     int updateAndDraw(World world, SceneCamera camera, float partialTicks, boolean enabled) {
         retireMeshes();
         lastCount = 0;
-        if (!enabled || world == null || camera == null || world.provider == null || world.provider.hasNoSky) {
+        if (!enabled || world == null || camera == null || world.provider == null
+                || world.provider.hasNoSky || world.provider.getWeatherRenderer() != null) {
             return 0;
         }
         float rainStrength = world.getRainStrength(partialTicks);
@@ -100,6 +101,7 @@ final class NativeWeatherPass implements AutoCloseable {
                 int wz = camZ + dz;
                 int h = hash(wx, wz);
                 if ((h & 3) != 0) continue; // sparse near-field density for crisp readability
+                if (!world.blockExists(wx, 0, wz)) continue;
                 int precipY = world.getPrecipitationHeight(wx, wz);
                 if (precipY > camY + VERTICAL_SPAN / 2) continue;
 
@@ -115,8 +117,8 @@ final class NativeWeatherPass implements AutoCloseable {
                 float py = (float) (camY + VERTICAL_SPAN * 0.5 - fall);
                 if (py < precipY + 0.15f) continue;
 
-                float sx = (wx + jitterX) - originX;
-                float sz = (wz + jitterZ) - originZ;
+                float sx = (wx - originX) + jitterX;
+                float sz = (wz - originZ) + jitterZ;
                 if (snow) {
                     if (snowCount < MAX_PARTICLES) {
                         float drift = (float) Math.sin(timeSec * 2.0 + phase * 6.283) * 0.18f;
@@ -316,16 +318,13 @@ final class NativeWeatherPass implements AutoCloseable {
         retireMeshes();
         rainMaterial = null;
         snowMaterial = null;
-        if (rainTexture != 0) {
-            long t = rainTexture;
+        SceneCleanup.runAll(() -> {
+            if (rainTexture != 0) scene.textures().destroy(rainTexture);
             rainTexture = 0;
-            try { scene.textures().destroy(t); } catch (RuntimeException ignored) {}
-        }
-        if (snowTexture != 0) {
-            long t = snowTexture;
+        }, () -> {
+            if (snowTexture != 0) scene.textures().destroy(snowTexture);
             snowTexture = 0;
-            try { scene.textures().destroy(t); } catch (RuntimeException ignored) {}
-        }
+        });
     }
 
     @Override

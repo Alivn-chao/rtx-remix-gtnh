@@ -6,6 +6,7 @@ package com.nvidia.rtxremix.core;
 
 import java.util.Locale;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 /**
  * Physical-shutter motion blur via Remix post-effects with DLSS Frame Generation
@@ -60,6 +61,9 @@ public final class CameraEffectsSettings {
     public static final String MAX_BLUR_KEY = "rtx.postfx.blurDiameterFraction";
 
     private final BiConsumer<String, String> configWriter;
+    private final Function<String, String> configReader;
+    private boolean enabledParent;
+    private boolean restoreChromatic, restoreVignette;
     private final boolean fgAdaptive;
 
     private int quality = DEFAULT_QUALITY;
@@ -79,11 +83,22 @@ public final class CameraEffectsSettings {
     private float angularSpeedDegreesPerSecond;
 
     public CameraEffectsSettings(BiConsumer<String, String> configWriter) {
-        this(configWriter, Boolean.parseBoolean(System.getProperty("rtxremix.motionBlur.fgAdaptive", "true")));
+        this(configWriter, key -> null);
+    }
+
+    public CameraEffectsSettings(BiConsumer<String, String> configWriter, Function<String, String> configReader) {
+        this(configWriter, configReader,
+                Boolean.parseBoolean(System.getProperty("rtxremix.motionBlur.fgAdaptive", "true")));
     }
 
     public CameraEffectsSettings(BiConsumer<String, String> configWriter, boolean fgAdaptive) {
+        this(configWriter, key -> null, fgAdaptive);
+    }
+
+    private CameraEffectsSettings(BiConsumer<String, String> configWriter, Function<String, String> configReader,
+                                  boolean fgAdaptive) {
         this.configWriter = configWriter;
+        this.configReader = configReader;
         this.fgAdaptive = fgAdaptive;
     }
 
@@ -197,15 +212,30 @@ public final class CameraEffectsSettings {
     }
 
     private void apply() {
-        boolean on = quality != OFF;
-        write(ENABLE_KEY, on ? "True" : "False");
-        write(MOTION_BLUR_KEY, on ? "True" : "False");
-        write(CHROMATIC_ABERRATION_KEY, "False");
-        write(VIGNETTE_KEY, "False");
-        if (!on) {
+        if (quality == OFF) {
+            write(MOTION_BLUR_KEY, "False");
+            if (enabledParent) {
+                write(ENABLE_KEY, "False");
+                if (restoreChromatic) write(CHROMATIC_ABERRATION_KEY, "True");
+                if (restoreVignette) write(VIGNETTE_KEY, "True");
+                enabledParent = false;
+            }
             writtenExposureFraction = -1.0f;
             return;
         }
+        // The parent switch also gates vignette and chromatic aberration. Only mask those
+        // effects when turning on a previously disabled parent, and restore their old flags.
+        if (!enabledParent && Boolean.FALSE.equals(readFlag(ENABLE_KEY))) {
+            restoreChromatic = Boolean.TRUE.equals(readFlag(CHROMATIC_ABERRATION_KEY));
+            restoreVignette = Boolean.TRUE.equals(readFlag(VIGNETTE_KEY));
+            enabledParent = true;
+        }
+        if (enabledParent) {
+            if (restoreChromatic) write(CHROMATIC_ABERRATION_KEY, "False");
+            if (restoreVignette) write(VIGNETTE_KEY, "False");
+        }
+        write(ENABLE_KEY, "True");
+        write(MOTION_BLUR_KEY, "True");
         write(SAMPLE_COUNT_KEY, Integer.toString(sampleCount(quality)));
         write(NOISE_SAMPLE_KEY, "True");
         write(JITTER_KEY, formatFloat(frameGeneration && fgAdaptive ? FG_JITTER_STRENGTH : 0.6f));
@@ -222,6 +252,17 @@ public final class CameraEffectsSettings {
     private void writeExposureFraction(float fraction) {
         writtenExposureFraction = fraction;
         write(SHUTTER_KEY, formatFloat(fraction));
+    }
+
+    private Boolean readFlag(String key) {
+        try {
+            String value = configReader.apply(key);
+            if ("1".equals(value) || "True".equalsIgnoreCase(value)) return true;
+            if ("0".equals(value) || "False".equalsIgnoreCase(value)) return false;
+        } catch (RuntimeException ignored) {
+            // Some paired runtimes do not expose every resolved option.
+        }
+        return null;
     }
 
     private void write(String key, String value) {

@@ -628,7 +628,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         shoreFoam = PRIMARY_SCENE ? new ShoreFoamPass(meshes, scene) : null;
         nativeWeather = PRIMARY_SCENE ? new NativeWeatherPass(meshes, scene) : null;
         volumetricQuality = new VolumetricQualitySettings(api::setConfigVariable);
-        cameraEffects = new CameraEffectsSettings(api::setConfigVariable);
+        cameraEffects = new CameraEffectsSettings(api::setConfigVariable, api::getConfigVariableResolved);
         renderOrigin = new RenderOrigin(this::moveRemixWorldOrigin);
         tessellatorColor = TESSELLATOR_RTX_COLOR && !PRIMARY_SCENE && !RemixClient.angelicaLoaded()
                 ? new TessellatorColorHandoff() : null;
@@ -1500,10 +1500,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.LOG.warn("RTX Remix water shore foam unavailable.", error);
             }
         }
+        nativeWeatherParticles = 0;
         if (nativeWeather != null && !nativeWeatherFailed) {
             try {
                 nativeWeatherParticles = nativeWeather.updateAndDraw(frame.minecraft().theWorld, camera,
-                        frame.partialTicks(), enabled(Option.NATIVE_WEATHER));
+                        frame.partialTicks(), enabled(Option.NATIVE_WEATHER) && !frame.minecraft().gameSettings.anaglyph);
             } catch (RuntimeException | LinkageError error) {
                 nativeWeatherFailed = true;
                 nativeWeather.clearWorld();
@@ -3854,7 +3855,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (gtswnWireless != null) gtswnWireless.releaseTextures(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.releaseTextures(); },
                 () -> { if (shoreFoam != null) shoreFoam.releaseTextures(); },
-                () -> { if (nativeWeather != null) nativeWeather.releaseTextures(); },
+                () -> {
+                    if (nativeWeather != null) nativeWeather.releaseTextures();
+                    nativeWeatherFailed = false;
+                },
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
     }
     @Override public void resetTerrainState() {
@@ -4009,6 +4013,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void queueGraphicsSettings(Map<GraphicsSettings.Option, String> values) {
         var updated = new EnumMap<GraphicsSettings.Option, String>(GraphicsSettings.Option.class);
         updated.putAll(values);
+        boolean reloadAtlas = false;
         for (var option : Option.values()) {
             if (!option.local()) continue;
             boolean explicit = updated.containsKey(option);
@@ -4029,16 +4034,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 frameGenPacing.setEnabled(Boolean.parseBoolean(value));
             } else if (option == Option.AUTO_PBR) {
                 boolean nextAutoPbr = Boolean.parseBoolean(value);
-                if (nextAutoPbr != RemixClient.wantsAutoPbr()) {
-                    RemixClient.setAutoPbrEnabled(nextAutoPbr);
-                    if (!previous.equals(value)) atlasRestitched();
-                }
+                boolean wasEnabled = RemixClient.wantsAutoPbr();
+                RemixClient.setAutoPbrEnabled(nextAutoPbr);
+                reloadAtlas |= wasEnabled != RemixClient.wantsAutoPbr();
             } else if (option == Option.AUTO_SSS) {
                 boolean nextAutoSss = Boolean.parseBoolean(value);
-                if (nextAutoSss != RemixClient.wantsAutoSss()) {
-                    RemixClient.setAutoSssEnabled(nextAutoSss);
-                    if (!previous.equals(value)) atlasRestitched();
-                }
+                boolean wasEnabled = RemixClient.wantsAutoSss();
+                RemixClient.setAutoSssEnabled(nextAutoSss);
+                reloadAtlas |= wasEnabled != RemixClient.wantsAutoSss();
             } else if (option == Option.NATIVE_NETHER_PORTAL) {
                 boolean nextPortal = Boolean.parseBoolean(value);
                 if (nextPortal != RemixClient.wantsNativeNetherPortal()) {
@@ -4060,6 +4063,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 }
             }
         }
+        if (reloadAtlas) atlasRestitched();
         // Let upstream rtx.conf (shadows=1.4) + rain/thunder option-layers own SHADOW_TONE
         // when the player has not explicitly customized it; default LOW_LIGHT_EV and SATURATION still apply.
         for (var option : List.of(GraphicsSettings.Option.LOW_LIGHT_EV, GraphicsSettings.Option.SATURATION)) {

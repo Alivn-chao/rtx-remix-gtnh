@@ -126,4 +126,32 @@ final class VisualOptToolsCoreTest {
         assertTrue(hist.onePercentLowFps() < hist.fps());
         assertTrue(hist.formatSummary("test").contains("1% Low"));
     }
+
+    @Test
+    void motionBlurDoesNotDisableExistingPostEffectsOrLeaveHiddenOnesActive() {
+        Map<String, String> flags = new HashMap<>();
+        flags.put(CameraEffectsSettings.ENABLE_KEY, "True");
+        flags.put(CameraEffectsSettings.CHROMATIC_ABERRATION_KEY, "True");
+        flags.put(CameraEffectsSettings.VIGNETTE_KEY, "False");
+        var cam = new CameraEffectsSettings(flags::put, flags::get);
+        cam.setQuality(CameraEffectsSettings.OFF);
+        cam.setQuality(CameraEffectsSettings.HIGH);
+        cam.setQuality(CameraEffectsSettings.OFF);
+        assertEquals("True", flags.get(CameraEffectsSettings.ENABLE_KEY));
+        assertEquals("True", flags.get(CameraEffectsSettings.CHROMATIC_ABERRATION_KEY));
+        assertEquals("False", flags.get(CameraEffectsSettings.VIGNETTE_KEY));
+        assertEquals("False", flags.get(CameraEffectsSettings.MOTION_BLUR_KEY));
+
+        flags.put(CameraEffectsSettings.ENABLE_KEY, "False");
+        flags.put(CameraEffectsSettings.VIGNETTE_KEY, "True");
+        cam.setQuality(CameraEffectsSettings.STANDARD);
+        cam.reapply();
+        assertEquals("True", flags.get(CameraEffectsSettings.ENABLE_KEY));
+        assertEquals("False", flags.get(CameraEffectsSettings.CHROMATIC_ABERRATION_KEY));
+        assertEquals("False", flags.get(CameraEffectsSettings.VIGNETTE_KEY));
+        cam.setQuality(CameraEffectsSettings.OFF);
+        assertEquals("False", flags.get(CameraEffectsSettings.ENABLE_KEY));
+        assertEquals("True", flags.get(CameraEffectsSettings.CHROMATIC_ABERRATION_KEY));
+        assertEquals("True", flags.get(CameraEffectsSettings.VIGNETTE_KEY));
+    }
 }

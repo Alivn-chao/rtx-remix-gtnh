@@ -14,8 +14,6 @@ import net.minecraft.util.ChatComponentText;
  * ({@code /rtxremix bench path <name>}).
  */
 final class BenchmarkSession {
-    private static final double DEFAULT_SECONDS = 15.0;
-
     private final FrameTimeHistogram histogram = new FrameTimeHistogram();
     private boolean active;
     private boolean trackCameraPath;
@@ -25,7 +23,10 @@ final class BenchmarkSession {
     private String lastSummary = "No benchmark completed yet.";
 
     String startTimed(double seconds) {
-        double clamped = Math.max(2.0, Math.min(300.0, seconds > 0 ? seconds : DEFAULT_SECONDS));
+        if (!Double.isFinite(seconds) || seconds <= 0.0) {
+            return "RTX Remix bench duration must be a positive finite number of seconds.";
+        }
+        double clamped = Math.max(2.0, Math.min(300.0, seconds));
         histogram.reset();
         active = true;
         trackCameraPath = false;
@@ -36,6 +37,9 @@ final class BenchmarkSession {
     }
 
     String startCameraPath(String pathName) {
+        if (CameraDirector.isControllingView()) {
+            return "RTX Remix bench cannot start a new path during camera playback.";
+        }
         String playResult = CameraDirector.handleCamCommand(new String[]{"cam", "play", pathName});
         if (!CameraDirector.isControllingView()) {
             return "RTX Remix bench path failed: " + playResult;
@@ -69,8 +73,8 @@ final class BenchmarkSession {
             histogram.add(nowNanos - lastFrameNanos);
         }
         lastFrameNanos = nowNanos;
-        boolean finished = (deadlineNanos > 0L && nowNanos >= deadlineNanos)
-                || (trackCameraPath && !CameraDirector.isControllingView());
+        boolean finished = trackCameraPath ? !CameraDirector.isControllingView()
+                : nowNanos - deadlineNanos >= 0L;
         if (finished) {
             String summary = stop();
             var mc = Minecraft.getMinecraft();

@@ -9,8 +9,8 @@ import java.util.Locale;
 
 /**
  * Allocation-free wall-clock frame-time histogram in 0.25 ms buckets up to 100 ms
- * (plus one overflow bucket), providing exact mean, min, max, P95, 1% low, and
- * 0.1% low FPS for in-game RTX benchmarking.
+ * (plus one overflow bucket). The mean and extremes are exact. Percentiles
+ * use bucket upper bounds, with the observed maximum for the overflow bucket.
  *
  * <p>Ported from upstream Community Edition {@code FrameTimeHistogram}.</p>
  */
@@ -68,11 +68,11 @@ public final class FrameTimeHistogram {
     public String formatSummary(String label) {
         if (count == 0) return "RTX Remix bench (" + label + "): 0 frames recorded.";
         return String.format(Locale.ROOT,
-                "RTX Remix bench [%s]: %d frames (%.1fs) | Avg %.1f FPS (%.2f ms) | 1%% Low %.1f FPS (P99 %.2f ms) | 0.1%% Low %.1f FPS (Max %.2f ms)",
-                label, count, totalNanos * 1.0e-9,
-                fps(), meanMillis(),
+                "RTX Remix bench [%s]: %d frames (%.1fs) | Avg %.1f FPS (%.2f ms) | P95 %.2f ms"
+                        + " | 1%% Low %.1f FPS (P99 %.2f ms) | 0.1%% Low %.1f FPS (P99.9 %.2f ms) | Max %.2f ms",
+                label, count, totalNanos * 1.0e-9, fps(), meanMillis(), percentileMillis(0.95),
                 onePercentLowFps(), percentileMillis(0.99),
-                pointOnePercentLowFps(), maxMillis());
+                pointOnePercentLowFps(), percentileMillis(0.999), maxMillis());
     }
 
     public void reset() {
