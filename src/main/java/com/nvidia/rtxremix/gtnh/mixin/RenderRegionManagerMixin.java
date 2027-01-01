@@ -100,14 +100,9 @@ public abstract class RenderRegionManagerMixin {
                             ByteBuffer.allocate(0), build.buildTime, translucentSnapshot, true);
                 }
                 var section = build.render;
-                boolean hasTranslucent = translucent != null;
-                long translucentSig = hasTranslucent ? CeleritasTranslucentCapture.translucentSignature(translucent) : 0L;
-                int translucentBuildTime = section instanceof CeleritasTerrainBuild version
-                        ? version.remixGtnh$prepareTranslucentUpload(build.buildTime, hasTranslucent, translucentSig)
-                        : build.buildTime;
                 RemixClient.capture(new TerrainSection(section.getOriginX(), section.getOriginY(),
-                        section.getOriginZ(), section, () -> released.get() || section.isDisposed(), opaqueComplete),
-                        build.buildTime, translucentBuildTime, buffers, translucent);
+                        section.getOriginZ(), section, () -> released.get() || section.isDisposed(), opaqueComplete), build.buildTime, buffers,
+                        translucent);
             }
         }
     }

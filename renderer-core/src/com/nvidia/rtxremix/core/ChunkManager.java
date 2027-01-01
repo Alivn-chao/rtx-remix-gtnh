@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
 
 /** Schedules captured sections and owns their native layers and placements. */
@@ -271,8 +272,13 @@ public final class ChunkManager<F, S, D, M> {
 
     public void accept(TerrainSection section, int buildTime, int translucentBuildTime,
             long bytes, long preparedBytes, Supplier<List<S>> copy) {
+        accept(section, buildTime, ignored -> translucentBuildTime, bytes, preparedBytes, copy);
+    }
+
+    public void accept(TerrainSection section, int buildTime, ToIntFunction<List<S>> translucentVersion,
+            long bytes, long preparedBytes, Supplier<List<S>> copy) {
         if (accepts(section, buildTime)) {
-            capture.accept(section, buildTime, translucentBuildTime, bytes, preparedBytes, copy);
+            capture.accept(section, buildTime, translucentVersion, bytes, preparedBytes, copy);
         }
     }
 

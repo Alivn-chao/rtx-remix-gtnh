@@ -57,17 +57,17 @@ public final class CapturedEntityGeometry {
 
     /** Base-level coverage of a point-sampled, standalone cutout texture or item atlas. */
     public static final class CutoutCoverage {
-        private static final int MAX_EXACT_ALPHA_SIDE = 256;
         private static final int MAX_FACE_TEXEL_SIDE = 256;
-        private static final int DEFAULT_ATLAS_CUTOUT_REF = 26;
         private static final float UV_EPS = 1.0e-5f;
         private static final int MAX_DEPTH_FLOATS = MAX_VERTICES * 6 * 9;
 
         private final int width, height;
         private final BitSet visible;
-        private final BitSet alphaCutout;
-        private final byte[] alpha;
-        private final int minAlpha;
+        // Binary rows cost a single bit per pixel. Keep exact bytes only on rows
+        // with intermediate alpha or animated coverage, including on large atlases.
+        private final byte[][] alpha;
+        private BitSet varying;
+        private int minAlpha = 255;
 
         public CutoutCoverage(ByteBuffer rgba, int width, int height) {
             if (width <= 0 || height <= 0 || width > rgba.remaining() / 4 / height) {
@@ -75,34 +75,59 @@ public final class CapturedEntityGeometry {
             }
             this.width = width;
             this.height = height;
-            int pixels = width * height;
-            visible = new BitSet(pixels);
-            boolean storeExact = width <= MAX_EXACT_ALPHA_SIDE && height <= MAX_EXACT_ALPHA_SIDE;
-            byte[] exact = storeExact ? new byte[pixels] : null;
-            BitSet cutout = storeExact ? null : new BitSet(pixels);
-            int min = 255;
-            int alphaOffset = rgba.position() + 3;
-            for (int i = 0; i < pixels; i++) {
-                byte a = rgba.get(alphaOffset + 4 * i);
-                int unsigned = a & 255;
-                if (unsigned != 0) visible.set(i);
-                if (unsigned < min) min = unsigned;
-                if (exact != null) {
-                    exact[i] = a;
-                } else if (unsigned > DEFAULT_ATLAS_CUTOUT_REF) {
-                    cutout.set(i);
+            visible = new BitSet(width * height);
+            alpha = new byte[height][];
+            int offset = rgba.position() + 3;
+            for (int y = 0; y < height; y++) {
+                boolean partial = false;
+                int row = y * width;
+                for (int x = 0; x < width; x++) {
+                    int a = rgba.get(offset + (row + x) * 4) & 255;
+                    if (a != 0) visible.set(row + x);
+                    if (a != 0 && a != 255) partial = true;
+                    minAlpha = Math.min(minAlpha, a);
+                }
+                if (partial) {
+                    byte[] exact = alpha[y] = new byte[width];
+                    for (int x = 0; x < width; x++) exact[x] = rgba.get(offset + (row + x) * 4);
                 }
             }
-            this.alpha = exact;
-            this.alphaCutout = cutout;
-            this.minAlpha = min;
+        }
+
+        /** Called while building the atlas, before publishing any cached mesh.
+         * Keep possibly visible colors, but only write depth shared by every frame.
+         * Missing host frame bytes make that sprite uncertain, not the whole atlas. */
+        public void includeFrame(int x, int y, int w, int h, int[] argb) {
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > width - w || y > height - h) return;
+            boolean unknown = argb == null || argb.length < w * h;
+            for (int row = y; row < y + h; row++) {
+                int start = row * width;
+                for (int col = x; col < x + w; col++) {
+                    int index = start + col;
+                    int old = minimum(col, row);
+                    int a = unknown ? 0 : argb[(row - y) * w + col - x] >>> 24;
+                    if (!unknown && old == a) continue;
+                    if (varying == null) varying = new BitSet();
+                    varying.set(index);
+                    if (alpha[row] == null) {
+                        byte[] exact = alpha[row] = new byte[width];
+                        for (int i = 0; i < width; i++) if (visible.get(start + i)) exact[i] = (byte) 255;
+                    }
+                    alpha[row][col] = (byte) Math.min(old, a);
+                    minAlpha = Math.min(minAlpha, a);
+                    if (unknown || a != 0) visible.set(index);
+                }
+            }
+        }
+
+        private int minimum(int x, int y) {
+            byte[] row = alpha[y];
+            if (row != null) return row[x] & 255;
+            return visible.get(y * width + x) ? 255 : 0;
         }
 
         private boolean isOpaqueTexel(int x, int y, int alphaRef) {
-            int index = y * width + x;
-            if (alpha != null) return (alpha[index] & 255) > alphaRef;
-            if (alphaRef >= DEFAULT_ATLAS_CUTOUT_REF && alphaCutout != null) return alphaCutout.get(index);
-            return visible.get(index);
+            return minimum(x, y) > alphaRef;
         }
 
         /** A single nonzero texel anywhere in the UV envelope keeps the entire part.
@@ -148,19 +173,12 @@ public final class CapturedEntityGeometry {
             int right = Math.max(left + 1, Math.min(width, (int) Math.ceil(maxU * width - UV_EPS)));
             int top = Math.max(0, Math.min(height - 1, (int) Math.floor(minV * height + UV_EPS)));
             int bottom = Math.max(top + 1, Math.min(height, (int) Math.ceil(maxV * height - UV_EPS)));
-            if (alpha == null) {
-                var bits = (alphaRef >= DEFAULT_ATLAS_CUTOUT_REF && alphaCutout != null) ? alphaCutout : visible;
-                for (int row = top; row < bottom; row++) {
-                    int first = bits.nextSetBit(row * width + left);
-                    if (first < 0) break;
-                    if (first < row * width + right) return false;
-                }
-                return true;
-            }
             for (int row = top; row < bottom; row++) {
-                int rowStart = row * width;
-                for (int col = left; col < right; col++) {
-                    if ((alpha[rowStart + col] & 255) > alphaRef) return false;
+                int start = row * width;
+                for (int i = visible.nextSetBit(start + left); i >= 0 && i < start + right;
+                        i = visible.nextSetBit(i + 1)) {
+                    if (varying != null && varying.get(i)) return false;
+                    if (minimum(i - start, row) > alphaRef) return false;
                 }
             }
             return true;
@@ -200,6 +218,7 @@ public final class CapturedEntityGeometry {
                 int bottom = constV
                         ? top + 1
                         : Math.max(top + 1, Math.min(height, (int) Math.ceil(maxV * height - UV_EPS)));
+                if (right - left > MAX_FACE_TEXEL_SIDE || bottom - top > MAX_FACE_TEXEL_SIDE) return true;
                 for (int row = top; row < bottom; row++) {
                     for (int col = left; col < right; col++) {
                         if (!isOpaqueTexel(col, row, alphaRef)) return true;

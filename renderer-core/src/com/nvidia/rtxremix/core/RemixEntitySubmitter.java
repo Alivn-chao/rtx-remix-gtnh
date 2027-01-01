@@ -249,7 +249,7 @@ public final class RemixEntitySubmitter<T> {
 
     private Object uploadEntityDepth(CapturedEntityGeometry geometry,
             CapturedEntityGeometry.CutoutCoverage coverage, int alphaRef) {
-        if (coverage != null && alphaRef >= 0 && coverage.hasTransparentHoles(geometry, alphaRef)) {
+        if (coverage != null && alphaRef >= 0) {
             float[] opaquePositions = coverage.buildOpaqueDepthPositions(geometry, alphaRef);
             return opaquePositions == null ? null : uploader.uploadDepthPositions(opaquePositions, depthHost::uploadDepth);
         }

@@ -154,4 +154,17 @@ final class VisualOptToolsCoreTest {
         assertEquals("True", flags.get(CameraEffectsSettings.CHROMATIC_ABERRATION_KEY));
         assertEquals("True", flags.get(CameraEffectsSettings.VIGNETTE_KEY));
     }
+
+    @Test
+    void biomeTintedGrassCardsKeepCutoutLightingWithoutSyntheticThinTransmission() {
+        for (String sprite : List.of("tallgrass", "fern", "double_plant_grass_top", "double_plant_grass_bottom",
+                "double_plant_fern_top", "double_plant_fern_bottom", "blocks/TALLGRASS", "short_grass")) {
+            assertNull(AutoPbrClassifier.classifySubsurface("minecraft", sprite), sprite);
+        }
+        assertNotNull(AutoPbrClassifier.classify("minecraft", "tallgrass"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "leaves_spruce"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "double_plant_sunflower_front"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("biomesoplenty", "spectralfern"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "wheat_stage_7"));
+    }
 }

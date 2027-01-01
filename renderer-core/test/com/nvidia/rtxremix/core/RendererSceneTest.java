@@ -799,4 +799,56 @@ class RendererSceneTest {
     }
 
     private record Placement(float x, float y, float z, int category, long blend) {}
+
+    @Test
+    void shaderTextureReplacementWaitsForPlacementsThenReleasesMeshMaterialAndTextureInOrder() {
+        var f = new Fixture(false);
+        var assets = new ShaderMeshCache(f.scene.textures());
+        long tex = f.scene.textures().createFromFile("animation");
+        assets.imported(7, tex, 4096);
+        var key = new ShaderMeshCache.MaterialKey(tex, false, 0xffaa00);
+        var material = f.scene.entityMaterials().create(MaterialInfo.builder().albedoTexture(tex).build());
+        assets.store(key, material);
+        var meshInfo = new MeshInfo(1);
+        meshInfo.surfaces = new MeshInfoSurfaceTriangles[]{new MeshInfoSurfaceTriangles()};
+        var mesh = f.scene.entities().create(meshInfo, List.of(material), 256);
+        var vao = new Object();
+        var geometry = new ShaderMeshCache.MeshKey(vao, 8, 9, 6, material, 15);
+        assets.store(geometry, mesh);
+        var placement = f.scene.entities().newInstance();
+        placement.show(mesh, new Transform(), 0, 0);
+        assets.invalidate(7);
+        assertEquals(0, assets.imported(7));
+        assertSame(material, assets.find(key));
+        assertNull(assets.find(new ShaderMeshCache.MaterialKey(tex + 1, false, key.rgb())));
+        assertNull(assets.find(new ShaderMeshCache.MeshKey(vao, 8, 99, 6, material, 15)));
+        assets.endFrame();
+        assertTrue(f.scene.textures().isLive(tex));
+        assertSame(mesh, assets.find(geometry));
+        assets.endFrame();
+        assertEquals(List.of("create", "add"), f.calls);
+        placement.close();
+        assets.endFrame();
+        assertNull(assets.find(geometry));
+        assertNull(assets.find(key));
+        assertFalse(f.scene.textures().isLive(tex));
+        assets.clear();
+        assertEquals(List.of("create", "add", "remove", "destroy mesh", "destroy material", "destroy texture"),
+                f.calls);
+    }
+
+    @Test
+    void shaderImportsStayBoundedAndCanBeReclaimedWithoutUploadingAMesh() {
+        var fixture = new Fixture(false);
+        var assets = new ShaderMeshCache(fixture.scene.textures());
+        assertFalse(assets.fits(Integer.MAX_VALUE));
+        assertFalse(assets.fitsTexture(Integer.MAX_VALUE));
+        long handle = fixture.scene.textures().createFromFile("unused");
+        assets.imported(31, handle, 64 * 1024 * 1024);
+        assertFalse(assets.fitsTexture(65 * 1024 * 1024));
+        assets.clear();
+        assertEquals(0, assets.imported(31));
+        assertTrue(assets.fitsTexture(65 * 1024 * 1024));
+        assertEquals(List.of("destroy texture"), fixture.calls);
+    }
 }

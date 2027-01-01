@@ -49,4 +49,22 @@ final class ModEffectsHostTest {
         assertEquals(EntitySurface.Mode.DOUSED,
                 WorldEntityCapture.classifySurfaceMode("plain-object", false, true, true));
     }
+
+    @Test
+    void validatesTheRealIndexedDrawBeforeTranscoding() {
+        var indices = java.nio.ByteBuffer.allocate(24);
+        for (int i : new int[]{2, 3, 1, 1, 3, 0}) indices.putInt(i);
+        indices.flip();
+        assertTrue(ShaderVaoScene.validIndices(indices, 6, 4, 4));
+        assertEquals(0, indices.position());
+        assertFalse(ShaderVaoScene.validIndices(indices, 6, 4, 3));
+        indices.putInt(4, -1);
+        assertFalse(ShaderVaoScene.validIndices(indices, 6, 4, 4));
+        assertFalse(ShaderVaoScene.validIndices(indices, 9, 4, 4));
+        assertFalse(ShaderVaoScene.validIndices(indices, 5, 4, 4));
+        var unsigned = java.nio.ByteBuffer.allocate(6).putShort((short) 0xffff)
+                .putShort((short) 0).putShort((short) 1).flip();
+        assertTrue(ShaderVaoScene.validIndices(unsigned, 3, 2, 65536));
+        assertFalse(ShaderVaoScene.validIndices(unsigned, 3, 2, 65535));
+    }
 }

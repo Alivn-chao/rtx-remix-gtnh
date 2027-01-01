@@ -60,5 +60,6 @@ public abstract class CeleritasSectionVersionMixin implements CeleritasTerrainBu
             remixGtnh$hasTranslucentSignature = false;
             remixGtnh$translucentSignature = 0L;
         }
+        remixGtnh$pendingBuild = Integer.MIN_VALUE;
     }
 }

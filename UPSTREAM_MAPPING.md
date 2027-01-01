@@ -1,5 +1,22 @@
 # 上游源码映射与差异审计
 
+## 2027-01-02 · 7b73527 独立复核
+
+### Upstream Reference / Reference Files
+
+- NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，C API 0.19.0、实测 runtime remix-main+2555bbc3。renderer-core/src/com/nvidia/rtxremix 下 minecraft/texture/BlockTextureManager.buildAtlasSSS、AtlasAnimationForwarder、minecraft/terrain/BlockMeshBuilder、core/terrain/TerrainMaterialSet、minecraft/entity/RemixEntitySubmitter.endFrame 和 invalidateMaterialTexture。
+- NVIDIAGameWorks/dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308` 为公开参考，src/dxvk/rtx_render/rtx_spatially_hashed_radiance_cache.h 的 queryForThinOpaquePrimaryView、shaders/rtx/pass/sharc/sharc_integrator_utilities.slangh 的 queryThinOpaquePrimaryRadiance。空间缓存可影响薄材质，配对二进制的具体历史行为尚未独立证实。
+- GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972` 的 rendering/celeritas/AngelicaChunkBuilderMeshingTask、celeritas/features/textures/MixinTextureMap 的 assignGutters、features/mipmaps/MixinTextureAtlasSprite 的 uploadPaddedFrame、utils/SpritePadding.uploadPadded。GTNewHorizons/GT5-Unofficial `ce34dd2936a93ef72e6e333b15e5cbf5508215d8` 的 gregtech/api/render/RenderOverlay.set、common/render/GTRenderedTexture 与 shader/ShaderHandle.use、uploadModel。
+- GTNewHorizons/GTNHLib `3dc140a3503520a555db0fb6fb03620ed604caea` 的 client/renderer/vao/IndexedVAO.draw 和 IndexBuffer。GTNewHorizons/VendingMachine `d8c97f250a97609e653c4330ec5a465ebc718ff5` 的 blocks/MTEVendingMachine.getTexture、api/enums/Textures、util/OverlayHelper.setVMOverlay。GTNewHorizons/SimpleSkinBackport `a28893417b2c4a341fb6255a93937b9272699b07` 的 client/SkinLayers.draw、render。Nxer/Twist-Space-Technology-Mod `4ef8b496ce7c59f7d5ccaf3edd5c01550a9e36b9` 的 client/render/MiracleTopRenderer。
+
+### Porting Strategy / Required Differences
+
+B 类沿用上游图集、材质和资源释放顺序。C 类适配旧版压缩顶点、物品裁切深度和动画覆盖，无法证实覆盖时保留宿主回退。E 类处理 GT 目标格跨段、GTNHLib 自定义索引与动态着色、原版草自动散射。待宿主提供等效分层、深度、原生网格及材质信息后移除对应适配。后续售货机专用拼接是实验，尚未解决带边框上传，不能据此关闭问题。
+
+### Tests
+
+组合构建 JVM 245 + 440 全通过，reobfJar 成功。一次隔离客户端共十张图，夜草远近未见大面积黄亮，售货机三张仍有空洞。未复验用户原存档或 TST/GTNL 大型基地，未测性能。
+
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
 ## 2027-01-01 P0 深度复用、视觉选项和 GTSWN 缓存集成

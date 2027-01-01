@@ -1152,17 +1152,34 @@ final class WorldEntityCapture {
         return itemAtlasAlbedo(glTex);
     }
 
+    private static void includeItemFrames(CutoutCoverage coverage, TextureMapAccessor atlas) {
+        for (var sprite : atlas.remixGtnh$sprites().values()) {
+            if (sprite == null || sprite.getFrameCount() < 2) continue;
+            int x = sprite.getOriginX(), y = sprite.getOriginY();
+            int w = sprite.getIconWidth(), h = sprite.getIconHeight();
+            for (int i = 0; i < sprite.getFrameCount(); i++) {
+                int[] frame = null;
+                try {
+                    int[][] levels = sprite.getFrameTextureData(i);
+                    if (levels != null && levels.length > 0) frame = levels[0];
+                } catch (RuntimeException | LinkageError ignored) {
+                    // Some animated sprites do not retain CPU copies of every frame.
+                }
+                coverage.includeFrame(x, y, w, h, frame);
+                if (frame == null) break;
+            }
+        }
+    }
+
     private enum TextureUse { ITEM_ATLAS, WORLD, HAND }
 
-    private Texture uploadTexture(int glTexture, int width, int height, TextureUse use,
-            HandTextureSource source, Texture existing) {
-        int bytes = width * height * 4;
+    /** Isolate texture readback from pixel packing left by the current TESR. */
+    static void readRgba(int glTexture, ByteBuffer pixels) {
         int packBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         int alignment = glGetInteger(GL_PACK_ALIGNMENT);
         int rowLength = glGetInteger(GL_PACK_ROW_LENGTH);
         int skipRows = glGetInteger(GL_PACK_SKIP_ROWS);
         int skipPixels = glGetInteger(GL_PACK_SKIP_PIXELS);
-        var pixels = MemoryUtil.memAlloc(bytes);
         try {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -1170,6 +1187,21 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        } finally {
+            glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+            glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
+            glPixelStorei(GL_PACK_SKIP_ROWS, skipRows);
+            glPixelStorei(GL_PACK_SKIP_PIXELS, skipPixels);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
+        }
+    }
+
+    private Texture uploadTexture(int glTexture, int width, int height, TextureUse use,
+            HandTextureSource source, Texture existing) {
+        int bytes = width * height * 4;
+        var pixels = MemoryUtil.memAlloc(bytes);
+        try {
+            readRgba(glTexture, pixels);
             var coverage = existing != null ? existing.coverage()
                     : new CutoutCoverage(pixels, width, height);
             int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
@@ -1189,6 +1221,7 @@ final class WorldEntityCapture {
                     try {
                         itemAnimations.bindItems(glTexture, handle, width, height, albedoFormat,
                                 itemPbr, accessor.remixGtnh$sprites().values());
+                    includeItemFrames(coverage, accessor);
                     } catch (RuntimeException | LinkageError error) {
                         itemAnimations.invalidate();
                         RemixClient.LOG.warn("RTX Remix item animation unavailable, retaining the initial frame.", error);
@@ -1206,11 +1239,6 @@ final class WorldEntityCapture {
             }
             return new Texture(handle, pbr == null ? bytes : bytes * 2, coverage, use == TextureUse.HAND, pbr);
         } finally {
-            glPixelStorei(GL_PACK_ALIGNMENT, alignment);
-            glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
-            glPixelStorei(GL_PACK_SKIP_ROWS, skipRows);
-            glPixelStorei(GL_PACK_SKIP_PIXELS, skipPixels);
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
             MemoryUtil.memFree(pixels);
         }
     }

@@ -1,5 +1,9 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2027-01-02 · 7b73527 独立复核
+
+接手 `codex/fix-vending-night-grass` 最新提交，末笔为未通过实机的售货机实验，可替换。优先重放 Angelica 2.2.53 的 SpritePadding.uploadPadded → TextureUtilMixin → AtlasAnimations。mip 4 下 16×16 内区外加每边 16，位置各减 16，外区 48×48 可能绕过 VendingPanel.albedo 和按原点查找的发光动画。检查普通和带边上传、完整四帧、独立发光遮罩与非目标图标。再核对 GT 面板几何及同面覆盖、夜间树叶花朵暂亮和剩余模组特效。一次隔离启动已用完，继续离线，不动正式 293、存档与主线。
+
 > [本地七轮优化记录](LOCAL_2555BBC3.md) · 历次交接和复核结果按日期记录。
 
 ## 2027-01-01 · P0 与视觉工具复核

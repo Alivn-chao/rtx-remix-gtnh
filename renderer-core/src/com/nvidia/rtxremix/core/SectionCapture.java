@@ -9,6 +9,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
 
 /** Queues loader snapshots and schedules CPU preparation and render-thread uploads. */
@@ -70,6 +71,11 @@ public final class SectionCapture<T> implements AutoCloseable {
     /** The loader copies its capture buffers only when a snapshot fits. */
     public void accept(TerrainSection section, int buildTime, int translucentBuildTime,
             long bytes, long preparedBytes, Supplier<List<T>> copy) {
+        accept(section, buildTime, ignored -> translucentBuildTime, bytes, preparedBytes, copy);
+    }
+
+    public void accept(TerrainSection section, int buildTime, ToIntFunction<List<T>> translucentVersion,
+            long bytes, long preparedBytes, Supplier<List<T>> copy) {
         // Splitting or publishing can call back into the loader and change the nearest batch.
         batchSize = 0;
         long key = section.key();
@@ -78,7 +84,10 @@ public final class SectionCapture<T> implements AutoCloseable {
             pressure.defer(section, buildTime);
             return;
         }
-        pending.put(key, new Snapshot<>(section, buildTime, translucentBuildTime, copy.get(), bytes, preparedBytes));
+        // Classify only accepted captures. A deferred build has no proven translucent ownership.
+        var surfaces = copy.get();
+        pending.put(key, new Snapshot<>(section, buildTime, translucentVersion.applyAsInt(surfaces),
+                surfaces, bytes, preparedBytes));
         this.bytes += bytes;
         if (pressure != null) pressure.accepted(key);
     }

@@ -579,11 +579,6 @@ public final class RemixClient {
 
     public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces,
             CeleritasTranslucentCapture.Input translucent) {
-        capture(section, buildTime, buildTime, surfaces, translucent);
-    }
-
-    public static void capture(TerrainSection section, int buildTime, int translucentBuildTime,
-            List<TerrainScene.RawSurface> surfaces, CeleritasTranslucentCapture.Input translucent) {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
@@ -615,7 +610,7 @@ public final class RemixClient {
                     else session.failWater(error);
                 }
             }
-            session.terrain.accept(section, buildTime, translucentBuildTime, surfaces, mc.theWorld, WATER_ENABLED);
+            session.terrain.accept(section, buildTime, surfaces, mc.theWorld, WATER_ENABLED);
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }

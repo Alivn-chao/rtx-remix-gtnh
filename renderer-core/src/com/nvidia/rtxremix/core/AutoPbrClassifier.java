@@ -382,6 +382,17 @@ public final class AutoPbrClassifier {
         int slash = p.lastIndexOf('/');
         if (slash >= 0 && slash + 1 < p.length()) leaf = p.substring(slash + 1);
 
+        // Grass cards are grayscale, tinted per vertex by the biome. The thin-opaque
+        // cache samples a separate, untinted transmission texture at distance. Never
+        // replace the biome with a constant yellow-green scattering lobe. An authored
+        // _s/_sss profile is selected before this procedural fallback.
+        if (dom.equals("minecraft") && switch (leaf) {
+            case "tallgrass", "short_grass", "fern",
+                    "double_plant_grass_bottom", "double_plant_grass_top",
+                    "double_plant_fern_bottom", "double_plant_fern_top",
+                    "tall_grass_bottom", "tall_grass_top", "large_fern_bottom", "large_fern_top" -> true;
+            default -> false;
+        }) return null;
         if (isFoliagePath(dom, p, leaf)) return SSS_FOLIAGE;
         if (containsAny(p, "tallgrass", "fern", "vine", "sapling", "double_plant", "reeds", "sugar_cane",
                 "lilypad", "waterlily", "bush", "clover", "moss", "foliage")) {

@@ -208,4 +208,46 @@ class CapturedEntityGeometryTest {
             assertTrue(slicePos[i + 1] >= 0.4999f, "Side slice depth leaked into transparent half y=" + slicePos[i + 1]);
         }
     }
+
+    @Test
+    void largeAtlasUsesTheActualAlphaReferenceForCoverageAndShapeDepth() {
+        int width = 512;
+        var pixels = ByteBuffer.allocate(width * 4);
+        pixels.put(3, (byte) 90).put(7, (byte) 15).put(11, (byte) 255);
+        var coverage = new CapturedEntityGeometry.CutoutCoverage(pixels, width, 1);
+        var first = makeUvQuad(0, 0, 1f / width, 1);
+        assertTrue(coverage.empty(first, 90));
+        assertFalse(coverage.empty(first, 89));
+        assertTrue(coverage.hasTransparentHoles(first, 127));
+        assertFalse(coverage.hasTransparentHoles(first, 26));
+        var second = makeUvQuad(1f / width, 0, 2f / width, 1);
+        assertTrue(coverage.empty(second, 16));
+        assertFalse(coverage.empty(second, 14));
+        assertTrue(coverage.hasTransparentHoles(second, 16));
+        var entire = makeUvQuad(0, 0, 3f / width, 1);
+        var depth = coverage.buildOpaqueDepthPositions(entire, 127);
+        assertEquals(18, depth.length);
+        for (int i = 0; i < depth.length; i += 3) assertTrue(depth[i] >= 0.6666f);
+    }
+
+    @Test
+    void animatedSpritesPreserveAllVisibleFramesAndOnlyOccludeAtStablePixels() {
+        var pixels = ByteBuffer.allocate(4 * 4);
+        pixels.put(7, (byte) 255).put(11, (byte) 255).put(15, (byte) 255);
+        var coverage = new CapturedEntityGeometry.CutoutCoverage(pixels, 4, 1);
+        var left = makeUvQuad(0, 0, 0.25f, 1);
+        var middle = makeUvQuad(0.25f, 0, 0.5f, 1);
+        assertTrue(coverage.empty(left, 26));
+        coverage.includeFrame(0, 0, 3, 1, new int[]{0xffffffff, 0, 0xffffffff});
+        assertFalse(coverage.empty(left, 26));
+        assertFalse(coverage.empty(middle, 26));
+        assertTrue(coverage.hasTransparentHoles(middle, 26));
+        var depth = coverage.buildOpaqueDepthPositions(makeUvQuad(0, 0, 1, 1), 26);
+        assertEquals(18, depth.length);
+        for (int i = 0; i < depth.length; i += 3) assertTrue(depth[i] >= 0.5f);
+        coverage.includeFrame(2, 0, 1, 1, null);
+        assertFalse(coverage.empty(makeUvQuad(0.5f, 0, 0.75f, 1), 26));
+        assertTrue(coverage.hasTransparentHoles(makeUvQuad(0.5f, 0, 0.75f, 1), 26));
+        assertFalse(coverage.hasTransparentHoles(makeUvQuad(0.75f, 0, 1, 1), 26));
+    }
 }

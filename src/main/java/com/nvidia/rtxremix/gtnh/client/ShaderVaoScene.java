@@ -32,6 +32,9 @@ import com.nvidia.rtxremix.core.RendererScene;
 import com.nvidia.rtxremix.core.RetainedEntityPartRegistry;
 import com.nvidia.rtxremix.core.SceneCamera;
 import com.nvidia.rtxremix.core.SceneCleanup;
+import com.nvidia.rtxremix.core.ShaderMeshCache;
+import com.nvidia.rtxremix.core.ShaderMeshCache.MaterialKey;
+import com.nvidia.rtxremix.core.ShaderMeshCache.MeshKey;
 import me.eigenraven.lwjgl3ify.api.Lwjgl3Aware;
 import net.minecraft.client.Minecraft;
 import net.minecraft.tileentity.TileEntity;
@@ -46,10 +49,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.IntToLongFunction;
@@ -70,7 +71,6 @@ final class ShaderVaoScene implements AutoCloseable {
     private static final boolean ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableShaderVao");
     private static final int MAX_PARTS = 128;
     private static final int MAX_VERTICES = 1_500_000;
-    private static final int MAX_CACHED_TEXTURES = 64;
     private static final float EMISSIVE_INTENSITY = 4.5f;
     private static final AtomicLong NEXT_HASH = new AtomicLong((1L << 55) + 0x9100L);
 
@@ -79,9 +79,7 @@ final class ShaderVaoScene implements AutoCloseable {
     private final Function<RemixMaterialStore, Material> blockAtlasMaterialFactory;
     private final IntToLongFunction blockAtlasAlbedoLookup;
     private final RetainedEntityPartRegistry<Object, RemixMeshStore.Instance> retained;
-    private final Map<MeshKey, CachedVaoMesh> cachedMeshes = new HashMap<>();
-    private final Map<Integer, Long> glTextures = new HashMap<>();
-    private final Map<MaterialKey, Material> emissiveMaterials = new HashMap<>();
+    private final ShaderMeshCache assets;
     private final IdentityHashMap<Object, Integer> frameSlots = new IdentityHashMap<>();
     private final ArrayList<CapturedPart> captured = new ArrayList<>();
     private final Transform nativeTransform = new Transform();
@@ -102,6 +100,7 @@ final class ShaderVaoScene implements AutoCloseable {
             IntToLongFunction blockAtlasAlbedoLookup) {
         this.meshUploader = meshUploader;
         this.scene = scene;
+        this.assets = new ShaderMeshCache(scene.textures());
         this.blockAtlasMaterialFactory = blockAtlasMaterialFactory;
         this.blockAtlasAlbedoLookup = blockAtlasAlbedoLookup;
         this.retained = new RetainedEntityPartRegistry<>(RemixMeshStore.Instance::close);
@@ -128,7 +127,7 @@ final class ShaderVaoScene implements AutoCloseable {
         Material material = resolveMaterial(style, glTex, blockAtlasAlbedo, tintAbgr);
         if (material == null) return false;
 
-        CachedVaoMesh mesh = resolveVaoMesh(vao, shaderHandle, material, tintAbgr);
+        Mesh mesh = resolveVaoMesh(vao, shaderHandle, material, tintAbgr);
         if (mesh == null) return false;
 
         int slot = frameSlots.merge(owner, 1, Integer::sum) - 1;
@@ -149,17 +148,18 @@ final class ShaderVaoScene implements AutoCloseable {
             if (part.owner() instanceof TileEntity tile) {
                 if (tile.getWorldObj() != world || tile.isInvalid()) continue;
             }
-            if (!part.mesh().nativeMesh().available()) continue;
+            if (!part.mesh().available()) continue;
             writeTransform(part, originX, originZ);
             var instance = retained.retain(part.owner(), part.slot(), scene.entities()::newInstance);
             if (part.doubleSided()) {
-                instance.showDoubleSided(part.mesh().nativeMesh(), nativeTransform, part.category(), part.blendPtr());
+                instance.showDoubleSided(part.mesh(), nativeTransform, part.category(), part.blendPtr());
             } else {
-                instance.show(part.mesh().nativeMesh(), nativeTransform, part.category(), part.blendPtr());
+                instance.show(part.mesh(), nativeTransform, part.category(), part.blendPtr());
             }
             parts++;
         }
         retained.endFrame();
+        assets.endFrame();
         captured.clear();
         frameSlots.clear();
         if (parts > 0 && !loggedActive) {
@@ -170,11 +170,7 @@ final class ShaderVaoScene implements AutoCloseable {
     }
 
     void invalidateTexture(int glTexId) {
-        Long old = glTextures.remove(glTexId);
-        if (old != null && old != 0L) {
-            try { scene.textures().destroy(old); } catch (RuntimeException ignored) {}
-            emissiveMaterials.entrySet().removeIf(e -> e.getKey().glTex() == glTexId);
-        }
+        assets.invalidate(glTexId);
     }
 
     void discardCapture() {
@@ -185,29 +181,21 @@ final class ShaderVaoScene implements AutoCloseable {
     void clearWorld() {
         discardCapture();
         retained.clear();
+        assets.clear();
     }
 
     void releaseTextures() {
-        discardCapture();
-        cachedMeshes.clear();
-        emissiveMaterials.clear();
+        clearWorld();
         blockAtlasMaterial = null;
-        for (long tex : glTextures.values()) {
-            if (tex != 0L) {
-                try { scene.textures().destroy(tex); } catch (RuntimeException ignored) {}
-            }
-        }
-        glTextures.clear();
         if (whiteTexture != 0L) {
-            long t = whiteTexture;
+            scene.textures().destroy(whiteTexture);
             whiteTexture = 0L;
-            try { scene.textures().destroy(t); } catch (RuntimeException ignored) {}
         }
     }
 
     @Override
     public void close() {
-        SceneCleanup.runAll(this::clearWorld, this::releaseTextures, () -> {
+        SceneCleanup.runAll(this::releaseTextures, () -> {
             if (alphaEmissiveBlend != null) {
                 alphaEmissiveBlend.freeNative();
                 alphaEmissiveBlend = null;
@@ -235,12 +223,14 @@ final class ShaderVaoScene implements AutoCloseable {
         }
         boolean blended = style == ShaderVaoStyle.EMISSIVE_BLENDED;
         long albedoHandle = blockAtlasAlbedo != 0L ? blockAtlasAlbedo : resolveGlTexture(glTex);
-        if (albedoHandle == 0L) albedoHandle = ensureWhiteTexture();
-        int matKeyTex = blockAtlasAlbedo != 0L ? -1 : glTex;
+        if (albedoHandle == 0L) {
+            if (glTex > 0) return null; // A failed texture import must not substitute a glowing white mesh.
+            albedoHandle = ensureWhiteTexture();
+        }
         // Quantize tint RGB slightly into material key so subtle pulse variations don't spam materials.
         int qTint = quantizeRgb(tintAbgr);
-        var key = new MaterialKey(matKeyTex, blended, qTint);
-        Material cached = emissiveMaterials.get(key);
+        var key = new MaterialKey(albedoHandle, blended, qTint);
+        Material cached = assets.find(key);
         if (cached != null) return cached;
 
         float r = (qTint & 0xFF) / 255.0f;
@@ -266,22 +256,23 @@ final class ShaderVaoScene implements AutoCloseable {
                 .filterMode(1)
                 .opaqueExt(opaqueBuilder.build())
                 .build());
-        emissiveMaterials.put(key, created);
+        assets.store(key, created);
         return created;
     }
 
     private long resolveGlTexture(int glTex) {
         if (glTex <= 0) return 0L;
-        Long existing = glTextures.get(glTex);
-        if (existing != null) return existing;
-        if (glTextures.size() >= MAX_CACHED_TEXTURES || !glIsTexture(glTex)) return 0L;
+        long existing = assets.imported(glTex);
+        if (existing != 0L) return existing;
+        if (!glIsTexture(glTex)) return 0L;
         int w = glGetTextureLevelParameteri(glTex, 0, GL_TEXTURE_WIDTH);
         int h = glGetTextureLevelParameteri(glTex, 0, GL_TEXTURE_HEIGHT);
         if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return 0L;
         int bytes = w * h * 4;
+        if (!assets.fitsTexture(bytes)) return 0L;
         ByteBuffer pixels = MemoryUtil.memAlloc(bytes);
         try {
-            glGetTextureImage(glTex, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            WorldEntityCapture.readRgba(glTex, pixels);
             pixels.position(0).limit(bytes);
             long handle = scene.textures().createFromMemory(TextureFromMemoryInfo.builder()
                     .hash(NEXT_HASH.getAndIncrement())
@@ -290,7 +281,7 @@ final class ShaderVaoScene implements AutoCloseable {
                     .purpose(TexturePurpose.COLOR)
                     .pixelData(pixels)
                     .build());
-            glTextures.put(glTex, handle);
+            assets.imported(glTex, handle, bytes);
             return handle;
         } catch (RuntimeException | LinkageError ignored) {
             return 0L;
@@ -317,7 +308,7 @@ final class ShaderVaoScene implements AutoCloseable {
         }
     }
 
-    private CachedVaoMesh resolveVaoMesh(IVertexArrayObject vao, Object shaderHandle,
+    private Mesh resolveVaoMesh(IVertexArrayObject vao, Object shaderHandle,
             Material material, int tintAbgr) {
         IVertexBuffer vbo = vao.getVBO();
         if (vbo == null) return null;
@@ -327,10 +318,12 @@ final class ShaderVaoScene implements AutoCloseable {
 
         // Quantize alpha into cache key for translucent shells whose opacity is driven by u_Tint.a.
         int alphaBucket = ((tintAbgr >>> 24) & 0xFF) >>> 4;
-        var key = new MeshKey(System.identityHashCode(vao), vboId, reportedCount,
-                System.identityHashCode(material), alphaBucket);
-        var cached = cachedMeshes.get(key);
-        if (cached != null && cached.nativeMesh().available()) return cached;
+        IndexBuffer ebo = vao instanceof IndexedVAO indexed ? indexed.getEBO() : null;
+        if (vao instanceof IndexedVAO && (ebo == null || ebo.getId() <= 0)) return null;
+        var key = new MeshKey(vao, vboId, ebo == null ? 0 : ebo.getId(), reportedCount, material, alphaBucket);
+        var cached = assets.find(key);
+        if (cached != null && cached.available()) return cached;
+        if (!assets.fits(reportedCount)) return null;
 
         var layout = inspectLayout(vbo.getVertexFormat(), readShaderLayout(shaderHandle));
         if (layout == null || !glIsBuffer(vboId)) return null;
@@ -339,26 +332,12 @@ final class ShaderVaoScene implements AutoCloseable {
         int vboVertices = bufferBytes / layout.stride();
         int drawMode = vbo.getDrawMode();
 
-        boolean indexedQuads = vao instanceof IndexedVAO && drawMode == GL_TRIANGLES
-                && vboVertices % 4 == 0 && (vboVertices / 4) * 6 == reportedCount;
-        Topology topology;
-        int uploadVertexCount;
-        IndexBuffer generalEbo = null;
-        if (indexedQuads) {
-            topology = Topology.QUADS;
-            uploadVertexCount = vboVertices;
-        } else if (vao instanceof IndexedVAO indexed && drawMode == GL_TRIANGLES && reportedCount % 3 == 0) {
-            generalEbo = indexed.getEBO();
-            if (generalEbo == null || generalEbo.getId() <= 0 || !glIsBuffer(generalEbo.getId())) return null;
-            topology = Topology.TRIANGLES;
-            uploadVertexCount = reportedCount;
-        } else {
-            topology = drawMode == GL_QUADS ? Topology.QUADS : drawMode == GL_TRIANGLES ? Topology.TRIANGLES : null;
-            uploadVertexCount = Math.min(reportedCount, vboVertices);
-            if (topology == null || uploadVertexCount <= 0 || uploadVertexCount % topology.verticesPerFace() != 0) {
-                return null;
-            }
-        }
+        // An indexed draw is not necessarily a quad list, even at a 6:4 index/vertex
+        // ratio. Honor its winding and arbitrary shared vertices exactly.
+        Topology topology = drawMode == GL_TRIANGLES ? Topology.TRIANGLES
+                : drawMode == GL_QUADS && ebo == null ? Topology.QUADS : null;
+        if (topology == null || reportedCount % topology.verticesPerFace() != 0
+                || (ebo == null ? reportedCount > vboVertices : !glIsBuffer(ebo.getId()))) return null;
 
         ByteBuffer raw = MemoryUtil.memAlloc(bufferBytes);
         ByteBuffer rawIndices = null;
@@ -367,24 +346,25 @@ final class ShaderVaoScene implements AutoCloseable {
             raw.position(0).limit(bufferBytes);
             raw.order(ByteOrder.LITTLE_ENDIAN);
             int indexDataSize = 0;
-            if (generalEbo != null) {
-                indexDataSize = generalEbo.getDataSize();
+            if (ebo != null) {
+                indexDataSize = ebo.getDataSize();
                 int indexBytes = reportedCount * indexDataSize;
-                int eboSize = glGetNamedBufferParameteri(generalEbo.getId(), GL_BUFFER_SIZE);
+                int eboSize = glGetNamedBufferParameteri(ebo.getId(), GL_BUFFER_SIZE);
                 if (indexBytes <= 0 || indexBytes > eboSize || (indexDataSize != 2 && indexDataSize != 4)) return null;
                 rawIndices = MemoryUtil.memAlloc(indexBytes);
-                glGetNamedBufferSubData(generalEbo.getId(), 0, rawIndices);
+                glGetNamedBufferSubData(ebo.getId(), 0, rawIndices);
                 rawIndices.position(0).limit(indexBytes);
                 rawIndices.order(ByteOrder.LITTLE_ENDIAN);
+                if (!validIndices(rawIndices, reportedCount, indexDataSize, vboVertices)) return null;
             }
             final ByteBuffer indices = rawIndices;
             final int elemSize = indexDataSize;
             final Topology finalTopo = topology;
-            final int finalCount = uploadVertexCount;
+            final int finalCount = reportedCount;
             final int vertexColor = (tintAbgr & 0xFF000000) | 0x00FFFFFF;
             var source = new MeshUploader.Source(finalCount, false, finalTopo, out -> {
                 if (indices != null) {
-                    transcodeIndexed(raw, vboVertices, indices, finalCount, elemSize, layout, vertexColor, out);
+                    transcodeIndexed(raw, indices, finalCount, elemSize, layout, vertexColor, out);
                 } else {
                     transcodeDirect(raw, finalCount, finalTopo, layout, vertexColor, out);
                 }
@@ -393,9 +373,8 @@ final class ShaderVaoScene implements AutoCloseable {
             Mesh nativeMesh = meshUploader.upload(scene.entities(), List.of(source),
                     MeshUploader.DepthWinding.REMIX, null).mesh();
             if (nativeMesh == null) return null;
-            var entry = new CachedVaoMesh(nativeMesh);
-            cachedMeshes.put(key, entry);
-            return entry;
+            assets.store(key, nativeMesh);
+            return nativeMesh;
         } finally {
             if (rawIndices != null) MemoryUtil.memFree(rawIndices);
             MemoryUtil.memFree(raw);
@@ -425,12 +404,12 @@ final class ShaderVaoScene implements AutoCloseable {
         out.flip();
     }
 
-    private static void transcodeIndexed(ByteBuffer raw, int vboVertices, ByteBuffer indices,
+    private static void transcodeIndexed(ByteBuffer raw, ByteBuffer indices,
             int indexCount, int elemSize, VaoLayout layout, int fallbackColor, ByteBuffer out) {
         for (int i = 0; i < indexCount; i += 3) {
-            int i0 = Math.min(vboVertices - 1, readIndex(indices, i, elemSize));
-            int i1 = Math.min(vboVertices - 1, readIndex(indices, i + 1, elemSize));
-            int i2 = Math.min(vboVertices - 1, readIndex(indices, i + 2, elemSize));
+            int i0 = readIndex(indices, i, elemSize);
+            int i1 = readIndex(indices, i + 1, elemSize);
+            int i2 = readIndex(indices, i + 2, elemSize);
             float fnx = 0f, fny = 1f, fnz = 0f;
             if (layout.normalOffset() < 0) {
                 int p0 = i0 * layout.stride() + layout.posOffset();
@@ -448,6 +427,16 @@ final class ShaderVaoScene implements AutoCloseable {
             writeVaoVertex(raw, i2 * layout.stride(), layout, fnx, fny, fnz, fallbackColor, out);
         }
         out.flip();
+    }
+
+    static boolean validIndices(ByteBuffer indices, int count, int elementSize, int vertices) {
+        if ((elementSize != 2 && elementSize != 4) || count <= 0 || count % 3 != 0
+                || count > indices.limit() / elementSize || vertices <= 0) return false;
+        for (int i = 0; i < count; i++) {
+            int index = readIndex(indices, i, elementSize);
+            if (index < 0 || index >= vertices) return false;
+        }
+        return true;
     }
 
     private static int readIndex(ByteBuffer buf, int idx, int elemSize) {
@@ -643,9 +632,6 @@ final class ShaderVaoScene implements AutoCloseable {
 
     private record VaoLayout(int stride, int posOffset, int uvOffset, int colorOffset,
                              int normalOffset, boolean normalFloat) {}
-    private record MeshKey(int vaoIdHash, int vboId, int count, int matHash, int alphaBucket) {}
-    private record MaterialKey(int glTex, boolean blended, int rgbQuantized) {}
-    private record CachedVaoMesh(Mesh nativeMesh) {}
-    private record CapturedPart(Object owner, int slot, CachedVaoMesh mesh, Matrix4f transform,
+    private record CapturedPart(Object owner, int slot, Mesh mesh, Matrix4f transform,
                                 int originX, int originZ, boolean doubleSided, int category, long blendPtr) {}
 }
