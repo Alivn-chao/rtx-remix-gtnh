@@ -2,6 +2,14 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
+## 2027-01-01 P0 深度复用、视觉选项和 GTSWN 缓存集成
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行接口基线 `bf4d8711020e01953bed13fa0eb13122ae79190e`，本地 Runtime `2555bbc3` 和 C API `0.19.0`。另核对 NVIDIAGameWorks/dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`、GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972` 和 CuteEthanLeo/rtx-remix-minecraft-ce `29722259c0629461bb63a9aaf8b825af46df2c0e`。
+- **Reference Files**　NVIDIA `renderer-core/src/com/nvidia/rtxremix/` 下的 `core/JoinBurstHold.begin/onFrame`、`minecraft/terrain/PacedUnloadQueue.enqueue/drain`、`minecraft/logic/ConfLayerDriver.acquireAll`、`minecraft/asset/RemixMesh.doDestroy` 和 `minecraft/entity/RemixEntitySubmitter.endFrame`。对照 1.21.1 `weather/RemixWeatherRenderer.capture/renderDeferredDraws`、`benchmark/BenchmarkController.onFrameEnd` 和 Angelica `mcpatcherforge/renderpass/MixinEntityRenderer`。CE `src/main/java/com/nvidia/rtxremix/minecraft/` 下的 `texture/AutoPbr.surface`、`settings/CameraEffectsSettings.apply/onFrame`、`settings/VolumetricQualitySettings.apply` 及 `profiling/FrameTimeHistogram.percentileMillis` 提供视觉设置与采样参考。
+- **Porting Strategy**　B 类适配将卸载队列接到 `TerrainSectionStore`，出队时复核区段是否仍已失效，防止清理同坐标的新对象。按 1.7.10 群系名与维度选择配置。CE 的曝光、体积雾和帧时间算法复用现有本地设置、`presentFrame` 与相机路线。保留原生 PBR 贴图优先级。P0 各路径的输入和回退见本文末尾对应提交。
+- **Required Differences**　E 类 GTSWN 节点来自 GTNH 特有的事件和粒子回调。配对接口 `RemixAPI.sceneInstanceAdd/Remove`、`rtxremix-java/native/remixbridge.cpp` 与 `include/remix_c.h` 支持可撤销实例，直接绘制的网格无法在同批后续失败时撤回。缓存只保留网格，命中后仍走 `GtswnBatchCommitter.commitBatch`。在单一原生渲染路径可覆盖这些回调前保留宿主回退。C 类近场雨雪补充受光粒子，保留宿主降水、雪和雨折射，自定义天气与立体模式禁用补充层。公开 Runtime `src/dxvk/rtx_render/rtx_postFx.h` 将运动模糊、暗角、色差置于同一个父开关，`rtx_global_volumetrics.h` 定义雾网格与采样选项。按配对 DLL 可见的配置名和既有接口适配，实机生效情况仍需复测。
+- **Tests**　`e6349a8`、`9f4bbb7`、`5ddbeaa` 集成后通过 654 项 JVM 测试和 `reobfJar`。场景图像、显存及 P95/P99 没有新的实机测量。
+
 ## 2027-01-01 上游 #172 块图集纹理持久化与重载显存优化（`gemini/atlas-reload-172`）
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` PR #172（`aca09afafe4e779d940c80fcac97d4b5daa51996`，*Stop GPU memory growing on every resource reload (#172)*）；明确区分并排除后续 PR #173（`e5a631c5f42a6a4aa93e066a0a2f713827ea81b0`，分阶段降堆内存的 `BlockAtlasTextures` 不在本轮范围内）。本地独立基线：`51d6cde78b11160e087014ee490f89795361c953`（不依赖 GTSWN 分支或 Codex P0 分支）。
