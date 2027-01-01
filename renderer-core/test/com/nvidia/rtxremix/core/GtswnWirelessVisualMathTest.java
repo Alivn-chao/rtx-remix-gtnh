@@ -99,10 +99,17 @@ final class GtswnWirelessVisualMathTest {
         assertEquals(0.25, t2 - t1, 1e-9);
         assertEquals(0.25, t3 - t2, 1e-9);
 
-        // At 60 FPS (1/3 tick per frame), timeSeconds must advance past the 1/60s texture refresh threshold.
+        // Compare the actual float input on both sides of the 60 Hz texture refresh interval.
         double s0 = GtswnWirelessVisualMath.worldTimeSeconds(oldWorldTick, 0.0f);
-        double sNext = GtswnWirelessVisualMath.worldTimeSeconds(oldWorldTick, 0.35f);
-        assertEquals(0.35 / 20.0, sNext - s0, 1e-12);
-        assertTrue(sNext - s0 >= (1.0 / 60.0));
+        double refreshInterval = 1.0 / 60.0;
+        float before = 0.32f;
+        float after = 0.35f;
+        double sBefore = GtswnWirelessVisualMath.worldTimeSeconds(oldWorldTick, before);
+        double sAfter = GtswnWirelessVisualMath.worldTimeSeconds(oldWorldTick, after);
+        // The absolute timestamps are near two million seconds, so their spacing bounds the delta precision.
+        assertEquals(before / 20.0, sBefore - s0, Math.ulp(sBefore));
+        assertEquals(after / 20.0, sAfter - s0, Math.ulp(sAfter));
+        assertTrue(sBefore - s0 < refreshInterval);
+        assertTrue(sAfter - s0 >= refreshInterval);
     }
 }
