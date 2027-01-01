@@ -23,6 +23,9 @@ import com.nvidia.rtxremix.core.ChunkManager;
 import com.nvidia.rtxremix.core.CrashReportTags;
 import com.nvidia.rtxremix.core.DimensionSkyProfile;
 import com.nvidia.rtxremix.core.FrameGenPacing;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy.BatchKind;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy.HostDecision;
 import com.nvidia.rtxremix.core.HeldLightPolicy;
 import com.nvidia.rtxremix.core.PresentWaitPolicy;
 import com.nvidia.rtxremix.core.WetSurfaceMath;
@@ -70,6 +73,9 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityEndPortal;
 import net.minecraft.tileentity.TileEntitySign;
 import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.World;
+import net.minecraftforge.client.event.RenderWorldLastEvent;
+import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
@@ -308,6 +314,14 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean endPortalFailed;
     private int endPortalQuads;
     private int gtswnWirelessQuads;
+    private boolean gtswnCompositedThisFrame;
+    private boolean gtswnRenderLastReached;
+    private boolean gtswnHandDepthCleared;
+    private boolean gtswnReplayingHostFallback;
+    private boolean gtswnLateCompositeFaulted;
+    private final List<DeferredGtswnFallback> deferredGtswnFallbacks = new ArrayList<>(2);
+    private final Matrix4f gtswnReplayModelView = new Matrix4f();
+    private final Matrix4f gtswnReplayProjection = new Matrix4f();
     private int entityDepthOnlyParts;
     private long entityDepthOnlyFrames;
     private long sameFrameComposites;
@@ -709,7 +723,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         heldTorchEffectQuads = 0;
         if (endPortals != null) endPortals.beginFrame();
         endPortalQuads = 0;
+        if (gtswnWireless != null) gtswnWireless.beginFrame();
         gtswnWirelessQuads = 0;
+        gtswnCompositedThisFrame = false;
+        gtswnRenderLastReached = false;
+        gtswnHandDepthCleared = false;
+        deferredGtswnFallbacks.clear();
         lastNativeHandOwned = false;
         firstPersonState = "not-reached";
     }
@@ -1431,7 +1450,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         if (gtswnWireless != null) {
-            gtswnWirelessQuads = gtswnWireless.publish(frame.minecraft(), camera, frame.partialTicks());
+            gtswnWirelessQuads = gtswnWireless.publish(frame.minecraft(), camera, frame.partialTicks(),
+                    !gtswnRenderLastReached);
         }
         if (rainSurfaces != null && !rainSurfacesFailed) {
             try {
@@ -1624,6 +1644,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             pass0OutputCandidates++;
             if (images.depthWidth != target.width() || images.depthHeight != target.height()) reducedPass0Candidates++;
             compositedFrames++;
+            gtswnCompositedThisFrame = true;
+            gtswnLateCompositeFaulted = false;
             return true;
         }
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
@@ -1728,6 +1750,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
+        gtswnCompositedThisFrame = true;
+        gtswnLateCompositeFaulted = false;
         return true;
     }
 
@@ -1995,13 +2019,122 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         }
     }
 
-    boolean ownsGtswnLinkNodeVisuals(Minecraft game) {
-        return gtswnWireless != null && !isCaptureOnlyActive() && gtswnWireless.ownsLinkNodeVisuals(game);
+    void renderGtswnLinkNodeVisuals(Minecraft game, RenderWorldLastEvent event, Runnable hostDraw) {
+        renderGtswnBatch(game, event, BatchKind.LINK_NODES, hostDraw);
     }
 
-    boolean ownsGtswnQuantumParticles(Minecraft game) {
-        return gtswnWireless != null && !isCaptureOnlyActive() && gtswnWireless.ownsQuantumParticles(game);
+    void renderGtswnQuantumParticles(Minecraft game, RenderWorldLastEvent event, Runnable hostDraw) {
+        renderGtswnBatch(game, event, BatchKind.QUANTUM_PARTICLES, hostDraw);
     }
+
+    private void renderGtswnBatch(Minecraft game, RenderWorldLastEvent event, BatchKind kind, Runnable hostDraw) {
+        if (gtswnWireless == null || game == null || game.theWorld == null) {
+            hostDraw.run();
+            return;
+        }
+        gtswnWireless.markMixinObserved(kind);
+        boolean submitted = gtswnWireless.hasSubmittedThisFrame();
+        boolean batchSubmitted = submitted && gtswnWireless.ownsSubmittedBatch(kind, game.theWorld);
+        boolean hasLateCapture = !submitted && worldFrame.hasLateOpaqueCapture();
+        boolean lateSafe = hasLateCapture && canDeferGtswnHostFallback(game);
+        boolean batchStaged = false;
+        if (hasLateCapture && lateSafe && !gtswnReplayingHostFallback && !isCaptureOnlyActive()) {
+            batchStaged = gtswnWireless.prepareStagedBatchForLateSubmit(game, camera, event.partialTicks, kind);
+        }
+        HostDecision decision = GtswnOwnershipPolicy.decideHostSuppression(
+                gtswnReplayingHostFallback, isCaptureOnlyActive(),
+                submitted, gtswnCompositedThisFrame, batchSubmitted,
+                hasLateCapture, lateSafe, batchStaged);
+        switch (decision) {
+            case SUPPRESS_ALREADY_COMPOSITED -> {
+                return;
+            }
+            case DEFER_HOST_UNTIL_LATE_SUBMIT -> {
+                var target = currentCompositeTarget(game.getFramebuffer());
+                var savedModel = new Matrix4f();
+                var savedProj = new Matrix4f();
+                cameraCapture.captureMatrices(savedModel, savedProj);
+                deferredGtswnFallbacks.add(new DeferredGtswnFallback(kind, game.theWorld, target,
+                        savedModel, savedProj, hostDraw));
+                return;
+            }
+            case RUN_HOST_IMMEDIATELY -> {
+                if (!submitted && !gtswnReplayingHostFallback && !isCaptureOnlyActive()) {
+                    gtswnWireless.forceHostFallbackForFrame(kind);
+                }
+                hostDraw.run();
+            }
+        }
+    }
+
+    private boolean canDeferGtswnHostFallback(Minecraft game) {
+        if (gtswnLateCompositeFaulted || !RemixClient.wantsTerrainCapture() || !RemixClient.canCheckpointWorldRaster()
+                || !canPresent(game)) {
+            return false;
+        }
+        var target = currentCompositeTarget(game.getFramebuffer());
+        if (target == null || !worldFrame.hasLateOpaqueCapture(target)) return false;
+        if (interop.getTexture() == 0 || interop.getDepthTexture() == 0
+                || outputWidth <= 0 || outputHeight <= 0) {
+            return false;
+        }
+        if (directOutputExperiment && !directOutputFailed && retainedTerrainColorForDirectOutput
+                && !interop.colorOutputMarked()) {
+            return false;
+        }
+        return true;
+    }
+
+    private void resolveDeferredGtswnFallbacks(Minecraft game, boolean frameCompleted) {
+        if (deferredGtswnFallbacks.isEmpty()) return;
+        try {
+            var currentWorld = game == null ? null : game.theWorld;
+            var currentTarget = game == null ? null : currentCompositeTarget(game.getFramebuffer());
+            boolean haveMatrices = false;
+            boolean anyUnrecoverableFault = false;
+            for (int i = 0, n = deferredGtswnFallbacks.size(); i < n; i++) {
+                var deferred = deferredGtswnFallbacks.get(i);
+                boolean batchSubmitted = gtswnWireless != null
+                        && gtswnWireless.ownsSubmittedBatch(deferred.kind(), deferred.world());
+                if (gtswnCompositedThisFrame && batchSubmitted) continue;
+                boolean worldMatches = currentWorld != null && currentWorld == deferred.world();
+                boolean stateMatches = false;
+                if (frameCompleted && !gtswnHandDepthCleared && worldMatches
+                        && deferred.target() != null && deferred.target().equals(currentTarget)) {
+                    if (!haveMatrices) {
+                        cameraCapture.captureMatrices(gtswnReplayModelView, gtswnReplayProjection);
+                        haveMatrices = true;
+                    }
+                    stateMatches = gtswnReplayModelView.equals(deferred.modelView(), 1e-4f)
+                            && gtswnReplayProjection.equals(deferred.projection(), 1e-4f);
+                }
+                if (GtswnOwnershipPolicy.canSafelyReplayDeferredHost(frameCompleted, gtswnCompositedThisFrame,
+                        batchSubmitted, gtswnHandDepthCleared, worldMatches, stateMatches)) {
+                    gtswnReplayingHostFallback = true;
+                    try {
+                        deferred.hostDraw().run();
+                    } finally {
+                        gtswnReplayingHostFallback = false;
+                    }
+                } else if (frameCompleted && worldMatches) {
+                    anyUnrecoverableFault = true;
+                }
+            }
+            if (anyUnrecoverableFault) {
+                gtswnLateCompositeFaulted = true;
+            }
+        } finally {
+            deferredGtswnFallbacks.clear();
+        }
+    }
+
+    private record DeferredGtswnFallback(
+            BatchKind kind,
+            World world,
+            CompositeDepthFrame.Target target,
+            Matrix4f modelView,
+            Matrix4f projection,
+            Runnable hostDraw) {}
 
     Object chestDepthOnlyMaterial(Object material) {
         return wantsAngelicaEntityDepthOnly() ? AngelicaTemplateCapture.toDepthOnlyMaterial(material) : material;
@@ -2362,7 +2495,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (worldFrame.hasLateOpaqueCapture() && (!stockHandCamera || !wantsStockHand(game))) {
             firstPersonState = "beforeRenderLast(cam=" + stockHandCamera + "," + diagnoseWantsStockHand(game) + ")";
             submitCapturedScene(true);
+            resolveDeferredGtswnFallbacks(game, true);
         }
+        gtswnRenderLastReached = true;
     }
 
     private boolean wantsStockHand(Minecraft game) {
@@ -2390,12 +2525,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     void afterForgeHand(Minecraft game, boolean handled) {
-        if (!worldFrame.hasLateOpaqueCapture()) return;
+        if (!worldFrame.hasLateOpaqueCapture()) {
+            resolveDeferredGtswnFallbacks(game, true);
+            return;
+        }
         if (!handled && wantsStockHand(game)) {
             try {
                 var target = currentCompositeTarget(game.getFramebuffer());
                 if (composite.checkpointBeforeHand(target)) {
                     firstPersonState = "checkpoint-ok";
+                    // EntityRenderer.renderHand clears the host depth buffer immediately after this hook.
+                    gtswnHandDepthCleared = true;
                     return;
                 }
                 firstPersonState = "checkpoint-reject(" + composite.diagnoseLateRaster(target) + ")";
@@ -2408,6 +2548,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             firstPersonState = handled ? "forge-handled" : "afterForgeHand(" + diagnoseWantsStockHand(game) + ")";
         }
         submitCapturedScene(true);
+        resolveDeferredGtswnFallbacks(game, true);
     }
 
     boolean hasHandBackground() {
@@ -2461,6 +2602,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     + ",rej=" + worldEntities.lastFirstPersonReject() + ")";
         }
         if (worldFrame.hasLateOpaqueCapture()) submitCapturedScene(true);
+        resolveDeferredGtswnFallbacks(Minecraft.getMinecraft(), true);
     }
 
     boolean lastNativeHandOwned() { return lastNativeHandOwned; }
@@ -2811,6 +2953,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void finishWorldFrame(boolean completed) {
         try {
             if (completed && hasHandBackground()) submitCapturedScene(true);
+            resolveDeferredGtswnFallbacks(Minecraft.getMinecraft(), completed);
             if (completed && weather.hasPendingDraws()) {
                 var target = currentCompositeTarget(Minecraft.getMinecraft().getFramebuffer());
                 if (target != null) weather.draw(target, 0, 0, 0, 0);
@@ -2819,6 +2962,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             weather.reset();
             clearPass0Translucency();
             chestCaptureReady = false;
+            deferredGtswnFallbacks.clear();
+            if (gtswnWireless != null) gtswnWireless.endFrame(completed, gtswnRenderLastReached);
             if (SAME_FRAME_SCENE) {
                 composite.discardLateRasterCheckpoint();
                 clearDeferredTranslucency();
@@ -2846,6 +2991,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         retainedTerrainColorForDirectOutput = false;
         keepTileModelColor = false;
         stagedEntities = false;
+        gtswnCompositedThisFrame = false;
+        gtswnHandDepthCleared = false;
+        deferredGtswnFallbacks.clear();
+        if (gtswnWireless != null) gtswnWireless.beginFrame();
         outputWidth = outputHeight = traceWidth = traceHeight = 0;
         composite.discardTerrainPreview();
         visibleSkyOpacity = 0f;
@@ -3622,6 +3771,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void clearSpecialEntityPlacements() {
+        deferredGtswnFallbacks.clear();
+        gtswnCompositedThisFrame = false;
         SceneCleanup.runAll(chests::clearWorld,
                 () -> { if (godforge != null) godforge.clearWorld(); },
                 () -> { if (worldParticles != null) worldParticles.clearWorld(); },
@@ -3638,6 +3789,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void releaseEntityTextures() {
         angelicaTemplates = null;
+        deferredGtswnFallbacks.clear();
+        gtswnCompositedThisFrame = false;
         SceneCleanup.runAll(chests::releaseTextures,
                 () -> { if (godforge != null) godforge.releaseTextures(); },
                 () -> { if (worldParticles != null) worldParticles.releaseTextures(); },

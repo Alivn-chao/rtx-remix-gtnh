@@ -4,24 +4,23 @@
  */
 package com.nvidia.rtxremix.gtnh.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Suppresses GT-Simple-Wireless-Network's late-raster OpenGL hex panel & cube draw
- * when RTX Remix owns and submits those effects natively with emissive materials and
- * colored RTX area lights. Silently ignored when {@code gtswn} is not installed.
+ * Coordinates GT-Simple-Wireless-Network's late-raster OpenGL hex panel, relief wall,
+ * and link-particle draw with RTX Remix's per-frame ownership proof and same-frame
+ * host fallback. Silently ignored when {@code gtswn} is not installed.
  */
 @Pseudo
 @Mixin(targets = "com.miaokatze.gtswn.client.LinkNodeVisualHandler", remap = false)
 public abstract class GtswnLinkNodeMixin {
-    @Inject(method = "render", at = @At("HEAD"), cancellable = true, require = 0)
-    private void remixGtnh$suppressHostLinkNodeRender(RenderWorldLastEvent event, CallbackInfo ci) {
-        if (RemixClient.ownsGtswnLinkNodeVisuals()) ci.cancel();
+    @WrapMethod(method = "render", require = 0)
+    private void remixGtnh$wrapHostLinkNodeRender(RenderWorldLastEvent event, Operation<Void> original) {
+        RemixClient.renderGtswnLinkNodeVisuals(event, () -> original.call(event));
     }
 }

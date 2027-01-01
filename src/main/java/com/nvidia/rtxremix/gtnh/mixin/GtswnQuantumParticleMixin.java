@@ -4,23 +4,23 @@
  */
 package com.nvidia.rtxremix.gtnh.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.nvidia.rtxremix.gtnh.client.RemixClient;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Suppresses GT-Simple-Wireless-Network's late-raster quantum voxel cube draw when
- * RTX Remix submits those glowing cubes natively. Silently ignored if absent.
+ * Coordinates GT-Simple-Wireless-Network's late-raster quantum voxel particle draw
+ * with RTX Remix's per-frame ownership proof and same-frame host fallback.
+ * Silently ignored when {@code gtswn} is not installed.
  */
 @Pseudo
 @Mixin(targets = "com.miaokatze.gtswn.client.QuantumVoxelParticleHandler", remap = false)
 public abstract class GtswnQuantumParticleMixin {
-    @Inject(method = "render", at = @At("HEAD"), cancellable = true, require = 0)
-    private void remixGtnh$suppressHostQuantumParticles(RenderWorldLastEvent event, CallbackInfo ci) {
-        if (RemixClient.ownsGtswnQuantumParticles()) ci.cancel();
+    @WrapMethod(method = "render", require = 0)
+    private void remixGtnh$wrapHostQuantumParticles(RenderWorldLastEvent event, Operation<Void> original) {
+        RemixClient.renderGtswnQuantumParticles(event, () -> original.call(event));
     }
 }

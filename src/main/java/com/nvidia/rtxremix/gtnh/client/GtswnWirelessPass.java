@@ -19,6 +19,9 @@ import com.nvidia.rtxremix.TexturePatch;
 import com.nvidia.rtxremix.TexturePatchInfo;
 import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.Transform;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy.BatchKind;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy.RejectReason;
 import com.nvidia.rtxremix.core.GtswnWirelessVisualMath;
 import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
@@ -41,6 +44,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -54,20 +58,24 @@ import java.util.concurrent.atomic.AtomicLong;
  * ray-traced emissive RTX geometry with real colored {@link LightInfoRectEXT} area lights
  * and {@link LightInfoSphereEXT} quantum node lights.
  *
- * <p>Uses a zero-dependency lazy reflection bridge so the mod loads cleanly when
- * {@code gtswn} is absent and automatically falls back to {@code gtswn}'s host OpenGL
- * renderer if disabled or if upstream internals change.</p>
+ * <p>Link-node visuals and quantum voxel particles are validated and staged independently as
+ * all-or-nothing geometry batches before any native draw is issued or any host callback is
+ * suppressed, preventing partial-RTX + host double drawing or silent truncation past the
+ * node, variant, or shared cube budgets.</p>
  */
 @Lwjgl3Aware
 final class GtswnWirelessPass implements AutoCloseable {
     private static final boolean ENABLED = !Boolean.getBoolean("rtxremix.gtnh.disableGtswnVisuals");
-    private static final int MAX_VISIBLE_NODES = 128;
-    private static final int MAX_NODE_LIGHTS = 24;
-    private static final int MAX_QUANTUM_LIGHTS = 12;
-    private static final int MAX_CUBES = 512;
-    private static final int MAX_VARIANTS = 24;
+    private static final int MAX_VISIBLE_NODES = GtswnOwnershipPolicy.MAX_VISIBLE_NODES;
+    private static final int MAX_NODE_LIGHTS = GtswnOwnershipPolicy.MAX_NODE_LIGHTS;
+    private static final int MAX_QUANTUM_LIGHTS = GtswnOwnershipPolicy.MAX_QUANTUM_LIGHTS;
+    private static final int MAX_CUBES = GtswnOwnershipPolicy.MAX_CUBES;
+    private static final int MAX_VARIANTS = GtswnOwnershipPolicy.MAX_VARIANTS;
     private static final double TEXTURE_UPDATE_MIN_DT = 1.0 / 60.0;
     private static final AtomicLong NEXT_HASH = new AtomicLong((1L << 55) + 0x7400L);
+
+    private static final String LINK_MIXIN_METHOD = "remixGtnh$wrapHostLinkNodeRender";
+    private static final String QUANTUM_MIXIN_METHOD = "remixGtnh$wrapHostQuantumParticles";
 
     private static final Comparator<NodeEntry> NEAREST_NODE =
             Comparator.comparingDouble(NodeEntry::distSq)
@@ -90,6 +98,16 @@ final class GtswnWirelessPass implements AutoCloseable {
     private boolean bridgeChecked;
     private boolean failed;
     private boolean loggedActive;
+    private boolean loggedLinkTransientError;
+    private boolean loggedQuantumTransientError;
+    private boolean loggedLinkMixinMissing;
+    private boolean loggedQuantumMixinMissing;
+
+    // Session-level mixin verification state.
+    private boolean linkMixinObservedEver;
+    private boolean quantumMixinObservedEver;
+    private boolean linkMixinRuntimeMissing;
+    private boolean quantumMixinRuntimeMissing;
 
     // Cached static geometry derived from LinkNodeVisuals$Geometry whenever (depth, relief) changes.
     private double cachedDepth = Double.NaN;
@@ -117,9 +135,39 @@ final class GtswnWirelessPass implements AutoCloseable {
 
     // Per-frame active meshes retired cleanly on next frame or world unload.
     private final List<Mesh> activeMeshes = new ArrayList<>();
+    private final List<StagedDraw> stagedLinkDraws = new ArrayList<>();
+    private final List<StagedDraw> stagedQuantumDraws = new ArrayList<>();
     private final List<NodeEntry> frameNodes = new ArrayList<>();
     private final Map<Integer, List<NodeEntry>> nodesByVariant = new HashMap<>();
-    private final List<CubeEntry> frameCubes = new ArrayList<>();
+    private final Set<Integer> neededNewVariants = new HashSet<>();
+    private final List<CubeEntry> frameLinkCubes = new ArrayList<>();
+    private final List<CubeEntry> frameQuantumCubes = new ArrayList<>();
+    private final List<PendingVariantPatch> pendingVariantPatches = new ArrayList<>();
+
+    // Strictly per-frame ownership state (cleared every beginFrame / clearWorld / releaseTextures).
+    private boolean framePrepared;
+    private boolean frameSubmitted;
+    private World preparedWorld;
+    private World submittedWorld;
+    private int stagedOriginX;
+    private int stagedOriginZ;
+    private int stagedVoltagePercent = 75;
+    private boolean stagedLinkHighMode;
+    private boolean stagedLinkWorldActive;
+    private boolean stagedQuantumWorldActive;
+    private boolean linkMixinObservedThisFrame;
+    private boolean quantumMixinObservedThisFrame;
+    private boolean linkForcedHostThisFrame;
+    private boolean quantumForcedHostThisFrame;
+    private boolean linkStagedThisFrame;
+    private boolean quantumStagedThisFrame;
+    private boolean linkSubmittedThisFrame;
+    private boolean quantumSubmittedThisFrame;
+    private RejectReason linkRejectReason = RejectReason.FRAME_NOT_SUBMITTED;
+    private RejectReason quantumRejectReason = RejectReason.FRAME_NOT_SUBMITTED;
+    private int stagedLinkNodeCount;
+    private int stagedLinkCubeCount;
+    private int stagedQuantumCubeCount;
 
     private int lastNodeCount;
     private int lastCubeCount;
@@ -134,49 +182,246 @@ final class GtswnWirelessPass implements AutoCloseable {
         transform.setIdentity();
     }
 
-    boolean ownsLinkNodeVisuals(Minecraft game) {
-        if (!ENABLED || failed || game == null || game.theWorld == null) return false;
-        Bridge b = ensureBridge();
-        if (b == null || !b.linkReady) return false;
-        try {
-            String material = b.tapMaterial();
-            if (!b.usesEffects(material)) return false;
-            return b.linkWorld() == game.theWorld;
-        } catch (RuntimeException | LinkageError error) {
-            failPass(error);
-            return false;
+    void beginFrame() {
+        discardAllStagedDraws();
+        framePrepared = false;
+        frameSubmitted = false;
+        preparedWorld = null;
+        submittedWorld = null;
+        stagedLinkHighMode = false;
+        stagedLinkWorldActive = false;
+        stagedQuantumWorldActive = false;
+        linkMixinObservedThisFrame = false;
+        quantumMixinObservedThisFrame = false;
+        linkForcedHostThisFrame = false;
+        quantumForcedHostThisFrame = false;
+        linkStagedThisFrame = false;
+        quantumStagedThisFrame = false;
+        linkSubmittedThisFrame = false;
+        quantumSubmittedThisFrame = false;
+        linkRejectReason = RejectReason.FRAME_NOT_SUBMITTED;
+        quantumRejectReason = RejectReason.FRAME_NOT_SUBMITTED;
+        stagedLinkNodeCount = 0;
+        stagedLinkCubeCount = 0;
+        stagedQuantumCubeCount = 0;
+    }
+
+    void endFrame(boolean completed, boolean renderLastReached) {
+        if (completed && frameSubmitted && renderLastReached) {
+            if (linkSubmittedThisFrame && stagedLinkWorldActive && !linkMixinObservedThisFrame) {
+                linkMixinRuntimeMissing = true;
+                if (!loggedLinkMixinMissing) {
+                    loggedLinkMixinMissing = true;
+                    RemixClient.LOG.warn("GTSWN LinkNodeVisualHandler mixin did not intercept RenderWorldLastEvent; keeping host renderer.");
+                }
+            }
+            if (quantumSubmittedThisFrame && stagedQuantumWorldActive && !quantumMixinObservedThisFrame) {
+                quantumMixinRuntimeMissing = true;
+                if (!loggedQuantumMixinMissing) {
+                    loggedQuantumMixinMissing = true;
+                    RemixClient.LOG.warn("GTSWN QuantumVoxelParticleHandler mixin did not intercept RenderWorldLastEvent; keeping host renderer.");
+                }
+            }
+        }
+        discardAllStagedDraws();
+    }
+
+    void markMixinObserved(BatchKind kind) {
+        if (kind == BatchKind.LINK_NODES) {
+            linkMixinObservedThisFrame = true;
+            linkMixinObservedEver = true;
+            linkMixinRuntimeMissing = false;
+        } else {
+            quantumMixinObservedThisFrame = true;
+            quantumMixinObservedEver = true;
+            quantumMixinRuntimeMissing = false;
         }
     }
 
-    boolean ownsQuantumParticles(Minecraft game) {
-        if (!ENABLED || failed || game == null || game.theWorld == null) return false;
-        Bridge b = ensureBridge();
-        if (b == null || !b.quantumReady) return false;
-        try {
-            return b.quantumWorld() == game.theWorld;
-        } catch (RuntimeException | LinkageError error) {
-            failPass(error);
-            return false;
+    void forceHostFallbackForFrame(BatchKind kind) {
+        if (kind == BatchKind.LINK_NODES) {
+            linkForcedHostThisFrame = true;
+            linkStagedThisFrame = false;
+            linkRejectReason = RejectReason.LATE_FALLBACK_UNSAFE;
+            discardStagedDraws(stagedLinkDraws);
+        } else {
+            quantumForcedHostThisFrame = true;
+            quantumStagedThisFrame = false;
+            quantumRejectReason = RejectReason.LATE_FALLBACK_UNSAFE;
+            discardStagedDraws(stagedQuantumDraws);
         }
+    }
+
+    boolean hasSubmittedThisFrame() { return frameSubmitted; }
+
+    boolean ownsSubmittedBatch(BatchKind kind, World world) {
+        if (!frameSubmitted || world == null || submittedWorld != world) return false;
+        return kind == BatchKind.LINK_NODES ? linkSubmittedThisFrame : quantumSubmittedThisFrame;
+    }
+
+    /**
+     * Stages and validates the current frame before final late submission so the host
+     * {@code RenderWorldLastEvent} callback only defers when the entire batch (geometry,
+     * variants, textures, and shared cube budget) is already proven complete and uploaded.
+     */
+    boolean prepareStagedBatchForLateSubmit(Minecraft game, SceneCamera camera, float partialTicks, BatchKind kind) {
+        if (game == null || game.theWorld == null || camera == null) return false;
+        if (frameSubmitted) return ownsSubmittedBatch(kind, game.theWorld);
+        if (!framePrepared || preparedWorld != game.theWorld) {
+            prepareFrame(game, camera, partialTicks);
+        }
+        if (preparedWorld != game.theWorld) return false;
+        if (kind == BatchKind.LINK_NODES) {
+            return linkStagedThisFrame && !linkForcedHostThisFrame && allAvailable(stagedLinkDraws);
+        }
+        return quantumStagedThisFrame && !quantumForcedHostThisFrame && allAvailable(stagedQuantumDraws);
     }
 
     int lastNodeCount() { return lastNodeCount; }
     int lastCubeCount() { return lastCubeCount; }
     int lastLightCount() { return lastLightCount; }
+    RejectReason lastLinkRejectReason() { return linkRejectReason; }
+    RejectReason lastQuantumRejectReason() { return quantumRejectReason; }
 
-    int publish(Minecraft game, SceneCamera camera, float partialTicks) {
+    /**
+     * Publishes native GTSWN meshes and lights for the current frame.
+     *
+     * @param allowBeforeRenderLast {@code true} when scene submission runs before
+     *        {@code RenderWorldLastEvent} (early Pass 0, immediate post-entities, or
+     *        {@code beforeRenderLast}); {@code false} when {@code RenderWorldLastEvent}
+     *        already ran and each batch must prove its optional mixin intercepted this frame.
+     */
+    int publish(Minecraft game, SceneCamera camera, float partialTicks, boolean allowBeforeRenderLast) {
         retireFrameMeshes();
         lastNodeCount = 0;
         lastCubeCount = 0;
         lastLightCount = 0;
+        linkSubmittedThisFrame = false;
+        quantumSubmittedThisFrame = false;
+        frameSubmitted = true;
+        submittedWorld = game == null ? null : game.theWorld;
+
         if (!ENABLED || failed || game == null || game.theWorld == null || camera == null) {
+            discardAllStagedDraws();
             clearLights();
+            linkRejectReason = RejectReason.DISABLED_OR_FAILED;
+            quantumRejectReason = RejectReason.DISABLED_OR_FAILED;
             return 0;
         }
         Bridge b = ensureBridge();
         if (b == null) {
+            discardAllStagedDraws();
             clearLights();
+            linkRejectReason = RejectReason.BRIDGE_UNAVAILABLE;
+            quantumRejectReason = RejectReason.BRIDGE_UNAVAILABLE;
             return 0;
+        }
+
+        try {
+            World world = game.theWorld;
+            if (!framePrepared || preparedWorld != world) {
+                prepareFrame(game, camera, partialTicks);
+            }
+
+            int totalQuads = 0;
+            int submittedNodes = 0;
+            int submittedCubes = 0;
+            transform.setIdentity();
+            transform.matrix[3] = (float) (stagedOriginX - camera.originX());
+            transform.matrix[11] = (float) (stagedOriginZ - camera.originZ());
+
+            boolean linkMixinAllowed = allowBeforeRenderLast || linkMixinObservedThisFrame;
+            if (linkStagedThisFrame && !linkForcedHostThisFrame && linkMixinAllowed
+                    && preparedWorld == world && allAvailable(stagedLinkDraws)) {
+                totalQuads += commitStagedDraws(stagedLinkDraws);
+                linkSubmittedThisFrame = true;
+                submittedNodes = stagedLinkNodeCount;
+                submittedCubes += stagedLinkCubeCount;
+            } else {
+                if (!linkMixinAllowed && linkStagedThisFrame) {
+                    linkRejectReason = RejectReason.MIXIN_NOT_APPLIED;
+                }
+                discardStagedDraws(stagedLinkDraws);
+                linkStagedThisFrame = false;
+            }
+
+            boolean quantumMixinAllowed = allowBeforeRenderLast || quantumMixinObservedThisFrame;
+            if (quantumStagedThisFrame && !quantumForcedHostThisFrame && quantumMixinAllowed
+                    && preparedWorld == world && allAvailable(stagedQuantumDraws)) {
+                totalQuads += commitStagedDraws(stagedQuantumDraws);
+                quantumSubmittedThisFrame = true;
+                submittedCubes += stagedQuantumCubeCount;
+            } else {
+                if (!quantumMixinAllowed && quantumStagedThisFrame) {
+                    quantumRejectReason = RejectReason.MIXIN_NOT_APPLIED;
+                }
+                discardStagedDraws(stagedQuantumDraws);
+                quantumStagedThisFrame = false;
+            }
+
+            // Lighting budgets are evaluated independently of geometry completeness.
+            selectedNodeLights.clear();
+            if (stagedLinkWorldActive) {
+                updateNodeLights(camera.originX(), camera.originZ(), stagedVoltagePercent);
+            }
+            reconcileLights();
+
+            lastNodeCount = submittedNodes;
+            lastCubeCount = submittedCubes;
+            lastLightCount = selectedNodeLights.size() + selectedQuantumLights.size();
+            if (!loggedActive && (lastNodeCount > 0 || lastCubeCount > 0)) {
+                RemixClient.LOG.info("RTX Remix native GTSWN wireless visuals active (nodes={}, cubes={}, lights={}).",
+                        lastNodeCount, lastCubeCount, lastLightCount);
+                loggedActive = true;
+            }
+            return totalQuads;
+        } catch (LinkageError error) {
+            failPass(error);
+            return 0;
+        } catch (RuntimeException error) {
+            discardAllStagedDraws();
+            linkStagedThisFrame = false;
+            quantumStagedThisFrame = false;
+            linkSubmittedThisFrame = false;
+            quantumSubmittedThisFrame = false;
+            linkRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+            quantumRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+            logTransientFailure("publish", error);
+            return 0;
+        }
+    }
+
+    private void prepareFrame(Minecraft game, SceneCamera camera, float partialTicks) {
+        discardAllStagedDraws();
+        framePrepared = true;
+        preparedWorld = game == null ? null : game.theWorld;
+        linkStagedThisFrame = false;
+        quantumStagedThisFrame = false;
+        stagedLinkNodeCount = 0;
+        stagedLinkCubeCount = 0;
+        stagedQuantumCubeCount = 0;
+        stagedLinkHighMode = false;
+        stagedLinkWorldActive = false;
+        stagedQuantumWorldActive = false;
+
+        frameNodes.clear();
+        for (var list : nodesByVariant.values()) list.clear();
+        neededNewVariants.clear();
+        frameLinkCubes.clear();
+        frameQuantumCubes.clear();
+        selectedNodeLights.clear();
+        selectedQuantumLights.clear();
+
+        if (!ENABLED || failed || game == null || game.theWorld == null || camera == null) {
+            linkRejectReason = RejectReason.DISABLED_OR_FAILED;
+            quantumRejectReason = RejectReason.DISABLED_OR_FAILED;
+            return;
+        }
+        Bridge b = ensureBridge();
+        if (b == null) {
+            linkRejectReason = RejectReason.BRIDGE_UNAVAILABLE;
+            quantumRejectReason = RejectReason.BRIDGE_UNAVAILABLE;
+            return;
         }
 
         try {
@@ -186,36 +431,36 @@ final class GtswnWirelessPass implements AutoCloseable {
             double eyeZ = camera.eyeZ();
             int originX = camera.originX();
             int originZ = camera.originZ();
-            double timeSeconds = ((float) world.getTotalWorldTime() + partialTicks) / 20.0;
+            stagedOriginX = originX;
+            stagedOriginZ = originZ;
 
-            frameNodes.clear();
-            for (var list : nodesByVariant.values()) list.clear();
-            frameCubes.clear();
-            selectedNodeLights.clear();
-            selectedQuantumLights.clear();
+            long worldTime = world.getTotalWorldTime();
+            // Promote partialTicks to double before addition so long-running worlds (>16.7M ticks)
+            // never lose sub-tick animation precision for pulse brightness or hex texture updates.
+            double timeSeconds = GtswnWirelessVisualMath.worldTimeSeconds(worldTime, partialTicks);
 
-            int totalQuads = 0;
+            boolean linkWorldMatches = b.linkReady && b.linkWorld() == world;
+            boolean linkUsesEffects = false;
             boolean highMode = false;
             float linkOpacity = 1.0f;
             int voltagePercent = 75;
             boolean voltageColors = true;
 
-            if (b.linkReady && b.linkWorld() == world) {
+            if (linkWorldMatches) {
                 String tapMaterial = b.tapMaterial();
-                if (b.usesEffects(tapMaterial)) {
+                linkUsesEffects = b.usesEffects(tapMaterial);
+                if (linkUsesEffects) {
+                    stagedLinkWorldActive = true;
                     highMode = "high".equals(tapMaterial);
+                    stagedLinkHighMode = highMode;
                     linkOpacity = Math.max(0.05f, Math.min(1.0f, b.linkNodeOpacity()));
                     voltageColors = b.tapVoltageColorsEnabled();
                     voltagePercent = b.tapVoltageColorPercent();
-                    int renderDist = Math.max(8, Math.min(128, b.tapRenderDistance()));
+                    stagedVoltagePercent = voltagePercent;
+                    int renderDist = Math.max(1, Math.min(256, b.tapRenderDistance()));
                     double maxDistSq = (double) renderDist * renderDist;
 
-                    if (highMode) {
-                        ensureGeometry(b, b.linkNodeDepth(), b.linkNodeRelief());
-                        b.fillBrightness(timeSeconds, cellLightScratch);
-                    }
-
-                    collectLinkNodes(b, world, partialTicks, eyeX, eyeY, eyeZ, maxDistSq,
+                    collectLinkNodes(b, world, worldTime, partialTicks, eyeX, eyeY, eyeZ, maxDistSq,
                             tapMaterial, highMode, voltageColors, voltagePercent);
 
                     if (b.tapParticleDensity() > 0.0 && game.gameSettings.particleSetting < 2) {
@@ -225,49 +470,156 @@ final class GtswnWirelessPass implements AutoCloseable {
                 }
             }
 
-            if (b.quantumReady && b.quantumWorld() == world) {
+            boolean quantumWorldMatches = b.quantumReady && b.quantumWorld() == world;
+            if (quantumWorldMatches) {
+                stagedQuantumWorldActive = true;
                 if (b.quantumParticleDensity() > 0.0 && game.gameSettings.particleSetting < 2) {
                     collectQuantumParticles(b, partialTicks, eyeX, eyeY, eyeZ);
                 }
                 collectQuantumLights(b, world, eyeX, eyeY, eyeZ, originX, originZ);
             }
 
-            if (!frameNodes.isEmpty() || !frameCubes.isEmpty()) {
-                ensureSharedMaterials();
-                transform.setIdentity();
-                if (highMode && !frameNodes.isEmpty()) {
-                    totalQuads += submitHexCaps(b, timeSeconds, linkOpacity, originX, originZ);
-                    totalQuads += submitReliefWalls(linkOpacity, voltagePercent, originX, originZ);
-                }
-                if (!frameCubes.isEmpty()) {
-                    totalQuads += submitGlowingCubes(originX, originZ);
-                }
+            boolean linkMixinOk = isLinkMixinVerified(b) && !linkForcedHostThisFrame;
+            boolean quantumMixinOk = isQuantumMixinVerified(b) && !quantumForcedHostThisFrame;
+
+            var plan = GtswnOwnershipPolicy.planBatches(
+                    ENABLED, failed,
+                    b.linkReady, linkMixinOk, linkWorldMatches, linkUsesEffects, highMode,
+                    frameNodes.size(), variants.size(), neededNewVariants.size(), frameLinkCubes.size(),
+                    b.quantumReady, quantumMixinOk, quantumWorldMatches, frameQuantumCubes.size());
+            linkRejectReason = plan.linkReason();
+            quantumRejectReason = plan.quantumReason();
+
+            if (plan.linkEligible()) {
+                stageLinkBatch(b, timeSeconds, highMode, linkOpacity, voltagePercent, originX, originZ);
             }
 
-            updateNodeLights(originX, originZ, voltagePercent);
-            reconcileLights();
-
-            lastNodeCount = frameNodes.size();
-            lastCubeCount = frameCubes.size();
-            lastLightCount = selectedNodeLights.size() + selectedQuantumLights.size();
-            if (!loggedActive && (lastNodeCount > 0 || lastCubeCount > 0)) {
-                RemixClient.LOG.info("RTX Remix native GTSWN wireless visuals active (nodes={}, cubes={}, lights={}).",
-                        lastNodeCount, lastCubeCount, lastLightCount);
-                loggedActive = true;
+            // If link staging failed (e.g. texture update or mesh upload failure), it consumes zero
+            // cube slots so quantum particles can still claim up to MAX_CUBES independently.
+            int usedLinkCubes = linkStagedThisFrame ? frameLinkCubes.size() : 0;
+            int remainingCubes = Math.max(0, MAX_CUBES - usedLinkCubes);
+            boolean quantumEligibleNow = plan.quantumEligible();
+            if (!quantumEligibleNow && plan.quantumReason() == RejectReason.CUBE_BUDGET_EXCEEDED
+                    && frameQuantumCubes.size() <= remainingCubes) {
+                quantumEligibleNow = true;
+                quantumRejectReason = RejectReason.NONE;
             }
-            return totalQuads;
-        } catch (RuntimeException | LinkageError error) {
+            if (quantumEligibleNow) {
+                stageQuantumBatch(originX, originZ);
+            }
+        } catch (LinkageError error) {
             failPass(error);
-            return 0;
+        } catch (RuntimeException error) {
+            discardAllStagedDraws();
+            linkStagedThisFrame = false;
+            quantumStagedThisFrame = false;
+            linkRejectReason = RejectReason.BRIDGE_UNAVAILABLE;
+            quantumRejectReason = RejectReason.BRIDGE_UNAVAILABLE;
+            logTransientFailure("prepare", error);
         }
     }
 
-    private void collectLinkNodes(Bridge b, World world, float partialTicks,
+    private void stageLinkBatch(Bridge b, double timeSeconds, boolean highMode,
+            float linkOpacity, int voltagePercent, int originX, int originZ) {
+        boolean needsLinkMeshes = (highMode && !frameNodes.isEmpty()) || !frameLinkCubes.isEmpty();
+        if (!needsLinkMeshes) {
+            linkStagedThisFrame = true;
+            linkRejectReason = RejectReason.NONE;
+            stagedLinkNodeCount = 0;
+            stagedLinkCubeCount = 0;
+            loggedLinkTransientError = false;
+            return;
+        }
+        try {
+            ensureSharedMaterials();
+            if (highMode && !frameNodes.isEmpty()) {
+                ensureGeometry(b, b.linkNodeDepth(), b.linkNodeRelief());
+                b.fillBrightness(timeSeconds, cellLightScratch);
+                if (!prepareAndUpdateHexTextures(b, timeSeconds, linkOpacity)) {
+                    discardStagedDraws(stagedLinkDraws);
+                    return;
+                }
+                if (!stageHexCapMeshes(b, originX, originZ)
+                        || !stageReliefWallMesh(linkOpacity, voltagePercent, originX, originZ)) {
+                    discardStagedDraws(stagedLinkDraws);
+                    linkRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+                    return;
+                }
+            }
+            if (!frameLinkCubes.isEmpty()) {
+                if (!stageCubeBatchMeshes(frameLinkCubes, originX, originZ, stagedLinkDraws)) {
+                    discardStagedDraws(stagedLinkDraws);
+                    linkRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+                    return;
+                }
+            }
+            linkStagedThisFrame = true;
+            linkRejectReason = RejectReason.NONE;
+            stagedLinkNodeCount = highMode ? frameNodes.size() : 0;
+            stagedLinkCubeCount = frameLinkCubes.size();
+            loggedLinkTransientError = false;
+        } catch (RuntimeException error) {
+            discardStagedDraws(stagedLinkDraws);
+            linkStagedThisFrame = false;
+            if (linkRejectReason == RejectReason.NONE) {
+                linkRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+            }
+            if (!loggedLinkTransientError) {
+                loggedLinkTransientError = true;
+                RemixClient.LOG.warn("GTSWN link-node native staging failed ({}); falling back to host renderer this frame.",
+                        linkRejectReason, error);
+            }
+        }
+    }
+
+    private void stageQuantumBatch(int originX, int originZ) {
+        if (frameQuantumCubes.isEmpty()) {
+            quantumStagedThisFrame = true;
+            quantumRejectReason = RejectReason.NONE;
+            stagedQuantumCubeCount = 0;
+            loggedQuantumTransientError = false;
+            return;
+        }
+        try {
+            ensureSharedMaterials();
+            if (!stageCubeBatchMeshes(frameQuantumCubes, originX, originZ, stagedQuantumDraws)) {
+                discardStagedDraws(stagedQuantumDraws);
+                quantumRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+                return;
+            }
+            quantumStagedThisFrame = true;
+            quantumRejectReason = RejectReason.NONE;
+            stagedQuantumCubeCount = frameQuantumCubes.size();
+            loggedQuantumTransientError = false;
+        } catch (RuntimeException error) {
+            discardStagedDraws(stagedQuantumDraws);
+            quantumStagedThisFrame = false;
+            quantumRejectReason = RejectReason.MESH_UPLOAD_FAILED;
+            if (!loggedQuantumTransientError) {
+                loggedQuantumTransientError = true;
+                RemixClient.LOG.warn("GTSWN quantum particle native staging failed; falling back to host renderer this frame.",
+                        error);
+            }
+        }
+    }
+
+    private boolean isLinkMixinVerified(Bridge b) {
+        if (linkMixinObservedEver) return true;
+        if (linkMixinRuntimeMissing) return false;
+        return b.linkMixinInstalled;
+    }
+
+    private boolean isQuantumMixinVerified(Bridge b) {
+        if (quantumMixinObservedEver) return true;
+        if (quantumMixinRuntimeMissing) return false;
+        return b.quantumMixinInstalled;
+    }
+
+    private void collectLinkNodes(Bridge b, World world, long worldTime, float partialTicks,
             double eyeX, double eyeY, double eyeZ, double maxDistSq,
             String tapMaterial, boolean highMode, boolean voltageColors, int voltagePercent) {
         List<?> visible = b.visibleSources();
         if (visible == null || visible.isEmpty()) return;
-        long worldTime = world.getTotalWorldTime();
 
         for (int i = 0, n = visible.size(); i < n; i++) {
             Object src = visible.get(i);
@@ -299,18 +651,11 @@ final class GtswnWirelessPass implements AutoCloseable {
             var entry = new NodeEntry(host.xCoord, host.yCoord, host.zCoord, side,
                     energy, voltageRgb, rings, variantKey, distSq, a0, a1, a2, a3);
             frameNodes.add(entry);
-        }
-
-        if (frameNodes.size() > MAX_VISIBLE_NODES) {
-            frameNodes.sort(NEAREST_NODE);
-            while (frameNodes.size() > MAX_VISIBLE_NODES) {
-                frameNodes.remove(frameNodes.size() - 1);
-            }
-        }
-        if (highMode) {
-            for (int i = 0, n = frameNodes.size(); i < n; i++) {
-                var node = frameNodes.get(i);
-                nodesByVariant.computeIfAbsent(node.variantKey(), k -> new ArrayList<>()).add(node);
+            if (highMode) {
+                nodesByVariant.computeIfAbsent(variantKey, k -> new ArrayList<>()).add(entry);
+                if (!variants.containsKey(variantKey)) {
+                    neededNewVariants.add(variantKey);
+                }
             }
         }
     }
@@ -326,7 +671,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         float radius = (float) (0.0357 * b.tapParticleSizePercent() / 100.0);
         if (radius <= 0.001f) return;
 
-        for (int i = 0, n = particles.size(); i < n && frameCubes.size() < MAX_CUBES; i++) {
+        for (int i = 0, n = particles.size(); i < n; i++) {
             Object p = particles.get(i);
             if (p == null) continue;
             Object src = b.particleSource(p);
@@ -362,40 +707,40 @@ final class GtswnWirelessPass implements AutoCloseable {
             float glowA = (float) b.particleOpacity(ageF, life, true);
             if (bodyA <= 0.01f && glowA <= 0.01f) continue;
 
-            frameCubes.add(new CubeEntry(wx, wy, wz, radius, r, g, bl, bodyA, glowA));
+            frameLinkCubes.add(new CubeEntry(wx, wy, wz, radius, r, g, bl, bodyA, glowA));
         }
     }
 
     private void collectQuantumParticles(Bridge b, float partialTicks, double eyeX, double eyeY, double eyeZ) {
         List<?> particles = b.quantumParticles();
         if (particles == null || particles.isEmpty()) return;
-        int dist = Math.max(8, Math.min(128, b.quantumRenderDistance()));
+        int dist = Math.max(1, Math.min(256, b.quantumRenderDistance()));
         double maxDistSq = (double) dist * dist;
         double sizeMult = b.quantumSizeMultiplier(b.quantumParticleSizePercent());
 
-        for (int i = 0, n = particles.size(); i < n && frameCubes.size() < MAX_CUBES; i++) {
+        for (int i = 0, n = particles.size(); i < n; i++) {
             Object p = particles.get(i);
             if (p == null || !b.qParticleTickValid(p)) continue;
             int life = b.qParticleLifetime(p);
             if (life <= 0) continue;
-            double wx = b.qParticlePrevX(p) + (b.qParticleX(p) - b.qParticlePrevX(p)) * partialTicks;
-            double wy = b.qParticlePrevY(p) + (b.qParticleY(p) - b.qParticlePrevY(p)) * partialTicks;
-            double wz = b.qParticlePrevZ(p) + (b.qParticleZ(p) - b.qParticlePrevZ(p)) * partialTicks;
+            double wx = b.qParticlePrevX(p) + (b.qParticleX(p) - b.qParticlePrevX(p)) * (double) partialTicks;
+            double wy = b.qParticlePrevY(p) + (b.qParticleY(p) - b.qParticlePrevY(p)) * (double) partialTicks;
+            double wz = b.qParticlePrevZ(p) + (b.qParticleZ(p) - b.qParticlePrevZ(p)) * (double) partialTicks;
             double dx = wx - eyeX;
             double dy = wy - eyeY;
             double dz = wz - eyeZ;
             if (dx * dx + dy * dy + dz * dz > maxDistSq) continue;
 
-            float ageF = b.qParticleAge(p) + partialTicks;
+            double ageF = b.qParticleAge(p) + (double) partialTicks;
             double lifeFrac = ageF / (double) life;
-            float baseA = (float) (Math.min(1.0f, (ageF + 1.0f) / 3.0f) * Math.max(0.0, 1.0 - lifeFrac));
+            float baseA = (float) (Math.min(1.0, (ageF + 1.0) / 3.0) * Math.max(0.0, 1.0 - lifeFrac));
             float bodyA = baseA * 0.72f;
             float glowA = baseA * 0.20f;
             if (bodyA <= 0.01f && glowA <= 0.01f) continue;
 
             float radius = (float) (b.qParticleRadius(p) * sizeMult);
             if (radius <= 0.001f) continue;
-            frameCubes.add(new CubeEntry(wx, wy, wz, radius,
+            frameQuantumCubes.add(new CubeEntry(wx, wy, wz, radius,
                     b.qParticleRed(p), b.qParticleGreen(p), b.qParticleBlue(p), bodyA, glowA));
         }
     }
@@ -436,43 +781,93 @@ final class GtswnWirelessPass implements AutoCloseable {
         }
     }
 
-    private int submitHexCaps(Bridge b, double timeSeconds, float opacity, int originX, int originZ) {
+    private boolean prepareAndUpdateHexTextures(Bridge b, double timeSeconds, float opacity) {
         var patchEntries = new ArrayList<TextureBatchEntry>();
-        int totalQuads = 0;
-        int cellCount = b.cellCount;
+        pendingVariantPatches.clear();
 
         for (var mapEntry : nodesByVariant.entrySet()) {
             List<NodeEntry> nodes = mapEntry.getValue();
             if (nodes.isEmpty()) continue;
             NodeEntry sample = nodes.get(0);
-            VariantAsset asset = ensureVariant(mapEntry.getKey(), sample.energy(), sample.voltageRgb(), sample.rings());
-            if (asset == null) continue;
-
+            VariantAsset asset;
+            try {
+                asset = ensureVariant(mapEntry.getKey());
+            } catch (RuntimeException error) {
+                linkRejectReason = RejectReason.TEXTURE_UPDATE_FAILED;
+                pendingVariantPatches.clear();
+                if (!loggedLinkTransientError) {
+                    loggedLinkTransientError = true;
+                    RemixClient.LOG.warn("GTSWN hex variant creation failed; keeping host renderer this frame.", error);
+                }
+                return false;
+            }
+            if (asset == null) {
+                linkRejectReason = RejectReason.VARIANT_LIMIT_EXCEEDED;
+                pendingVariantPatches.clear();
+                return false;
+            }
             if (Double.isNaN(asset.lastTime) || Math.abs(timeSeconds - asset.lastTime) >= TEXTURE_UPDATE_MIN_DT
                     || Math.abs(opacity - asset.lastOpacity) >= 0.01f) {
                 b.writeFrame(timeSeconds, sample.energy(), sample.voltageRgb(), sample.rings() * 25,
                         baseArgbScratch, glowArgbScratch);
-                asset.pulseAvg = GtswnWirelessVisualMath.packCombinedHexFrame(
+                float pulseAvg = GtswnWirelessVisualMath.packCombinedHexFrame(
                         baseArgbScratch, glowArgbScratch, opacity, asset.albedoScratch, asset.emissiveScratch);
-                asset.lastTime = timeSeconds;
-                asset.lastOpacity = opacity;
+                pendingVariantPatches.add(new PendingVariantPatch(asset, pulseAvg));
                 patchEntries.add(singlePatchEntry(asset.albedoTex, asset.albedoFormat, asset.albedoScratch));
                 patchEntries.add(singlePatchEntry(asset.emissiveTex, TextureFormat.RGBA8_UNORM, asset.emissiveScratch));
+            }
+        }
+
+        if (!patchEntries.isEmpty()) {
+            try {
+                var patchInfo = new TexturePatchInfo();
+                patchInfo.entries = patchEntries.toArray(new TextureBatchEntry[0]);
+                api.updateTextureFromMemory(patchInfo);
+            } catch (RuntimeException error) {
+                linkRejectReason = RejectReason.TEXTURE_UPDATE_FAILED;
+                pendingVariantPatches.clear();
+                if (!loggedLinkTransientError) {
+                    loggedLinkTransientError = true;
+                    RemixClient.LOG.warn("GTSWN hex texture update failed; keeping host renderer this frame.", error);
+                }
+                return false;
+            }
+            for (int i = 0, n = pendingVariantPatches.size(); i < n; i++) {
+                var applied = pendingVariantPatches.get(i);
+                applied.asset().lastTime = timeSeconds;
+                applied.asset().lastOpacity = opacity;
+                applied.asset().pulseAvg = applied.pulseAvg();
+            }
+            pendingVariantPatches.clear();
+        }
+        return true;
+    }
+
+    private boolean stageHexCapMeshes(Bridge b, int originX, int originZ) {
+        int cellCount = b.cellCount;
+        int[] rings = b.cellRing;
+        float[][] texU = b.cellTexU;
+        float[][] texV = b.cellTexV;
+
+        for (var mapEntry : nodesByVariant.entrySet()) {
+            List<NodeEntry> nodes = mapEntry.getValue();
+            if (nodes.isEmpty()) continue;
+            VariantAsset asset = variants.get(mapEntry.getKey());
+            if (asset == null || asset.material == null) {
+                linkRejectReason = RejectReason.VARIANT_LIMIT_EXCEEDED;
+                return false;
             }
 
             int quadCount = 0;
             for (int n = 0; n < nodes.size(); n++) {
                 NodeEntry node = nodes.get(n);
                 for (int c = 0; c < cellCount; c++) {
-                    if (node.ringAlpha(b.cellRing[c]) > 0.001f) quadCount += 2;
+                    if (node.ringAlpha(rings[c]) > 0.001f) quadCount += 2;
                 }
             }
             if (quadCount == 0) continue;
 
             int vertexCount = quadCount * 4;
-            int[] rings = b.cellRing;
-            float[][] texU = b.cellTexU;
-            float[][] texV = b.cellTexV;
             var source = new MeshUploader.Source(vertexCount, false, MeshUploader.Topology.QUADS, out -> {
                 for (int n = 0; n < nodes.size(); n++) {
                     NodeEntry node = nodes.get(n);
@@ -512,22 +907,15 @@ final class GtswnWirelessPass implements AutoCloseable {
             });
 
             Mesh mesh = uploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
-            if (mesh != null) {
-                activeMeshes.add(mesh);
-                mesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
-                totalQuads += quadCount;
+            if (mesh == null || !mesh.available()) {
+                return false;
             }
+            stagedLinkDraws.add(new StagedDraw(mesh, alphaEmissiveBlendPtr, quadCount));
         }
-
-        if (!patchEntries.isEmpty()) {
-            var patchInfo = new TexturePatchInfo();
-            patchInfo.entries = patchEntries.toArray(new TextureBatchEntry[0]);
-            api.updateTextureFromMemory(patchInfo);
-        }
-        return totalQuads;
+        return true;
     }
 
-    private int submitReliefWalls(float opacity, int voltagePercent, int originX, int originZ) {
+    private boolean stageReliefWallMesh(float opacity, int voltagePercent, int originX, int originZ) {
         int cellCount = bridge.cellCount;
         int[] rings = bridge.cellRing;
         int quadCount = 0;
@@ -537,7 +925,7 @@ final class GtswnWirelessPass implements AutoCloseable {
                 if (node.ringAlpha(rings[c]) > 0.001f) quadCount += 6;
             }
         }
-        if (quadCount == 0) return 0;
+        if (quadCount == 0) return true;
 
         int vertexCount = quadCount * 4;
         var source = new MeshUploader.Source(vertexCount, false, MeshUploader.Topology.QUADS, out -> {
@@ -592,23 +980,21 @@ final class GtswnWirelessPass implements AutoCloseable {
         });
 
         Mesh mesh = uploader.upload(scene.entities(), List.of(source), MeshUploader.DepthWinding.REMIX, null).mesh();
-        if (mesh == null) return 0;
-        activeMeshes.add(mesh);
-        mesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
-        return quadCount;
+        if (mesh == null || !mesh.available()) return false;
+        stagedLinkDraws.add(new StagedDraw(mesh, alphaEmissiveBlendPtr, quadCount));
+        return true;
     }
 
-    private int submitGlowingCubes(int originX, int originZ) {
-        int count = frameCubes.size();
-        if (count == 0) return 0;
+    private boolean stageCubeBatchMeshes(List<CubeEntry> cubes, int originX, int originZ, List<StagedDraw> targetDraws) {
+        int count = cubes.size();
+        if (count == 0) return true;
         int quadsPerBatch = count * 6;
         int verticesPerBatch = quadsPerBatch * 4;
-        int totalQuads = 0;
 
         // 1) Crisp glowing inner cube bodies
         var coreSource = new MeshUploader.Source(verticesPerBatch, false, MeshUploader.Topology.QUADS, out -> {
             for (int i = 0; i < count; i++) {
-                CubeEntry c = frameCubes.get(i);
+                CubeEntry c = cubes.get(i);
                 GtswnWirelessVisualMath.writeCubeQuads(out,
                         (float) (c.x() - originX), (float) c.y(), (float) (c.z() - originZ),
                         c.radius(), c.r(), c.g(), c.b(), c.bodyAlpha(),
@@ -618,16 +1004,15 @@ final class GtswnWirelessPass implements AutoCloseable {
             return new MeshUploader.WrittenSurface(verticesPerBatch, cubeCoreMaterial);
         });
         Mesh coreMesh = uploader.upload(scene.entities(), List.of(coreSource), MeshUploader.DepthWinding.REMIX, null).mesh();
-        if (coreMesh != null) {
-            activeMeshes.add(coreMesh);
-            coreMesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, alphaEmissiveBlendPtr);
-            totalQuads += quadsPerBatch;
+        if (coreMesh == null || !coreMesh.available()) {
+            return false;
         }
+        targetDraws.add(new StagedDraw(coreMesh, alphaEmissiveBlendPtr, quadsPerBatch));
 
         // 2) Soft additive outer neon halo shells
         var haloSource = new MeshUploader.Source(verticesPerBatch, false, MeshUploader.Topology.QUADS, out -> {
             for (int i = 0; i < count; i++) {
-                CubeEntry c = frameCubes.get(i);
+                CubeEntry c = cubes.get(i);
                 float ga = c.glowAlpha();
                 GtswnWirelessVisualMath.writeCubeQuads(out,
                         (float) (c.x() - originX), (float) c.y(), (float) (c.z() - originZ),
@@ -639,12 +1024,47 @@ final class GtswnWirelessPass implements AutoCloseable {
             return new MeshUploader.WrittenSurface(verticesPerBatch, cubeHaloMaterial);
         });
         Mesh haloMesh = uploader.upload(scene.entities(), List.of(haloSource), MeshUploader.DepthWinding.REMIX, null).mesh();
-        if (haloMesh != null) {
-            activeMeshes.add(haloMesh);
-            haloMesh.drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, additiveHaloBlendPtr);
-            totalQuads += quadsPerBatch;
+        if (haloMesh == null || !haloMesh.available()) {
+            return false;
         }
+        targetDraws.add(new StagedDraw(haloMesh, additiveHaloBlendPtr, quadsPerBatch));
+        return true;
+    }
+
+    private int commitStagedDraws(List<StagedDraw> staged) {
+        int totalQuads = 0;
+        for (int i = 0, n = staged.size(); i < n; i++) {
+            StagedDraw draw = staged.get(i);
+            draw.mesh().drawDoubleSided(transform, InstanceCategoryBit.PARTICLE, draw.blendPtr());
+            activeMeshes.add(draw.mesh());
+            totalQuads += draw.quadCount();
+        }
+        staged.clear();
         return totalQuads;
+    }
+
+    private static boolean allAvailable(List<StagedDraw> staged) {
+        for (int i = 0, n = staged.size(); i < n; i++) {
+            if (!staged.get(i).mesh().available()) return false;
+        }
+        return true;
+    }
+
+    private void discardAllStagedDraws() {
+        discardStagedDraws(stagedLinkDraws);
+        discardStagedDraws(stagedQuantumDraws);
+    }
+
+    private static void discardStagedDraws(List<StagedDraw> staged) {
+        for (int i = 0, n = staged.size(); i < n; i++) {
+            Mesh mesh = staged.get(i).mesh();
+            if (mesh.available()) {
+                try {
+                    mesh.discard();
+                } catch (RuntimeException ignored) {}
+            }
+        }
+        staged.clear();
     }
 
     private void updateNodeLights(int originX, int originZ, int voltagePercent) {
@@ -759,6 +1179,10 @@ final class GtswnWirelessPass implements AutoCloseable {
             alphaEmissiveBlend.alphaTestEnabled = 1;
             alphaEmissiveBlend.alphaTestCompareOp = InstanceInfoBlendEXT.VK_COMPARE_OP_GREATER;
             alphaEmissiveBlendPtr = alphaEmissiveBlend.allocNative(0);
+            if (alphaEmissiveBlendPtr == 0) {
+                alphaEmissiveBlend = null;
+                throw new IllegalStateException("Unable to allocate GTSWN alpha-emissive blend state");
+            }
         }
         if (additiveHaloBlend == null) {
             additiveHaloBlend = InstanceInfoBlendEXT.textureTimesVertexColor();
@@ -770,6 +1194,10 @@ final class GtswnWirelessPass implements AutoCloseable {
             additiveHaloBlend.alphaTestEnabled = 0;
             additiveHaloBlend.alphaTestCompareOp = InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS;
             additiveHaloBlendPtr = additiveHaloBlend.allocNative(0);
+            if (additiveHaloBlendPtr == 0) {
+                additiveHaloBlend = null;
+                throw new IllegalStateException("Unable to allocate GTSWN additive halo blend state");
+            }
         }
         if (whiteTexture == 0) {
             ByteBuffer px = MemoryUtil.memAlloc(4);
@@ -816,7 +1244,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         }
     }
 
-    private VariantAsset ensureVariant(int key, boolean energy, int voltageRgb, int rings) {
+    private VariantAsset ensureVariant(int key) {
         VariantAsset existing = variants.get(key);
         if (existing != null) return existing;
         if (variants.size() >= MAX_VARIANTS) return null;
@@ -826,6 +1254,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         ByteBuffer emissiveScratch = MemoryUtil.memCalloc(GtswnWirelessVisualMath.HEX_TEX_PIXELS * 4);
         long albedoTex = 0;
         long emissiveTex = 0;
+        Material mat = null;
         try {
             albedoTex = scene.textures().createFromMemory(TextureFromMemoryInfo.builder()
                     .hash(NEXT_HASH.getAndIncrement())
@@ -841,12 +1270,13 @@ final class GtswnWirelessPass implements AutoCloseable {
                     .purpose(TexturePurpose.COLOR)
                     .pixelData(emissiveScratch)
                     .build());
-            Material mat = createAlphaEmissiveMaterial(albedoTex, emissiveTex,
+            mat = createAlphaEmissiveMaterial(albedoTex, emissiveTex,
                     GtswnWirelessVisualMath.HEX_CAP_EMISSIVE_INTENSITY, 1);
             var asset = new VariantAsset(albedoTex, emissiveTex, albedoFormat, mat, albedoScratch, emissiveScratch);
             variants.put(key, asset);
             return asset;
         } catch (RuntimeException | LinkageError error) {
+            if (mat != null) try { mat.close(); } catch (RuntimeException ignored) {}
             if (albedoTex != 0) try { scene.textures().destroy(albedoTex); } catch (RuntimeException ignored) {}
             if (emissiveTex != 0) try { scene.textures().destroy(emissiveTex); } catch (RuntimeException ignored) {}
             MemoryUtil.memFree(albedoScratch);
@@ -898,26 +1328,42 @@ final class GtswnWirelessPass implements AutoCloseable {
         activeMeshes.clear();
     }
 
+    private void releaseVariants() {
+        for (var asset : variants.values()) {
+            asset.release(scene);
+        }
+        variants.clear();
+        pendingVariantPatches.clear();
+    }
+
     void clearWorld() {
+        beginFrame();
         retireFrameMeshes();
+        releaseVariants();
         clearLights();
         frameNodes.clear();
         for (var list : nodesByVariant.values()) list.clear();
-        frameCubes.clear();
+        neededNewVariants.clear();
+        frameLinkCubes.clear();
+        frameQuantumCubes.clear();
         lastNodeCount = 0;
         lastCubeCount = 0;
         lastLightCount = 0;
     }
 
     void releaseTextures() {
+        beginFrame();
         retireFrameMeshes();
+        Material relief = reliefMaterial;
+        Material core = cubeCoreMaterial;
+        Material halo = cubeHaloMaterial;
         reliefMaterial = null;
         cubeCoreMaterial = null;
         cubeHaloMaterial = null;
-        for (var asset : variants.values()) {
-            asset.release(scene);
-        }
-        variants.clear();
+        if (relief != null) try { relief.close(); } catch (RuntimeException ignored) {}
+        if (core != null) try { core.close(); } catch (RuntimeException ignored) {}
+        if (halo != null) try { halo.close(); } catch (RuntimeException ignored) {}
+        releaseVariants();
         if (whiteTexture != 0) {
             long tex = whiteTexture;
             whiteTexture = 0;
@@ -949,12 +1395,24 @@ final class GtswnWirelessPass implements AutoCloseable {
         clearWorld();
     }
 
+    private void logTransientFailure(String stage, RuntimeException error) {
+        if (!loggedLinkTransientError || !loggedQuantumTransientError) {
+            loggedLinkTransientError = true;
+            loggedQuantumTransientError = true;
+            RemixClient.LOG.warn("RTX Remix GTSWN {} failed; keeping host renderer this frame.", stage, error);
+        }
+    }
+
     private Bridge ensureBridge() {
         if (bridgeChecked) return bridge;
         bridgeChecked = true;
         bridge = Bridge.tryLoad();
         return bridge;
     }
+
+    private record StagedDraw(Mesh mesh, long blendPtr, int quadCount) {}
+
+    private record PendingVariantPatch(VariantAsset asset, float pulseAvg) {}
 
     @Lwjgl3Aware
     private static final class VariantAsset {
@@ -967,6 +1425,7 @@ final class GtswnWirelessPass implements AutoCloseable {
         double lastTime = Double.NaN;
         float lastOpacity = -1f;
         float pulseAvg;
+        boolean released;
 
         VariantAsset(long albedoTex, long emissiveTex, int albedoFormat, Material material,
                 ByteBuffer albedoScratch, ByteBuffer emissiveScratch) {
@@ -979,6 +1438,9 @@ final class GtswnWirelessPass implements AutoCloseable {
         }
 
         void release(RendererScene scene) {
+            if (released) return;
+            released = true;
+            if (material != null) try { material.close(); } catch (RuntimeException ignored) {}
             if (albedoTex != 0) try { scene.textures().destroy(albedoTex); } catch (RuntimeException ignored) {}
             if (emissiveTex != 0) try { scene.textures().destroy(emissiveTex); } catch (RuntimeException ignored) {}
             MemoryUtil.memFree(albedoScratch);
@@ -1048,6 +1510,8 @@ final class GtswnWirelessPass implements AutoCloseable {
     private static final class Bridge {
         final boolean linkReady;
         final boolean quantumReady;
+        final boolean linkMixinInstalled;
+        final boolean quantumMixinInstalled;
 
         // Config
         private final Field cfgTapMaterial;
@@ -1244,6 +1708,7 @@ final class GtswnWirelessPass implements AutoCloseable {
                 }
             }
             this.linkReady = linkInstance != null && cellCount > 0;
+            this.linkMixinInstalled = hasInjectedMixinMethod(linkCls, LINK_MIXIN_METHOD);
 
             Object qInst = null;
             Field qw = null, qp = null, qn = null;
@@ -1251,6 +1716,7 @@ final class GtswnWirelessPass implements AutoCloseable {
             Field px = null, py = null, pz = null, cx = null, cy = null, cz = null, cr = null;
             Field pa = null, pl = null, ptv = null, pr = null, pg = null, pb = null;
             boolean qOk = false;
+            boolean qMixinOk = false;
             if (qCls != null && qpCls != null) {
                 try {
                     qInst = field(qCls, "INSTANCE").get(null);
@@ -1272,9 +1738,11 @@ final class GtswnWirelessPass implements AutoCloseable {
                     pg = field(qpCls, "green");
                     pb = field(qpCls, "blue");
                     qOk = qInst != null;
+                    qMixinOk = hasInjectedMixinMethod(qCls, QUANTUM_MIXIN_METHOD);
                 } catch (ReflectiveOperationException ignored) {}
             }
             this.quantumReady = qOk;
+            this.quantumMixinInstalled = qMixinOk;
             this.quantumInstance = qInst;
             this.qWorldField = qw;
             this.qParticlesField = qp;
@@ -1293,6 +1761,16 @@ final class GtswnWirelessPass implements AutoCloseable {
             this.qpRed = pr;
             this.qpGreen = pg;
             this.qpBlue = pb;
+        }
+
+        private static boolean hasInjectedMixinMethod(Class<?> target, String marker) {
+            if (target == null) return false;
+            try {
+                for (Method m : target.getDeclaredMethods()) {
+                    if (m.getName().contains(marker)) return true;
+                }
+            } catch (RuntimeException | LinkageError ignored) {}
+            return false;
         }
 
         private static Field field(Class<?> cls, String name) throws NoSuchFieldException {

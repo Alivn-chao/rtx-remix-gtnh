@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 public final class GtswnWirelessVisualMath {
     public static final int HEX_TEX_SIZE = 64;
     public static final int HEX_TEX_PIXELS = HEX_TEX_SIZE * HEX_TEX_SIZE;
+    public static final double TICKS_PER_SECOND = 20.0;
     public static final int ENERGY_OUTER_RGB = 0xFFB523;
     public static final int DYNAMO_OUTER_RGB = 0xDE4AFF;
     public static final float HEX_CAP_EMISSIVE_INTENSITY = 7.5f;
@@ -48,6 +49,23 @@ public final class GtswnWirelessVisualMath {
     public static final float[] DEFAULT_CUBE_SHADE = {0.72f, 1.00f, 0.86f, 0.86f, 0.78f, 0.92f};
 
     private GtswnWirelessVisualMath() {}
+
+    /**
+     * Combines total world ticks and {@code partialTicks} in {@code double} precision before
+     * any addition, matching NVIDIA {@code HeldItemFlame.worldTicks} and avoiding 24-bit
+     * {@code float} mantissa quantization in long-running worlds (&gt; 16.7M ticks).
+     */
+    public static double worldTicks(long worldTime, float partialTicks) {
+        return worldTime + (double) partialTicks;
+    }
+
+    /**
+     * Returns continuous world animation time in seconds using the same {@code double}
+     * time base for both relief-wall pulse brightness and 64x64 hex texture refreshes.
+     */
+    public static double worldTimeSeconds(long worldTime, float partialTicks) {
+        return worldTicks(worldTime, partialTicks) / TICKS_PER_SECOND;
+    }
 
     /** Returns {nx, ny, nz, ux, uy, uz, vx, vy, vz} for a ForgeDirection ordinal (0..5). */
     public static float[] faceAxes(int side) {

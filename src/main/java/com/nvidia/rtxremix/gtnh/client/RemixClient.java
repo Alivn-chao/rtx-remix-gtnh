@@ -49,6 +49,7 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.GuiScreenEvent;
+import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.client.event.TextureStitchEvent;
 import net.minecraftforge.common.MinecraftForge;
 import org.apache.logging.log4j.LogManager;
@@ -384,16 +385,30 @@ public final class RemixClient {
         return active != null && active.captureEndPortal(tile);
     }
 
-    public static boolean ownsGtswnLinkNodeVisuals() {
-        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+    public static void renderGtswnLinkNodeVisuals(RenderWorldLastEvent event, Runnable hostDraw) {
+        if (event == null || !wantsTerrain() || worldRenderDepth != 1) {
+            hostDraw.run();
+            return;
+        }
         var active = session;
-        return active != null && active.ownsGtswnLinkNodeVisuals(Minecraft.getMinecraft());
+        if (active == null) {
+            hostDraw.run();
+            return;
+        }
+        active.renderGtswnLinkNodeVisuals(Minecraft.getMinecraft(), event, hostDraw);
     }
 
-    public static boolean ownsGtswnQuantumParticles() {
-        if (!wantsTerrain() || worldRenderDepth != 1) return false;
+    public static void renderGtswnQuantumParticles(RenderWorldLastEvent event, Runnable hostDraw) {
+        if (event == null || !wantsTerrain() || worldRenderDepth != 1) {
+            hostDraw.run();
+            return;
+        }
         var active = session;
-        return active != null && active.ownsGtswnQuantumParticles(Minecraft.getMinecraft());
+        if (active == null) {
+            hostDraw.run();
+            return;
+        }
+        active.renderGtswnQuantumParticles(Minecraft.getMinecraft(), event, hostDraw);
     }
 
     static boolean isWindowFocused() {
