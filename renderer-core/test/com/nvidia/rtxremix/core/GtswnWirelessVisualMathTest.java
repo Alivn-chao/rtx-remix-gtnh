@@ -81,4 +81,28 @@ final class GtswnWirelessVisualMathTest {
         assertEquals(1.95f, buf.getFloat(4), 1e-5f);
         assertEquals(-1.0f, buf.getFloat(16), 1e-5f);
     }
+
+    @Test
+    void preservesSubTickAnimationPrecisionInLongRunningWorlds() {
+        // Past 2^25 (33,554,432) ticks, converting totalWorldTime to float jumps in steps of 4 ticks
+        // and completely drops partialTicks. Double promotion before addition preserves smooth motion.
+        long oldWorldTick = 40_000_000L;
+        float brokenA = (float) oldWorldTick + 0.0f;
+        float brokenB = (float) oldWorldTick + 0.5f;
+        assertEquals(brokenA, brokenB, "Sanity check: float addition loses fractional ticks at 40M ticks");
+
+        double t0 = GtswnWirelessVisualMath.worldTicks(oldWorldTick, 0.0f);
+        double t1 = GtswnWirelessVisualMath.worldTicks(oldWorldTick, 0.25f);
+        double t2 = GtswnWirelessVisualMath.worldTicks(oldWorldTick, 0.5f);
+        double t3 = GtswnWirelessVisualMath.worldTicks(oldWorldTick, 0.75f);
+        assertEquals(0.25, t1 - t0, 1e-9);
+        assertEquals(0.25, t2 - t1, 1e-9);
+        assertEquals(0.25, t3 - t2, 1e-9);
+
+        // At 60 FPS (1/3 tick per frame), timeSeconds must advance past the 1/60s texture refresh threshold.
+        double s0 = GtswnWirelessVisualMath.worldTimeSeconds(oldWorldTick, 0.0f);
+        double sNext = GtswnWirelessVisualMath.worldTimeSeconds(oldWorldTick, 0.35f);
+        assertEquals(0.35 / 20.0, sNext - s0, 1e-12);
+        assertTrue(sNext - s0 >= (1.0 / 60.0));
+    }
 }
