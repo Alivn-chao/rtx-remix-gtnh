@@ -122,6 +122,9 @@ public final class AtlasMaterials implements AutoCloseable {
     private long sssThickness;
     private long sssAlbedo;
     private boolean plainStaticStone;
+    private VendingPanel vendingPanel;
+
+    VendingPanel vendingPanel() { return vendingPanel; }
 
     AtlasMaterials(RemixTextureStore textures) {
         this(textures, null);
@@ -278,8 +281,13 @@ public final class AtlasMaterials implements AutoCloseable {
             int indicators = 0;
             int lampSprites = 0;
             int paddedLeafPixels = 0;
+            TextureAtlasSprite panel = null, lights = null;
             for (var sprite : accessor.remixGtnh$sprites().values()) {
                 var id = new ResourceLocation(sprite.getIconName());
+                if ("vendingmachine".equals(id.getResourceDomain())) {
+                    if (VendingPanel.FRONT.equals(id.getResourcePath())) panel = sprite;
+                    if (VendingPanel.LIGHTS.equals(id.getResourcePath())) lights = sprite;
+                }
                 if (!"missingno".equals(id.getResourcePath())) {
                     indexDecalSprite(sprite, id, albedo);
                     var light = BlockLightColor.sample(albedo, atlasWidth, atlasHeight, sprite.getOriginX(), sprite.getOriginY(),
@@ -395,6 +403,8 @@ public final class AtlasMaterials implements AutoCloseable {
                 if (((relief != null || autoPbr != null) && (normalMap == null || specular == null))
                         || (glassNormal != null && normalMap == null)) generated++;
             }
+            // Build emission from the original mask first, irrespective of atlas iteration order.
+            vendingPanel = VendingPanel.install(albedo, atlasWidth, panel, lights);
             if (authored == 0 && generated == 0 && indicators == 0 && autoSssCount == 0) return;
             if (pixels.normal != null) {
                 // RG8_UNORM + NORMAL_OTH halves normal-atlas VRAM and enables live updateTextureFromMemory patching.
@@ -1677,6 +1687,7 @@ public final class AtlasMaterials implements AutoCloseable {
 
     @Override
     public void close() {
+        vendingPanel = null;
         animatedIndicators.clear();
         animatedPbrTiles.clear();
         animatedAutoPbrTiles.clear();

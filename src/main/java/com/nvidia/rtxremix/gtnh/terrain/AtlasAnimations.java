@@ -53,6 +53,7 @@ public final class AtlasAnimations {
     private long metallic;
     private long heightTex;
     private long sssThickness;
+    private VendingPanel vendingPanel;
     private Map<Long, AtlasMaterials.IndicatorTile> indicators = Map.of();
     private Map<Long, AtlasMaterials.AnimatedPbrTile> animatedPbr = Map.of();
     private Map<Long, AtlasMaterials.AnimatedAutoPbrTile> animatedAutoPbr = Map.of();
@@ -108,6 +109,7 @@ public final class AtlasAnimations {
         metallic = materials == null ? 0L : materials.metallic();
         heightTex = materials == null ? 0L : materials.height();
         sssThickness = materials == null ? 0L : materials.sssThickness();
+        vendingPanel = materials == null ? null : materials.vendingPanel();
         indicators = materials == null ? Map.of() : materials.animatedIndicators();
         animatedPbr = materials == null ? Map.of() : materials.animatedPbrTiles();
         animatedAutoPbr = materials == null ? Map.of() : materials.animatedAutoPbrTiles();
@@ -314,19 +316,21 @@ public final class AtlasAnimations {
                         && region.height() == pbr.sourceHeight();
                 FrameSampling pbrSampling = region.fingerprint().sampling();
                 byte[][] aoFrames = matchedPbr ? pbr.aoFrames() : null;
+                int[] albedo = vendingPanel == null ? region.argb()
+                        : vendingPanel.albedo(region.x(), region.y(), region.width(), region.height(), region.argb());
                 if (dstWidth == region.width() && dstHeight == region.height()) {
                     if (aoFrames != null && pbr.pbrWidth() == dstWidth && pbr.pbrHeight() == dstHeight) {
                         byte[] aoCur = aoFrames[pbrSampling.current()];
                         byte[] aoNext = aoFrames[pbrSampling.next()];
                         float aoBlend = pbrSampling.blend();
-                        int[] src = region.argb();
+                        int[] src = albedo;
                         for (int i = 0; i < src.length; i++) {
                             int ao = lerpUnsignedByte(aoCur[i], aoNext[i], aoBlend);
                             int argb = applyAoToArgb(src[i], ao);
                             patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                         }
                     } else {
-                        for (int argb : region.argb()) {
+                        for (int argb : albedo) {
                             // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
                             patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                         }
@@ -335,7 +339,7 @@ public final class AtlasAnimations {
                     // Match the base atlas on the 2:1 fallback. Picking just the top-left sample
                     // makes thin animated machinery and transparent edges blink after the first tick.
                     int stride = region.width();
-                    int[] src = region.argb();
+                    int[] src = albedo;
                     for (int y = 0; y < dstHeight; y++) {
                         int row = y * 2 * stride;
                         for (int x = 0; x < dstWidth; x++) {
@@ -348,7 +352,7 @@ public final class AtlasAnimations {
                     for (int y = 0; y < dstHeight; y++) {
                         int srcRow = y * region.height() / dstHeight * region.width();
                         for (int x = 0; x < dstWidth; x++) {
-                            int argb = region.argb()[srcRow + x * region.width() / dstWidth];
+                            int argb = albedo[srcRow + x * region.width() / dstWidth];
                             patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                         }
                     }
@@ -660,6 +664,7 @@ public final class AtlasAnimations {
         targetHeight = 0;
         columns = 0;
         failed = false;
+        vendingPanel = null;
         indicators = Map.of();
         animatedPbr = Map.of();
         animatedAutoPbr = Map.of();
