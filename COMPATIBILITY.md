@@ -5,9 +5,9 @@
 ### 2027-01-01 GT-Simple-Wireless-Network（`gtswn-v2.2.31`）所有权与同帧回退
 
 - 目标模组：`gtswn-v2.2.31.jar`（零编译依赖反射桥 + `@Pseudo` 可选 Mixin，未安装时静默跳过；`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全关闭）。
-- 批次边界与自动回退：`LinkNodeVisualHandler.render` 与 `QuantumVoxelParticleHandler.render` 分开判定，超 `128` 节点（`high` 模式）、超 `24` 变体、超共享 `512` 立方体名额、贴图更新失败、网格上传返回空、可选 Mixin 未命中、提交未执行、换世界或资源重载时，仅对应批次安全回退至宿主完整绘制并停掉对应原生几何，不产生部分 RTX 叠画。
+- 批次边界与自动回退：`LinkNodeVisualHandler.render` 与 `QuantumVoxelParticleHandler.render` 分开判定，每批在同一帧严格保持单一可见绘制结果：超 `128` 节点（`high` 模式）、超 `24` 变体、超共享 `512` 立方体名额、贴图更新失败、网格上传或中间 draw 提交失败（通过 `sceneInstanceRemove` + `retire()` 真回滚且不影响另一批与灯光）、可选 Mixin 运行时缺失（`runtimeMissing` 阻止历史命中/反射绕过直至再次拦截）、提前 Pass 0 零样本（经 `composite.drawPass0Fallback` 无阻塞 GPU 条件回退）、第一人称清深度前未提交路径（原回调立即宿主绘制并禁止本帧原生几何）、换世界或资源重载时，均自动回退宿主并在条件恢复后的下一帧重新接管。
 - 动画精度：无线节点脉冲与 64×64 六边形贴图刷新统一使用 `world.getTotalWorldTime() + (double) partialTicks` 除以 `20.0`，长存档（>16.7M / >33.5M tick）不再丢失小数 tick。
-- 验证状态：本轮仅完成代码实现、字节码对照与 `git diff --check`，单测、边界回归（128/129、512/513、24/25）、下一帧恢复与旧世界实机待 Codex 复核执行。
+- 已知限制与验证状态：默认第一人称可见手部且未走提前 Pass 0 的帧，因 `EntityRenderer.renderHand` 会在最终提交前清空宿主世界深度且本改动不触碰 P0 深度策略，GTSWN 几何本帧走安全宿主路径（单次宿主可见、无漏画/叠画）；本轮仅完成代码实现、字节码对照与 `git diff --check`，单测与实机验证待 Codex 复核执行。
 
 ### 2026-12-20 天体、阴云、DH 雨滴与 DH 夜空修复验证
 
