@@ -117,4 +117,53 @@ class AtlasAnimationsTest {
         animations.invalidate();
         assertEquals(2, frees[0], "invalidate must free scratch buffer without leaking");
     }
+
+    @Test
+    void sameHandleReloadDropsStalePatchesAndReuploadsIdenticalPixelsAfterRebind() {
+        var uploadedHandles = new ArrayList<Long>();
+        var animations = new AtlasAnimations(info -> {
+            for (var entry : info.entries) {
+                uploadedHandles.add(entry.handle);
+            }
+        }, ByteBuffer::allocate, buffer -> {});
+
+        var frameA = new int[16 * 16];
+        Arrays.fill(frameA, 0xFF224466);
+        var frameB = new int[16 * 16];
+        Arrays.fill(frameB, 0xFF664422);
+
+        // Initial bind on a 128x128 atlas with handle 42L.
+        animations.bind(1, 42L, 128, 128, TextureFormat.RGBA8_UNORM, null);
+        animations.usage.use(cells -> cells.set(0));
+        animations.recordChecked(frameA, 16, 16, 0, 0);
+        animations.flush();
+        assertEquals(java.util.List.of(42L), uploadedHandles);
+
+        // Queue a pending patch, then simulate resource reload invalidating the atlas before flush.
+        animations.recordChecked(frameB, 16, 16, 0, 0);
+        animations.invalidate();
+        animations.flush();
+        // Recording a stale patch while unbound must also be dropped.
+        animations.recordChecked(frameB, 16, 16, 0, 0);
+        animations.flush();
+        assertEquals(1, uploadedHandles.size(), "pending and unbound patches must not flush after invalidate");
+
+        // Re-bind with the EXACT SAME reused handle 42L (persistent block atlas overwrite), shrunk to 64x64.
+        animations.bind(1, 42L, 64, 64, TextureFormat.RGBA8_UNORM, null);
+        animations.usage.use(cells -> cells.set(0));
+
+        // Stale patch targeting coordinates outside the new 64x64 atlas must be rejected.
+        animations.recordChecked(frameB, 16, 16, 96, 0);
+        animations.flush();
+        assertEquals(1, uploadedHandles.size(), "out-of-bounds stale patch must be rejected");
+
+        // First animated tick with identical pixels to pre-reload frameA must upload (not be skipped as stale duplicate).
+        animations.recordChecked(frameA, 16, 16, 0, 0);
+        animations.flush();
+        assertEquals(java.util.List.of(42L, 42L), uploadedHandles);
+        assertEquals(1, animations.updatedRegions());
+        assertEquals(0, animations.skippedDuplicateUpdates());
+
+        animations.invalidate();
+    }
 }

@@ -106,6 +106,9 @@ class ItemAtlasPbrTest {
             assertEquals(4, batches.size());
         }
         assertTrue(fake.liveTextures.isEmpty());
+        assertEquals(0, fake.scene.blockAtlasTextures().slotCount());
+        assertEquals(0, fake.scene.blockAtlasTextures().createdCount());
+        assertEquals(0, fake.scene.blockAtlasTextures().overwrittenCount());
     }
 
     @Test
@@ -237,6 +240,8 @@ class ItemAtlasPbrTest {
             assertTrue(fake.liveTextures.contains(desc.normalTexture));
         }
         assertTrue(fake.liveTextures.isEmpty());
+        assertEquals(0, fake.scene.blockAtlasTextures().slotCount());
+        assertEquals(0, fake.scene.blockAtlasTextures().createdCount());
     }
 
     @Test
