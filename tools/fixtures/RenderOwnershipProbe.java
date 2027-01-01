@@ -99,6 +99,10 @@ final class RenderOwnershipProbe {
                 for (boolean glass : new boolean[]{false, true}) {
                     verifyPassDepth(GL_DEPTH_COMPONENT24, glass);
                     verifyPassDepth(GL_DEPTH_COMPONENT32F, glass);
+                    if (!glass) {
+                        verifyWaterAndClearGlass(GL_DEPTH_COMPONENT24);
+                        verifyWaterAndClearGlass(GL_DEPTH_COMPONENT32F);
+                    }
                 }
                 verifyGrazingWater(40, 40, false);
                 verifyCutoutFrameOverOptics(true);
@@ -1090,6 +1094,88 @@ final class RenderOwnershipProbe {
         return 0.99952f + 0.000012f * (y - 20f);
     }
 
+    private static void verifyWaterAndClearGlass(int format) {
+        int fbo = glCreateFramebuffers();
+        int color = texture(GL_RGBA8), depth = texture(format);
+        int rays = texture(GL_RGBA8), traced = texture(GL_R32F), mask = texture(GL_RG32F);
+        glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, color, 0);
+        glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, WIDTH, 1);
+        try (var composite = new TerrainComposite(new CompositeDepthFrame<>())) {
+            var target = TerrainComposite.currentTarget(fbo, WIDTH, 1);
+            var camera = CameraInfoParameterizedEXT.builder().forward(0, -1, 0).right(1, 0, 0).up(0, 0, 1).build();
+            int[] host = new int[WIDTH], ray = new int[WIDTH], reference = new int[WIDTH];
+            float[] before = new float[WIDTH], clear = new float[WIDTH], water = new float[WIDTH];
+            float[] referenceDepth = new float[WIDTH];
+            Arrays.fill(ray, RTX);
+            colors(rays, ray);
+            Arrays.fill(before, OPAQUE);
+            Arrays.fill(clear, 1f);
+            Arrays.fill(water, 1f);
+            Arrays.fill(water, 6, 15, 0.75f);
+            before[6] = 0.45f; // opaque foreground
+            before[10] = 1f; // no bottom, scattering identifies the winning class
+            clear[2] = 0.55f;
+            clear[7] = 0.55f;
+            clear[8] = 0.875f;
+            clear[10] = water[10]; // tie goes to water (GL_LESS, drawn first)
+            float[] after = before.clone();
+            for (int x = 0; x < WIDTH; x++) after[x] = Math.min(before[x], water[x]);
+            depths(traced, after);
+            for (var output : new TerrainComposite.WorldOutput[] {
+                    TerrainComposite.WorldOutput.CHECK_ALPHA, TerrainComposite.WorldOutput.DIRECT_IF_COVERED}) {
+                for (boolean split : new boolean[] {false, true}) {
+                    Arrays.fill(host, HOST_BACKGROUND);
+                    colors(color, host);
+                    depths(depth, before);
+                    composite.captureTerrainPreview(target, true);
+                    require(composite.checkpointLateRaster(target), "split late");
+                    composite.captureDeferredTranslucency(target, false, false);
+                    depths(depth, after);
+                    composite.captureDeferredTranslucency(target, true, true);
+                    int captured = composite.translucentPassDepth(target);
+                    require(captured != 0, "split depth pair");
+                    float[] surfaces = new float[2 * WIDTH];
+                    for (int x = 0; x < WIDTH; x++) {
+                        boolean cutout = clear[x] < 1f && (split || clear[x] < water[x]);
+                        surfaces[2*x] = cutout ? clear[x] : split ? 1f : water[x];
+                        surfaces[2*x + 1] = cutout ? 2f : 0f;
+                    }
+                    glTextureSubImage2D(mask, 0, 0, 0, WIDTH, 1, GL_RG, GL_FLOAT, surfaces);
+                    host[12] = HOST_OVERLAY;
+                    colors(color, host);
+                    var state = new TerrainComposite.DeferredTranslucency(mask, 0, true, true, true,
+                            camera, 1, 1, true, false, split ? captured : 0);
+                    require(composite.drawTerrain(target, rays, traced, 0.05f, 256f, false, 0, 0, null,
+                            true, true, state, false, output, LIVE, false), "split draw");
+                    for (int x = 0; x < WIDTH; x++) {
+                        if (!split) {
+                            reference[x] = readColor(x);
+                            referenceDepth[x] = readDepth(x);
+                        } else {
+                            require(readColor(x) == reference[x] && readDepth(x) == referenceDepth[x],
+                                    "split colour/depth " + format + " " + output + " x=" + x);
+                        }
+                    }
+                    require(readColor(12) == HOST_OVERLAY && readColor(10) != HOST_BACKGROUND
+                            && readColor(10) != RTX, "split overlay and water tie");
+                    if (split) {
+                        composite.captureDeferredTranslucency(target, true, true);
+                        require(!composite.drawTerrain(target, rays, traced, 0.05f, 256f, false, 0, 0, null,
+                                true, true, state, false, output, LIVE, false), "unpaired split rejected");
+                    }
+                }
+            }
+            require(glGetError() == GL_NO_ERROR, "split GL error");
+            System.out.println("PASS water pass depth and independent clear cutouts match combined replay " + format);
+        } finally {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(new int[] {color, depth, rays, traced, mask});
+        }
+    }
+
     private static void verifyPassDepth(int format, boolean glass) {
         int fbo = glCreateFramebuffers();
         int color = texture(GL_RGBA8), depth = texture(format);
@@ -1679,6 +1765,9 @@ final class RenderOwnershipProbe {
             Arrays.fill(worldDepth, OPAQUE);
             Arrays.fill(handDepth, 1f);
             handDepth[2] = 0.25f;
+            // The second tile has no RGBA changes. A depth-only hand in that
+            // tile still wins, independently of the colour-only hand in tile 0.
+            handDepth[WIDTH - 2] = 0.5f;
             Arrays.fill(low, 0.4f);
             depths(reduced, low);
             for (int trial = 0; trial < 16; trial++) {
@@ -1713,11 +1802,56 @@ final class RenderOwnershipProbe {
                 require(readColor(1) == (nativeHand && !invalid ? RTX : HOST_OVERLAY), "color-only hand " + label);
                 require(readColor(2) == (nativeHand ? RTX : HOST_BACKGROUND), "depth-only hand " + label);
                 require(Math.abs(readDepth(2) - 0.25f) < 1e-5f, "hand depth " + label);
+                require(readColor(WIDTH - 2) == (nativeHand ? RTX : HOST_BACKGROUND), "same-color tile " + label);
                 require(readColor(WIDTH - 1) == RTX, "unchanged world mistaken for hand " + label);
+                boolean isolated = direct && nativeHand && TerrainComposite.NATIVE_HAND_REGIONS;
+                require(stats.status().contains(" handChecks=" + (isolated ? 1 : 0) + " "), label + stats.status());
                 require(stats.status().contains("borrowedHandDepth=" + (live && BORROW_DEPTH ? 1 : 0)), stats.status());
                 require(glGetError() == GL_NO_ERROR, "hand GL error " + label);
             }
             System.out.println("PASS hand ownership, stale tiles, reduced depth and invalid alpha (16 cases)");
+            // No shape or optics mask. Only the hand experiment may localise
+            // a negative ray, and an unrelated late colour must still veto its tile.
+            Arrays.fill(background, HOST_BACKGROUND);
+            Arrays.fill(handDepth, 1f);
+            handDepth[0] = 0.25f;
+            low[0] = -0.08f;
+            colors(rays, ray);
+            for (int trial = 0; trial < 3; trial++) {
+                low[low.length - 1] = trial == 2 ? -0.08f : 0.4f;
+                depths(reduced, low);
+                colors(host, background);
+                depths(depth, worldDepth);
+                composite.captureTerrainPreview(target, TerrainComposite.TerrainPreview.DEPTH_ONLY);
+                if (trial == 1) {
+                    background[WIDTH - 1] = HOST_OVERLAY;
+                    colors(host, background);
+                    background[WIDTH - 1] = HOST_BACKGROUND;
+                }
+                require(composite.checkpointLateRaster(target), "plain late");
+                colors(host, background);
+                require(composite.checkpointBeforeHand(target), "plain hand");
+                depths(depth, handDepth);
+                composite.markHandDrawn();
+                composite.setNativeHandOwned(true);
+                var stats = new FramePathStats(1);
+                composite.frameStats(stats);
+                for (int draw = 0; draw < 2; draw++) {
+                    colors(host, background);
+                    require(composite.drawTerrain(target, rays, reduced, 0.05f, 256f, false, 0, 0, null,
+                            true, true, null, false, TerrainComposite.WorldOutput.DIRECT_IF_COVERED,
+                            LIVE, false), "plain hand draw");
+                    glFinish(); // Read the preceding proof only in this fixture.
+                }
+                String expected = !TerrainComposite.NATIVE_HAND_REGIONS ? " lateReject=1 "
+                        : trial == 2 ? " handInvalid=1 " : " handVerifiedGroups=" + (1 - trial) + " ";
+                require(stats.status().contains(expected), "plain hand " + trial + " " + stats.status());
+                require(readColor(0) == RTX && readDepth(0) == 0.25f, "plain hand output");
+                require(readColor(WIDTH - 1) == (trial == 0 ? RTX : HOST_BACKGROUND),
+                        "plain hand late/invalid " + trial);
+            }
+            require(glGetError() == GL_NO_ERROR, "plain hand proof GL error");
+            System.out.println("PASS plain native hand, missing shape mask, late colour and unmatched negative depth");
         } finally {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glDeleteFramebuffers(fbo);

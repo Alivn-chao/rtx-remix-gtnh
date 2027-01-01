@@ -180,7 +180,7 @@ final class EarlyEntityProbe {
     }
 
     // AbstractTexture.getGlTextureId can allocate a GL name. Never warm a texture from the probe.
-    private static int texture(ResourceLocation name) {
+    static int texture(ResourceLocation name) {
         var texture = Minecraft.getMinecraft().getTextureManager().getTexture(name);
         return texture instanceof AbstractTextureAccessor access ? access.remixGtnh$textureId() : -1;
     }

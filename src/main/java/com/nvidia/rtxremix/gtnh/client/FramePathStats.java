@@ -19,12 +19,13 @@ final class FramePathStats {
     private final int sampleInterval;
     private int untilSample, untilDraw;
     private long pass0Written, pass0Fallback;
+    private long playerShadowStaged, playerShadowPublished;
     private long earlyPass, earlyReject, latePass, lateReject;
     private long regionalSamples, directGroups, totalGroups;
     private long handChecks, handSamples, handInvalid, handVerifiedGroups, handTotalGroups;
     private final MaskStats mixed = new MaskStats(), hostOnly = new MaskStats();
     private long terrainChecks, terrainFull, terrainPartial, terrainReject, terrainDirectGroups, terrainGroups;
-    private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames;
+    private long borrowedHandDepth, handDepthCopies, waterPassDepthFrames, glassPassDepthFrames, waterWithClearGlassFrames;
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
 
     FramePathStats() { this(32); }
@@ -125,9 +126,16 @@ final class FramePathStats {
     }
 
     void early(Early reason) { early[reason.ordinal()]++; }
+    void shadowStaged() { playerShadowStaged++; }
+    void shadowPublished() { playerShadowPublished++; }
     void opaque(Opaque mode) { opaque[mode.ordinal()]++; }
-    void passDepthReused(boolean glass) {
-        if (glass) glassPassDepthFrames++; else waterPassDepthFrames++;
+    void passDepthReused(DeferredTranslucentPass.DepthSource source) {
+        switch (source) {
+            case WATER -> waterPassDepthFrames++;
+            case GLASS -> glassPassDepthFrames++;
+            case WATER_WITH_CLEAR_GLASS -> waterWithClearGlassFrames++;
+            case REPLAY -> { }
+        }
     }
     void pass0Optics() { pass0OpticsCandidates++; }
     void pass0Translucent() { pass0TranslucentConditional++; }
@@ -192,6 +200,9 @@ final class FramePathStats {
             result.append(' ').append(reason).append('=').append(passes[reason.ordinal()]);
         }
         summary(result, ", early decisions", Early.values(), early);
+        if (playerShadowStaged != 0) {
+            result.append(" shadowPublished=").append(playerShadowPublished).append('/').append(playerShadowStaged);
+        }
         summary(result, ", opaque batches", Opaque.values(), opaque);
         summary(result, ", tile lists", BlockEntityCandidates.Stop.values(), tileStops);
         result.append(" opaqueModelLists=").append(opaqueModelLists)
@@ -206,6 +217,7 @@ final class FramePathStats {
                 .append(" writtenColorTiles=").append(writtenColorTiles).append(" sampledColorTiles=").append(sampledColorTiles)
                 .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
+                .append(" waterWithClearGlassFrames=").append(waterWithClearGlassFrames)
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

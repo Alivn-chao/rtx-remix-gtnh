@@ -33,6 +33,7 @@ public final class RendererScene {
     private final RemixLightStore terrainLights;
     private final RemixLightStore skyLights;
     private final RemixDomeLight skyDome;
+    private final PersistentTextures blockAtlasTextures;
     private ChunkManager<?, ?, ?, ?> chunks;
     private RemixEntitySubmitter<?> worldEntities;
     private boolean closed;
@@ -48,11 +49,13 @@ public final class RendererScene {
     }
 
     RendererScene(RemixMaterialStore materials, RemixMeshStore.Backend backend, boolean retainedTerrain,
-            RemixLightStore terrainLights, RemixLightStore skyLights, Consumer<TexturePatchInfo> patchDome) {
+            RemixLightStore terrainLights, RemixLightStore skyLights, Consumer<TexturePatchInfo> patchTexture) {
         this.materials = materials;
         this.terrainLights = terrainLights;
         this.skyLights = skyLights;
-        skyDome = new RemixDomeLight(patchDome, materials.textures(), skyLights);
+        skyDome = new RemixDomeLight(patchTexture, materials.textures(), skyLights);
+        blockAtlasTextures = materials.textures() == null || patchTexture == null
+                ? null : PersistentTextures.forScene(materials.textures(), patchTexture);
         terrain = new RemixMeshStore(backend, materials, retainedTerrain);
         entityMaterials = materials.separateScope();
         entities = new RemixMeshStore(backend, entityMaterials, false);
@@ -67,6 +70,7 @@ public final class RendererScene {
     public RemixMaterialStore cloudMaterials() { return cloudMaterials; }
     public RemixMeshStore clouds() { return clouds; }
     public RemixTextureStore textures() { return materials.textures(); }
+    public PersistentTextures blockAtlasTextures() { return blockAtlasTextures; }
     public RemixLightStore terrainLights() { return terrainLights; }
     public RemixLightStore skyLights() { return skyLights; }
     public RemixDomeLight skyDome() { return skyDome; }
@@ -90,12 +94,21 @@ public final class RendererScene {
         return submitter;
     }
 
-    /** Clears world placements after the host releases shared images. Suspension also drops the block atlas. */
+    /**
+     * Clears world placements after the host releases shared images. Explicit suspension
+     * ({@code releaseAtlas == true}) also unbinds terrain/entity materials and releases unreferenced
+     * persistent block-atlas textures while keeping the session and native device open.
+     */
     public void clearWorld(HostResources host, boolean releaseAtlas) {
         if (closed) return;
         host.finishPendingFrame();
         Runnable clearEntities = releaseAtlas ? () -> releaseEntities(host) : () -> clearEntityPlacements(host);
         SceneCleanup.runAll(clearEntities, () -> clearWorldTerrain(host, releaseAtlas),
+                () -> {
+                    if (releaseAtlas && blockAtlasTextures != null) {
+                        blockAtlasTextures.releaseUnreferenced();
+                    }
+                },
                 host::clearCloudShadows, () -> clearSkyLights(host), host::resetWorldState);
     }
 
@@ -120,7 +133,9 @@ public final class RendererScene {
         closed = true;
         SceneCleanup.runAll(host::finishPendingFrame, () -> releaseEntities(host), host::closeCloudShadows,
                 () -> closeTerrain(host::releaseBlockAtlas, host::releaseWaterMaterials),
-                this::closeTerrainCapture, host::closeTerrainHostResources, () -> clearSkyLights(host), this::closeTextures,
+                this::closeTerrainCapture, host::closeTerrainHostResources,
+                () -> { if (blockAtlasTextures != null) blockAtlasTextures.destroyAll(); },
+                () -> clearSkyLights(host), this::closeTextures,
                 host::closeHostResources);
     }
 

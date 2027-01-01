@@ -2,6 +2,10 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  本地七轮改动与尚待复核项目。
 
+2027-01-01 在独立工作树分支 `gemini/atlas-reload-172`（基线 `51d6cde`）独立移植 NVIDIA PR #172（`aca09af`，明确区别于 #173 `e5a631c`）的块图集纹理持久化机制，并完成 Codex 静态审查收尾修正：在 `renderer-core` 新增逐场景 `PersistentTextures`（保留上游 NVIDIA SPDX 版权声明）并接入 `RendererScene.blockAtlasTextures()`，为 `RemixTextureStore` 补充 `isLive`/`referenceCount` 查询；明确区分普通换世界（保留）、`F3+T` 资源重载（就地 `updateTextureFromMemory` 覆写，零整图堆拷贝）、显式停用 `/rtxremix off`（`clearWorld(host, true)` 在旧帧与材质解绑后调用 `releaseUnreferenced()` 释放无引用块图集句柄并保留设备，有活引用时不提前销毁）与最终 `close`（恰好释放一次）；保留 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`）、LabPBR 动画、AutoPBR、Angelica/Forge 颜色格式差异、mip 降级与 `>8192` 2x 降采样回退，并保持物品/手部/实体/粒子/GTSWN/P0 合成完全隔离；同时为 `AtlasAnimations` 补齐 `bindGeneration` 与完整 `invalidate()` 清理以隔离同句柄跨重载旧补丁。已补齐 `PersistentTexturesTest`（含复用→停用→重启→关停及活引用保护）、`AtlasAnimationsTest` 与 `ItemAtlasPbrTest` 边界单测并完成静态审查与 `git diff --check`；集成单元测试已通过，实机显存变化仍待测量。见[源码映射](UPSTREAM_MAPPING.md#2027-01-01-上游-172-块图集纹理持久化与重载显存优化geminiatlas-reload-172)与[交接文档](GEMINI_HANDOFF.md)。
+
+2027-01-01 在独立分支 `gemini/gtswn-ownership-fix`（基线 `7c07d35`）完成两轮 Codex 静态审查收尾：`GT-Simple-Wireless-Network`（`gtswn-v2.2.31`）原生 RTX 通道拆分为 `LINK_NODES` 与 `QUANTUM_PARTICLES` 两个全有或全无批次，严格校验 `128` 节点、`24` 变体与共享 `512` 立方体名额（与灯光预算及灯光异常完全解耦）；改经 `RemixMeshStore.Instance#showDoubleSided` 与 `GtswnBatchCommitter` 支持中间 draw 失败真回滚，并在 `retireActive`/`discardStaged`/`commitBatch` 中改为仅在单项释放成功后移除追踪记录、保留失败项强引用与有界自动重试（`CleanupGuard`，最多 3 次自动重试且显式 `clearWorld`/`close` 可继续释放）、防止 `discardStaged` 掩盖 `PartialRollbackException`；未证明原生实例残留已清除前通过 `worldFrame.invalidate()` + `composite.resetCoverage()` 及帧采集守卫阻止残留原生帧提交/合成，不因可恢复单次失败永久关闭 RTX；提前 Pass 0 接入既有无阻塞 `composite.drawPass0Fallback` GPU 条件回退；第一人称清深度前晚提交路径在原回调立即执行宿主绘制并禁用本帧原生几何，同时在 `prepareFrame` 跳过已强制走宿主批次的无用粒子与变体分组（保留解析光）；修正可选 Mixin 失效标记使 `runtimeMissing` 优先阻止历史命中/反射绕过；统一改用 `double` 世界时间时基。已补齐状态序列与失败注入调用链回归测试，集成版本的 638 项单元测试全部通过，游戏内画面待验证。见[源码映射](UPSTREAM_MAPPING.md#2027-01-01-gtswn-原生-rtx-渲染所有权同帧回退与长存档动画精度gemini/gtswn-ownership-fix基于-7c07d35)与[交接文档](GEMINI_HANDOFF.md)。
+
 2026-12-22 针对大型 GTNH 基地（密集发光灯面、大面积透明/无色玻璃、大量机器与动态图集）在独立分支 `gemini/base-fps-optimization`（基线 `e5fb8a5`）落地 5 项无损/可控性能优化：区块级同平面方块面光贪心合并（严格保总光通量，默认 `MAX_LIGHTS=384` 并在 `/rtx` 光照页开放 `128–768` 实时调节）；移除 `rtx.pathMinBounces=3` 硬编码以恢复 Russian Roulette 提前终止，并在 `/rtx` 画质页开放 `1/2` 反弹上限及 DLSS 超级性能档位；将清玻璃透明掩码从 128 位 `GL_RGBA32F` 降为 64 位 `GL_RG32F` 并解锁静态帧掩码复用（合成器实时采样纹理单元 17 的 `terrainPreviewDepth`）；解锁 `COVERED_WITH_COLOR` 下的透明层与实体/箱子只写深度渲染（跳过宿主透明着色与全屏颜色拷贝，保留 DH 雾化兼容）；以零分配 `visitBlockEntities`（全球 TESR 优先短路、扫描上限 `512`、`BasicMachinePass` 缓存 `Class`/`MethodHandle`）替换每帧 `blockEntityIterator()` 分配，并为 `AtlasAnimations` 补齐 128 位帧内容去重与离堆草稿缓冲复用。`329/329` JVM 单测、RTX 5070 离屏 `RenderOwnershipProbe`（含清玻璃 `GL_RG32F` 复用与 `COVERED_WITH_COLOR` 只写深度新断言）及 `NightCutoutProbe`（`224/224`）全部通过，产出干净发布包 `rtxremixgtnh-0.1.0-alpha.1.jar`（`1,156,038` bytes，零 QA 类，SHA-256 `35D240F68499B484D5C618CAE347039B07D7EB9C90A104FFF7C2DCD9421BB7E5`）。用户实机基地帧率待测。见[源码映射](UPSTREAM_MAPPING.md#大型-gtnh-基地帧率优化2026-12-22分支-geminibase-fps-optimization基线-e5fb8a5)与[交接文档](GEMINI_HANDOFF.md)。
 
 2026-12-20 修复用户实机反馈的三项天空与夜水问题：恢复 `TerrainComposite.visiblePhysicalSurface` 中 `beforeWaterColor` 与 `afterWaterColor` 的完整 RGBA 对比以解决午夜宿主暗水 `.rgb=(0,0,0)` 仅改 Alpha 被误判丢弃导致的整片纯黑水面；移植上游 `AtmosphericSkyGenerator.atmosphereScatteringScale`（昼间 `16×`、夜间 `70×`）至大气与体积云光照并接入云层日月遮挡透射与大气透视色调缩放，彻底解决清晨/正午暗灰乌云及过暗夜空；将 `SkyCelestials` 纹理上传改为 `TextureFormat.RGBA8_SRGB`，消除原版月亮贴图暗蓝外晕在低 EV 下放大为巨型像素蓝方块的问题。`320/320` JVM 单测、RTX 5070 `RenderOwnershipProbe`（新增午夜暗水 Alpha 变化断言）、`NightCutoutProbe`（224/224）及 8 场景隔离实机（`skywater_v2`）全项通过。干净发布包 `rtxremixgtnh-0.1.0-alpha.1-20261220-7.jar`（`1,136,948` bytes，零 QA 类，SHA-256 `6AB7A92DAFD4EAE668013B2C89769CE7892FE9E99DF72272EB11CEFBB1C9804E`）。见[源码映射](UPSTREAM_MAPPING.md#2026-12-20-上游大气散射倍率srgb-天体纹理与午夜水面合成修复)与[实机基准](BENCHMARKS.md#2026-12-20-夜间水面纯黑月亮巨型蓝晕与清晨暗云修复)。
@@ -530,3 +534,23 @@ P0-1 扩展到机房混合区段，省去整组越界时的逐盏处理。JVM 38
 - 在独立工作树核对 Antigravity `ab59e6c`、其整合版 `551a3b5` 及 P0 `1f62901`。相对共同基线 `4d9a59e`，P0 共 14 个提交。重算合并树与整合版一致，视觉改动在合并前后的稳定补丁标识相同。
 - 合入前修正 Railcraft 重复灯位与高级炼金炉未点亮、附魔误识别、同水材质流体边界及动画材质覆盖。修正后两次正式构建一致，586 项测试和 RTX 5070 离屏检查通过。未替换 2.9.3 实例，也未将已有游戏截图计作修正版实测。
 - 继续保留 GOAL 中的大型基地、运行中机器及水玻璃混合场景验收。此次不调整 P0 实验开关或宣称帧率达标。
+
+## 2026-12-31 · 手持物品图集 PBR
+
+独立分支 `codex/held-item-pbr` 基于 `130a0b9`。提交 `5c95ef5` 将物品图集的纯色材质升级为独立的法线、粗糙度与金属度通道。手持方块继续使用地形图集。实机效果与首次导入耗时待验。
+
+## 2026-12-31 · 手持物品图集动画
+
+补齐物品图集动画。自动生成及作者通道跟随同一次颜色上传。新增三项测试，GTNH 2.9.3 离线 592 项通过。待 RTX 5070 检查时钟、指南针、GT 动态工具和 F3+T。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+独立手部材质已接入。保留第一人称采集与回退选项。离线覆盖非方形手持模型、皮肤、共用底色与异常释放。仍需在 RTX 5070 核对空手、独立模型、主副手互换、附魔和 F3+T。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+在隐藏手部时复用现有投影模型采集，保留默认玩家投影。新增 `shadowPublished=已匹配原生回执的帧数/成功暂存帧数`，实际颜色接管另看 GPU 结果。2.9.0 和 2.9.3 各 603 项 JVM 与发布构建通过，离屏回归通过。未开游戏，待 5070 测试。
+
+## 2026-12-31 · 第一人称手部与水面深度复用（RTX 5070）
+
+从 `130a0b9` 和手部工作 `432a33f` 继续，独立分支 `codex/p0-dec31-ownership`。修复嵌套材质类的 LWJGL3ify 重写，扩展第一人称检查点，加入水与镂空玻璃分开取深度的实验。正式依赖全量重跑 605 项通过，5070 离屏 6 组各 68 项及夜间 224 项通过。隔离实机最后 8 段共 800 个帧间隔，其中 600 帧通过分块省去最终整幅颜色复制，300 帧在保留玻璃遮罩的同时复用水深。后者是前者的子集。尚未证实大型基地帧时间改善。详见 BENCHMARKS.md。

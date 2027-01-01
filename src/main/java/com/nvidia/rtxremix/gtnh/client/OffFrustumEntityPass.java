@@ -14,6 +14,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.particle.EntityFX;
 import net.minecraft.client.renderer.entity.Render;
 import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.entity.RenderPlayer;
+import net.minecraft.client.renderer.texture.SimpleTexture;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
 import net.minecraft.entity.Entity;
@@ -25,6 +27,8 @@ import net.minecraft.tileentity.TileEntityMobSpawner;
 import net.minecraft.tileentity.TileEntitySign;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.world.World;
+import net.minecraftforge.client.ForgeHooksClient;
+import net.minecraftforge.client.MinecraftForgeClient;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.system.MemoryStack;
 
@@ -115,6 +119,63 @@ final class OffFrustumEntityPass {
         lastFirstPersonPlayerCaptured = false;
     }
 
+    /**
+     * Run the existing hidden-player pass before Angelica rasterizes terrain. Only borrow a dispatcher
+     * already initialized for this world and player. Reproduce RenderGlobal's current camera rather than
+     * subtracting last frame's render origin from a moving player.
+     */
+    int stagePlayerShadow(Minecraft game, float partialTicks, SceneCamera camera,
+            WorldEntityCapture entities, ChestScene chests, IntPredicate ownsEntityLight,
+            List<LightConstraint> lights) {
+        var player = game.thePlayer;
+        var manager = RenderManager.instance;
+        if (!captureFirstPersonPlayer || player == null || player.worldObj != game.theWorld || player.isDead
+                || player.isInvisible() || player.isPlayerSleeping() || player.ticksExisted == 0
+                || game.renderViewEntity != player || game.gameSettings.thirdPersonView != 0
+                || manager == null || manager.worldObj != game.theWorld || manager.livingPlayer != player
+                || manager.options != game.gameSettings || manager.renderEngine != game.getTextureManager()
+                || manager.getFontRenderer() != game.fontRenderer || entities.wasSeenInFrustum(player)
+                || quarantinedClasses.contains(player.getClass())
+                || !(manager.getEntityRenderObject(player) instanceof RenderPlayer renderer)
+                || renderer.modelBipedMain == null) return 0;
+        var location = player.getLocationSkin();
+        if (!(game.getTextureManager().getTexture(location) instanceof SimpleTexture)) return 0;
+        int skin = EarlyEntityProbe.texture(location);
+        if (!entities.hasShadowSkin(skin)) return 0; // first upload and reload use the normal late path
+
+        var proof = new EarlyPlayerShadow(player, renderer.modelBipedMain, skin);
+        int previousPass = MinecraftForgeClient.getRenderPass();
+        double x = RenderManager.renderPosX, y = RenderManager.renderPosY, z = RenderManager.renderPosZ;
+        double vx = manager.viewerPosX, vy = manager.viewerPosY, vz = manager.viewerPosZ;
+        float yaw = manager.playerViewY, pitch = manager.playerViewX;
+        var pointed = manager.field_147941_i;
+        try {
+            manager.cacheActiveRenderInfo(game.theWorld, game.getTextureManager(), game.fontRenderer, player,
+                    game.pointedEntity, game.gameSettings, partialTicks);
+            if (manager.viewerPosX != camera.renderX() || manager.viewerPosY != camera.renderY()
+                    || manager.viewerPosZ != camera.renderZ()) return 0;
+            RenderManager.renderPosX = manager.viewerPosX;
+            RenderManager.renderPosY = manager.viewerPosY;
+            RenderManager.renderPosZ = manager.viewerPosZ;
+            ForgeHooksClient.setRenderPass(0);
+            entities.observeEarlyShadow(proof);
+            sweep(game, partialTicks, camera, entities, chests, ownsEntityLight, lights);
+            return lastFirstPersonPlayerCaptured ? proof.expectedParts() : 0;
+        } finally {
+            entities.observeEarlyShadow(null);
+            RenderManager.renderPosX = x;
+            RenderManager.renderPosY = y;
+            RenderManager.renderPosZ = z;
+            manager.viewerPosX = vx;
+            manager.viewerPosY = vy;
+            manager.viewerPosZ = vz;
+            manager.playerViewY = yaw;
+            manager.playerViewX = pitch;
+            manager.field_147941_i = pointed;
+            ForgeHooksClient.setRenderPass(previousPass);
+        }
+    }
+
     void sweep(Minecraft game, float partialTicks, SceneCamera camera,
             WorldEntityCapture worldEntities, ChestScene chests,
             IntPredicate ownsEntityLight, List<LightConstraint> firstPersonLights) {
@@ -199,8 +260,12 @@ final class OffFrustumEntityPass {
             tesrCandidates = tesrPlanner.size();
         }
 
-        if (!wantsLocalPlayer && candidates == 0 && beaconCandidates == 0 && tesrCandidates == 0) {
-            if (!wantsLocalPlayer) shadowPlacement.clear();
+        // Off-screen lamps, chests and machines must keep contributing. If the sweep finds any such
+        // work, leave the entire frame for normal traversal instead of counting it as player geometry.
+        boolean early = worldEntities.earlyShadow() != null;
+        if (early ? !canStagePlayerOnly(wantsLocalPlayer, candidates, lastOffFrustumChests, beaconCandidates, tesrCandidates)
+                : !wantsLocalPlayer && candidates == 0 && beaconCandidates == 0 && tesrCandidates == 0) {
+            if (!early) shadowPlacement.clear();
             planner.clear();
             beaconPlanner.clear();
             tesrPlanner.clear();
@@ -229,7 +294,8 @@ final class OffFrustumEntityPass {
             aMask = colorMask.get(3) != 0;
         }
 
-        GL11.glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT);
+        GL11.glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT
+                | (early ? GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_TRANSFORM_BIT | GL11.GL_POLYGON_BIT : 0));
         GL11.glMatrixMode(GL_MODELVIEW);
         GL11.glPushMatrix();
         try {
@@ -239,6 +305,10 @@ final class OffFrustumEntityPass {
             GL11.glColorMask(false, false, false, false);
             GL11.glEnable(GL_TEXTURE_2D);
             GL11.glEnable(GL_DEPTH_TEST);
+            if (early) {
+                GL11.glDepthMask(true);
+                GL11.glDepthFunc(GL11.GL_LEQUAL);
+            }
             GL11.glDisable(GL_BLEND);
             GL11.glEnable(GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL_GREATER, 0.1f);
@@ -286,6 +356,10 @@ final class OffFrustumEntityPass {
                     lastOffFrustumEntities, lastOffFrustumChests, lastOffFrustumBeacons, lastFirstPersonPlayerCaptured);
             loggedSweep = true;
         }
+    }
+
+    static boolean canStagePlayerOnly(boolean player, int entities, int chests, int beacons, int tesrs) {
+        return player && entities == 0 && chests == 0 && beacons == 0 && tesrs == 0;
     }
 
     private Vec3d resolveLocalPlayerOffset(World world, SceneCamera camera, Entity player,
@@ -344,6 +418,10 @@ final class OffFrustumEntityPass {
             return true;
         } catch (Throwable failure) {
             if (failure instanceof Error err && !(err instanceof LinkageError)) throw err;
+            if (worldEntities.earlyShadow() != null) {
+                // A failure in the earlier render stage must not quarantine a working late renderer.
+                throw new IllegalStateException("Early player shadow dispatch failed", failure);
+            }
             quarantinedClasses.add(entity.getClass());
             RemixClient.LOG.warn("Quarantined entity {} from off-frustum RTX shadow/reflection capture.",
                     entity.getClass().getName(), failure);

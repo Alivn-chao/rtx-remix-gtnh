@@ -1,6 +1,67 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
-> [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  独立本地实现，尚未交叉审查或合入远端。
+> [本地七轮优化记录](LOCAL_2555BBC3.md) · 历次交接和复核结果按日期记录。
+
+## 2027-01-01 · Codex 合并前复核
+
+集成提交 `129397f` 保留了图集分支 `bbb4e39` 和 GTSWN 分支 `91b8a4f` 的历史。两者共同基于 `51d6cde`，包含主线 `130a0b9` 之后的 9 个手持物品 PBR 和 P0 相关提交。合并时只有 4 份文档存在冲突，两个分支的运行时代码均原样保留。
+
+首次运行通过 637 项。长存档计时断言将 `0.35f` 和双精度字面量混用，且误差限小于该时间戳的可表示间隔。`a0e1b66` 用实际输入和 `Math.ulp` 校验差值，并分别用 `0.32f` 和 `0.35f` 检查 60 Hz 刷新阈值两侧。此修正仅涉及测试。
+
+使用 JDK 25 和 GTNH 2.9.3 依赖重新运行 `:renderer-core:test` 和 `:test`。115 个测试类共 638 项全部通过，核心模块 219 项，整合模块 419 项，失败、错误和跳过均为 0。未启动游戏，尚未验证连续资源重载的显存变化和 GTSWN 实机画面。
+
+## 2027-01-01 · 上游 #172 块图集纹理持久化与资源重载显存优化（`gemini/atlas-reload-172`，基线 `51d6cde`）
+
+- **任务目标与范围**：独立移植 NVIDIA `rtx-remix-minecraft` PR #172（`aca09afafe4e779d940c80fcac97d4b5daa51996`，严格区分于 #173 `e5a631c`）的**块图集纹理持久化**机制，仅覆盖块图集 8 通道（`atlas_albedo` + 可选 `atlas_normal` / `atlas_height` / `atlas_roughness` / `atlas_metallic` / `atlas_emissive` / `atlas_sss` / `atlas_sss_albedo`）；不触碰实体、物品图集、手持物、粒子、GTSWN、P0 合成与 Runtime。
+- **分支提交记录**
+  - `gemini/atlas-reload-172` 从 `51d6cde` 开始，最新提交为 `bbb4e39`。
+  - Commit 1：`a77a62f8dd4df9a70cd1a8fbfdf479ed284e0e8e` — `feat(atlas): port #172 persistent block atlas textures across reloads`
+  - Commit 2：`5fad8d8be09a233bff8ca9f3482978910d6b4cfb` — `test(atlas): add persistent texture reload, reference guard, and animation tests`
+  - Commit 3：`1840e461b60458546be7da38172c665e8b50cf31` — `docs(atlas): record #172 upstream mapping, compatibility, progress, and Codex handoff`
+  - Commit 4（Codex 静态审查收尾追加提交，`bbb4e39`）：修正显式停用（`/rtxremix off` → `RemixSession.suspend()` → `RendererScene.clearWorld(host, true)`）仍持有上一套方块图集资源的问题（新增 `PersistentTextures.releaseUnreferenced()`，在旧帧、实体与地形材质解绑后释放无活引用句柄并保留设备，仍有活引用时转入 `retiredHandles` 不提前销毁；不在共享 `releaseAtlas`/`reloadTerrain` 中无条件销毁，保持普通换世界保留、F3+T 复用与最终 `close` 单次销毁）；按 `AGENTS.md` 恢复 `PersistentTextures.java` 与 `PersistentTexturesTest.java` 原始 NVIDIA SPDX/版权声明；新增真实 `scene.blockAtlasTextures()` 的“复用 → 停用 → 重复停用 → 重启 → 复用 → 关停”与“停用时仍有活引用保护”回归测试。
+- **核心改动**：
+  1. `renderer-core/.../PersistentTextures.java` + `RemixTextureStore.java` + `RendererScene.java`：实现逐场景 `PersistentTextures`（由 `RendererScene.blockAtlasTextures()` 持有，零静态全局状态，保留原始 NVIDIA SPDX/Apache-2.0 版权声明），支持 `beginReload()` / `upload()` / `releaseUnclaimed()` / `abortReload()` / `drainRetired()` / `releaseUnreferenced()` / `destroyAll()`，使用已有离堆直连 `ByteBuffer` 与精确 `rowPitch`（零整图堆拷贝），校验 `isLive` 与 `referenceCount == 0` 后方可通过 `updateTextureFromMemory` 就地覆写；区分普通换世界（保留）、`F3+T` 重载（复用）、显式停用 `clearWorld(host, true)`（释放无引用块图集句柄并保留设备）与最终 `RendererScene.close`（恰好销毁一次）。
+  2. `TerrainAtlas.java` + `AtlasMaterials.java` + `TerrainScene.java`：块图集通道经命名槽位上传，`releaseAtlas()` / `close()` 先失效动画与关闭材质并保留持久化槽位，全部块图集通道与基础材质及 `AtlasAnimations.bind` 成功后才 `releaseUnclaimed()`；失败时 `resource.close()` + `abortReload()`。保留 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`）、LabPBR/AutoPBR、Angelica/Forge 颜色格式差异、mip 降级与 `>8192` 2x 降采样回退；`AtlasMaterials.loadItems`/`loadHand`/`buildHand` 保持 `persistentTextures == null` 完全隔离。
+  3. `AtlasAnimations.java`：增加 `bindGeneration` 与完整 `invalidate()` 状态清理，防止同句柄跨重载时的旧动画补丁串入或误跳首帧。
+- **回退与保护边界**：
+  - 尺寸、格式（含 Angelica `RGBA8_UNORM` ↔ Forge `RGBA8_SRGB`）、用途变更、`NORMAL_DX`/`NORMAL_OGL`、句柄失效、`updateTextureFromMemory` 抛错或旧句柄仍有活引用时，均安全退回原创建路径（仍有引用时旧句柄进入 `retiredHandles` 待解引用后再销毁，不抛异常也不覆盖在用纹理）。
+- **图集验证进度**
+  - 已完成：上游 `aca09af` 源码逐行对照、本地 `remixbridge.cpp` JNI 校验核对、Java 17 静态审查与 `git diff --check`。
+  - 第 1 项已通过，第 2 至 4 项仍需在游戏中检查。
+    1. `PersistentTexturesTest`、`RendererSceneTest`、`AtlasAnimationsTest` 和 `ItemAtlasPbrTest` 全部通过。
+    2. 隔离实例 `F3+T` 连续多次重载（观测专用显存是否停止单调增长、确认日志无覆写拒绝/纹理告警、远近景 mip 重建正常）；
+    3. 资源包切换覆盖：同尺寸换图、新增/移除 LabPBR `_n`/`_s`/`_sss`、图集扩缩尺寸、开关 `AutoPBR`、`/rtxremix off`→`on` 与退出关闭句柄零泄漏；
+    4. 动态方块动画（熔岩/传送门/GT 线圈与指示灯）在同句柄重载前后的首帧与后续更新，以及纯 Forge（`RGBA8_SRGB`）与 Angelica（`RGBA8_UNORM`）双路径复测。
+
+## 2027-01-01 · 任务 A：GTSWN 原生 RTX 同帧单一可见结果、渲染所有权与长存档动画精度（`gemini/gtswn-ownership-fix`，基线 `7c07d35`）
+
+- `gemini/gtswn-ownership-fix` 基于 `7c07d35`，本次审查覆盖至 `91b8a4f`。
+- **追加提交记录（含两轮 Codex 静态审查收尾修复）**：
+  - `e438b6d3f500eb5cf4890f034e4182ed4e7a1edc` — 首轮所有权、预算边界与 `double` 时间精度修复
+  - `bb59983a27075d16e3c5f191e9a4d5938fd3d255` — 首轮边界与长存档计时单测
+  - `da0aabae7b48d231162f1676e2e99ddd827494db` — 首轮文档记录
+  - `e386db8f4ce42501c166be5f61c76d0134eede0f` — `fix(gtswn)`: 第一人称晚提交改一次宿主、提前 Pass 0 GPU 条件绘制、`RemixMeshStore.Instance#showDoubleSided` 原子回滚与灯光隔离、可选 Mixin `runtimeMissing` 优先
+  - `9960abd0c6d933a290e880fb6fba3d09c05ade13` — `test(gtswn)`: 状态序列与可注入调用链单测
+  - `ae00301c8de2dec1f725f28bdaf6f65fc42cc763` — 第二轮文档记录
+  - 合入前最终收尾提交（`9e80c6c`、`10de998`、`91b8a4f`）：修正 `sceneInstanceRemove` / `retireActive` / `discardStaged` 失败时提前清空追踪列表导致实例与网格失踪的问题；新增 `GtswnBatchCommitter.CleanupGuard`（仅在单条释放成功后移除追踪，失败项保留强引用与有界自动重试 `MAX_AUTO_CLEANUP_RETRIES = 3`，显式 `clearWorld`/`releaseTextures`/`close` 仍执行清理，不重复销毁成功项，保留原始与次级清理异常防 `discardStaged` 掩盖 `PartialRollbackException`）；未证明原生残留清除前通过 `worldFrame.invalidate()` + `composite.resetCoverage()` 及 `RemixSession` 帧采集守卫阻止含旧实例的原生帧继续提交/合成，同时不因单次可恢复失败永久关闭全部 RTX；同步在 `GtswnWirelessPass.prepareFrame` 为已强制走宿主的批次提前跳过纯几何粒子采集与变体分组（保留解析光节点与 `quantumLights`，不影响另一批与 512 共用预算）；补齐 4 组失败注入调用链单测（连续两次 remove 失败后恢复、正常换帧退役多实例单点失败、清理已提交批次与丢弃另一批同时抛错、持续失败有界重试并支持最终关闭清理）。
+- **Codex 静态审查收尾修复详情**：
+  1. **第一人称晚提交防漏画**：`RemixSession.renderGtswnBatch` 在 `RenderWorldLastEvent` 时若本帧尚未提交（第一人称可见手部路径），立即在当前完好世界深度/矩阵下执行原宿主绘制并调用 `gtswnWireless.forceHostFallbackForFrame(kind)` 禁止该批本帧原生几何；`prepareFrame` 对已确定只能走宿主的批次提前跳过纯几何粒子采集与 `nodesByVariant`/`neededNewVariants` 分组（仍收集解析光所需节点与 `quantumLights`），减少无用 CPU 准备（不作为实测 GPU 重复绘制统计）。
+  2. **提前 Pass 0 GPU 条件回退**：`RemixSession.compositeOpaque` 拆分为 `gtswnPass0CandidateThisFrame` 与 `gtswnCompositedThisFrame`，Pass 0 经既有 `composite.drawPass0Fallback(pass0Target, hostDraw)`（`GL_QUERY_WAIT_INVERTED` 无阻塞 GPU 判定）回退，目标失配时无条件宿主绘制；不改动 `TerrainComposite` 或 P0 策略。
+  3. **实例删除失败保追踪、异常保留与帧中止安全方案**：
+     - `GtswnBatchCommitter.retireActive`、`discardStaged` 与 `commitBatch` 改为逐项先关实例再退网格，**仅在每项释放成功后移除追踪记录**，已成功释放项绝不重复删除/销毁，失败项保留强引用在 `activeInstances`/`activeMeshes`/`staged*Draws`；`publishBatches` 捕获 `retireActive` 失败与 `PartialRollbackException` 时经 `discardStagedSuppressing` 将次级清理异常挂入 `addSuppressed`，绝不掩盖原始异常。
+     - `GtswnWirelessPass.clearWorld`/`releaseTextures`/`close` 与 `VariantAsset.tryRelease` 改用 `SceneCleanup.runAll` 与仅成功清零语义（未闭材质的变体移入 `retiredVariants` 并单次释放离堆缓冲，防止重用已释放缓冲或丢失句柄）。
+     - 当 `cleanupGuard.hasUnremovedInstances()` 为真（无法证明原生实例已从 RTX 场景清除）时，`RemixSession.publishEntities` 立即调用 `worldFrame.invalidate()` + `composite.resetCoverage()` 中止当帧提交与合成（阻止地形继续推动 `RendererFrameCoordinator.renderScene` 提交含残留实例的画面），后续帧在 `beginWorldFrame` → `gtswnWireless.beginFrame()` 进行最多 `MAX_AUTO_CLEANUP_RETRIES = 3` 次有界重试，期间 `render` 与 `beginTerrainAssessment` 跳过原生采集让宿主完整绘制（无逐帧阻塞查询、无无限重试、不因可恢复失败永久关闭全部 RTX）；重试成功后自动恢复，若耗尽自动重试则停止逐帧重试并保留强引用，待显式换世界、资源重载、停用或最终 `close()` 时再行清理。
+  4. **可选 Mixin 失效标记**：`GtswnOwnershipPolicy.isMixinVerified` 与 `GtswnBatchCommitter.MixinTracker` 优先检查 `runtimeMissing`，发现回调缺失后禁止历史命中或反射绕过，直到再次真实收到回调才恢复。
+- **失败期间可见结果与仍有限制的场景**：
+  - **可恢复的单次/连续两次 `sceneInstanceRemove` 失败期间**：失败当帧经 `worldFrame.invalidate()` 中止原生提交与合成（若当帧为 Pass 0 / Forge / 全彩宿主帧则当帧即为完整宿主画面；若当帧已走 Angelica `DEPTH_ONLY` 地形掩码则当帧退回当前宿主缓冲并立即 `resetCoverage()`，下一帧起均以完整全彩宿主绘制），绝不将残留原生 GTSWN 实例与宿主回退叠加合成；一旦后续帧边界重试成功，立即可无重启恢复完整 RTX 与 GTSWN。
+  - **持续 `sceneInstanceRemove` 失败（超过 3 次有界自动重试）**：停止逐帧重试，保持完整全彩宿主绘制并阻止含残留实例的原生提交，强引用句柄保留至换世界 / 重载 / 停用 / 关闭时显式重试释放。
+  - **第一人称可见手部且未命中提前 Pass 0 的帧**：因 `EntityRenderer.renderHand` 必然在最终提交前清空宿主世界深度且不改动 P0 深度策略，GTSWN 几何走安全宿主路径（单次宿主可见，彩色解析光可独立保留）；提前 Pass 0、第三人称 / F1 隐藏手部与即时实体提交路径正常使用原生 RTX 几何并在下一帧自动恢复。
+- **回退条件与开关**：`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全停用原生 GTSWN 通道；单批超限（`128/129` 节点、`24/25` 变体、共享 `512/513` 立方体）、贴图更新失败、网格上传/提交失败（正常回滚成功仍仅按批次回退）、可选 Mixin 未命中、第一人称未提交路径、换世界或资源重载均自动按批次同帧回退宿主并在下一帧恢复。
+- **GTSWN 验证进度**
+  - 已完成：源码静态审查、`remix_c.h` / `RemixAPI.sceneInstanceRemove` / `RemixMeshStore` / `RendererFrameCoordinator` / `RemixSession` 调用链逐行核对与 `git diff --check`。
+  - 第 1 项已通过，第 2 项仍需在游戏中检查。
+    1. `GtswnOwnershipPolicyTest` 的 15 项和 `GtswnWirelessVisualMathTest` 的 5 项全部通过，覆盖清理失败、有限重试、宿主回退和长存档计时。
+    2. **实机验证**：GTNH 2.9.3（含 `gtswn-v2.2.31.jar`）下验证提前 Pass 0（含 0 样本与非 0 样本）、第一人称可见手部、F1/第三人称、超限边界、`F3+T` 资源重载、切维度与高世界时间（≥ `40_000_000L` tick）脉冲平滑度。
 
 ## 2026-12-27 · P0-3 扩大 RTX 整帧直出与渲染所有权（`gemini/p0-optics-ownership`，基线 `2ff4391`）
 
@@ -924,3 +985,25 @@ P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机
 - Codex 从 `gemini/visual-and-gtnh-parity` 的 `551a3b53004e1844cc654de074b35ec0e856c28d` 建立 `codex/review-visual-gtnh-parity`。两个父提交为 `ab59e6c2c9673552bf3c7659e57b3344c3286c3d` 和 `1f62901c3323e705f79e7bb9116ae432bf740af4`。未改 Antigravity 工作树。
 - 审查修复依次为 `522794a` 炉灯，`f559657` 附魔，`d692edb` 流体接触面，`ae76e2b` 动画材质。后续开发从含四项修复的主线切出，避免单独重放旧补丁。
 - 实机待检查一座运转中的焦炉和高炉、炼金炉冷热切换、持物与盔甲附魔叠加、模组流体与原版水相接以及资源重载后的动画贴图。此前两批 QA 都未找到 `etfuturum:sea_lantern`，复测需采用当前包注册的方块。实机覆盖与离屏结果分列于 [BENCHMARKS.md](BENCHMARKS.md)。
+
+## 2026-12-31 · 手持物品图集 PBR
+
+请交叉核对 `5c95ef5` 的主副手、GT 工具头与握柄、附魔、资源重载和关闭 AutoPBR 后的回退。优先量取大型整合包首次读取物品伴随贴图的耗时。未修改正式游戏实例，未合入主线。
+
+## 2026-12-31 · 手持物品图集动画
+
+请交叉检查 AtlasAnimations 去重中的 FrameSampling、Angelica 只推进计数时的条带帧以及物品重拼后 GL 名复用。实机切换原版时钟、GT 多层工具与附魔物，核对颜色、镜面与资源重载。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+请核对 HandTextureSource 的活动皮肤与静态模型边界，重点看玩家投影先上传时的材质分键、GL 名回收与异常释放。对照 NVIDIA deriveLabPBRSpriteId 以及 1.7.10 的 skins/<玩家标识>。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+请交叉核对 NVIDIA RemixEntityPass.captureOffFrustum 与旧版 RenderGlobal 时序、RenderPlayer 装备/附加层、视野外对象回退和 Forge pass 还原。关注 shadowPublished 与 GPU 结果的区别。六个部件与提交回执仅是前置条件，第三方原始 GL 或自定义模型仍需实机对照，暂不扩大默认接管。
+
+## 2026-12-31 · 第一人称手部与水面深度复用（RTX 5070）
+
+在独立分支 `codex/p0-dec31-ownership` 复核 `f873b13`、`b3a791c` 与 `5bf27c1`。基线为 `codex/held-item-pbr@432a33f`，无需再次合入 #2。请分别审查 LWJGL3ify 的类级注解、分块参考纹理与手部深度的独立性、无模型遮罩时的手部检查以及 `waterClearFront` 与 Angelica 深度精度。确认缺少配对深度和纯水判据时没有省掉原回退，并复查 NVIDIA 与 Angelica 对应方法，见 UPSTREAM_MAPPING.md。
+
+余项按 GOAL.md 执行。先测多层高灯数基地的切换和灯光稳定性，再核对配对 Runtime 的实际调度。P0-3 尚需同帧原始 RTX 与最终颜色、纯透明玻璃、关闭投影对照、装备与皮肤重载、失败恢复及 DH。保留分支和实验默认值，未合入主线。

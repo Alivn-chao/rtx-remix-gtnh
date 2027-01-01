@@ -100,6 +100,13 @@ public final class TerrainScene {
         this.gameDirectory = gameDirectory;
         this.physicalGlassEnabled = physicalGlassEnabled;
         this.modFluids = modFluids;
+        var blockAtlasTextures = rendererScene.blockAtlasTextures();
+        if (blockAtlasTextures != null) {
+            blockAtlasTextures.setWarningListener((message, cause) -> {
+                if (cause == null) LogManager.getLogger("RTXRemixGTNH").warn(message);
+                else LogManager.getLogger("RTXRemixGTNH").warn(message, cause);
+            });
+        }
         terrainMeshes = rendererScene.terrain();
         lights = new BlockLights(rendererScene.terrainLights());
         entityLights = new EntityLights(rendererScene.terrainLights());

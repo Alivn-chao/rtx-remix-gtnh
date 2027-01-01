@@ -6,6 +6,7 @@ import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.core.AutoPbrClassifier;
 import com.nvidia.rtxremix.core.GtnhModLightCatalog;
 import com.nvidia.rtxremix.core.OctahedralNormal;
+import com.nvidia.rtxremix.core.PersistentTextures;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
@@ -30,12 +31,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /** Maps LabPBR sidecars to the same UV space as Minecraft's block atlas. */
 @Lwjgl3Aware
-final class AtlasMaterials implements AutoCloseable {
+public final class AtlasMaterials implements AutoCloseable {
     private static final byte[] LINEAR_EMISSION_TO_SRGB = emissionSamples();
     private static final int INDICATOR_STRENGTH = 40;
     private static final int BLAST_FURNACE_GLOW_STRENGTH = 64;
@@ -95,6 +97,7 @@ final class AtlasMaterials implements AutoCloseable {
     private static final int MIN_POM_SPRITE_SIZE = Math.max(16, Math.min(MAX_POM_SPRITE_SIZE,
             Integer.getInteger("rtxremix.gtnh.pomMinSpriteSize", DEFAULT_MIN_POM_SPRITE_SIZE)));
     private final RemixTextureStore textures;
+    private final PersistentTextures persistentTextures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
     private final Map<Long, AnimatedPbrTile> animatedPbrTiles = new HashMap<>();
     private final Map<Long, AnimatedAutoPbrTile> animatedAutoPbrTiles = new HashMap<>();
@@ -121,7 +124,136 @@ final class AtlasMaterials implements AutoCloseable {
     private boolean plainStaticStone;
 
     AtlasMaterials(RemixTextureStore textures) {
+        this(textures, null);
+    }
+
+    AtlasMaterials(RemixTextureStore textures, PersistentTextures persistentTextures) {
         this.textures = textures;
+        this.persistentTextures = persistentTextures;
+    }
+
+    /** Reuse the level-zero RGBA readback and channel encoder. No terrain lamps, decals or AO writes. */
+    public static AtlasMaterials loadItems(Minecraft game, TextureMapAccessor atlas, RemixTextureStore textures,
+            int width, int height, LongSupplier nextHash, ByteBuffer albedo, boolean autoPbr) {
+        if (!autoPbr && !LOAD_LAB_PBR) return null;
+        var result = new AtlasMaterials(textures);
+        try {
+            result.loadItemSprites(atlas.remixGtnh$sprites().values(), width, height, nextHash, albedo, autoPbr,
+                    LOAD_LAB_PBR ? (id, suffix) -> read(game, id, suffix, "items") : null);
+            return result;
+        } catch (RuntimeException | LinkageError failure) {
+            result.close();
+            throw failure;
+        }
+    }
+
+    void loadItemSprites(Iterable<TextureAtlasSprite> sprites, int atlasWidth, int atlasHeight,
+            LongSupplier nextHash, ByteBuffer albedo, boolean autoPbr,
+            BiFunction<ResourceLocation, String, BufferedImage> sidecar) {
+        int width = pbrAtlasSide(atlasWidth), height = pbrAtlasSide(atlasHeight);
+        int authored = 0, generated = 0;
+        try (var pixels = new Channels(width, height, width, height)) {
+            for (var sprite : sprites) {
+                if (sprite == null || sprite.getIconName() == null || "missingno".equals(sprite.getIconName())) continue;
+                var id = new ResourceLocation(sprite.getIconName());
+                var n = sidecar == null ? null : sidecar.apply(id, "_n");
+                var s = sidecar == null ? null : sidecar.apply(id, "_s");
+                var surface = autoPbr && (n == null || s == null)
+                        ? AutoPbrClassifier.classifyItem(id.getResourceDomain(), id.getResourcePath()) : null;
+                if (n == null && s == null && surface == null) continue;
+                if (n != null || s != null) authored++;
+                if (surface != null) generated++;
+                if (sprite.getFrameCount() > 1) {
+                    long key = tileKey(sprite.getOriginX(), sprite.getOriginY());
+                    if (hasMultiFrameStrip(n) || hasMultiFrameStrip(s)) {
+                        var tile = buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, width, height,
+                                0, 0, n, s, false, false, false, false);
+                        if (tile != null) {
+                            animatedPbrTiles.put(key, tile);
+                            // Lazy item upload may first see a clock, compass or tool midway through a strip.
+                            int frame = AtlasAnimations.resolveSpriteFrameIndex(sprite, tile.frameCount());
+                            n = sidecarFrame(n, frame);
+                            s = sidecarFrame(s, frame);
+                        }
+                    }
+                    if (surface != null) {
+                        var tile = buildAnimatedAutoPbrTile(sprite, atlasWidth, atlasHeight, width, height,
+                                surface, n == null, s == null);
+                        if (tile != null) animatedAutoPbrTiles.put(key, tile);
+                    }
+                }
+                pixels.blit(SpriteRect.of(sprite, atlasWidth, atlasHeight), atlasWidth, atlasHeight,
+                        n, s, null, true, false, false, false, false,
+                        albedo, null, surface, null, EmissionMask.NONE, null);
+            }
+            uploadItemChannels(pixels, width, height, nextHash);
+        }
+        LogManager.getLogger("RTXRemixGTNH").info(
+                "RTX Remix item atlas {}x{}: {} LabPBR sprites, {} with generated channels.",
+                width, height, authored, generated);
+    }
+
+    private void uploadItemChannels(Channels pixels, int width, int height, LongSupplier nextHash) {
+        if (pixels.normal != null) {
+            normal = upload(pixels.normal, width, height, nextHash.getAsLong(),
+                    TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
+        }
+        if (pixels.roughness != null) {
+            roughness = upload(pixels.roughness, width, height, nextHash.getAsLong(),
+                    TextureFormat.R8_UNORM, TexturePurpose.DATA);
+            metallic = upload(pixels.metallic, width, height, nextHash.getAsLong(),
+                    TextureFormat.R8_UNORM, TexturePurpose.DATA);
+        }
+    }
+
+    /** Same LabPBR identity convention as RemixEntitySubmitter. Keep names and path case from the active pack. */
+    static ResourceLocation handSpriteId(ResourceLocation texture) {
+        String path = texture.getResourcePath();
+        if (path.startsWith("textures/") && path.endsWith(".png") && path.length() > "textures/.png".length()) {
+            return new ResourceLocation(texture.getResourceDomain(),
+                    path.substring("textures/".length(), path.length() - ".png".length()));
+        }
+        if (path.startsWith("skins/") && path.length() > "skins/".length()) return texture;
+        return null;
+    }
+
+    public static boolean wantsHandMaps(boolean autoPbr) { return autoPbr || LOAD_LAB_PBR; }
+
+    public static AtlasMaterials loadHand(Minecraft game, RemixTextureStore textures, ResourceLocation texture,
+            boolean playerSkin, int width, int height, LongSupplier nextHash, ByteBuffer rgba, boolean autoPbr) {
+        if (!wantsHandMaps(autoPbr)) return null;
+        var id = handSpriteId(texture);
+        if (id == null) return null;
+        var base = new ResourceLocation(id.getResourceDomain(), "textures/" + id.getResourcePath());
+        var n = LOAD_LAB_PBR ? read(game, base, "_n") : null;
+        var s = LOAD_LAB_PBR ? read(game, base, "_s") : null;
+        return buildHand(textures, id, playerSkin, width, height, nextHash, rgba, autoPbr, n, s);
+    }
+
+    static AtlasMaterials buildHand(RemixTextureStore textures, ResourceLocation id, boolean playerSkin,
+            int width, int height, LongSupplier nextHash, ByteBuffer rgba, boolean autoPbr,
+            BufferedImage normalMap, BufferedImage specular) {
+        // Never infer metal from a player's account name or skin hash.
+        var surface = autoPbr && (normalMap == null || specular == null)
+                ? AutoPbrClassifier.classifyItem(id.getResourceDomain(), playerSkin ? "skin" : id.getResourcePath())
+                : null;
+        if (normalMap == null && specular == null && surface == null) return null;
+        var result = new AtlasMaterials(textures);
+        try (var pixels = new Channels(width, height, width, height)) {
+            pixels.blit(new SpriteRect(0, 0, width, height, width, height, 1), width, height,
+                    normalMap, specular, null, true, false, false, false, false,
+                    rgba, null, surface, null, EmissionMask.NONE, null);
+            result.uploadItemChannels(pixels, width, height, nextHash);
+            return result;
+        } catch (RuntimeException | LinkageError failure) {
+            result.close();
+            throw failure;
+        }
+    }
+
+    public com.nvidia.rtxremix.MaterialInfo describeItem(long hash, long albedo,
+            com.nvidia.rtxremix.core.EntitySurface surface) {
+        return surface.material(hash, albedo, normal, roughness, metallic);
     }
 
     void load(Minecraft game, int atlasWidth, int atlasHeight, LongSupplier nextHash, ByteBuffer albedo,
@@ -206,7 +338,8 @@ final class AtlasMaterials implements AutoCloseable {
                 boolean animated = hasMask && sprite.getFrameCount() > 1;
                 BufferedImage indicatorImage = hasMask && !animated && !mask.isLampSurface()
                         && mask != EmissionMask.HEATING_COIL ? read(game, id, "") : null;
-                paddedLeafPixels += pixels.blit(sprite, atlasWidth, atlasHeight, normalMap, specular, sssMap,
+                paddedLeafPixels += pixels.blit(SpriteRect.of(sprite, atlasWidth, atlasHeight), atlasWidth, atlasHeight,
+                        normalMap, specular, sssMap,
                         loadAuthoredPbr, !vertexTintedAe2, authoredHeight, authoredAo, authoredSss, albedo, relief,
                         autoPbr, glassNormal, mask, indicatorImage);
                 if (sprite.getFrameCount() > 1 && loadAuthoredPbr
@@ -260,29 +393,33 @@ final class AtlasMaterials implements AutoCloseable {
             if (authored == 0 && generated == 0 && indicators == 0) return;
             if (pixels.normal != null) {
                 // RG8_UNORM + NORMAL_OTH halves normal-atlas VRAM and enables live updateTextureFromMemory patching.
-                normal = upload(pixels.normal, width, height, nextHash.getAsLong(), TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
+                normal = uploadBlockChannel(PersistentTextures.ATLAS_NORMAL, pixels.normal, width, height,
+                        nextHash.getAsLong(), TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
             }
             if (pixels.heightMap != null) {
                 pixels.normalizeHeightDepths(maxHeightUvScale);
                 normalizeAnimatedHeightTiles(maxHeightUvScale);
-                this.height = upload(pixels.heightMap, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.HEIGHTMAP);
+                this.height = uploadBlockChannel(PersistentTextures.ATLAS_HEIGHT, pixels.heightMap, width, height,
+                        nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.HEIGHTMAP);
                 heightUvScale = maxHeightUvScale;
             }
             if (pixels.roughness != null) {
-                roughness = upload(pixels.roughness, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
-                metallic = upload(pixels.metallic, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                roughness = uploadBlockChannel(PersistentTextures.ATLAS_ROUGHNESS, pixels.roughness, width, height,
+                        nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                metallic = uploadBlockChannel(PersistentTextures.ATLAS_METALLIC, pixels.metallic, width, height,
+                        nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.sssThickness != null) {
-                sssThickness = upload(pixels.sssThickness, width, height, nextHash.getAsLong(),
-                        TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
+                sssThickness = uploadBlockChannel(PersistentTextures.ATLAS_SSS, pixels.sssThickness, width, height,
+                        nextHash.getAsLong(), TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.sssAlbedo != null) {
-                sssAlbedo = upload(pixels.sssAlbedo, width, height, nextHash.getAsLong(),
-                        TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
+                sssAlbedo = uploadBlockChannel(PersistentTextures.ATLAS_SSS_ALBEDO, pixels.sssAlbedo, width, height,
+                        nextHash.getAsLong(), TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.emission != null) {
-                emission = upload(pixels.emission, emissionWidth, emissionHeight, nextHash.getAsLong(),
-                        TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
+                emission = uploadBlockChannel(PersistentTextures.ATLAS_EMISSIVE, pixels.emission, emissionWidth,
+                        emissionHeight, nextHash.getAsLong(), TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
             }
             LogManager.getLogger("RTXRemixGTNH").info(
                     "RTX Remix atlas materials: {} authored LabPBR sprites ({} height, displaceIn={}, {} AO, {} SSS, {} animated PBR, {}x{} NORMAL_OTH PBR atlas), {} with AutoPBR/generated detail.",
@@ -1232,6 +1369,12 @@ final class AtlasMaterials implements AutoCloseable {
         return image.getHeight() / image.getWidth();
     }
 
+    private static BufferedImage sidecarFrame(BufferedImage image, int frame) {
+        if (!hasMultiFrameStrip(image)) return image;
+        int side = image.getWidth();
+        return image.getSubimage(0, Math.floorMod(frame, stripFrameCount(image)) * side, side, side);
+    }
+
     static int sampleSidecarFrame(BufferedImage image, int x, int y, int width, int height, int frameIndex) {
         int imageWidth = image.getWidth();
         int imageHeight = image.getHeight();
@@ -1461,6 +1604,10 @@ final class AtlasMaterials implements AutoCloseable {
     }
 
     static String sidecarPath(String path, String suffix) {
+        return sidecarPath(path, suffix, "blocks");
+    }
+
+    static String sidecarPath(String path, String suffix, String folder) {
         String normalized = path.startsWith("/") ? path.substring(1) : path;
         if (normalized.startsWith("mcpatcher/") || normalized.startsWith("optifine/")
                 || normalized.startsWith("textures/")) {
@@ -1469,11 +1616,15 @@ final class AtlasMaterials implements AutoCloseable {
         if (normalized.startsWith("blocks/") || normalized.startsWith("items/")) {
             return "textures/" + normalized + suffix + ".png";
         }
-        return "textures/blocks/" + normalized + suffix + ".png";
+        return "textures/" + folder + "/" + normalized + suffix + ".png";
     }
 
     private static BufferedImage read(Minecraft game, ResourceLocation sprite, String suffix) {
-        var resource = new ResourceLocation(sprite.getResourceDomain(), sidecarPath(sprite.getResourcePath(), suffix));
+        return read(game, sprite, suffix, "blocks");
+    }
+
+    private static BufferedImage read(Minecraft game, ResourceLocation sprite, String suffix, String folder) {
+        var resource = new ResourceLocation(sprite.getResourceDomain(), sidecarPath(sprite.getResourcePath(), suffix, folder));
         try (var stream = game.getResourceManager().getResource(resource).getInputStream()) {
             var image = ImageIO.read(stream);
             if (image != null) return image;
@@ -1481,6 +1632,14 @@ final class AtlasMaterials implements AutoCloseable {
             // Sidecars are optional.
         }
         return null;
+    }
+
+    private long uploadBlockChannel(String slotName, ByteBuffer pixels, int width, int height, long hash,
+            int format, int purpose) {
+        if (persistentTextures != null) {
+            return persistentTextures.upload(slotName, pixels, width, height, hash, format, purpose);
+        }
+        return upload(pixels, width, height, hash, format, purpose);
     }
 
     private long upload(ByteBuffer pixels, int width, int height, long hash, int format, int purpose) {
@@ -1515,6 +1674,7 @@ final class AtlasMaterials implements AutoCloseable {
     public void close() {
         animatedIndicators.clear();
         animatedPbrTiles.clear();
+        animatedAutoPbrTiles.clear();
         lamps.clear();
         foliage.clear();
         decalSprites.clear();
@@ -1524,6 +1684,16 @@ final class AtlasMaterials implements AutoCloseable {
         staticTiles = null;
         heightUvScale = 0f;
         lightColors.clear();
+        if (persistentTextures != null) {
+            emission = 0;
+            normal = 0;
+            height = 0;
+            roughness = 0;
+            metallic = 0;
+            sssThickness = 0;
+            sssAlbedo = 0;
+            return;
+        }
         SceneCleanup.runAll(
                 () -> { if (emission != 0) { textures.destroy(emission); emission = 0; } },
                 () -> { if (normal != 0) { textures.destroy(normal); normal = 0; } },
@@ -1542,6 +1712,17 @@ final class AtlasMaterials implements AutoCloseable {
         return Math.min(atlasSide, MAX_EMISSION_ATLAS_SIDE);
     }
 
+    private record SpriteRect(int x, int y, int endX, int endY, int iconWidth, int iconHeight, int frames) {
+        static SpriteRect of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight) {
+            // Minecraft can add eight texels around each sprite for anisotropic filtering.
+            return new SpriteRect(Math.round(sprite.getMinU() * atlasWidth), Math.round(sprite.getMinV() * atlasHeight),
+                    Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth)),
+                    Math.min(atlasHeight, Math.round(sprite.getMaxV() * atlasHeight)),
+                    sprite.getIconWidth(), sprite.getIconHeight(), Math.max(1, sprite.getFrameCount()));
+        }
+    }
+
+    // LWJGL3ify transforms each class independently, including private nested classes.
     @Lwjgl3Aware
     private static final class Channels implements AutoCloseable {
         private final int width;
@@ -1592,18 +1773,15 @@ final class AtlasMaterials implements AutoCloseable {
             }
         }
 
-        int blit(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
+        int blit(SpriteRect sprite, int atlasWidth, int atlasHeight, BufferedImage n, BufferedImage s,
                 BufferedImage sssMap, boolean writeAuthoredSpecular, boolean writeAuthoredEmission,
                 boolean authoredHeight, boolean authoredAo, boolean authoredSss, ByteBuffer albedo,
                 SurfaceRelief relief, AutoPbrClassifier.Surface autoPbr, GlassFinish glassNormal,
                 EmissionMask mask, BufferedImage indicatorImage) {
             boolean indicator = mask != EmissionMask.NONE;
-            int frameCount = Math.max(1, sprite.getFrameCount());
-            // Minecraft can add eight texels around each sprite for anisotropic filtering.
-            int originX = Math.round(sprite.getMinU() * atlasWidth);
-            int originY = Math.round(sprite.getMinV() * atlasHeight);
-            int endX = Math.min(atlasWidth, Math.round(sprite.getMaxU() * atlasWidth));
-            int endY = Math.min(atlasHeight, Math.round(sprite.getMaxV() * atlasHeight));
+            int frameCount = sprite.frames();
+            int originX = sprite.x(), originY = sprite.y();
+            int endX = sprite.endX(), endY = sprite.endY();
             int left = originX * width / atlasWidth;
             int top = originY * height / atlasHeight;
             int right = endX * width / atlasWidth;
@@ -1643,7 +1821,7 @@ final class AtlasMaterials implements AutoCloseable {
             }
             if (writeHeight) {
                 heightRegions.add(new HeightRegion(left, top, right, bottom,
-                        spriteUvScale(sprite.getIconWidth(), sprite.getIconHeight(), atlasWidth, atlasHeight)));
+                        spriteUvScale(sprite.iconWidth(), sprite.iconHeight(), atlasWidth, atlasHeight)));
             }
             if (writeRoughness && roughness == null) {
                 roughness = MemoryUtil.memAlloc(width * height);

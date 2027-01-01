@@ -2,6 +2,51 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
+## 2027-01-01 上游 #172 块图集纹理持久化与重载显存优化（`gemini/atlas-reload-172`）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` PR #172（`aca09afafe4e779d940c80fcac97d4b5daa51996`，*Stop GPU memory growing on every resource reload (#172)*）；明确区分并排除后续 PR #173（`e5a631c5f42a6a4aa93e066a0a2f713827ea81b0`，分阶段降堆内存的 `BlockAtlasTextures` 不在本轮范围内）。本地独立基线：`51d6cde78b11160e087014ee490f89795361c953`（不依赖 GTSWN 分支或 Codex P0 分支）。
+- **Reference Files**
+  - 上游：`renderer-core/src/com/nvidia/rtxremix/minecraft/texture/PersistentTextures.java`、`OctahedralNormals.java`、`BlockTextureManager.java`、`renderer-core/test/com/nvidia/rtxremix/minecraft/texture/{PersistentTexturesTest,BlockTextureManagerAtlasLifetimeTest}.java`；本地原生桥契约核对：`rtxremix-java/native/remixbridge.cpp#Java_com_nvidia_rtxremix_RemixBridge_updateTextureFromMemory`。
+  - 本地：`renderer-core/src/com/nvidia/rtxremix/core/{PersistentTextures,RemixTextureStore,RendererScene}.java`、`src/main/java/com/nvidia/rtxremix/gtnh/terrain/{TerrainScene,TerrainAtlas,AtlasMaterials,AtlasAnimations}.java`、`renderer-core/test/com/nvidia/rtxremix/core/PersistentTexturesTest.java`、`src/test/java/com/nvidia/rtxremix/gtnh/terrain/{AtlasAnimationsTest,ItemAtlasPbrTest}.java`。
+- **Porting Strategy** B 类（按官方逻辑最小适配，范围严格限定为**块图集 8 通道**）：
+  1. 在 `renderer-core` 移植 `PersistentTextures`，保留上游命名槽位（`atlas_albedo`、`atlas_normal`、`atlas_height`、`atlas_roughness`、`atlas_metallic`、`atlas_emissive`、`atlas_sss`、`atlas_sss_albedo`）的就地整图 `updateTextureFromMemory` 覆盖、`NORMAL_DX`/`NORMAL_OGL` 禁覆写规则、尺寸/格式/用途变更或覆写异常时安全回退新建、`releaseUnclaimed()` 释放本次重载不再上传的通道以及 `destroyAll()` 终态释放语义。
+  2. `TerrainAtlas` 与 `AtlasMaterials`（仅块图集构造路径）在 `releaseAtlas()` / `close()` 时先失效动画并关闭全部地形材质，仅解除本地句柄引用而不销毁持久化块图集纹理；下一帧重建图集时复用现有槽位就地更新。
+  3. 完整保留 GTNH 既有的 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`，可直接就地覆写且无需额外转换）、LabPBR 动画、AutoPBR、Angelica（`RGBA8_UNORM`）与 Forge（`RGBA8_SRGB`）格式差异、mip 级别选择与 `>8192` 2x 降采样回退；**严格隔离** `AtlasMaterials.loadItems` / `loadHand` / `buildHand`（`persistentTextures == null`，保持原创建与关闭即销毁路径），不触碰实体、手持物、粒子、天空、GTSWN、P0 合成与 Runtime。
+- **Required Differences**
+  1. **逐场景所有权与四态生命周期区分（无全局静态状态）**：GTNH 将 `PersistentTextures` 挂在 `RendererScene` 实例（`scene.blockAtlasTextures()`）上，按上游 `BlockTextureManager.cleanup(false)` vs `cleanup(true)` 精确区分四种生命周期：
+     - **普通换世界**（`RendererScene.clearWorld(host, false)`）：保留 `TerrainAtlas`、地形材质与持久化块图集句柄；
+     - **资源重载**（`RendererScene.reloadResources(host)`，`F3+T` / 换包 / 切换 AutoPBR）：解除实体与地形材质绑定但保留持久化槽位，供下一帧就地 `updateTextureFromMemory` 覆写；
+     - **显式停用**（`/rtxremix off` → `RemixClient.disable()` → `RemixSession.suspend()` → `RendererScene.clearWorld(host, true)`）：等旧帧、实体、地形网格、材质与动画全部解绑后，调用 `PersistentTextures.releaseUnreferenced()` 释放无活引用的块图集句柄并保留设备与会话（避免关停 RTX 切回 Iris 后仍长期占用上一套块图集；不在共享的 `releaseAtlas` 或 `reloadTerrain` 中无条件销毁，且若某句柄仍有活引用则不提前销毁，转入 `retiredHandles` 待引用归零后再释放；重复停用与重新开启安全）；
+     - **最终关闭**（`RendererScene.close(host)`）：在 `closeTerrain` / `closeTerrainHostResources` 之后、`closeTextures` 之前执行 `destroyAll()`，保证每个纹理句柄恰好释放一次。
+  2. **原始 SPDX/版权声明**：按 `AGENTS.md` 在移植自 NVIDIA PR #172 的 `PersistentTextures.java` 与 `PersistentTexturesTest.java` 保留原始 `SPDX-FileCopyrightText` / `Apache-2.0` 版权声明。
+  3. **零额外整图堆拷贝**：上游 `PersistentTextures` 接收 `byte[]` 再经 `DirectBufferPool` 复制；GTNH 的 `TerrainAtlas` 与 `AtlasMaterials.Channels` 已直接输出 `MemoryUtil` 离堆直连 `ByteBuffer`，`PersistentTextures.SceneUploader` 直接以 `rowPitch = width * bytesPerPixel(format)`（`RGBA8*=4`、`RG8=2`、`R8=1`，与 `remixbridge.cpp` 完全一致）送入 `updateTextureFromMemory`，不增加整图 `byte[]` 堆拷贝。
+  4. **显式引用计数与安全退役**：为 `RemixTextureStore` 增加 `isLive(long)` 与 `referenceCount(long)`。仅当句柄有效、尺寸/格式/用途匹配、非 `NORMAL_DX`/`NORMAL_OGL` 且 `referenceCount(handle) == 0` 时才允许就地覆写；若仍有活引用，拒绝就地覆写并记录告警，新建替换纹理且将旧句柄移入 `retiredHandles`，待引用归零后在 `drainRetired()` / `releaseUnclaimed()` / `releaseUnreferenced()` / `destroyAll()` 中安全销毁，避免触发 `IllegalStateException` 或覆盖在用纹理。
+  5. **重载事务与未认领槽位释放时机**：新增 `beginReload()` / `abortReload()`。仅在 `TerrainAtlas.acquire` 完成所有块图集通道上传、`solid`/`cutout` 材质创建及 `AtlasAnimations.bind` 之后才调用 `releaseUnclaimed()` 销毁消失的通道；若中途任意步骤失败，`catch` 先关闭 `TerrainAtlas` 释放部分材质引用再调用 `abortReload()` 销毁本次失败新建槽位并清零旧槽位认领标记，确保不留可见半套新旧通道或脏认领状态；对 `>8192` 降采样探测失败保留已有降采样槽位以便 2x 回退时就地复用。
+  6. **同句柄跨重载动画补丁隔离**：`AtlasAnimations` 增加单调 `bindGeneration` 并在 `invalidate()` 完整清零尺寸、绑定状态与 `lastUploaded` 缓存，防止就地复用相同纹理句柄后旧动画补丁串入或误把重载后首帧当作重复帧跳过。
+- **Tests**
+  - 集成版本 `a0e1b66` 使用 JDK 25 和 GTNH 2.9.3 依赖通过 `:renderer-core:test` 与 `:test`，共 638 项。未运行离屏探针或游戏。
+  - **新增/更新单测（已通过）**：`PersistentTexturesTest`（连续重载就地覆写、通道消失与恢复、尺寸/格式/用途变更、`NORMAL_DX`/`NORMAL_OGL` 禁覆写与 `NORMAL_OTH` 覆写、覆写抛错回退、`>8192` 探测失败保留降采样槽位、仍有引用拒覆写与解引用后退役销毁、中途失败回滚、空释放不误删、`RendererScene.reloadResources` + `close` 精确单次释放、以及基于真实 `scene.blockAtlasTextures()` 的“初建 → 普通换世界保留 → F3+T 复用 → 显式停用释放 → 重复停用安全 → 重新开启新建并复用 → 最终关闭精确单次销毁”与“停用时仍有活引用不提前销毁”）、`AtlasAnimationsTest#sameHandleReloadDropsStalePatchesAndReuploadsIdenticalPixelsAfterRebind`、`ItemAtlasPbrTest`（物品/手部与 `blockAtlasTextures` 隔离断言）。
+  - **显存说明**：本分支**尚未执行本机实机显存观测**，不引用上游 PR #172 的 MiB 数字作为本地结果；F3+T 连续重载显存趋势、资源包增删 PBR 通道/尺寸变化、`AutoPBR` 开关、`/rtxremix off/on` 及纯 Forge 与 Angelica 双路径表现仍待实机验证。
+
+## 2027-01-01 GTSWN 原生 RTX 渲染所有权、同帧回退与长存档动画精度（`gemini/gtswn-ownership-fix`，基于 `7c07d35`）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `106a11a1be95714b9321a28eec35bbcdff5f9abe`（发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`、Runtime `2555bbc3`、C API `0.19.0`）；GTNH `GT-Simple-Wireless-Network` `gtswn-v2.2.31.jar`（实读字节码 `LinkNodeVisualHandler.render`、`QuantumVoxelParticleHandler.render`、`LinkNodeVisuals`、`LinkNodeInstallAnimation`、`Config`）；本地参考 `HeldTorchEffectsPass.publish`（基线 `51d6cde78b11160e087014ee490f89795361c953` / `7c07d35be2e921bd3af636aa7f0a0aa43ed30d97`）。
+- **Reference Files**
+  - 上游：`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/HeldItemFlame.java#worldTicks`（`gameTime + (double) partialTick`，防止 16.7M/33.5M tick 后 `float` 精度量化导致动画冻结或跳步）。
+  - 宿主模组字节码：`gtswn-v2.2.31.jar` 内 `com.miaokatze.gtswn.client.LinkNodeVisualHandler#render(RenderWorldLastEvent),prepareParticles,withinDistance,texture`、`com.miaokatze.gtswn.client.QuantumVoxelParticleHandler#render(RenderWorldLastEvent),prepareParticles`、`com.miaokatze.gtswn.client.render.LinkNodeVisuals#usesEffects,phase,fillBrightness,writeFrame`、`com.miaokatze.gtswn.config.Config#tapRenderDistance,quantumRenderDistance`（有效范围 `[1, 256]`）。
+  - 本地实现：`renderer-core/src/com/nvidia/rtxremix/core/{GtswnBatchCommitter,GtswnOwnershipPolicy,GtswnWirelessVisualMath,RemixMeshStore,RendererFrameCoordinator}.java`、`src/main/java/com/nvidia/rtxremix/gtnh/mixin/{GtswnLinkNodeMixin,GtswnQuantumParticleMixin}.java`、`src/main/java/com/nvidia/rtxremix/gtnh/client/{GtswnWirelessPass,RemixClient,RemixSession}.java`、`renderer-core/test/com/nvidia/rtxremix/core/{GtswnOwnershipPolicyTest,GtswnWirelessVisualMathTest}.java`。
+- **Porting Strategy（A–E 分类）**
+  - **B 类（逻辑适配）**：复用上游 `HeldItemFlame.worldTicks(long, float)` 与本地 `HeldTorchEffectsPass.publish` 的 `double` 时基公式至 `GtswnWirelessVisualMath.worldTicks/worldTimeSeconds`，统一驱动 `fillBrightness` 浮雕脉冲与 `writeFrame`/`TEXTURE_UPDATE_MIN_DT` 64×64 六边形贴图刷新；保留原提交 `7c07d35` 全部配置项、材质模式（`high` / `old` / `oldplus`）、粒子强度、颜色、光照与关停路径。
+  - **E 类（GTNH 特有模组适配与所有权桥接）**：`GtswnWirelessPass`、`GtswnOwnershipPolicy` 与 `GtswnBatchCommitter`。实查 `EntityRenderer.renderWorld` 与 `TerrainComposite.drawPass0Fallback` 确认每批在同一帧必须严格保持单一可见绘制结果：
+    1. 收集全量节点与粒子后再校验 `128` 节点、`24` 变体（缓存 + 新增）与共享 `512` 立方体名额，杜绝静默截断；灯光预算（`24` 节点面灯 / `12` 量子球灯）与几何完整性完全解耦。
+    2. 变体贴图 `api.updateTextureFromMemory` 先行且失败时不推进 `lastTime`/`lastOpacity`/`pulseAvg`；网格上传全量暂存后经 `RemixMeshStore.Instance#showDoubleSided`（`sceneInstanceAdd` / `sceneInstanceRemove`）按批次独立提交（`GtswnBatchCommitter.publishBatches`）。逐项先关实例再退网格，**仅在每项释放成功后移除追踪记录**（`retireActive`/`discardStaged`/`commitBatch`），确保已成功释放项绝不重复销毁、失败项保留强引用以便重试；`publishBatches` 捕获 `retireActive` 或中段回滚失败（`PartialRollbackException`）时经 `discardStagedSuppressing` 保留原始异常与全部次级清理异常而不相互掩盖。当 `CleanupGuard.hasUnremovedInstances()` 为真时，`RemixSession.publishEntities` 立即调用 `worldFrame.invalidate()` + `composite.resetCoverage()` 中止当帧提交与合成（阻止地形推动 `RendererFrameCoordinator.renderScene` 叠加残留实例与宿主），并在后续帧头执行最多 `MAX_AUTO_CLEANUP_RETRIES = 3` 次有界自动重试（期间 `render`/`beginTerrainAssessment` 跳过原生采集让宿主完整绘制，不永久关闭 RTX、不引入阻塞查询或无限重试）；显式 `clearWorld`/`releaseTextures`/`close` 仍保留强引用执行清理；正常回滚成功时仍仅按批次回退且第二批失败或 `reconcileLights()` 抛错不清除已完整提交的批次。
+    3. 提前 Pass 0（`submittingPass0`）区分 `gtswnPass0CandidateThisFrame` 与同步确认的 `gtswnCompositedThisFrame`：Pass 0 不再凭 `drawPass0` 返回 `true` 直接跳过宿主，而将原宿主回调包入既有 `composite.drawPass0Fallback(pass0Target, hostDraw)`（`GL_QUERY_WAIT_INVERTED` 无阻塞 GPU 判定），0 样本丢弃时自动在 GPU 执行宿主绘制，目标失配时退回无条件宿主绘制。
+    4. 第一人称可见手部晚提交路径（`RenderWorldLastEvent` 早于 `afterForgeHand`/`checkpointBeforeHand` 及 `EntityRenderer.renderHand` 清世界深度，且清深度后无法在所有失败出口恢复原世界深度与手部前后顺序）不在回调中延迟宿主：在 `RenderWorldLastEvent` 回调时即判定 `lateRecoveryGuaranteed=false`，立即在完整世界深度/矩阵下执行原宿主绘制并调用 `forceHostFallbackForFrame(kind)` 禁止该批本帧原生几何；`prepareFrame` 对已确定只能走宿主的批次提前跳过纯几何粒子采集与 `nodesByVariant`/`neededNewVariants` 分组（仍保留解析光节点与 `quantumLights`，不影响另一批与 512 共用预算）；同时保留同步提前提交路径（Pass 0、`beforeRenderLast`、即时实体提交）的原生 RTX 接管与下一帧自动恢复，且不全局禁用 GTSWN。
+    5. 可选 `@Pseudo` Mixin 采用 `GtswnBatchCommitter.MixinTracker`：`isMixinVerified` 优先检查 `runtimeMissing`，一旦发现某批运行时漏拦截（无论是否曾历史命中 `observedEver` 或反射检测到方法名），立即禁用该批原生几何，直到该批重新真正收到 Mixin 回调才清除 `runtimeMissing` 恢复。
+    6. 移除上限为 128 的渲染距离硬截断，对齐 `Config` 实际 `[1, 256]` 范围；`clearWorld`/`releaseTextures`/`close` 经 `SceneCleanup.runAll` 先关闭全部 `activeInstances` 再退役 `activeMeshes`、关闭变体材质（失败项移入 `retiredVariants` 避免重用已释放离堆缓冲）与防双释放离堆缓冲。
+- **Required Differences & 仍有限制的场景** 上游 1.21.1 无 1.7.10 `gtswn` 模组与 Forge `RenderWorldLastEvent` 晚期叠层；当前通过反射桥与 `@Pseudo` Mixin 接管 `gtswn-v2.2.31` 并保留 `-Drtxremix.gtnh.disableGtswnVisuals=true` 开关。**仍有限制的场景**：在默认第一人称可见手部且未走提前 Pass 0 的帧上，因 `EntityRenderer.renderHand` 必然在最终提交前清空宿主世界深度且本任务不修改 P0 合成/深度策略，该类帧上的 GTSWN 几何走安全宿主路径（仅单次宿主可见，零漏画、零叠画，彩色解析光仍可独立保留）；若 `sceneInstanceRemove` 持续失败耗尽 3 次自动重试，系统停止逐帧重试并保持纯宿主画面直至换世界、资源重载、停用或关闭时显式重试清理。未改动任何 P0 画质、深度策略或默认开关。
+- **Tests** 集成版本已通过编译与 JVM 单元测试，离屏探针和实机画面尚待验证。已通过的用例包括 `GtswnOwnershipPolicyTest`（含真实 `RemixMeshStore` + `RendererFrameCoordinator` 假后端的可注入调用链与失败注入用例：第一人称清深度后提交失败与下一帧恢复、提前 Pass 0 零样本/非零样本/目标失配、第 2 个 draw 失败回滚、第 2 批失败保第 1 批、灯光失败保双批、命中过又缺失的可选 Mixin 拦截与恢复、连续两次 `remove` 失败后第 3 次恢复、正常换帧退役多实例仅失败一个、清理已提交批次同时丢弃另一批也抛错、持续 `remove` 失败有界重试及显式关闭释放）与 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds`（详见 [GEMINI_HANDOFF.md](GEMINI_HANDOFF.md)）。
+
 ## 2026-12-20 上游大气散射倍率、sRGB 天体纹理与午夜水面合成修复
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3` / C API `0.19.0`）与 CE `CloudSkyCompositor.java`、`SkyRenderer.java`、`AtmosphericSkyGenerator.java`。
@@ -1328,3 +1373,59 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** B 类复用保留灯光、纹理补丁、场景与天空更新顺序。C 类桥接旧版方块面裁剪、贴图图集与 OpenGL 叠加层。E 类按 GTNH 模组的炉体状态、信标层数与染色玻璃、维度提供者提供输入。上游铜信标有朝向、手持和展示实体路径，无法直接提供 1.7.10 金字塔信标和模组机器的发光状态。沿用已配对接口，未修改 JNI 或 Runtime。
 - **Required Differences** 旧版水面按材质裁剪，上游按流体身份判断。保留现有接触面几何，仅扩展其输入集合，宿主按流体身份出面后即可移除。旧版附魔与其他叠加层可共用深度状态，取得显式材质语义后可移除纹理判断。旧版图集可能仅读取发光数据，首帧和后续补丁必须尊重同一镜面材质开关。Railcraft 的 `TileMultiBlock.isMaster` 与 Thaumcraft 的 `TileAlchemyFurnaceAdvancedRenderer` 阈值由 2.9.3 本地模组字节码确认，模组接口变化时重新核对。没有可靠状态就不添加炉灯。
 - **Tests** 见 `GtnhModTileLightsTest`、`WorldEntityAlphaBlendTest`、`WaterOilContactTest`、`SurfaceReliefTest` 与 [验证记录](BENCHMARKS.md)。修正版完成 JVM 和 RTX 5070 离屏验证，游戏记录对应修复前的两个版本。
+
+## 2026-12-31 · 手持物品图集 PBR
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe` 与发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime 2555bbc3、C API 0.19.0），公开 dxvk-remix `950fefcdcd93de61fcae03accc44f7c4334df5e8`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的纹理集与材质构造、`texture/LabPBRConverter.java#blitNormal,blitRoughness,blitMetallic`、公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_CreateMaterial`、Angelica `MixinTextureMap_ParallelLoad.java` 与 1.7.10 `TextureMap.completeResourceLocation`。
+- **Porting Strategy** B 类复用已移植的 AtlasMaterials.Channels.blit 和 EntitySurface。E 类补全 GT 多层物品分类。
+- **Required Differences** 1.7.10 共享物品图集的 GL 纹理名，按精灵 UV 选取材质。若宿主改为逐纹理发布完整通道，可移除该拼图适配。沿用实体资源重载和原色回退，不改配对接口。
+- **Tests** ItemAtlasPbrTest 及完整 JVM 测试通过，实机待验。
+
+## 2026-12-31 · 手持物品图集动画
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API 0.19.0），公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/texture/AtlasAnimationForwarder.java` 的 beginAtlasUpload、addPatch、flush、clear（迁移历史 f45bac3）及同包 `versions/1.21.1/minecraft/test/java` 的 AtlasAnimationForwarderTest。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_UpdateTextureFromMemory` 按批复制输入。Angelica `src/mixin/java/com/gtnewhorizons/angelica/mixins/early/angelica/animation/MixinTextureMap.java#updateAnimations` 和 `MixinTextureAtlasSprite.java#angelica$tickAnimation`。1.7.10 TextureAtlasSprite、TextureCompass 和 TextureClock 的 uploadTextureMipmap。
+- **Porting Strategy** B 类。GTNH `client/RemixClient.animateAtlas` 隔离图集。复用 `terrain/AtlasAnimations` 的批量更新和 `AtlasMaterials` 的条带解析与通道生成，在 `client/RemixSession.publishEntities` 刷新。
+- **Required Differences** 1.7.10 将物品图集独立拼接，上传时只暴露像素与位置。用图集身份、绑定、渲染线程及精灵矩形确认来源。Angelica 可只推进帧计数，因此随上传冻结伴随图帧号，去重也比较该帧。改用统一 SpriteContents 后可去掉此适配。绕开 TextureUtil 的自定义上传仍待覆盖。
+- **Tests** GTNH 2.9.3 离线 reobfJar 及 JVM 405 + 187 通过，含 ItemAtlasPbrTest。未启动游戏。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API 0.19.0），公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/{RemixFirstPersonPass,MinecraftEntityTextureSource}.java` 的手部采集、loadTexture 和 dynamicTexture；`renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的 tryCreateTextureSet、deriveLabPBRSpriteId 和 populateTextureSet，TextureLifetimeTest 与 aca09af（重载寿命）。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp#remixapi_CreateMaterial`。Angelica `client/rendering/TextureTracker.getTexture` 和 `entity/MixinTextureManager.angelica$trackBind`。1.7.10 ItemRenderer.renderItemInFirstPerson、AbstractClientPlayer.getLocationSkin、TextureManager.bindTexture、SimpleTexture.loadTexture。
+- **Porting Strategy** B 类复用上游纹理标识和分通道优先级。GTNH `terrain/AtlasMaterials.loadHand` 复用 Channels.blit 和 EntitySurface.material。C 类 `client/HandTextureSource`、`WorldEntityCapture.standaloneTexture` 仅为第一人称材质缓存缺失时查找当前纹理。E 类沿用 AutoPbrClassifier。
+- **Required Differences** 旧版实体批次可以只有 GL 名。Angelica TextureTracker 返回对象而不提供统一资源名，Forge 也无相同索引。共用 TextureManagerAccessor 与现有 AbstractTextureAccessor，读取已分配 ID，避免触发新分配。若宿主统一按资源名提交可移除反查。世界实体先导入同一贴图时，首次手部接入可补一次像素读取，复用原颜色句柄。原生接口与默认接管判定不变。
+- **Tests** 2.9.0、2.9.3 每组 410 + 187，HandTextureSourceTest、ItemAtlasPbrTest、重混淆与两组离屏合成通过。未做实机 PBR 验收。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+- **Upstream Reference** NVIDIA rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3`、C API 0.19.0），公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`，Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。 对照 Angelica 2.2.43 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`，NVIDIA 玩家投影历史 `f45bac3daf623d5b7f101308d99154f14e819b2f`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/{RemixRenderer,entity/RemixEntityPass,light/FirstPersonShadowModelPlacement}.java` 的 finishFrame、captureOffFrustum、玩家避光偏移，以及 `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java#baseCategoryFlags`。公开 Runtime `src/dxvk/rtx_render/rtx_remix_api.cpp` 的第三人称分类。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer`、ModelPartBatcher 和 GLSMAttribStack。1.7.10 RenderGlobal.renderEntities、RenderManager.cacheActiveRenderInfo、RenderPlayer.doRender、ModelBiped.render。
+- **Porting Strategy** B 类沿用 OffFrustumEntityPass.sweep、FirstPersonShadowModelPlacement、隐藏玩家分类和原有实体提交。C 类 `src/main/java/com/nvidia/rtxremix/gtnh/client/{RemixSession,OffFrustumEntityPass,EarlyPlayerShadow,WorldEntityCapture,EarlyEntityProbe}.java` 在 Angelica 地形绘制前临时准备本帧玩家视角，验证皮肤、六个基础部件、其他可观察批次和实际提交数量。
+- **Required Differences** 旧版地形 Pass 0 早于 RenderGlobal 设置派发器，F1 只隐藏第一人称手部，不能推断玩家模型已提交。借用同一世界已初始化的 RenderManager，恢复相机、Forge pass 和 GL 状态。未完成时撤销暂存，保留晚期分派及 GPU 回退。统一宿主场景遍历后可移除双阶段检查。未改 Runtime、默认投影或接管范围。
+- **Tests** EarlyPlayerShadowTest、EarlyEntityProbeTest、双版本 JVM 与重混淆、离屏合成通过。派发器事件和真实投影需 5070 验证。
+
+## 2026-12-31 · 修复图集嵌套类的 LWJGL3ify 重写
+
+- **Upstream Reference** GTNewHorizons/lwjgl3ify 3.0.42 `9de770ffe669b1b3912ae7e972e9da3bc0ac8653` 与 3.1.0 `b2545808e6e6a50f8b7f84a0388532a9d4076f61`。沿用上节 NVIDIA 材质通道及发行配对。
+- **Reference Files** 两版 `LwjglRedirectTransformer.java#visitAnnotation`、`api/Lwjgl3Aware.java` 与本地 `AtlasMaterials.Channels.blit`、`loadItemSprites`、`load`。
+- **Porting Strategy** E 类宿主兼容。将错落在 SpriteRect 上的类标记移回 Channels，保持贴图通道和参数原样。
+- **Required Differences** 逐类改写不继承外层注解。只有移除 LWJGL2 到 lwjglx 的替换器，或不再直接访问 MemoryUtil 时才能取消该标记。
+- **Tests** 在 5070 隔离机房复现 `432a33f` 首先失去物品 PBR，接着地形在同一位置抛出 `NoClassDefFoundError: org/lwjglx/system/MemoryUtil` 并停用 RTX。发行包中 28 个引用 LWJGL 系统接口的类由 1 个缺失降至 0 个。加入显式扫描嵌套类的 ItemAtlasPbrTest，604 项 JVM 测试通过。
+
+## 2026-12-31 · 普通机房的第一人称检查点
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `entity/RemixFirstPersonPass.java#capture`、`RemixRenderer.java#submitFrame`、`compositeHostOutput` 和 `renderAdditionalHostPasses`，以及 `mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer`。
+- **Porting Strategy** C 类。沿用同帧采集、RTX 提交、宿主最终输出的顺序。在只保留宿主深度的普通机房，复用已有 `DirectFrameProof` 分区检查，允许第一人称检查独立于普通地形分区。两个实验开关各自保持默认关闭。
+- **Required Differences** Forge 手部与其他晚期颜色写入共用目标。只允许当前帧已接管的手部在有对应深度的位置局部否决。越界、无对应手部的负深度和无效透明度继续否决整帧证明。手部检查通过仍走原混合着色。分块颜色与手部检查同时使用时共享手前颜色读取，整块 RGBA 相同仍检查手部深度。宿主层完全迁至上游回调后再移除。
+- **Tests** `tools/fixtures/RenderOwnershipProbe.java#verifyHandOwnership` 覆盖不带模型或光学遮罩的降分辨率手部、晚期改色后还原、负深度越界、手部仅写颜色或仅写深度。详见 BENCHMARKS.md。
+
+## 2026-12-31 · 水面深度与透明玻璃镂空分开处理
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`。GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** 上节 NVIDIA `WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer`、`RemixRenderer.java#compositeHostOutput`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.java#drawChunkLayer` 依次提交当前层的各个 pass。
+- **Porting Strategy** C 类。保留透明层归属与同帧前后深度，在已完整接管的单次纯水深度绘制旁单独生成镂空玻璃遮罩，复用 `GeometryDepthMask.renderPhysicalTranslucency` 的裁剪和缓存。GPU 证明和合成共用 `waterClearFront`。纯镂空玻璃、无宿主透明层时也允许第一人称检查点，仍走玻璃专用判断。
+- **Required Differences** 1.7.10 的镂空玻璃与透明层分开提交。仅深度严格变近表示有水。与玻璃等深时按原水先画、GL_LESS 的规则保留水。透明层内混合玻璃与水、未完成、未知或额外宿主绘制、遮罩不可用、潜水和 DH 继续完整重画或宿主回退。上游接管全部透明材质后可以移除此适配。
+- **Tests** `TranslucentDrawListTest` 逐个覆盖各归属状态的 128 种组合，`FramePathStatsTest` 独立计数。`RenderOwnershipProbe.verifyWaterAndClearGlass` 在 D24、D32F 下对照完整遮罩和分离遮罩，覆盖检查透明度与直出两条路径、前后遮挡、等深水面散射、晚期叠加和失效的深度对。

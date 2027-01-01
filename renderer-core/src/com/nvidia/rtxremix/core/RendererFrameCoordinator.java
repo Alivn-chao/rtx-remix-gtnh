@@ -161,6 +161,8 @@ public final class RendererFrameCoordinator<T> {
 
     public boolean hasLateOpaqueCapture() { return phase == Phase.CAPTURING_LATE; }
 
+    public boolean hasLateOpaqueCapture(T target) { return hasLateOpaqueCapture() && Objects.equals(captureTarget, target); }
+
     /** The host may snapshot its one translucent draw before the native scene is submitted. */
     public CompositeDepthFrame.Capture<T> beginDeferredTranslucent(T target, Runnable snapshot) {
         if (!hasLateOpaqueCapture() || !Objects.equals(captureTarget, target)) return null;

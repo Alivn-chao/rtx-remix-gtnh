@@ -2,6 +2,23 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
 
+### 2027-01-01 块图集纹理持久化与资源重载兼容性（`gemini/atlas-reload-172`，待实机验证）
+
+- **作用范围**：仅覆盖地形块图集 8 通道（`atlas_albedo`、`atlas_normal`、`atlas_height`、`atlas_roughness`、`atlas_metallic`、`atlas_emissive`、`atlas_sss`、`atlas_sss_albedo`），由每个 `RendererScene` 实例独立持有，不触碰物品图集、手持物、实体、粒子、天空穹顶、水面或 GTSWN 纹理。
+- **既有兼容与格式差异保留**：
+  - Angelica（`RGBA8_UNORM`）与纯 Forge（`RGBA8_SRGB`）块图集颜色格式、mip 级别选择及 `>8192` 2x 降采样回退全部保留；格式或尺寸变化时自动销毁旧槽位并退回重建。
+  - 块图集法线沿用 GTNH 既有 `OctahedralNormal`（`RG8_UNORM + TexturePurpose.NORMAL_OTH`），满足 `updateTextureFromMemory` 就地覆写条件；`NORMAL_DX` / `NORMAL_OGL` 永不尝试就地覆写。
+  - `F3+T` 资源重载、切换资源包与 `AutoPBR` 开关期间复用兼容句柄，待新块图集与基础材质全部建立后再由 `releaseUnclaimed()` 释放消失通道；若构图失败则通过 `abortReload()` 回收本次新建槽位并清零认领标记，避免残留半套通道。显式停用（`/rtxremix off` 切回 Iris 等场景，调用 `clearWorld(host, true)`）在旧帧、实体与地形材质解绑后立即通过 `releaseUnreferenced()` 释放无引用块图集句柄并保留设备，重复停用、再次 `/rtxremix on` 及最终 `close` 均安全且不会提前销毁仍有活引用的句柄。
+  - 若外部材质意外仍持有旧块图集引用（`referenceCount > 0`），拒绝就地覆写并将旧句柄转入延迟退役集合，待引用归零后释放，避免崩溃或污染在用贴图；同句柄跨重载时的动画补丁由 `AtlasAnimations.invalidate()` + `bindGeneration` 隔离。
+- 图集生命周期和物品隔离单元测试已通过。仍需在纯 Forge 和 Angelica 下检查连续 `F3+T` 的显存曲线、动态方块动画与关闭后的资源释放。
+
+### 2027-01-01 GT-Simple-Wireless-Network（`gtswn-v2.2.31`）所有权与同帧回退
+
+- 目标模组：`gtswn-v2.2.31.jar`（零编译依赖反射桥 + `@Pseudo` 可选 Mixin，未安装时静默跳过；`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全关闭）。
+- 批次边界与自动回退：`LinkNodeVisualHandler.render` 与 `QuantumVoxelParticleHandler.render` 分开判定，每批在同一帧严格保持单一可见绘制结果：超 `128` 节点（`high` 模式）、超 `24` 变体、超共享 `512` 立方体名额、贴图更新失败、网格上传或中间 draw 提交失败（通过 `sceneInstanceRemove` + `retire()` 真回滚且不影响另一批与灯光）、`sceneInstanceRemove` 失败留存原生实例（逐项保追踪、保留原始与次级异常、中止当帧与残留期原生提交并有界自动重试，待清除后恢复完整 RTX）、可选 Mixin 运行时缺失（`runtimeMissing` 阻止历史命中/反射绕过直至再次拦截）、提前 Pass 0 零样本（经 `composite.drawPass0Fallback` 无阻塞 GPU 条件回退）、第一人称清深度前未提交路径（原回调立即宿主绘制并禁止本帧原生几何，且跳过该批纯几何粒子与变体分组准备）、换世界或资源重载时，均自动回退宿主并在条件恢复后的下一帧重新接管。
+- 动画精度：无线节点脉冲与 64×64 六边形贴图刷新统一使用 `world.getTotalWorldTime() + (double) partialTicks` 除以 `20.0`，长存档（>16.7M / >33.5M tick）不再丢失小数 tick。
+- 第一人称手部可见且未提前提交 Pass 0 时，`EntityRenderer.renderHand` 会清空世界深度，GTSWN 几何在原回调由宿主绘制。若 `sceneInstanceRemove` 持续失败，最多自动重试 3 次。耗尽后保留宿主画面，直至换世界、资源重载、停用或关闭时显式清理。模拟后端测试已通过，仍需实机核验。
+
 ### 2026-12-20 天体、阴云、DH 雨滴与 DH 夜空修复验证
 
 - 目标环境：GTNH 2.9.0、Angelica 2.2.43、LWJGL3ify 3.0.42 与 Runtime `2555bbc3`（C API `0.19.0`）；旧版 Runtime 不能只换此 JAR。
@@ -624,3 +641,25 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 - Railcraft 9.17.39 的 `TileMultiBlock.readPacketData` 在客户端维护主块标志，部件共享燃烧状态。缺少主块或燃烧读取接口时跳过该灯。Thaumcraft 4.2.3.5 普通炉优先读 `furnaceBurnTime > 0`，高级炉对应 `heat > 100`，不套用坩埚阈值。
 - 只将绑定当前 `minecraft:textures/misc/enchanted_item_glint.png` 且使用 `GL_EQUAL`、`GL_SRC_COLOR + GL_ONE` 加法的覆盖层识别为附魔。未知叠加层、缺失纹理和重载前的纹理名不启用此特例，普通透明路径不变。
 - 已匹配的 Forge 正密度、透明通道 `BlockFluidClassic` 沿用模组流体开关。仅同属 `Material.water` 的已接管邻块需要额外的原版水边界。不同材质保留原面，未匹配的流体不触发补面。AE2 仅读取发光信息时允许自动生成材质，启用材质包的镜面贴图时保留作者数据。
+
+## 2026-12-31 · 手持物品图集 PBR
+
+材质包优先读取对应物品精灵的 `textures/items/*_n.png` 与 `*_s.png`。缺失通道沿用 AutoPBR 开关，支持 GT 工具头和握柄等分层图标。附魔与自发光不套用此路径，加载失败保留原色。共用物品图集的掉落物也适用。未覆盖自带独立纹理的特殊模型或物品动画逐帧 PBR 更新。
+
+## 2026-12-31 · 手持物品图集动画
+
+物品动画依赖 TextureMap.updateAnimations 中的 TextureUtil.uploadTextureMipmap。Angelica 跳过的不可见帧不主动重播。独立 GL 动态纹理和直接写 GL 的模组动画不在此范围，上传失败保留最后成功的纹理。
+
+## 2026-12-31 · 第一人称手臂与独立模型材质
+
+首批支持本机玩家活动皮肤以及 textures/items、item、models、model、tools 下具有唯一资源名的静态 SimpleTexture。玩家名不参与金属推断。附魔、地图、未识别或动态自定义贴图保留原路径。资源包可按 textures/skins/<标识>_n.png 与 _s.png 覆盖生成通道。
+
+## 2026-12-31 · P0-3 隐藏手部时的玩家投影提前提交
+
+在 Angelica 主场景额外同时开启 `-Drtxremix.gtnh.pass0HiddenHand=true -Drtxremix.gtnh.pass0PlayerShadow=true` 才尝试保留默认玩家投影的 F1 提前提交。可见手部、打开界面、立体模式、冷皮肤、缺部件、额外待采集对象和未通过的地形检查保留原顺序。未验证第三方自定义玩家绘制事件。两个实验开关均默认关闭。
+
+## 2026-12-31 · 第一人称手部与水面深度复用（RTX 5070）
+
+- 在隔离 GTNH 2.9.0 上复现 `432a33f` 运行时图集故障。LWJGL3ify 逐类处理，`SpriteRect` 上的标记不能保护 `Channels`。修复后物品图集生成及动画更新成功，RTX 地形恢复。GTNH 2.9.3 的 Angelica 2.2.53、GTNHLib 0.11.60、LWJGL3ify 3.1.0 用于正式构建，未用正式存档跑测试。
+- `nativeHandRegions` 和 `sparseHostColor` 各自默认关闭。前者在普通机房中不再依赖 `opaqueTerrainRegions`。后者仍要求可安全借用的附件，天气需要独立完整颜色时仍复制。
+- 新的 `-Drtxremix.gtnh.reuseWaterWithClearGlass=true` 同时要求 `-Drtxremix.gtnh.reuseWaterPassDepth=true`。仅覆盖 Angelica 单次、纯水、纯深度的透明层与另行捕获的镂空玻璃。水与有色玻璃都在透明层、DH、潜水、未知几何以及普通 Forge 都保留原路径。没有修改运行配置或默认选项。

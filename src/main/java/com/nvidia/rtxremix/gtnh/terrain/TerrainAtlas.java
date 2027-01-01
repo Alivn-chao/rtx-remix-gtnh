@@ -5,8 +5,8 @@ import com.nvidia.rtxremix.MaterialInfoOpaqueEXT;
 import com.nvidia.rtxremix.MaterialInfoOpaqueSubsurfaceEXT;
 import com.nvidia.rtxremix.RemixAPI;
 import com.nvidia.rtxremix.TextureFormat;
-import com.nvidia.rtxremix.TextureFromMemoryInfo;
 import com.nvidia.rtxremix.TexturePurpose;
+import com.nvidia.rtxremix.core.PersistentTextures;
 import com.nvidia.rtxremix.core.RemixMaterialStore;
 import com.nvidia.rtxremix.core.RemixMaterialStore.Material;
 import com.nvidia.rtxremix.core.RemixTextureStore;
@@ -41,6 +41,7 @@ final class TerrainAtlas implements AutoCloseable {
     private static final int FALLBACK_MAX_SIDE = 8192;
     private final TerrainOptics optics;
     private final RemixTextureStore textures;
+    private final PersistentTextures persistentTextures;
     private final RemixMaterialStore materials;
     private final LongSupplier nextHash;
     private final int sourceTexture;
@@ -59,14 +60,15 @@ final class TerrainAtlas implements AutoCloseable {
     private final StainedGlassVolumes.Tint[][] glassTints = new StainedGlassVolumes.Tint[7][16];
     private final Map<DecorativeMaterial, Material> decorativeMaterials = new HashMap<>();
 
-    private TerrainAtlas(RemixAPI api, RendererScene scene, LongSupplier nextHash, int sourceTexture,
-            TerrainOptics optics) {
+    private TerrainAtlas(RemixAPI api, RendererScene scene, PersistentTextures persistentTextures,
+            LongSupplier nextHash, int sourceTexture, TerrainOptics optics) {
         textures = scene.textures();
+        this.persistentTextures = persistentTextures;
         materials = scene.materials();
         this.nextHash = nextHash;
         this.sourceTexture = sourceTexture;
         this.optics = optics;
-        pbr = new AtlasMaterials(textures);
+        pbr = new AtlasMaterials(textures, persistentTextures);
         animations = new AtlasAnimations(api);
     }
 
@@ -93,13 +95,17 @@ final class TerrainAtlas implements AutoCloseable {
             throw new IllegalStateException("Unsupported terrain atlas size " + width + "x" + height);
         }
 
-        var resource = new TerrainAtlas(api, scene, nextHash, atlas, optics);
+        var persistentTextures = scene.blockAtlasTextures();
+        var resource = new TerrainAtlas(api, scene, persistentTextures, nextHash, atlas, optics);
         var pixels = MemoryUtil.memAlloc((int) size);
+        boolean reloadStarted = false;
         try {
             readPixels(atlas, mipLevel, pixels);
             boolean angelica = RemixClient.angelicaLoaded();
             // Match upstream's color-atlas upload for Angelica's stitched texture bytes.
             int albedoFormat = angelica ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
+            persistentTextures.beginReload();
+            reloadStarted = true;
             if (mipLevel == 0) {
                 var stoneSprite = RemixClient.booleanProperty("rtxremix.gtnh.isolateStoneMipmaps", false)
                         && Blocks.stone.getIcon(1, 0) instanceof TextureAtlasSprite sprite ? sprite : null;
@@ -122,9 +128,8 @@ final class TerrainAtlas implements AutoCloseable {
             int uploadWidth = readWidth;
             int uploadHeight = readHeight;
             try {
-                resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder()
-                        .hash(nextHash.getAsLong()).size(uploadWidth, uploadHeight).format(albedoFormat)
-                        .purpose(TexturePurpose.COLOR).pixelData(pixels).build());
+                resource.texture = persistentTextures.upload(PersistentTextures.ATLAS_ALBEDO, pixels,
+                        uploadWidth, uploadHeight, nextHash.getAsLong(), albedoFormat, TexturePurpose.COLOR);
             } catch (RuntimeException | LinkageError uploadError) {
                 if (uploadWidth <= FALLBACK_MAX_SIDE && uploadHeight <= FALLBACK_MAX_SIDE) throw uploadError;
                 int scaledWidth = Math.max(1, uploadWidth / 2);
@@ -132,9 +137,8 @@ final class TerrainAtlas implements AutoCloseable {
                 var downsampled = MemoryUtil.memAlloc(scaledWidth * scaledHeight * 4);
                 try {
                     downsample2x(pixels, uploadWidth, uploadHeight, downsampled, scaledWidth, scaledHeight);
-                    resource.texture = resource.textures.createFromMemory(TextureFromMemoryInfo.builder()
-                            .hash(nextHash.getAsLong()).size(scaledWidth, scaledHeight).format(albedoFormat)
-                            .purpose(TexturePurpose.COLOR).pixelData(downsampled).build());
+                    resource.texture = persistentTextures.upload(PersistentTextures.ATLAS_ALBEDO, downsampled,
+                            scaledWidth, scaledHeight, nextHash.getAsLong(), albedoFormat, TexturePurpose.COLOR);
                     uploadWidth = scaledWidth;
                     uploadHeight = scaledHeight;
                     LogManager.getLogger("RTXRemixGTNH").warn(
@@ -148,12 +152,28 @@ final class TerrainAtlas implements AutoCloseable {
             resource.cutout = resource.createMaterial(true, false);
             resource.animations.bind(atlas, resource.texture, width, height, uploadWidth, uploadHeight,
                     albedoFormat, resource.pbr);
+            persistentTextures.releaseUnclaimed();
+            reloadStarted = false;
+            if (persistentTextures.overwrittenCount() > 0 || persistentTextures.fallbackCreateCount() > 0) {
+                LogManager.getLogger("RTXRemixGTNH").info(
+                        "RTX Remix block atlas reload: {} persistent slots ({} creates, {} overwrites, {} fallbacks, {} destroys).",
+                        persistentTextures.slotCount(), persistentTextures.createdCount(),
+                        persistentTextures.overwrittenCount(), persistentTextures.fallbackCreateCount(),
+                        persistentTextures.destroyedCount());
+            }
             return resource;
         } catch (RuntimeException | LinkageError error) {
             try {
                 resource.close();
             } catch (RuntimeException | LinkageError cleanup) {
                 if (cleanup != error) error.addSuppressed(cleanup);
+            }
+            if (reloadStarted) {
+                try {
+                    persistentTextures.abortReload();
+                } catch (RuntimeException | LinkageError cleanup) {
+                    if (cleanup != error) error.addSuppressed(cleanup);
+                }
             }
             throw error;
         } finally {
@@ -600,6 +620,11 @@ final class TerrainAtlas implements AutoCloseable {
                     decorativeMaterials.clear();
                 });
         SceneCleanup.runAll(pbr::close,
-                () -> { if (texture != 0) { textures.destroy(texture); texture = 0; } });
+                () -> {
+                    if (texture != 0) {
+                        if (persistentTextures == null) textures.destroy(texture);
+                        texture = 0;
+                    }
+                });
     }
 }

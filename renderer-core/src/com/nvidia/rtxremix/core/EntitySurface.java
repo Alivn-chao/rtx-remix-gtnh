@@ -39,6 +39,11 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
     }
 
     public MaterialInfo material(long hash, long texture) {
+        return material(hash, texture, 0L, 0L, 0L);
+    }
+
+    public MaterialInfo material(long hash, long texture, long normal, long roughness, long metallic) {
+        boolean shaded = mode == Mode.STANDARD || mode == Mode.DOUSED;
         boolean beaconEmissive = mode == Mode.EMISSIVE || mode == Mode.EMISSIVE_CUTOUT;
         boolean glint = mode == Mode.ENCHANT_GLINT;
         boolean emissiveSurface = beaconEmissive || mode == Mode.MOD_GLOW || glint;
@@ -48,6 +53,8 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
                 .roughnessConstant(beaconEmissive ? 1.0f : glint ? 0.25f : mode == Mode.MOD_GLOW ? 0.35f : 0.70f)
                 .alphaTestType(alphaOp)
                 .alphaReferenceValue(alphaRef);
+        if (shaded && roughness != 0) opaque.roughnessTexture(roughness).roughnessConstant(1f);
+        if (shaded && metallic != 0) opaque.metallicTexture(metallic).metallicConstant(1f);
         if (glint) {
             opaque.blendEnabled(true).blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_COLOR_EMISSIVE)
                     .useDrawCallAlphaState(true);
@@ -59,6 +66,7 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
         var builder = MaterialInfo.builder()
                 .hash(hash)
                 .albedoTexture(texture)
+                .normalTexture(shaded ? normal : 0L)
                 .filterMode(glint ? 1 : 0);
         if (emissiveSurface && texture != 0) {
             float intensity = glint ? ENCHANT_GLINT_INTENSITY
