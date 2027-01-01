@@ -58,6 +58,7 @@ public final class RemixEntitySubmitter<T> {
     private int capturedVertices;
     private int meshVertices;
     private long frame;
+    private long deferredDepthMeshes, promotedDepthMeshes;
 
     RemixEntitySubmitter(MeshUploader uploader, RemixMeshStore store) {
         this(uploader, store, null);
@@ -139,12 +140,13 @@ public final class RemixEntitySubmitter<T> {
             for (int i = 0; i < capturedCount; i++) {
                 var part = captured.get(i);
                 if (!isPresent.test(part.owner)) continue;
-                var resident = mesh(part.material, part.geometry, resolveSurface);
+                boolean needsDepth = part.includeInDepth && part.category == 0;
+                var resident = mesh(part.material, part.geometry, resolveSurface, needsDepth);
                 if (resident == null) continue;
                 writePose(part, originX, originZ, nativePose.matrix);
                 instances.retain(part.owner, part.slot, store::newInstance)
                         .show(resident.mesh, nativePose, part.category, resident.blend);
-                if (part.includeInDepth && part.category == 0 && resident.depth != null) {
+                if (needsDepth && resident.depth != null) {
                     DepthPart depth = depthPoseUsed < depthPool.size() ? depthPool.get(depthPoseUsed) : null;
                     if (depth == null || depth.geometry() != resident.depth
                             || depth.originX() != part.originX || depth.originZ() != part.originZ) {
@@ -181,12 +183,22 @@ public final class RemixEntitySubmitter<T> {
     }
 
     public List<DepthPart> submittedDepth() { return depthView; }
+    public long deferredDepthMeshes() { return deferredDepthMeshes; }
+    public long promotedDepthMeshes() { return promotedDepthMeshes; }
 
-    private Resident mesh(T material, CapturedEntityGeometry geometry, Function<T, SurfaceBinding> resolveSurface) {
+    private Resident mesh(T material, CapturedEntityGeometry geometry, Function<T, SurfaceBinding> resolveSurface,
+            boolean needsDepth) {
         lookupKey.set(material, geometry);
         var existing = meshes.get(lookupKey);
         lookupKey.clear();
-        if (existing != null) return existing;
+        if (existing != null) {
+            if (needsDepth && existing.depthDeferred) {
+                existing.depth = uploader.uploadEntityDepth(geometry, depthHost::uploadDepth);
+                existing.depthDeferred = false;
+                if (existing.depth != null) promotedDepthMeshes++;
+            }
+            return existing;
+        }
         int vertices = geometry.vertexCount();
         if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
         var surface = resolveSurface.apply(material);
@@ -194,7 +206,8 @@ public final class RemixEntitySubmitter<T> {
         // The host depth replay has positions only. An empty skin layer must not
         // generate a solid shell in front of the textured part, even on its first frame.
         if (surface.coverage() != null && surface.coverage().empty(geometry)) return null;
-        boolean includeDepth = depthHost != null && depthHost.includeInDepth(material);
+        boolean depthEligible = depthHost != null && depthHost.includeInDepth(material);
+        boolean includeDepth = depthEligible && needsDepth;
         var source = new MeshUploader.Source(vertices, includeDepth, geometry.topology(), output -> {
             geometry.write(output);
             return new MeshUploader.WrittenSurface(vertices, surface.material());
@@ -202,6 +215,8 @@ public final class RemixEntitySubmitter<T> {
         var upload = uploader.upload(store, List.of(source), MeshUploader.DepthWinding.REMIX,
                 includeDepth ? depthHost::uploadDepth : null);
         var resident = new Resident(upload.mesh(), surface.material(), surface.blend(), upload.depthGeometry(), frame);
+        resident.depthDeferred = depthEligible && !needsDepth;
+        if (resident.depthDeferred) deferredDepthMeshes++;
         meshes.put(new MeshKey<>(material, geometry), resident);
         meshVertices += vertices;
         return resident;
@@ -378,7 +393,8 @@ public final class RemixEntitySubmitter<T> {
         final Mesh mesh;
         final Material material;
         final long blend;
-        final Object depth;
+        Object depth;
+        boolean depthDeferred;
         long frame;
 
         Resident(Mesh mesh, Material material, long blend, Object depth, long frame) {

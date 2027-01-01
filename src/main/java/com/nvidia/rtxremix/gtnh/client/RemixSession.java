@@ -1701,7 +1701,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!composite.drawTerrain(target, interop.getTexture(), interop.getDepthTexture(), params.nearPlane,
                 hostFar, keepHostDepth, shapeDepth, leafDepth, handoff, preserveLaterRaster,
                 requireTerrainCoverage, deferred, seedNativeDepth, output,
-                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.COPIES
+                weather.hasPendingDraws() ? TerrainComposite.RasterAccess.WEATHER
                         : TerrainComposite.RasterAccess.LIVE_COLOR_AND_DEPTH, allowShapeColor)) {
             if (verifyNativeOutput) directOutputHostFallbacks++;
             if (godforge != null) godforge.drawDeferredOverlays();
@@ -1711,9 +1711,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         underwaterComposited = UnderwaterLook.ownsOverlay(underwaterLook.active(), previewDepth, terrainSections,
                 composite.matchedTerrain(), primaryTerrainCovered, partialTerrainVisible);
         if (weather.hasPendingDraws()) {
+            int weatherColor = weather.needsSceneColor(target) ? composite.weatherHostColor() : 0;
             weather.draw(target, interop.getTexture(), interop.getDepthTexture(),
-                    composite.weatherWorldDepth(), composite.weatherHostColor(), checkNativeAlpha,
-                    composite.weatherColorIsComposite());
+                    composite.weatherWorldDepth(), weatherColor, checkNativeAlpha,
+                    weatherColor != 0 && composite.weatherColorIsComposite());
         }
         if (godforge != null) godforge.drawDeferredOverlays();
         if (deferred != null) {
@@ -1824,8 +1825,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             int waterPass = 0;
             if ((REUSE_WATER_DEPTH || REUSE_GLASS_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
                     && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0) {
+                boolean waterDrawn = !deferredWaterGeometry.isEmpty();
+                boolean glassDrawn = !deferredGlassGeometry.isEmpty();
+                // Only clear cutouts are external to Pass 1. Never prune the actual
+                // translucent draw list to make a mixed capture look homogeneous.
+                boolean cutoutsOutside = false;
+                if (clearGlass && translucentDepthOnly && coveredHostTranslucency
+                        && waterDrawn != glassDrawn && (waterDrawn ? REUSE_WATER_DEPTH : REUSE_GLASS_DEPTH)
+                        && deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()) {
+                    if (specialMask == null) specialMask = new GeometryDepthMask();
+                    cutoutsOutside = specialMask.outsideView(camera, terrain.visibleClearGlass());
+                }
                 var source = deferredPass.depthSource(translucentDepthOnly, coveredHostTranslucency,
-                        !deferredWaterGeometry.isEmpty(), !deferredGlassGeometry.isEmpty(), clearGlass,
+                        waterDrawn, glassDrawn, clearGlass && !cutoutsOutside,
                         !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
                 boolean enabled = switch (source) {
                     case WATER -> REUSE_WATER_DEPTH;
@@ -1844,7 +1856,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 } else {
                     mask = captured;
                 }
-                if (mask != 0 && pathStats != null) pathStats.passDepthReused(source);
+                if (mask != 0) {
+                    // A homogeneous depth texture has no surface IDs. Classify it by
+                    // the submitted Pass 1 material, never by an out-of-view cutout.
+                    if (cutoutsOutside) glass = glassDrawn;
+                    if (pathStats != null) {
+                        pathStats.passDepthReused(source);
+                        if (cutoutsOutside) pathStats.offscreenCutouts();
+                    }
+                }
             }
             if (mask == 0) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
@@ -4101,6 +4121,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + machineMask.savedShapeDraws() + " batched depth draws avoided, "
                         + machineMask.reusedSectionMasks() + " machine section mask reuses, "
                         + machineMask.partialShapeMasks() + " partial depth updates, "
+                        + machineMask.splitShapeMasks() + " multi-region depth updates, "
                         + machineMask.skippedShapeParts() + " unchanged depth parts skipped, "
                         + machineMask.skippedMachineSections() + " unaffected machine sections skipped")
                 + (leafMask == null ? "" : ", " + leafMask.reusedSectionMasks() + " leaf section mask reuses")
@@ -4109,7 +4130,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + " fallback terrain mask reuses")
                 + (pathStats == null ? "" : ", " + ((specialMask == null ? 0 : specialMask.savedSectionDraws())
                         + (fallbackTranslucencyMask == null ? 0 : fallbackTranslucencyMask.savedSectionDraws()))
-                        + " section draws batched")
+                        + " section draws batched"
+                        + (worldEntities == null ? "" : ", " + worldEntities.depthUploadStats())
+                        + (specialMask == null ? "" : ", optics " + specialMask.sectionRepairStats())
+                        + (leafMask == null ? "" : ", leaves " + leafMask.sectionRepairStats())
+                        + (fallbackTranslucencyMask == null ? "" : ", fallback " + fallbackTranslucencyMask.sectionRepairStats()))
                 + (tessellatorColor == null ? "" : ", " + tessellatorHandoffs + " Tessellator color handoffs, "
                         + tessellatorReplays + " raster replays")
                 + (compositedFrames == 0 ? "" : ", RTX color " + outputWidth + "x" + outputHeight

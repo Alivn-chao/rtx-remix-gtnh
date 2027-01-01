@@ -1384,3 +1384,75 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。保留透明层归属与同帧前后深度，在已完整接管的单次纯水深度绘制旁单独生成镂空玻璃遮罩，复用 `GeometryDepthMask.renderPhysicalTranslucency` 的裁剪和缓存。GPU 证明和合成共用 `waterClearFront`。纯镂空玻璃、无宿主透明层时也允许第一人称检查点，仍走玻璃专用判断。
 - **Required Differences** 1.7.10 的镂空玻璃与透明层分开提交。仅深度严格变近表示有水。与玻璃等深时按原水先画、GL_LESS 的规则保留水。透明层内混合玻璃与水、未完成、未知或额外宿主绘制、遮罩不可用、潜水和 DH 继续完整重画或宿主回退。上游接管全部透明材质后可以移除此适配。
 - **Tests** `TranslucentDrawListTest` 逐个覆盖各归属状态的 128 种组合，`FramePathStatsTest` 独立计数。`RenderOwnershipProbe.verifyWaterAndClearGlass` 在 D24、D32F 下对照完整遮罩和分离遮罩，覆盖检查透明度与直出两条路径、前后遮挡、等深水面散射、晚期叠加和失效的深度对。
+
+## 2027-01-01 · 降水与手部的深度和颜色副本
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `RemixRenderer.renderAdditionalHostPasses`、`gl/MinecraftOpenGlGraphicsIntegration.compositeOutput`、`weather/RemixWeatherRenderer.renderRain/renderSnow`。本地 `RemixSession.compositeOpaque`、`TerrainComposite.checkpointBeforeHand/draw`、`ReadOnlyHostDepth.begin` 及 `rain_refraction.fsh#main`。
+- **Porting Strategy** B 类。按上游区分雨折射与雪的输入。沿用同帧预存世界深度与只绑定颜色的临时 FBO。降水存在且已画手时也允许只读手部深度。纯雪跳过原生天空合成后的折射颜色副本。
+- **Required Differences** GTNH 手部会先清深度，降水仍需独立的世界深度与当前手部遮挡。无手、写深度、附件不兼容或禁用借用时保留原有副本。混合雨雪只要有一批雨就保留原生天空或宿主天空颜色。若降水以后改为采样新输入，须同步更新输入判断。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待复核普通雨、纯雪、混合降水和 F1，分开核对 weatherBorrowedHandDepth 和 weatherColorCopies。
+
+## 2027-01-01 · 离散动画部件的深度遮罩
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下 `mixin/BlockEntityRenderDispatcherMixin.rtxremix$captureBlockEntityInPlace`、`entity/RemixBlockEntityPass.capture/submit`、`entity/RemixEntityPass.captureOffFrustum`。本地 `RemixSession.prepareShapeDepth`、`GeometryDepthMask.renderShapes/ShapeBatch.collectPartial`、`ShapeDepthRegion.project`。
+- **Porting Strategy** C 类。保留同帧捕获与实体提交。GTNH 静态视角的局部遮罩修复仍使用原投影、深度测试和缓存失效条件。相隔较远的变化可独立清理至多四块区域，对所有区域共用一份重放列表。
+- **Required Differences** GTNH 还需将实际宿主遮挡与提交模型匹配。单一包围矩形可把相距很远的模型中间的整片区域也清掉。各变化的旧、新覆盖范围均先清深度。重放仅写深度，使用 GL_LESS，间隙中的未变化对象已有最近深度。区域过多时退回原包围矩形，面积或指令数超限、投影失败时保留整层重放。宿主不再依赖遮罩后可移除。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待用 RenderOwnershipProbe 对照相距远的运动部件、重合遮挡物、离场、镜头跨越近裁面及裁剪状态恢复，核对逐像素深度和图元数。
+
+## 2027-01-01 · 可见区段局部变更时缩小遮罩重放
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.draw`、`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.rtxremix$skipVanillaTerrainLayer`。Angelica `src/main/java/com/gtnewhorizons/angelica/rendering/celeritas/CeleritasWorldRenderer.drawChunkLayer`。本地 `SectionDepthBuffers.Page.write/release`、`GeometryDepthMask.SectionMask`、`renderWater/renderLeaves/renderTranslucentFallback/renderPhysicalTranslucency`。
+- **Porting Strategy** C 类。RTX 常驻区段提交顺序不变。把上一节的保守投影与变化区域复用于同视角深度遮罩。比较区段网格对象身份，包含旧位置与新位置。删除对象后仍重放所有可能露出的当前遮挡物。
+- **Required Differences** GTNH 需要另一份深度覆盖信息，区段释放后页缓冲区可复用。旧网格只读 CPU 边界，绝不重发旧缓冲。层、扩张、视角、远平面、尺寸及状态均须相符。少于 32 个可见网格、未决包围盒、变化区段过多、重放超过半数或修改面积超过四分之一时沿用原处理。颜色分类需同步清理两附件，单矩形并保持水、有色玻璃、镂空玻璃次序，另需开启 `partialOpticsDepth`。不影响 DH 远水。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对照插入、替换和删除网格、页内地址回收、雨天玻璃、动态液面与未知范围，分开核对遮罩更新次数、跳过的可见网格和实际图元。
+
+## 2027-01-01 · 按需创建实体深度缓冲
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** NVIDIA `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java#submitEntity/createMeshWithMaterial`、`asset/RemixMeshStore.java` 与 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/entity/RemixFirstPersonPass.capture`。本地 `EarlyEntityProbe.stage`、`WorldEntityCapture.capturePart/captureEarlyPart`、`RemixEntitySubmitter.publish/mesh`、`MeshUploader.prepareIndices/buildDepth`。
+- **Porting Strategy** B 类。沿用按材质、网格和分类提交的原生实例。视野外投影、手持物品和仅用于提前提交的部件不使用晚期遮挡重放，允许省去各自首次上传的 GL 深度缓冲和深度位置展开。
+- **Required Differences** 同一网格可能稍后进入世界，甚至在同一帧被其他实例使用。首次需要时从同一不可变顶点数据建立深度，不重建原生网格。四边形与三角形共用现有索引和绕序。深度尚未建立时不能凭网格常驻跳过宿主颜色。原生接管全部遮挡后可移除额外缓冲。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待检查手持转掉落、视野外转入、提前提交转晚期回退、透明空层、材质失效和资源释放。区分推迟创建与彻底省去的上传。
+
+## 2027-01-01 · P0-3 · 实体多材质层共用位置缓冲和相同姿态的遮罩命令
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `renderer-core/src/com/nvidia/rtxremix/minecraft/entity/RemixEntitySubmitter.java` 的 `submitEntity`、`createMeshWithMaterial`、`HashedMeshKey.equals` 和 `asset/RemixMeshStore.java`。本地 `RemixEntitySubmitter.mesh/invalidateMaterials/forgetMeshes`、`WorldEntityCapture.collectSubmittedDepth`、`EntityDepthMeshes`、`GeometryDepthMask.ShapeBatch`。
+- **Porting Strategy** C 类。保留上游按材质独立提交的 RTX 网格，只在 GTNH 晚期纯深度遮罩按展开三角形的完整位置位模式、顺序和绕序共用 VBO。每个驻留网格对应一次持有和释放。
+- **Required Differences** 上游没有这张宿主遮罩。会话内最多保留 4 MiB 坐标，超限或无有效包围盒时独立上传。上次槽位只是提示，当前批次中网格对象和完整裁剪矩阵都一致才省一条命令。关闭 `rtxremix.gtnh.reuseEntityDepth` 恢复独立上传并保留重复部件。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对照同形异材质、异姿态、释放后缓冲名复用、换肤与世界退出。计数为上传和入队前的部件，不能视为 GPU 调用数。
+
+## 2027-01-01 · P0-3 · 机器区块变动时保留静止模型的深度
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java` 的 `submitFrame` 和 `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java` 的 `draw`。GTNH `RemixSession.prepareShapeDepth`、`GeometryDepthMask.renderShapes/includeChanges`、`ShapeBatch.collectPartial`。
+- **Porting Strategy** C 类。只在原有混合遮罩中处理机器区块发生局部替换而可见模型完全未变的帧。保留原来的区块提交和实例绘制，合并旧新投影，只重放涉及区域的机器及模型。等长区块表按实际改变的槽位计算上限。
+- **Required Differences** 同帧区块和模型一起变动、视角或 Forge 扩张改变、投影不可信、重放超过一半或可见数量不足，均全量重画。按对象身份追踪，名称重用不是命中。旧模型的投影按需计算，不修改 RTX 资源。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待核对静止箱体前后机器替换、移除后露出遮挡物、不规则视口和同时移动模型的全量回退。
+
+## 2027-01-01 · P0-3 · 混合帧只写出手部检查点之后变动的颜色块
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java` 中的 `submitFrame`、`compositeHostOutput`、`renderAdditionalHostPasses`。本地 `TerrainComposite.draw/checkFrameTiles` 和 `DirectFrameProof.copyChangedHandTiles/dispatch`。
+- **Porting Strategy** C 类。延用宿主同帧合成，借用原有分块计算、颜色比较、SSBO 和延迟统计。新增的复制模式只比较手部检查点与当前 RGBA8，按块原样保留差异，不做射线验证。
+- **Required Differences** `rtxremix.gtnh.sparseHybridHandColor` 默认关闭，独立于直出的 `sparseHostColor`。要求手部前快照、可借深度、无区块表争用。需要完整宿主颜色的天气继续全量复制。该模式把验证头置无效，片段着色器直出组数恒为零。失败后恢复整幅复制。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对比混合场景有无变色、仅 alpha 变化、手部深度写入、遮挡、降雨、非整块尺寸和直出交替。单列 `hybridColorFrames`、`writtenHybridTiles` 和 `sampledHybridTiles`。
+
+## 2027-01-01 · P0-3 · 镂空玻璃全在视锥外时避免重放单一透明层
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java#draw`、`versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/mixin/WorldRendererMixin.java#rtxremix$skipVanillaTerrainLayer`。GTNH `RemixSession.prepareDeferredTranslucentComposite`、`GeometryDepthMask.outsideView/meshInFrustum` 和 `DeferredTranslucentPass.depthSource`。
+- **Porting Strategy** C 类。保留与实际提交相同的 Pass 1 对象及材质分类，只检查独立的镂空玻璃。所有包围盒均有效且被同一光栅视锥剔除时，继续使用现有的同帧单材质深度。
+- **Required Differences** 沿用默认关闭的 `reuseWaterPassDepth` 或 `reuseGlassPassDepth`。不因空的遮罩结果判定不可见。透明层混合材质、未接管、未覆盖、缺少深度配对和可见镂空玻璃仍由原逻辑处理。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对照玻璃贴近视锥边缘和重新进入画面、失效包围盒、纯水和纯玻璃材质分类。命中计入 `offscreenCutoutFrames`，它是单材质复用的子集。
+
+## 2027-01-01 · P0-3 · 天气颜色副本省略时保留其他纹理绑定
+
+- **Upstream Reference** NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行配对 `bf4d8711020e01953bed13fa0eb13122ae79190e`，Runtime 2555bbc3，C API 0.19.0。公开 dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`。Angelica 2.2.53 `dc59b57c7d7c4754f143da9f02713de65c066972`。
+- **Reference Files** `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java#renderAdditionalHostPasses`，GTNH `RemixWeather.draw/drawInstanced/drawQuads`。
+- **Porting Strategy** C 类。在现有天气合成中只改变 GL_TEXTURE_2D，连续使用同一降水贴图时不重复绑定。
+- **Required Differences** 无宿主颜色时，对整个单元绑定零会影响其他目标。逐单元保存原有二维绑定与采样器，退出时恢复活动单元，保留天气批次的顺序和数量。
+- **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对比纯雪、雨雪切换和同纹理单元上其他目标的恢复。
