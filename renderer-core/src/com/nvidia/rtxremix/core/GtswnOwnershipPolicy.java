@@ -45,9 +45,18 @@ public final class GtswnOwnershipPolicy {
     public enum HostDecision {
         /** Let the host handler draw immediately; native geometry for this batch must stay off. */
         RUN_HOST_IMMEDIATELY,
-        /** RTX already submitted and composited this batch earlier in the same frame. */
+        /**
+         * Early Pass 0 submitted this batch into the RTX frame behind a GPU occlusion query that may
+         * still evaluate to zero (discard). Wrap the host draw in the same inverted conditional render
+         * query so the GPU skips host drawing iff Pass 0 actually wrote samples.
+         */
+        RUN_HOST_UNDER_PASS0_FALLBACK,
+        /** RTX already submitted and synchronously composited this batch earlier in the same frame. */
         SUPPRESS_ALREADY_COMPOSITED,
-        /** Host callback runs before final late submit; suppress now while retaining executable fallback. */
+        /**
+         * Host callback runs before final late submit and a full same-frame recovery path is proven
+         * guaranteed across every failure exit without corrupting host world depth.
+         */
         DEFER_HOST_UNTIL_LATE_SUBMIT
     }
 
@@ -143,27 +152,50 @@ public final class GtswnOwnershipPolicy {
     }
 
     /**
+     * Returns whether an optional mixin is currently verified to intercept its host callback.
+     * Once a runtime miss has been detected ({@code runtimeMissing == true}), neither historical
+     * observations nor reflection checks may re-enable native ownership; the batch must wait until
+     * the mixin callback actually intercepts a frame again.
+     */
+    public static boolean isMixinVerified(
+            boolean runtimeMissing,
+            boolean observedEver,
+            boolean installedByReflection) {
+        if (runtimeMissing) {
+            return false;
+        }
+        return observedEver || installedByReflection;
+    }
+
+    /**
      * Decides how the host {@code RenderWorldLastEvent} callback should be handled for a single
-     * batch based exclusively on the current frame's submission and staging state.
+     * batch based exclusively on the current frame's submission, Pass 0 query, and recovery state.
      */
     public static HostDecision decideHostSuppression(
             boolean replayingFallback,
             boolean captureOnlyActive,
             boolean submittedThisFrame,
+            boolean pass0CandidateThisFrame,
             boolean compositedThisFrame,
             boolean batchSubmittedThisFrame,
             boolean hasLateOpaqueCapture,
-            boolean lateSubmitSafe,
+            boolean lateRecoveryGuaranteed,
             boolean batchStagedThisFrame) {
         if (replayingFallback || captureOnlyActive) {
             return HostDecision.RUN_HOST_IMMEDIATELY;
         }
         if (submittedThisFrame) {
-            return compositedThisFrame && batchSubmittedThisFrame
+            if (!batchSubmittedThisFrame) {
+                return HostDecision.RUN_HOST_IMMEDIATELY;
+            }
+            if (pass0CandidateThisFrame) {
+                return HostDecision.RUN_HOST_UNDER_PASS0_FALLBACK;
+            }
+            return compositedThisFrame
                     ? HostDecision.SUPPRESS_ALREADY_COMPOSITED
                     : HostDecision.RUN_HOST_IMMEDIATELY;
         }
-        return hasLateOpaqueCapture && lateSubmitSafe && batchStagedThisFrame
+        return hasLateOpaqueCapture && lateRecoveryGuaranteed && batchStagedThisFrame
                 ? HostDecision.DEFER_HOST_UNTIL_LATE_SUBMIT
                 : HostDecision.RUN_HOST_IMMEDIATELY;
     }
