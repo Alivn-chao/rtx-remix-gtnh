@@ -1,5 +1,13 @@
 # Gemini → Codex 专项开发交接文档 (`GEMINI_HANDOFF.md`)
 
+## 2027-01-02 · 接手 `232f7fe` 完成售货机面板与夜间植被修复并实机验收
+
+已在 `232f7fe` 基础上完成并实机验证两项收口修复（未采用 `b455080`）：
+1. **Angelica `SpritePadding.uploadPadded` 全链路适配 + `VendingPanel`**：`AtlasMaterials`/`AtlasAnimations` 对 `indicators`、`animatedPbr`、`animatedAutoPbr`、`itemSprites` 及 `VendingPanel` 全部改用与对称 padding 无关的中心键 + `resolvePadding`/`extractInnerArgb`，初始拼接通过 `SpriteExtension.angelica$getGutterWidth()` 填充边界并保证后续带边上传（实机 `gutter=8`、`32x32` 外区 / `16x16` 内区，支持 mip 0..6）持续合成不透明面板同时保留原始发光遮罩。
+2. **夜间草/树叶/花朵自动散射收窄**：`AutoPbrClassifier.classifySubsurface` 移除 `SSS_FOLIAGE`/`SSS_CROP_FLOWER` 程序化薄片散射（保留雪/蜂蜜/史莱姆/紫水晶/菌光体/蜡/实心蘑菇块与手工 LabPBR `_s`/`_sss`）。
+
+GTNH 2.9.3 实机 QA（`fix_vending_grass_v1`，9 场景 + 1:1 PNG ROI）全部通过，正式包已构建审计并部署至 293 `mods/`。
+
 ## 2027-01-02 · 7b73527 独立复核
 
 接手 `codex/fix-vending-night-grass` 最新提交，末笔为未通过实机的售货机实验，可替换。优先重放 Angelica 2.2.53 的 SpritePadding.uploadPadded → TextureUtilMixin → AtlasAnimations。mip 4 下 16×16 内区外加每边 16，位置各减 16，外区 48×48 可能绕过 VendingPanel.albedo 和按原点查找的发光动画。检查普通和带边上传、完整四帧、独立发光遮罩与非目标图标。再核对 GT 面板几何及同面覆盖、夜间树叶花朵暂亮和剩余模组特效。一次隔离启动已用完，继续离线，不动正式 293、存档与主线。

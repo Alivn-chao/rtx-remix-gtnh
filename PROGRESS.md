@@ -1,5 +1,9 @@
 # 开发进度
 
+## 2027-01-02 · 售货机带边动画上传与夜间草叶花朵修复验收
+
+在 `232f7fe` 上补全 Angelica `SpritePadding.uploadPadded` 兼容的 `AtlasMaterials`/`AtlasAnimations`/`VendingPanel` 合成路径，并移除 `AutoPbrClassifier` 对 cutout 草/树叶/花朵/作物的程序化薄片自动散射。GTNH 2.9.3 实机 9 场景 QA（`diag_vending`、`vending_night`、`hill_day/night/close/back` 及玻璃/猪人头/玩家头发回归）与 1:1 原像素 PNG ROI 复核全部通过，正式包已构建审计并部署至 293。详见 [交接](GEMINI_HANDOFF.md)。
+
 ## 2027-01-02 · 7b73527 独立复核
 
 复核 `2a24cb4` 和 `7b73527`。修订跨区块覆盖、透明段复用、索引绘制及资源回收、物品裁切深度、草类自动散射。含后续面板实验的组合构建通过 685 项单测。一次 2.9.3 隔离运行中夜草远近正常，切夜瞬间树叶与花仍偏亮，售货机右中面板仍空，暂缓合入和部署。详见 [交接](GEMINI_HANDOFF.md)。

@@ -53,6 +53,7 @@ public final class AtlasAnimations {
     private long metallic;
     private long heightTex;
     private long sssThickness;
+    private VendingPanel vendingPanel;
     private Map<Long, AtlasMaterials.IndicatorTile> indicators = Map.of();
     private Map<Long, AtlasMaterials.AnimatedPbrTile> animatedPbr = Map.of();
     private Map<Long, AtlasMaterials.AnimatedAutoPbrTile> animatedAutoPbr = Map.of();
@@ -92,7 +93,8 @@ public final class AtlasAnimations {
         itemSprites = new HashMap<>();
         for (var sprite : sprites) {
             if (sprite == null || sprite.getFrameCount() <= 1) continue;
-            itemSprites.put(AtlasMaterials.tileKey(sprite.getOriginX(), sprite.getOriginY()), sprite);
+            itemSprites.put(AtlasMaterials.centerKey(sprite.getOriginX(), sprite.getOriginY(),
+                    sprite.getIconWidth(), sprite.getIconHeight()), sprite);
         }
     }
 
@@ -108,6 +110,7 @@ public final class AtlasAnimations {
         metallic = materials == null ? 0L : materials.metallic();
         heightTex = materials == null ? 0L : materials.height();
         sssThickness = materials == null ? 0L : materials.sssThickness();
+        vendingPanel = materials == null ? null : materials.vendingPanel();
         indicators = materials == null ? Map.of() : materials.animatedIndicators();
         animatedPbr = materials == null ? Map.of() : materials.animatedPbrTiles();
         animatedAutoPbr = materials == null ? Map.of() : materials.animatedAutoPbrTiles();
@@ -133,6 +136,29 @@ public final class AtlasAnimations {
         if (accepts(argb, width, height, x, y)) recordValidated(argb, width, height, x, y, width * height);
     }
 
+    /**
+     * Returns the symmetric Angelica {@code SpritePadding} gutter width if {@code (uploadX, uploadY, uploadWidth, uploadHeight)}
+     * matches either the unpadded sprite rectangle or a symmetrically padded upload around it, or {@code -1} otherwise.
+     */
+    static int resolvePadding(int uploadX, int uploadY, int uploadWidth, int uploadHeight,
+            int spriteX, int spriteY, int spriteWidth, int spriteHeight) {
+        int pad = spriteX - uploadX;
+        if (pad < 0 || pad != spriteY - uploadY) return -1;
+        if (uploadWidth != spriteWidth + 2 * pad || uploadHeight != spriteHeight + 2 * pad) return -1;
+        // Angelica SpritePadding uses gutter 0, 1 (mip 0 block atlas), or 1 << mipLevel (up to 64).
+        if (pad != 0 && (pad > 64 || (pad & (pad - 1)) != 0)) return -1;
+        return pad;
+    }
+
+    static int[] extractInnerArgb(int[] argb, int uploadWidth, int spriteWidth, int spriteHeight, int pad) {
+        if (pad == 0) return argb;
+        int[] inner = new int[spriteWidth * spriteHeight];
+        for (int row = 0; row < spriteHeight; row++) {
+            System.arraycopy(argb, (row + pad) * uploadWidth + pad, inner, row * spriteWidth, spriteWidth);
+        }
+        return inner;
+    }
+
     private boolean accepts(int[] argb, int width, int height, int x, int y) {
         if (Thread.currentThread() != renderThread || texture == 0 || failed || argb == null
                 || width <= 0 || height <= 0 || x < 0 || y < 0
@@ -140,16 +166,19 @@ public final class AtlasAnimations {
         long pixels = (long) width * height;
         if (pixels > argb.length || pixels > MAX_BYTES / Integer.BYTES) return false;
         if (itemSprites == null) return containsUsedCell(x, y, width, height);
-        var sprite = itemSprites.get(AtlasMaterials.tileKey(x, y));
-        return sprite != null && sprite.getIconWidth() == width && sprite.getIconHeight() == height;
+        var sprite = itemSprites.get(AtlasMaterials.centerKey(x, y, width, height));
+        return sprite != null && resolvePadding(x, y, width, height,
+                sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(), sprite.getIconHeight()) >= 0;
     }
 
     private void recordValidated(int[] argb, int width, int height, int x, int y, int pixels) {
-        long key = AtlasMaterials.tileKey(x, y);
+        long key = AtlasMaterials.centerKey(x, y, width, height);
         // Identical color frames may still change gloss or normals. Snapshot the host sequence at upload,
         // since Angelica may advance its counter without uploading another frame before flush.
         var pbr = animatedPbr.get(key);
-        var sampling = pbr == null ? null : resolveSpriteFrameSampling(pbr.sprite(), pbr.frameCount());
+        boolean matchedPbr = pbr != null && resolvePadding(x, y, width, height,
+                pbr.sourceX(), pbr.sourceY(), pbr.sourceWidth(), pbr.sourceHeight()) >= 0;
+        var sampling = matchedPbr ? resolveSpriteFrameSampling(pbr.sprite(), pbr.frameCount()) : null;
         var fingerprint = fingerprint(argb, width, height, pixels, sampling);
         Region previous = pending.get(key);
         int previousBytes = previous == null ? 0 : previous.argb().length * Integer.BYTES;
@@ -250,14 +279,16 @@ public final class AtlasAnimations {
                         : Math.max(1, (int) ((long) (region.y() + region.height()) * targetHeight / height) - dstY);
                 totalPixelBytes += dstWidth * dstHeight * Integer.BYTES;
                 var indicator = emission == 0 ? null : indicators.get(item.getKey());
-                boolean hasIndicator = indicator != null && region.width() == indicator.sourceWidth()
-                        && region.height() == indicator.sourceHeight();
+                boolean hasIndicator = indicator != null && resolvePadding(region.x(), region.y(),
+                        region.width(), region.height(), indicator.sourceX(), indicator.sourceY(),
+                        indicator.sourceWidth(), indicator.sourceHeight()) >= 0;
                 if (hasIndicator) {
                     totalIndicatorBytes += indicator.width() * indicator.height() * Integer.BYTES;
                 }
                 var pbr = animatedPbr.get(item.getKey());
                 boolean pbrNorm = false, pbrMat = false;
-                if (pbr != null && region.width() == pbr.sourceWidth() && region.height() == pbr.sourceHeight()) {
+                if (pbr != null && resolvePadding(region.x(), region.y(), region.width(), region.height(),
+                        pbr.sourceX(), pbr.sourceY(), pbr.sourceWidth(), pbr.sourceHeight()) >= 0) {
                     int pbrPixels = pbr.pbrWidth() * pbr.pbrHeight();
                     if (normal != 0L && pbr.normalOthFrames() != null) { totalPbrBytes += pbrPixels * 2; pbrNorm = true; }
                     if (roughness != 0L && pbr.roughnessFrames() != null) { totalPbrBytes += pbrPixels; pbrMat = true; }
@@ -269,7 +300,8 @@ public final class AtlasAnimations {
                     }
                 }
                 var autoTile = animatedAutoPbr.get(item.getKey());
-                if (autoTile != null && region.width() == autoTile.sourceWidth() && region.height() == autoTile.sourceHeight()) {
+                if (autoTile != null && resolvePadding(region.x(), region.y(), region.width(), region.height(),
+                        autoTile.sourceX(), autoTile.sourceY(), autoTile.sourceWidth(), autoTile.sourceHeight()) >= 0) {
                     int pbrPixels = autoTile.pbrWidth() * autoTile.pbrHeight();
                     if (!pbrNorm && normal != 0L && autoTile.writeNormal()) totalPbrBytes += pbrPixels * 2;
                     if (!pbrMat && autoTile.writeMaterial()) {
@@ -310,23 +342,40 @@ public final class AtlasAnimations {
                 patch.rowPitch = dstWidth * Integer.BYTES;
                 patch.pixelData = pixelScratch.slice(offset, bytes).order(ByteOrder.LITTLE_ENDIAN);
                 var pbr = animatedPbr.get(item.getKey());
-                boolean matchedPbr = pbr != null && region.width() == pbr.sourceWidth()
-                        && region.height() == pbr.sourceHeight();
+                int pbrPad = pbr == null ? -1 : resolvePadding(region.x(), region.y(), region.width(), region.height(),
+                        pbr.sourceX(), pbr.sourceY(), pbr.sourceWidth(), pbr.sourceHeight());
+                boolean matchedPbr = pbrPad >= 0;
                 FrameSampling pbrSampling = region.fingerprint().sampling();
                 byte[][] aoFrames = matchedPbr ? pbr.aoFrames() : null;
+                int[] albedo = vendingPanel == null ? region.argb()
+                        : vendingPanel.albedo(region.x(), region.y(), region.width(), region.height(), region.argb());
                 if (dstWidth == region.width() && dstHeight == region.height()) {
-                    if (aoFrames != null && pbr.pbrWidth() == dstWidth && pbr.pbrHeight() == dstHeight) {
+                    if (aoFrames != null && pbr.pbrWidth() == pbr.sourceWidth() && pbr.pbrHeight() == pbr.sourceHeight()) {
                         byte[] aoCur = aoFrames[pbrSampling.current()];
                         byte[] aoNext = aoFrames[pbrSampling.next()];
                         float aoBlend = pbrSampling.blend();
-                        int[] src = region.argb();
-                        for (int i = 0; i < src.length; i++) {
-                            int ao = lerpUnsignedByte(aoCur[i], aoNext[i], aoBlend);
-                            int argb = applyAoToArgb(src[i], ao);
-                            patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                        if (pbrPad == 0) {
+                            for (int i = 0; i < albedo.length; i++) {
+                                int ao = lerpUnsignedByte(aoCur[i], aoNext[i], aoBlend);
+                                int argb = applyAoToArgb(albedo[i], ao);
+                                patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                            }
+                        } else {
+                            int sw = pbr.sourceWidth(), sh = pbr.sourceHeight();
+                            for (int py = 0; py < dstHeight; py++) {
+                                int sy = Math.max(0, Math.min(sh - 1, py - pbrPad));
+                                int aoRow = sy * sw;
+                                int srcRow = py * dstWidth;
+                                for (int px = 0; px < dstWidth; px++) {
+                                    int sx = Math.max(0, Math.min(sw - 1, px - pbrPad));
+                                    int ao = lerpUnsignedByte(aoCur[aoRow + sx], aoNext[aoRow + sx], aoBlend);
+                                    int argb = applyAoToArgb(albedo[srcRow + px], ao);
+                                    patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
+                                }
+                            }
                         }
                     } else {
-                        for (int argb : region.argb()) {
+                        for (int argb : albedo) {
                             // The atlas was created from RGBA bytes. Vanilla submits packed ARGB pixels.
                             patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                         }
@@ -335,12 +384,11 @@ public final class AtlasAnimations {
                     // Match the base atlas on the 2:1 fallback. Picking just the top-left sample
                     // makes thin animated machinery and transparent edges blink after the first tick.
                     int stride = region.width();
-                    int[] src = region.argb();
                     for (int y = 0; y < dstHeight; y++) {
                         int row = y * 2 * stride;
                         for (int x = 0; x < dstWidth; x++) {
                             int i = row + 2 * x;
-                            int argb = averageQuad(src[i], src[i + 1], src[i + stride], src[i + stride + 1]);
+                            int argb = averageQuad(albedo[i], albedo[i + 1], albedo[i + stride], albedo[i + stride + 1]);
                             patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                         }
                     }
@@ -348,7 +396,7 @@ public final class AtlasAnimations {
                     for (int y = 0; y < dstHeight; y++) {
                         int srcRow = y * region.height() / dstHeight * region.width();
                         for (int x = 0; x < dstWidth; x++) {
-                            int argb = region.argb()[srcRow + x * region.width() / dstWidth];
+                            int argb = albedo[srcRow + x * region.width() / dstWidth];
                             patch.pixelData.putInt(Integer.reverseBytes(Integer.rotateLeft(argb, 8)));
                         }
                     }
@@ -357,12 +405,16 @@ public final class AtlasAnimations {
                 patches.add(patch);
                 offset += bytes;
                 var indicator = emission == 0 ? null : indicators.get(item.getKey());
-                boolean hasIndicator = indicator != null && region.width() == indicator.sourceWidth()
-                        && region.height() == indicator.sourceHeight();
+                int indicatorPad = indicator == null ? -1 : resolvePadding(region.x(), region.y(),
+                        region.width(), region.height(), indicator.sourceX(), indicator.sourceY(),
+                        indicator.sourceWidth(), indicator.sourceHeight());
+                boolean hasIndicator = indicatorPad >= 0;
                 if (hasIndicator) {
                     int emissionBytes = indicator.width() * indicator.height() * Integer.BYTES;
-                    var emissivePatch = indicatorPatch(region, indicator,
-                            indicatorScratch.slice(emissionOffset, emissionBytes));
+                    int[] innerArgb = extractInnerArgb(region.argb(), region.width(),
+                            indicator.sourceWidth(), indicator.sourceHeight(), indicatorPad);
+                    var emissivePatch = indicatorPatch(innerArgb, indicator.sourceWidth(), indicator.sourceHeight(),
+                            indicator, indicatorScratch.slice(emissionOffset, emissionBytes));
                     emissivePatches.add(emissivePatch);
                     emissionOffset += emissionBytes;
                 }
@@ -415,21 +467,27 @@ public final class AtlasAnimations {
                     }
                     if (!hasIndicator && emission != 0L && pbr.emissiveAlphaFrames() != null) {
                         int emissionBytes = pbr.emWidth() * pbr.emHeight() * Integer.BYTES;
-                        emissivePatches.add(authoredEmissionPatch(region, pbr,
-                                pbr.emissiveAlphaFrames()[f0], pbr.emissiveAlphaFrames()[f1], blend,
+                        int[] innerArgb = extractInnerArgb(region.argb(), region.width(),
+                                pbr.sourceWidth(), pbr.sourceHeight(), pbrPad);
+                        emissivePatches.add(authoredEmissionPatch(innerArgb, pbr.sourceWidth(), pbr.sourceHeight(),
+                                pbr, pbr.emissiveAlphaFrames()[f0], pbr.emissiveAlphaFrames()[f1], blend,
                                 indicatorScratch.slice(emissionOffset, emissionBytes)));
                         emissionOffset += emissionBytes;
                     }
                 }
                 var autoTile = animatedAutoPbr.get(item.getKey());
-                if (autoTile != null && region.width() == autoTile.sourceWidth()
-                        && region.height() == autoTile.sourceHeight()) {
+                int autoPad = autoTile == null ? -1 : resolvePadding(region.x(), region.y(),
+                        region.width(), region.height(), autoTile.sourceX(), autoTile.sourceY(),
+                        autoTile.sourceWidth(), autoTile.sourceHeight());
+                if (autoPad >= 0) {
+                    int[] innerArgb = extractInnerArgb(albedo, region.width(),
+                            autoTile.sourceWidth(), autoTile.sourceHeight(), autoPad);
                     int pw = autoTile.pbrWidth(), ph = autoTile.pbrHeight();
                     int pbrPixels = pw * ph;
                     if (!wroteNorm && normal != 0L && autoTile.writeNormal()) {
                         ByteBuffer dst = pbrScratch.slice(pbrOffset, pbrPixels * 2);
-                        AutoPbrClassifier.writeNormalOthFromArgb(autoTile.surface(), region.argb(),
-                                region.width(), region.height(), pw, ph, dst);
+                        AutoPbrClassifier.writeNormalOthFromArgb(autoTile.surface(), innerArgb,
+                                autoTile.sourceWidth(), autoTile.sourceHeight(), pw, ph, dst);
                         normalPatches.add(wrapPbrPatch(autoTile.pbrX(), autoTile.pbrY(), pw, ph,
                                 TextureFormat.RG8_UNORM, pw * 2, dst));
                         pbrOffset += pbrPixels * 2;
@@ -439,8 +497,8 @@ public final class AtlasAnimations {
                         if (roughDst != null) pbrOffset += pbrPixels;
                         ByteBuffer metalDst = metallic != 0L ? pbrScratch.slice(pbrOffset, pbrPixels) : null;
                         if (metalDst != null) pbrOffset += pbrPixels;
-                        AutoPbrClassifier.writeMaterialFromArgb(autoTile.surface(), region.argb(),
-                                region.width(), region.height(), pw, ph, roughDst, metalDst);
+                        AutoPbrClassifier.writeMaterialFromArgb(autoTile.surface(), innerArgb,
+                                autoTile.sourceWidth(), autoTile.sourceHeight(), pw, ph, roughDst, metalDst);
                         if (roughDst != null) {
                             roughnessPatches.add(wrapPbrPatch(autoTile.pbrX(), autoTile.pbrY(), pw, ph,
                                     TextureFormat.R8_UNORM, pw, roughDst));
@@ -489,7 +547,8 @@ public final class AtlasAnimations {
         return ((rb >>> 2) & mask) | (((ag >>> 2) & mask) << 8);
     }
 
-    private static TexturePatch indicatorPatch(Region region, AtlasMaterials.IndicatorTile tile, ByteBuffer pixels) {
+    private static TexturePatch indicatorPatch(int[] sourceArgb, int sourceWidth, int sourceHeight,
+            AtlasMaterials.IndicatorTile tile, ByteBuffer pixels) {
         var patch = new TexturePatch();
         patch.dstX = tile.x();
         patch.dstY = tile.y();
@@ -499,10 +558,10 @@ public final class AtlasAnimations {
         patch.rowPitch = tile.width() * Integer.BYTES;
         patch.pixelData = pixels;
         for (int y = 0; y < tile.height(); y++) {
-            int sourceRow = y * region.height() / tile.height() * region.width();
+            int sourceRow = y * sourceHeight / tile.height() * sourceWidth;
             for (int x = 0; x < tile.width(); x++) {
-                int sourceX = x * region.width() / tile.width();
-                AtlasMaterials.writeAnimatedIndicator(pixels, region.argb()[sourceRow + sourceX], tile.mask(),
+                int sourceX = x * sourceWidth / tile.width();
+                AtlasMaterials.writeAnimatedIndicator(pixels, sourceArgb[sourceRow + sourceX], tile.mask(),
                         x, y, tile.width(), tile.height());
             }
         }
@@ -559,7 +618,8 @@ public final class AtlasAnimations {
         return a | (r << 16) | (g << 8) | b;
     }
 
-    private static TexturePatch authoredEmissionPatch(Region region, AtlasMaterials.AnimatedPbrTile tile,
+    private static TexturePatch authoredEmissionPatch(int[] sourceArgb, int sourceWidth, int sourceHeight,
+            AtlasMaterials.AnimatedPbrTile tile,
             byte[] alphaFrame0, byte[] alphaFrame1, float blend, ByteBuffer pixels) {
         var patch = new TexturePatch();
         patch.dstX = tile.emX();
@@ -570,15 +630,15 @@ public final class AtlasAnimations {
         patch.rowPitch = tile.emWidth() * Integer.BYTES;
         patch.pixelData = pixels;
         for (int y = 0; y < tile.emHeight(); y++) {
-            int sourceRow = y * region.height() / tile.emHeight() * region.width();
+            int sourceRow = y * sourceHeight / tile.emHeight() * sourceWidth;
             int alphaRow = y * tile.emWidth();
             for (int x = 0; x < tile.emWidth(); x++) {
                 int brightness = lerpUnsignedByte(alphaFrame0[alphaRow + x], alphaFrame1[alphaRow + x], blend);
                 if (brightness == 0) {
                     pixels.putInt(0);
                 } else {
-                    int sourceX = x * region.width() / tile.emWidth();
-                    int argb = region.argb()[sourceRow + sourceX];
+                    int sourceX = x * sourceWidth / tile.emWidth();
+                    int argb = sourceArgb[sourceRow + sourceX];
                     pixels.put(AtlasMaterials.encodeAuthoredEmissionChannel(argb >>> 16 & 255, brightness))
                             .put(AtlasMaterials.encodeAuthoredEmissionChannel(argb >>> 8 & 255, brightness))
                             .put(AtlasMaterials.encodeAuthoredEmissionChannel(argb & 255, brightness))
@@ -660,6 +720,7 @@ public final class AtlasAnimations {
         targetHeight = 0;
         columns = 0;
         failed = false;
+        vendingPanel = null;
         indicators = Map.of();
         animatedPbr = Map.of();
         animatedAutoPbr = Map.of();

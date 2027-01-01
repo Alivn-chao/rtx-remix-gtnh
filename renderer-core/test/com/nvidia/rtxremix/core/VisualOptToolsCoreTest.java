@@ -27,25 +27,25 @@ final class VisualOptToolsCoreTest {
         assertNotNull(circuit);
         assertFalse(circuit.metal());
 
-        var leafSss = AutoPbrClassifier.classifySubsurface("minecraft", "leaves_oak");
-        assertNotNull(leafSss);
         var snowSss = AutoPbrClassifier.classifySubsurface("minecraft", "snow");
         assertNotNull(snowSss);
+        var honeySss = AutoPbrClassifier.classifySubsurface("minecraft", "honey_block_side");
+        assertNotNull(honeySss);
         assertNull(AutoPbrClassifier.classifySubsurface("minecraft", "stone"));
 
-        // Grayscale vanilla leaf sprite gets warm green SSS albedo, never untinted grey.
+        // Solid procedural SSS profile writes positive thickness and warm tinted scattering albedo.
         ByteBuffer albedo = ByteBuffer.allocate(4 * 4 * 4);
         for (int i = 0; i < 16; i++) {
             albedo.put((byte) 180).put((byte) 180).put((byte) 180).put((byte) 255);
         }
         ByteBuffer thick = ByteBuffer.allocate(4 * 4 * 4);
         ByteBuffer sssAlb = ByteBuffer.allocate(4 * 4 * 4);
-        AutoPbrClassifier.writeAutoSubsurface(leafSss, thick, sssAlb, 4, 0, 0, 4, 4,
+        AutoPbrClassifier.writeAutoSubsurface(honeySss, thick, sssAlb, 4, 0, 0, 4, 4,
                 albedo, 4, 4, 0, 0, 4, 4);
         int sr = Byte.toUnsignedInt(sssAlb.get(0));
         int sg = Byte.toUnsignedInt(sssAlb.get(1));
         int sb = Byte.toUnsignedInt(sssAlb.get(2));
-        assertTrue(sg > sr && sg > sb, "Grayscale leaves must scatter green, got (" + sr + "," + sg + "," + sb + ")");
+        assertTrue(sr > sg && sg > sb, "Honey SSS must scatter warm amber, got (" + sr + "," + sg + "," + sb + ")");
         assertTrue(Byte.toUnsignedInt(thick.get(0)) > 60);
     }
 
@@ -156,15 +156,21 @@ final class VisualOptToolsCoreTest {
     }
 
     @Test
-    void biomeTintedGrassCardsKeepCutoutLightingWithoutSyntheticThinTransmission() {
+    void cutoutFoliageGrassLeavesAndFlowersKeepCutoutLightingWithoutSyntheticThinTransmission() {
         for (String sprite : List.of("tallgrass", "fern", "double_plant_grass_top", "double_plant_grass_bottom",
-                "double_plant_fern_top", "double_plant_fern_bottom", "blocks/TALLGRASS", "short_grass")) {
+                "double_plant_fern_top", "double_plant_fern_bottom", "blocks/TALLGRASS", "short_grass",
+                "leaves_oak", "leaves_spruce", "leaves_birch", "leaves_jungle",
+                "flower_dandelion", "flower_rose", "double_plant_sunflower_front",
+                "wheat_stage_7", "sapling_oak", "vine", "waterlily", "reeds")) {
             assertNull(AutoPbrClassifier.classifySubsurface("minecraft", sprite), sprite);
         }
+        assertNull(AutoPbrClassifier.classifySubsurface("biomesoplenty", "spectralfern"));
+        assertNull(AutoPbrClassifier.classifySubsurface("biomesoplenty", "leaves_willow"));
+        assertNull(AutoPbrClassifier.classifySubsurface("minecraft", "mushroom_red"));
         assertNotNull(AutoPbrClassifier.classify("minecraft", "tallgrass"));
-        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "leaves_spruce"));
-        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "double_plant_sunflower_front"));
-        assertNotNull(AutoPbrClassifier.classifySubsurface("biomesoplenty", "spectralfern"));
-        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "wheat_stage_7"));
+        assertNotNull(AutoPbrClassifier.classify("minecraft", "leaves_spruce"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "snow"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "slime"));
+        assertNotNull(AutoPbrClassifier.classifySubsurface("minecraft", "mushroom_block_skin_red"));
     }
 }

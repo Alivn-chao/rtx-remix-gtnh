@@ -9,7 +9,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class AtlasAnimationsTest {
     @Test
@@ -165,5 +167,27 @@ class AtlasAnimationsTest {
         assertEquals(0, animations.skippedDuplicateUpdates());
 
         animations.invalidate();
+    }
+
+    @Test
+    void resolvePaddingMatchesUnpaddedAndSymmetricAngelicaGuttersOnly() {
+        assertEquals(0, AtlasAnimations.resolvePadding(80, 16, 16, 16, 80, 16, 16, 16));
+        assertEquals(1, AtlasAnimations.resolvePadding(79, 15, 18, 18, 80, 16, 16, 16));
+        assertEquals(16, AtlasAnimations.resolvePadding(64, 0, 48, 48, 80, 16, 16, 16));
+        assertEquals(AtlasMaterials.centerKey(80, 16, 16, 16), AtlasMaterials.centerKey(64, 0, 48, 48));
+        assertEquals(AtlasMaterials.centerKey(80, 16, 16, 16), AtlasMaterials.centerKey(79, 15, 18, 18));
+        // Asymmetric or non-power-of-two padding must be rejected
+        assertEquals(-1, AtlasAnimations.resolvePadding(64, 1, 48, 48, 80, 16, 16, 16));
+        assertEquals(-1, AtlasAnimations.resolvePadding(77, 13, 22, 22, 80, 16, 16, 16));
+        assertEquals(-1, AtlasAnimations.resolvePadding(81, 17, 14, 14, 80, 16, 16, 16));
+    }
+
+    @Test
+    void extractInnerArgbSlicesExactUnpaddedSpriteOutOfPaddedUpload() {
+        int[] inner = new int[16 * 16];
+        for (int i = 0; i < inner.length; i++) inner[i] = 0xFF000000 | i;
+        int[] padded = VendingPanelTest.padClamped(inner, 16, 16, 16);
+        assertArrayEquals(inner, AtlasAnimations.extractInnerArgb(padded, 48, 16, 16, 16));
+        assertSame(inner, AtlasAnimations.extractInnerArgb(inner, 16, 16, 16, 0));
     }
 }
