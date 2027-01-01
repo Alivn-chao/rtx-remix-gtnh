@@ -2,6 +2,27 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
+## 2027-01-01 上游 #172 块图集纹理持久化与重载显存优化（`gemini/atlas-reload-172`）
+
+- **Upstream Reference** NVIDIA `rtx-remix-minecraft` PR #172（`aca09afafe4e779d940c80fcac97d4b5daa51996`，*Stop GPU memory growing on every resource reload (#172)*）；明确区分并排除后续 PR #173（`e5a631c5f42a6a4aa93e066a0a2f713827ea81b0`，分阶段降堆内存的 `BlockAtlasTextures` 不在本轮范围内）。本地独立基线：`51d6cde78b11160e087014ee490f89795361c953`（不依赖 GTSWN 分支或 Codex P0 分支）。
+- **Reference Files**
+  - 上游：`renderer-core/src/com/nvidia/rtxremix/minecraft/texture/PersistentTextures.java`、`OctahedralNormals.java`、`BlockTextureManager.java`、`renderer-core/test/com/nvidia/rtxremix/minecraft/texture/{PersistentTexturesTest,BlockTextureManagerAtlasLifetimeTest}.java`；本地原生桥契约核对：`rtxremix-java/native/remixbridge.cpp#Java_com_nvidia_rtxremix_RemixBridge_updateTextureFromMemory`。
+  - 本地：`renderer-core/src/com/nvidia/rtxremix/core/{PersistentTextures,RemixTextureStore,RendererScene}.java`、`src/main/java/com/nvidia/rtxremix/gtnh/terrain/{TerrainScene,TerrainAtlas,AtlasMaterials,AtlasAnimations}.java`、`renderer-core/test/com/nvidia/rtxremix/core/PersistentTexturesTest.java`、`src/test/java/com/nvidia/rtxremix/gtnh/terrain/{AtlasAnimationsTest,ItemAtlasPbrTest}.java`。
+- **Porting Strategy** B 类（按官方逻辑最小适配，范围严格限定为**块图集 8 通道**）：
+  1. 在 `renderer-core` 移植 `PersistentTextures`，保留上游命名槽位（`atlas_albedo`、`atlas_normal`、`atlas_height`、`atlas_roughness`、`atlas_metallic`、`atlas_emissive`、`atlas_sss`、`atlas_sss_albedo`）的就地整图 `updateTextureFromMemory` 覆盖、`NORMAL_DX`/`NORMAL_OGL` 禁覆写规则、尺寸/格式/用途变更或覆写异常时安全回退新建、`releaseUnclaimed()` 释放本次重载不再上传的通道以及 `destroyAll()` 终态释放语义。
+  2. `TerrainAtlas` 与 `AtlasMaterials`（仅块图集构造路径）在 `releaseAtlas()` / `close()` 时先失效动画并关闭全部地形材质，仅解除本地句柄引用而不销毁持久化块图集纹理；下一帧重建图集时复用现有槽位就地更新。
+  3. 完整保留 GTNH 既有的 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`，可直接就地覆写且无需额外转换）、LabPBR 动画、AutoPBR、Angelica（`RGBA8_UNORM`）与 Forge（`RGBA8_SRGB`）格式差异、mip 级别选择与 `>8192` 2x 降采样回退；**严格隔离** `AtlasMaterials.loadItems` / `loadHand` / `buildHand`（`persistentTextures == null`，保持原创建与关闭即销毁路径），不触碰实体、手持物、粒子、天空、GTSWN、P0 合成与 Runtime。
+- **Required Differences**
+  1. **逐场景所有权（无全局静态状态）**：GTNH 将 `PersistentTextures` 挂在 `RendererScene` 实例（`scene.blockAtlasTextures()`）上，并在 `RendererScene.close(host)` 中于 `closeTerrain` / `closeTerrainHostResources` 之后、`closeTextures` 之前执行 `destroyAll()`，保证每个纹理句柄在场景关闭时恰好释放一次。
+  2. **零额外整图堆拷贝**：上游 `PersistentTextures` 接收 `byte[]` 再经 `DirectBufferPool` 复制；GTNH 的 `TerrainAtlas` 与 `AtlasMaterials.Channels` 已直接输出 `MemoryUtil` 离堆直连 `ByteBuffer`，`PersistentTextures.SceneUploader` 直接以 `rowPitch = width * bytesPerPixel(format)`（`RGBA8*=4`、`RG8=2`、`R8=1`，与 `remixbridge.cpp` 完全一致）送入 `updateTextureFromMemory`，不增加整图 `byte[]` 堆拷贝。
+  3. **显式引用计数与安全退役**：为 `RemixTextureStore` 增加 `isLive(long)` 与 `referenceCount(long)`。仅当句柄有效、尺寸/格式/用途匹配、非 `NORMAL_DX`/`NORMAL_OGL` 且 `referenceCount(handle) == 0` 时才允许就地覆写；若仍有活引用，拒绝就地覆写并记录告警，新建替换纹理且将旧句柄移入 `retiredHandles`，待引用归零后在 `drainRetired()` / `releaseUnclaimed()` / `destroyAll()` 中安全销毁，避免触发 `IllegalStateException` 或覆盖在用纹理。
+  4. **重载事务与未认领槽位释放时机**：新增 `beginReload()` / `abortReload()`。仅在 `TerrainAtlas.acquire` 完成所有块图集通道上传、`solid`/`cutout` 材质创建及 `AtlasAnimations.bind` 之后才调用 `releaseUnclaimed()` 销毁消失的通道；若中途任意步骤失败，`catch` 先关闭 `TerrainAtlas` 释放部分材质引用再调用 `abortReload()` 销毁本次失败新建槽位并清零旧槽位认领标记，确保不留可见半套新旧通道或脏认领状态；对 `>8192` 降采样探测失败保留已有降采样槽位以便 2x 回退时就地复用。
+  5. **同句柄跨重载动画补丁隔离**：`AtlasAnimations` 增加单调 `bindGeneration` 并在 `invalidate()` 完整清零尺寸、绑定状态与 `lastUploaded` 缓存，防止就地复用相同纹理句柄后旧动画补丁串入或误把重载后首帧当作重复帧跳过。
+- **Tests**
+  - **本轮执行状态**：按任务书约束，本轮**未运行 Gradle 构建、未运行 JVM 单测、未运行离屏探针、未启动游戏**，仅完成源码实现、新增单测编写、人工静态审查与 `git diff --check`。
+  - **新增/更新单测（待 Codex 执行）**：`PersistentTexturesTest`（连续重载就地覆写、通道消失与恢复、尺寸/格式/用途变更、`NORMAL_DX`/`NORMAL_OGL` 禁覆写与 `NORMAL_OTH` 覆写、覆写抛错回退、`>8192` 探测失败保留降采样槽位、仍有引用拒覆写与解引用后退役销毁、中途失败回滚、空释放不误删、`RendererScene.reloadResources` + `close` 精确单次释放）、`AtlasAnimationsTest#sameHandleReloadDropsStalePatchesAndReuploadsIdenticalPixelsAfterRebind`、`ItemAtlasPbrTest`（物品/手部与 `blockAtlasTextures` 隔离断言）。
+  - **显存说明**：本分支**尚未执行本机实机显存观测**，不引用上游 PR #172 的 MiB 数字作为本地结果；F3+T 连续重载显存趋势、资源包增删 PBR 通道/尺寸变化、`AutoPBR` 开关、`/rtxremix off/on` 及纯 Forge 与 Angelica 双路径实机验证均待 Codex 审核后执行。
+
 ## 2026-12-20 上游大气散射倍率、sRGB 天体纹理与午夜水面合成修复
 
 - **Upstream Reference** NVIDIA `rtx-remix-minecraft` `main` `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `2555bbc3` / C API `0.19.0`）与 CE `CloudSkyCompositor.java`、`SkyRenderer.java`、`AtmosphericSkyGenerator.java`。

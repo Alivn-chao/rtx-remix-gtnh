@@ -2,6 +2,28 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  独立本地实现，尚未交叉审查或合入远端。
 
+## 2027-01-01 · 上游 #172 块图集纹理持久化与资源重载显存优化（`gemini/atlas-reload-172`，基线 `51d6cde`）
+
+- **任务目标与范围**：独立移植 NVIDIA `rtx-remix-minecraft` PR #172（`aca09afafe4e779d940c80fcac97d4b5daa51996`，严格区分于 #173 `e5a631c`）的**块图集纹理持久化**机制，仅覆盖块图集 8 通道（`atlas_albedo` + 可选 `atlas_normal` / `atlas_height` / `atlas_roughness` / `atlas_metallic` / `atlas_emissive` / `atlas_sss` / `atlas_sss_albedo`）；不触碰实体、物品图集、手持物、粒子、GTSWN、P0 合成与 Runtime。
+- **工作树与分段本地提交（未推送、未合并）**：
+  - 工作树：`D:\workmainGemini\rtx-atlas-reload-172`，分支：`gemini/atlas-reload-172`，基线：`51d6cde78b11160e087014ee490f89795361c953`
+  - Commit 1：`a77a62f8dd4df9a70cd1a8fbfdf479ed284e0e8e` — `feat(atlas): port #172 persistent block atlas textures across reloads`
+  - Commit 2：`5fad8d8be09a233bff8ca9f3482978910d6b4cfb` — `test(atlas): add persistent texture reload, reference guard, and animation tests`
+  - Commit 3：本文档同步提交（见 `git log -n 3`）
+- **核心改动**：
+  1. `renderer-core/.../PersistentTextures.java` + `RemixTextureStore.java` + `RendererScene.java`：实现逐场景 `PersistentTextures`（由 `RendererScene.blockAtlasTextures()` 持有，零静态全局状态），支持 `beginReload()` / `upload()` / `releaseUnclaimed()` / `abortReload()` / `drainRetired()` / `destroyAll()`，使用已有离堆直连 `ByteBuffer` 与精确 `rowPitch`（零整图堆拷贝），校验 `isLive` 与 `referenceCount == 0` 后方可通过 `updateTextureFromMemory` 就地覆写；最终 `RendererScene.close` 恰好销毁一次。
+  2. `TerrainAtlas.java` + `AtlasMaterials.java` + `TerrainScene.java`：块图集通道经命名槽位上传，`releaseAtlas()` / `close()` 先失效动画与关闭材质并保留持久化槽位，全部块图集通道与基础材质及 `AtlasAnimations.bind` 成功后才 `releaseUnclaimed()`；失败时 `resource.close()` + `abortReload()`。保留 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`）、LabPBR/AutoPBR、Angelica/Forge 颜色格式差异、mip 降级与 `>8192` 2x 降采样回退；`AtlasMaterials.loadItems`/`loadHand`/`buildHand` 保持 `persistentTextures == null` 完全隔离。
+  3. `AtlasAnimations.java`：增加 `bindGeneration` 与完整 `invalidate()` 状态清理，防止同句柄跨重载时的旧动画补丁串入或误跳首帧。
+- **回退与保护边界**：
+  - 尺寸、格式（含 Angelica `RGBA8_UNORM` ↔ Forge `RGBA8_SRGB`）、用途变更、`NORMAL_DX`/`NORMAL_OGL`、句柄失效、`updateTextureFromMemory` 抛错或旧句柄仍有活引用时，均安全退回原创建路径（仍有引用时旧句柄进入 `retiredHandles` 待解引用后再销毁，不抛异常也不覆盖在用纹理）。
+- **本轮验证状态与待 Codex 复核清单（本轮未运行构建、测试与实机）**：
+  - 已完成：上游 `aca09af` 源码逐行对照、本地 `remixbridge.cpp` JNI 校验核对、Java 17 静态审查与 `git diff --check`。
+  - 未验证（待 Codex 执行）：
+    1. `./gradlew :renderer-core:test test`（重点关注 `PersistentTexturesTest`、`RendererSceneTest`、`AtlasAnimationsTest`、`ItemAtlasPbrTest` 的 `@Lwjgl3Aware` 与隔离断言）；
+    2. 隔离实例 `F3+T` 连续多次重载（观测专用显存是否停止单调增长、确认日志无覆写拒绝/纹理告警、远近景 mip 重建正常）；
+    3. 资源包切换覆盖：同尺寸换图、新增/移除 LabPBR `_n`/`_s`/`_sss`、图集扩缩尺寸、开关 `AutoPBR`、`/rtxremix off`→`on` 与退出关闭句柄零泄漏；
+    4. 动态方块动画（熔岩/传送门/GT 线圈与指示灯）在同句柄重载前后的首帧与后续更新，以及纯 Forge（`RGBA8_SRGB`）与 Angelica（`RGBA8_UNORM`）双路径复测。
+
 ## 2026-12-27 · P0-3 扩大 RTX 整帧直出与渲染所有权（`gemini/p0-optics-ownership`，基线 `2ff4391`）
 
 - **目标与配置**：RTX 5070 Desktop、2560×1440、DLSS Quality（`1707×960`）、Ray Reconstruction ON、Frame Generation OFF、128 灯预算、最多 3 次反弹（`min=1`），保持全部画质与 GPU 覆盖证明不变。
