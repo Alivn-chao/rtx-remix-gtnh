@@ -93,6 +93,8 @@ class VisualAndGtnhParityTest {
         assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("openblocks", "xpjuice_still"));
         assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("twilightforest", "aurora_pillar"));
         assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("railcraft", "coke_oven_front_lit"));
+        assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("gtswn", "covers/wireless_connector_input"));
+        assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("gtswn", "matrix/fluid/center"));
     }
 
     @Test

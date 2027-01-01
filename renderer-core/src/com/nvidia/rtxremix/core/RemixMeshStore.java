@@ -25,7 +25,13 @@ public final class RemixMeshStore {
             draw(mesh, transform, category, blend);
         }
         long add(long mesh, Transform transform, int category, long blend);
+        default long add(long mesh, Transform transform, int category, int doubleSided, long blend) {
+            return add(mesh, transform, category, blend);
+        }
         void update(long instance, long mesh, Transform transform, int category, long blend);
+        default void update(long instance, long mesh, Transform transform, int category, int doubleSided, long blend) {
+            update(instance, mesh, transform, category, blend);
+        }
         void remove(long instance);
     }
 
@@ -41,8 +47,14 @@ public final class RemixMeshStore {
         @Override public long add(long mesh, Transform transform, int category, long blend) {
             return api.sceneInstanceAdd(mesh, transform.matrix, category, 0, blend);
         }
+        @Override public long add(long mesh, Transform transform, int category, int doubleSided, long blend) {
+            return api.sceneInstanceAdd(mesh, transform.matrix, category, doubleSided, blend);
+        }
         @Override public void update(long instance, long mesh, Transform transform, int category, long blend) {
             api.sceneInstanceUpdate(instance, mesh, transform.matrix, category, 0, blend);
+        }
+        @Override public void update(long instance, long mesh, Transform transform, int category, int doubleSided, long blend) {
+            api.sceneInstanceUpdate(instance, mesh, transform.matrix, category, doubleSided, blend);
         }
         @Override public void remove(long instance) { api.sceneInstanceRemove(instance); }
     }
@@ -106,27 +118,38 @@ public final class RemixMeshStore {
         private Mesh mesh;
         private long handle;
         private int category;
+        private int doubleSided;
         private long blend;
 
         private Instance() {}
 
         public void show(Mesh nextMesh, Transform transform, int category, long blend) {
+            show(nextMesh, transform, category, 0, blend);
+        }
+
+        public void showDoubleSided(Mesh nextMesh, Transform transform, int category, long blend) {
+            show(nextMesh, transform, category, 1, blend);
+        }
+
+        private void show(Mesh nextMesh, Transform transform, int category, int doubleSided, long blend) {
             if (nextMesh == null || nextMesh.ownerStore() != RemixMeshStore.this) {
                 throw new IllegalArgumentException("Mesh is outside this store");
             }
             if (!nextMesh.available()) throw new IllegalStateException("Mesh is no longer available for drawing");
             if (mesh != nextMesh) close();
             if (handle == 0) {
-                handle = backend.add(nextMesh.handle, transform, category, blend);
+                handle = backend.add(nextMesh.handle, transform, category, doubleSided, blend);
                 mesh = nextMesh;
                 mesh.placements++;
-            } else if (this.category != category || this.blend != blend || !Arrays.equals(pose, transform.matrix)) {
-                backend.update(handle, mesh.handle, transform, category, blend);
+            } else if (this.category != category || this.doubleSided != doubleSided
+                    || this.blend != blend || !Arrays.equals(pose, transform.matrix)) {
+                backend.update(handle, mesh.handle, transform, category, doubleSided, blend);
             } else {
                 return;
             }
             nextMesh.submitted = true;
             this.category = category;
+            this.doubleSided = doubleSided;
             this.blend = blend;
             System.arraycopy(transform.matrix, 0, pose, 0, pose.length);
         }

@@ -23,6 +23,8 @@ import com.nvidia.rtxremix.core.ChunkManager;
 import com.nvidia.rtxremix.core.CrashReportTags;
 import com.nvidia.rtxremix.core.DimensionSkyProfile;
 import com.nvidia.rtxremix.core.FrameGenPacing;
+import com.nvidia.rtxremix.core.GtswnBatchCommitter;
+import com.nvidia.rtxremix.core.GtswnOwnershipPolicy.BatchKind;
 import com.nvidia.rtxremix.core.HeldLightPolicy;
 import com.nvidia.rtxremix.core.PresentWaitPolicy;
 import com.nvidia.rtxremix.core.WetSurfaceMath;
@@ -70,6 +72,8 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityEndPortal;
 import net.minecraft.tileentity.TileEntitySign;
 import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.World;
+import net.minecraftforge.client.event.RenderWorldLastEvent;
 import org.joml.Matrix4fc;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
@@ -133,6 +137,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final WorldParticleCapture worldParticles;
     private final HeldTorchEffectsPass heldTorchEffects;
     private final EndPortalPass endPortals;
+    private final GtswnWirelessPass gtswnWireless;
     private final RainSurfacePass rainSurfaces;
     private final ShoreFoamPass shoreFoam;
     private boolean rainSurfacesFailed;
@@ -306,6 +311,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private int heldTorchEffectQuads;
     private boolean endPortalFailed;
     private int endPortalQuads;
+    private int gtswnWirelessQuads;
+    private boolean gtswnPass0CandidateThisFrame;
+    private boolean gtswnCompositedThisFrame;
+    private boolean gtswnRenderLastReached;
+    private boolean gtswnReplayingHostFallback;
     private int entityDepthOnlyParts;
     private long entityDepthOnlyFrames;
     private long sameFrameComposites;
@@ -602,6 +612,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         heldTorchEffects = NATIVE_HELD_TORCH_EFFECTS && worldParticles != null && worldEntities != null
                 ? new HeldTorchEffectsPass(meshes, scene) : null;
         endPortals = NATIVE_END_PORTAL ? new EndPortalPass(meshes, scene) : null;
+        gtswnWireless = PRIMARY_SCENE ? new GtswnWirelessPass(api, meshes, scene) : null;
         rainSurfaces = PRIMARY_SCENE ? new RainSurfacePass(api, meshes, scene) : null;
         shoreFoam = PRIMARY_SCENE ? new ShoreFoamPass(meshes, scene) : null;
         renderOrigin = new RenderOrigin(this::moveRemixWorldOrigin);
@@ -706,11 +717,21 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         heldTorchEffectQuads = 0;
         if (endPortals != null) endPortals.beginFrame();
         endPortalQuads = 0;
+        if (gtswnWireless != null) gtswnWireless.beginFrame();
+        gtswnWirelessQuads = 0;
+        gtswnPass0CandidateThisFrame = false;
+        gtswnCompositedThisFrame = false;
+        gtswnRenderLastReached = false;
         lastNativeHandOwned = false;
         firstPersonState = "not-reached";
     }
 
+    private boolean hasGtswnNativeRemnants() {
+        return gtswnWireless != null && gtswnWireless.hasUnremovedNativeInstances();
+    }
+
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
+        if (hasGtswnNativeRemnants()) return;
         var frame = new OpaqueInput(minecraft, partialTicks, translucentHookSeen, SAME_FRAME_SCENE);
         if (frame.sameFrame()) worldFrame.beginOpaqueCapture(this, frame);
         else worldFrame.renderOpaque(this, frame);
@@ -882,7 +903,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean beginTerrainAssessment(Minecraft game) {
-        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return false;
+        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted || hasGtswnNativeRemnants()) return false;
         primaryTerrainAttempted = true;
         if (distantTerrain) composite.markDistantTerrain(currentCompositeTarget(game.getFramebuffer()));
         return RemixClient.canCheckpointWorldRaster()
@@ -1426,6 +1447,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.LOG.warn("RTX Remix native End Portal unavailable. Keeping host renderer.", error);
             }
         }
+        if (gtswnWireless != null) {
+            gtswnWirelessQuads = gtswnWireless.publish(frame.minecraft(), camera, frame.partialTicks(),
+                    !gtswnRenderLastReached);
+            if (gtswnWireless.hasUnremovedNativeInstances()) {
+                worldFrame.invalidate();
+                composite.resetCoverage();
+                return 0;
+            }
+        }
         if (rainSurfaces != null && !rainSurfacesFailed) {
             try {
                 var world = frame.minecraft().theWorld;
@@ -1487,7 +1517,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             }
         }
         return chestParts + godforgeRingParts + entityParts + particleParts + outlineEdges + damageQuads + nameplateCount
-                + heldTorchEffectQuads + endPortalQuads;
+                + heldTorchEffectQuads + endPortalQuads + gtswnWirelessQuads;
     }
 
     @Override
@@ -1617,6 +1647,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             pass0OutputCandidates++;
             if (images.depthWidth != target.width() || images.depthHeight != target.height()) reducedPass0Candidates++;
             compositedFrames++;
+            gtswnPass0CandidateThisFrame = true;
             return true;
         }
         if (DIAGNOSTICS && compositedFrames == 30) logFrame(images);
@@ -1721,6 +1752,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (++compositedFrames == 1) {
             RemixClient.LOG.info("RTX Remix submitted its first terrain frame ({} sections).", terrainSections);
         }
+        gtswnCompositedThisFrame = true;
         return true;
     }
 
@@ -1985,6 +2017,57 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             endPortals.clearWorld();
             RemixClient.LOG.warn("RTX Remix native End Portal capture failed. Keeping host renderer.", error);
             return false;
+        }
+    }
+
+    void renderGtswnLinkNodeVisuals(Minecraft game, RenderWorldLastEvent event, Runnable hostDraw) {
+        renderGtswnBatch(game, event, BatchKind.LINK_NODES, hostDraw);
+    }
+
+    void renderGtswnQuantumParticles(Minecraft game, RenderWorldLastEvent event, Runnable hostDraw) {
+        renderGtswnBatch(game, event, BatchKind.QUANTUM_PARTICLES, hostDraw);
+    }
+
+    private void renderGtswnBatch(Minecraft game, RenderWorldLastEvent event, BatchKind kind, Runnable hostDraw) {
+        if (gtswnWireless == null || game == null || game.theWorld == null) {
+            hostDraw.run();
+            return;
+        }
+        gtswnWireless.markMixinObserved(kind);
+        boolean submitted = gtswnWireless.hasSubmittedThisFrame();
+        boolean batchSubmitted = submitted && gtswnWireless.ownsSubmittedBatch(kind, game.theWorld);
+        boolean hasLateCapture = !submitted && worldFrame.hasLateOpaqueCapture();
+        var target = currentCompositeTarget(game.getFramebuffer());
+        // When RenderWorldLastEvent runs before final late submission, the stock first-person hand
+        // pass (checkpointBeforeHand -> EntityRenderer.renderHand -> glClear(GL_DEPTH_BUFFER_BIT))
+        // clears host world depth before afterFirstPersonItem submits, so a deferred replay cannot
+        // be guaranteed across all failure exits. Keep lateRecoveryGuaranteed=false so the host
+        // draws immediately with valid world depth while native geometry is disabled for this batch.
+        GtswnBatchCommitter.executeHostCallback(
+                gtswnReplayingHostFallback, isCaptureOnlyActive(),
+                submitted, gtswnPass0CandidateThisFrame, gtswnCompositedThisFrame, batchSubmitted,
+                hasLateCapture, false, false,
+                draw -> pass0Target != null && pass0Target.equals(target)
+                        && runUnderPass0Fallback(pass0Target, draw),
+                () -> gtswnWireless.forceHostFallbackForFrame(kind),
+                () -> runGtswnHostFallback(hostDraw));
+    }
+
+    private boolean runUnderPass0Fallback(CompositeDepthFrame.Target target, Runnable hostDraw) {
+        gtswnReplayingHostFallback = true;
+        try {
+            return composite.drawPass0Fallback(target, hostDraw);
+        } finally {
+            gtswnReplayingHostFallback = false;
+        }
+    }
+
+    private void runGtswnHostFallback(Runnable hostDraw) {
+        gtswnReplayingHostFallback = true;
+        try {
+            hostDraw.run();
+        } finally {
+            gtswnReplayingHostFallback = false;
         }
     }
 
@@ -2348,6 +2431,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             firstPersonState = "beforeRenderLast(cam=" + stockHandCamera + "," + diagnoseWantsStockHand(game) + ")";
             submitCapturedScene(true);
         }
+        gtswnRenderLastReached = true;
     }
 
     private boolean wantsStockHand(Minecraft game) {
@@ -2804,6 +2888,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             weather.reset();
             clearPass0Translucency();
             chestCaptureReady = false;
+            if (gtswnWireless != null) gtswnWireless.endFrame(completed, gtswnRenderLastReached);
             if (SAME_FRAME_SCENE) {
                 composite.discardLateRasterCheckpoint();
                 clearDeferredTranslucency();
@@ -2831,6 +2916,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         retainedTerrainColorForDirectOutput = false;
         keepTileModelColor = false;
         stagedEntities = false;
+        gtswnPass0CandidateThisFrame = false;
+        gtswnCompositedThisFrame = false;
+        gtswnRenderLastReached = false;
+        if (gtswnWireless != null) gtswnWireless.beginFrame();
         outputWidth = outputHeight = traceWidth = traceHeight = 0;
         composite.discardTerrainPreview();
         visibleSkyOpacity = 0f;
@@ -3607,6 +3696,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
 
     @Override
     public void clearSpecialEntityPlacements() {
+        gtswnPass0CandidateThisFrame = false;
+        gtswnCompositedThisFrame = false;
         SceneCleanup.runAll(chests::clearWorld,
                 () -> { if (godforge != null) godforge.clearWorld(); },
                 () -> { if (worldParticles != null) worldParticles.clearWorld(); },
@@ -3615,6 +3706,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldNameplates != null) worldNameplates.clearWorld(); },
                 () -> { if (heldTorchEffects != null) heldTorchEffects.clearWorld(); },
                 () -> { if (endPortals != null) endPortals.clearWorld(); },
+                () -> { if (gtswnWireless != null) gtswnWireless.clearWorld(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.clearWorld(); },
                 () -> { if (shoreFoam != null) shoreFoam.clearWorld(); });
     }
@@ -3622,6 +3714,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     @Override
     public void releaseEntityTextures() {
         angelicaTemplates = null;
+        gtswnPass0CandidateThisFrame = false;
+        gtswnCompositedThisFrame = false;
         SceneCleanup.runAll(chests::releaseTextures,
                 () -> { if (godforge != null) godforge.releaseTextures(); },
                 () -> { if (worldParticles != null) worldParticles.releaseTextures(); },
@@ -3630,6 +3724,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldNameplates != null) worldNameplates.releaseTextures(); },
                 () -> { if (heldTorchEffects != null) heldTorchEffects.releaseTextures(); },
                 () -> { if (endPortals != null) endPortals.releaseTextures(); },
+                () -> { if (gtswnWireless != null) gtswnWireless.releaseTextures(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.releaseTextures(); },
                 () -> { if (shoreFoam != null) shoreFoam.releaseTextures(); },
                 () -> { if (worldEntities != null) worldEntities.releaseTextures(); });
@@ -4052,6 +4147,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                                 + heldTorchEffects.lastFlameCount() + " total held torch flames ("
                                 + heldTorchEffects.lastSmokeCount() + " smoke)")
                 + (endPortalQuads == 0 ? "" : ", " + endPortalQuads + " End Portal quads")
+                + (gtswnWireless == null || (gtswnWireless.lastNodeCount() == 0 && gtswnWireless.lastCubeCount() == 0)
+                        ? ""
+                        : ", gtswn=" + gtswnWireless.lastNodeCount() + " nodes / " + gtswnWireless.lastCubeCount()
+                                + " cubes / " + gtswnWireless.lastLightCount() + " lights")
                 + (rainSurfaces == null || (rainSurfaces.wetnessLevel() == 0 && !rainSurfaces.ripplesActive()) ? ""
                         : ", rainWet=" + rainSurfaces.wetnessLevel() + "/" + WetSurfaceMath.LEVELS
                                 + " (puddles=" + rainSurfaces.puddleQuadCount()
@@ -4128,6 +4227,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (worldNameplates != null) worldNameplates.close(); },
                 () -> { if (heldTorchEffects != null) heldTorchEffects.close(); },
                 () -> { if (endPortals != null) endPortals.close(); },
+                () -> { if (gtswnWireless != null) gtswnWireless.close(); },
                 underwaterLook::close, () -> { if (weatherLook != null) weatherLook.restore(); },
                 composite::close, interop::destroy,
                 // Offscreen runtime shutdown can block; its hidden window follows the process lifetime.
