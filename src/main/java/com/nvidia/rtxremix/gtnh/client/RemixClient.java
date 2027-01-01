@@ -82,6 +82,10 @@ public final class RemixClient {
     private static boolean renderingChestDepthOnly;
     private static final ThreadLocal<Object> renderingWorldEntity = new ThreadLocal<>();
     private static final ThreadLocal<HeldItemContext> renderingHeldItem = new ThreadLocal<>();
+    private static boolean inGodforgeRingCapture;
+    private static Object activeGtShader;
+    private static final org.joml.Matrix4f activeGtShaderModel = new org.joml.Matrix4f();
+    private static boolean activeGtShaderHasModel;
     private record HeldItemContext(EntityLivingBase holder, ItemStack stack) {}
     private static String failure;
     private static boolean startOnJoin;
@@ -860,6 +864,7 @@ public final class RemixClient {
     public static void endWorldEntityRender(Object previous) {
         if (previous != null) renderingWorldEntity.set(previous);
         else renderingWorldEntity.remove();
+        onGtShaderClear();
     }
 
     public static void captureWorldModel(ModelRenderer model, float scale) {
@@ -913,7 +918,42 @@ public final class RemixClient {
                 && tile.getWorldObj() == world) {
             session.captureGodforgeRing(tile, ringVao, ringMatrix);
         }
-        draw.run();
+        boolean prev = inGodforgeRingCapture;
+        inGodforgeRingCapture = true;
+        try {
+            draw.run();
+        } finally {
+            inGodforgeRingCapture = prev;
+        }
+    }
+
+    public static void onGtShaderUse(Object shaderHandle) {
+        activeGtShader = shaderHandle;
+        activeGtShaderHasModel = false;
+    }
+
+    public static void onGtShaderUploadModel(Object shaderHandle, Matrix4fc model) {
+        if (shaderHandle == null || model == null) return;
+        activeGtShader = shaderHandle;
+        activeGtShaderModel.set(model);
+        activeGtShaderHasModel = true;
+    }
+
+    public static void onGtShaderClear() {
+        activeGtShader = null;
+        activeGtShaderHasModel = false;
+    }
+
+    public static void onGtnhLibVaoDraw(Object vao) {
+        if (inGodforgeRingCapture || !activeGtShaderHasModel || vao == null || worldRenderDepth != 1 || !wantsTerrain()) {
+            return;
+        }
+        var owner = renderingWorldEntity.get();
+        if (owner == null) return;
+        var active = session;
+        if (active != null) {
+            active.captureShaderVao(owner, activeGtShader, activeGtShaderModel, vao);
+        }
     }
 
     public static void captureGodforgeStarLight(TileEntity tile) {

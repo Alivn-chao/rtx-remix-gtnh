@@ -42,6 +42,8 @@ public final class AutoPbrClassifier {
     private static final SubsurfaceProfile SSS_HONEY = new SubsurfaceProfile(0.48f, 0xFFB82E, false, 0.12f);
     private static final SubsurfaceProfile SSS_SLIME = new SubsurfaceProfile(0.46f, 0x62EB52, false, 0.08f);
     private static final SubsurfaceProfile SSS_WAX_MUSHROOM = new SubsurfaceProfile(0.52f, 0xE6D8B8, true, 0.10f);
+    private static final SubsurfaceProfile SSS_AMETHYST = new SubsurfaceProfile(0.40f, 0xB86BFF, true, 0.15f);
+    private static final SubsurfaceProfile SSS_SHROOMLIGHT = new SubsurfaceProfile(0.46f, 0xFFAE38, true, 0.16f);
 
     private static final Surface ITEM = new Surface(0.70f, false, 0.55f, 0.08f);
     private static final Surface GOLD = new Surface(0.16f, true, 0.35f, 0.08f);
@@ -83,8 +85,13 @@ public final class AutoPbrClassifier {
             Map.entry("diamond_block", new Surface(0.06f, false, 0.30f, 0.04f)),
             Map.entry("emerald_block", GEM),
             Map.entry("lapis_block", new Surface(0.25f, false, 0.50f, 0.06f)),
-            Map.entry("amethyst_block", GLOSSY),
-            Map.entry("budding_amethyst", GLOSSY),
+            Map.entry("amethyst_block", GEM),
+            Map.entry("budding_amethyst", GEM),
+            Map.entry("amethyst_cluster", GEM),
+            Map.entry("large_amethyst_bud", GEM),
+            Map.entry("medium_amethyst_bud", GEM),
+            Map.entry("small_amethyst_bud", GEM),
+            Map.entry("end_rod", GLOSSY),
             Map.entry("honey_block_side", GLOSSY),
             Map.entry("slime_block", GLOSSY),
             Map.entry("redstone_block", new Surface(0.30f, false, 0.60f, 0.08f)),
@@ -389,6 +396,8 @@ public final class AutoPbrClassifier {
         }
         if (p.contains("honey") && !p.contains("comb_empty")) return SSS_HONEY;
         if (p.contains("slime") && !p.contains("ore")) return SSS_SLIME;
+        if (p.contains("amethyst")) return SSS_AMETHYST;
+        if (p.contains("shroomlight")) return SSS_SHROOMLIGHT;
         if (containsAny(p, "mushroom", "wax", "candles", "coral")) return SSS_WAX_MUSHROOM;
         return null;
     }

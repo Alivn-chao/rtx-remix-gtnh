@@ -20,6 +20,7 @@ import com.nvidia.rtxremix.core.CapturedEntityGeometry.CutoutCoverage;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import com.nvidia.rtxremix.core.ModEntitySurfaceCatalog;
 import com.nvidia.rtxremix.gtnh.client.LegacyEntityVertices.Primitive;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter.SurfaceBinding;
@@ -47,6 +48,7 @@ import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -511,6 +513,7 @@ final class WorldEntityCapture {
         boolean equalDepthOverlay = depthFunc == GL_EQUAL && blended;
         if (!depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL && !equalDepthOverlay)) return null;
         boolean enchantGlint = false;
+        boolean additiveModGlow = false;
         if (blended) {
             if (!captureBlended || !unrestrictiveStencil(angelica)) return null;
             int srcRgb = integerState(angelica, GL_BLEND_SRC_RGB);
@@ -522,6 +525,9 @@ final class WorldEntityCapture {
             if (equalDepthOverlay && supportsAdditiveGlintBlend(srcRgb, dstRgb, rgbEq, alphaEq,
                     texture, glintTextureId())) {
                 enchantGlint = true;
+            } else if (supportsAdditiveModGlowBlend(srcRgb, dstRgb, rgbEq, alphaEq)
+                    && isAdditiveGlowOwner(owner)) {
+                additiveModGlow = true;
             } else if (!supportsAlphaBlend(srcRgb, dstRgb, rgbEq, srcAlpha, dstAlpha, alphaEq)) {
                 return null;
             }
@@ -530,6 +536,9 @@ final class WorldEntityCapture {
         }
         if (enchantGlint) {
             return new Surface(texture, null, new EntitySurface(-1, true, EntitySurface.Mode.ENCHANT_GLINT));
+        }
+        if (additiveModGlow) {
+            return new Surface(texture, null, new EntitySurface(-1, true, EntitySurface.Mode.ADDITIVE_GLOW));
         }
         boolean alphaTest = angelica ? GLSMEnable.glIsEnabled(GL_ALPHA_TEST) : glIsEnabled(GL_ALPHA_TEST);
         int function = alphaTest ? integerState(angelica, GL_ALPHA_TEST_FUNC) : GL_ALWAYS;
@@ -582,6 +591,27 @@ final class WorldEntityCapture {
         return (h ^ Math.round(v * 2048.0f)) * 1099511628211L;
     }
 
+    private static volatile Class<?> cachedBaseMteClass;
+    private static volatile Method cachedGetMetaTileEntity;
+
+    static String extractGtMetaTileClass(Object owner) {
+        if (owner == null) return null;
+        Class<?> cls = owner.getClass();
+        if (!cls.getName().endsWith(".BaseMetaTileEntity")) return null;
+        try {
+            Method m = cachedGetMetaTileEntity;
+            if (m == null || cachedBaseMteClass != cls) {
+                m = cls.getMethod("getMetaTileEntity");
+                cachedBaseMteClass = cls;
+                cachedGetMetaTileEntity = m;
+            }
+            Object mte = m.invoke(owner);
+            return mte == null ? null : mte.getClass().getName();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     static EntitySurface.Mode classifySurfaceMode(Object owner, boolean blended, boolean heldItemDoused) {
         return classifySurfaceMode(owner, blended, heldItemDoused, false);
     }
@@ -591,7 +621,8 @@ final class WorldEntityCapture {
         if (owner instanceof TileEntityBeacon) {
             return blended ? EntitySurface.Mode.EMISSIVE : EntitySurface.Mode.EMISSIVE_CUTOUT;
         }
-        if (owner != null && isGlowingModOwnerClass(owner.getClass().getName(), blended, isTessellator)) {
+        if (owner != null && ModEntitySurfaceCatalog.isGlowingModOwner(
+                owner.getClass().getName(), extractGtMetaTileClass(owner), blended, isTessellator)) {
             return EntitySurface.Mode.MOD_GLOW;
         }
         if (heldItemDoused) {
@@ -602,28 +633,18 @@ final class WorldEntityCapture {
 
     static boolean isUntexturedEmissiveOwner(Object owner) {
         if (owner == null) return false;
-        return "gregtech.common.tileentities.render.RenderingTileEntityLaser".equals(owner.getClass().getName());
+        return ModEntitySurfaceCatalog.isUntexturedEmissiveOwner(
+                owner.getClass().getName(), extractGtMetaTileClass(owner));
+    }
+
+    static boolean isAdditiveGlowOwner(Object owner) {
+        if (owner == null) return false;
+        return ModEntitySurfaceCatalog.allowsAdditiveGlow(
+                owner.getClass().getName(), extractGtMetaTileClass(owner));
     }
 
     static boolean isGlowingModOwnerClass(String className, boolean blended, boolean isTessellator) {
-        if (className == null) return false;
-        return switch (className) {
-            case "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.TileEnergyStorageCore",
-                    "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.reactor.TileReactorCore",
-                    "com.brandon3055.draconicevolution.common.tileentities.TileChaosShard",
-                    "com.brandon3055.draconicevolution.common.tileentities.TileChaosCrystal",
-                    "vazkii.botania.common.block.tile.TilePylon",
-                    "vazkii.botania.common.block.tile.TileAlfPortal",
-                    "vazkii.botania.common.block.tile.TileTerraPlate",
-                    "thaumcraft.common.tiles.TileInfusionMatrix",
-                    "twilightforest.tileentity.TileEntityTFFirefly",
-                    "twilightforest.tileentity.TileEntityTFMoonworm",
-                    "gregtech.common.tileentities.render.RenderingTileEntityLaser" -> true;
-            // Botania's TilePool stone basin & Blood Altar render via ModelRenderer; only Tessellator fluid glows.
-            case "vazkii.botania.common.block.tile.mana.TilePool",
-                    "WayofTime.alchemicalWizardry.common.tileEntity.TEAltar" -> isTessellator;
-            default -> false;
-        };
+        return ModEntitySurfaceCatalog.isGlowingModOwner(className, null, blended, isTessellator);
     }
 
     private String diagnoseSurface() {
@@ -682,6 +703,11 @@ final class WorldEntityCapture {
     static boolean supportsAdditiveGlintBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation,
             int boundTexture, int glintTexture) {
         return boundTexture > 0 && boundTexture == glintTexture && srcRgb == GL_SRC_COLOR && dstRgb == GL_ONE
+                && rgbEquation == GL_FUNC_ADD && alphaEquation == GL_FUNC_ADD;
+    }
+
+    static boolean supportsAdditiveModGlowBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation) {
+        return (srcRgb == GL_SRC_ALPHA || srcRgb == GL_ONE) && dstRgb == GL_ONE
                 && rgbEquation == GL_FUNC_ADD && alphaEquation == GL_FUNC_ADD;
     }
 

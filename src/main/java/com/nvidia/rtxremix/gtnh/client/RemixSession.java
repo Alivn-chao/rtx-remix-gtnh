@@ -136,11 +136,13 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private final TerrainComposite composite;
     private final ChestScene chests;
     private final GodforgeScene godforge;
+    private final ShaderVaoScene shaderVaos;
     private final WorldEntityCapture worldEntities;
     private final WorldParticleCapture worldParticles;
     private final HeldTorchEffectsPass heldTorchEffects;
     private final EndPortalPass endPortals;
     private final GtswnWirelessPass gtswnWireless;
+    private final GtnhModEffectsPass modEffects;
     private final RainSurfacePass rainSurfaces;
     private final ShoreFoamPass shoreFoam;
     private final NativeWeatherPass nativeWeather;
@@ -305,6 +307,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private boolean godforgeCaptureReady;
     private boolean godforgeFailed;
     private int godforgeRingParts;
+    private boolean shaderVaoCaptureReady;
+    private boolean shaderVaoFailed;
+    private int shaderVaoParts;
+    private boolean modEffectsFailed;
+    private int modEffectsQuads;
     private boolean entityCaptureReady;
     private boolean entityCaptureFailed;
     private boolean templateCaptureFailed;
@@ -602,6 +609,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         sectionColorCoverage.waiting(section.x(), section.y(), section.z()));
         distantScene = new DistantScene(scene, meshes, terrain);
         godforge = GODFORGE_RTX ? new GodforgeScene(meshes, scene, terrain::createBlockAtlasEntityMaterial) : null;
+        shaderVaos = GODFORGE_RTX ? new ShaderVaoScene(meshes, scene,
+                terrain::createBlockAtlasEntityMaterial, terrain::blockAtlasAlbedo) : null;
         worldEntities = CAPTURE_WORLD_ENTITIES
                 ? new WorldEntityCapture(meshes, scene, SAME_FRAME_SCENE, terrain::blockAtlasAlbedo,
                         terrain::blockAtlasEntityMaterialInfo, earlyProbe, new AtlasAnimations(api)) : null;
@@ -624,6 +633,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 ? new HeldTorchEffectsPass(meshes, scene) : null;
         endPortals = NATIVE_END_PORTAL ? new EndPortalPass(meshes, scene) : null;
         gtswnWireless = PRIMARY_SCENE ? new GtswnWirelessPass(api, meshes, scene) : null;
+        modEffects = PRIMARY_SCENE ? new GtnhModEffectsPass(api, meshes, scene) : null;
         rainSurfaces = PRIMARY_SCENE ? new RainSurfacePass(api, meshes, scene) : null;
         shoreFoam = PRIMARY_SCENE ? new ShoreFoamPass(meshes, scene) : null;
         nativeWeather = PRIMARY_SCENE ? new NativeWeatherPass(meshes, scene) : null;
@@ -718,6 +728,10 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (!godforgeCaptureReady && godforge != null) godforge.discardCapture();
         godforgeCaptureReady = false;
         godforgeRingParts = 0;
+        if (!shaderVaoCaptureReady && shaderVaos != null) shaderVaos.discardCapture();
+        shaderVaoCaptureReady = false;
+        shaderVaoParts = 0;
+        modEffectsQuads = 0;
         if (worldEntities != null) {
             if (!entityCaptureReady) worldEntities.discardCapture();
             else worldEntities.beginFrame();
@@ -1285,6 +1299,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         horizonCamera = camera;
         chestCaptureReady = !chestFailed && (!RemixClient.angelicaLoaded() || ANGELICA_CHESTS);
         godforgeCaptureReady = godforge != null && !godforgeFailed;
+        shaderVaoCaptureReady = shaderVaos != null && !shaderVaoFailed;
         entityCaptureReady = worldEntities != null && !entityCaptureFailed;
         var params = camera.parameters();
         composite.setProjection(params.fovYInDegrees, params.aspect);
@@ -1434,6 +1449,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (earlyProbe != null && !stagedEntities) earlyProbe.finish();
         chestParts = submitChestParts(frame.minecraft());
         godforgeRingParts = submitGodforgeParts(frame.minecraft());
+        shaderVaoParts = submitShaderVaoParts(frame.minecraft());
         if (worldEntities != null) {
             if (entityCaptureReady) {
                 try {
@@ -1474,6 +1490,15 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 worldFrame.invalidate();
                 composite.resetCoverage();
                 return 0;
+            }
+        }
+        if (modEffects != null && !modEffectsFailed) {
+            try {
+                modEffectsQuads = modEffects.publish(frame.minecraft(), camera, frame.partialTicks());
+            } catch (RuntimeException | LinkageError error) {
+                modEffectsFailed = true;
+                modEffects.clearWorld();
+                RemixClient.LOG.warn("RTX Remix GTNH mod effects pass unavailable. Keeping host effects.", error);
             }
         }
         if (rainSurfaces != null && !rainSurfacesFailed) {
@@ -1547,8 +1572,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 RemixClient.LOG.warn("RTX Remix native nameplates unavailable. Keeping host nameplates.", error);
             }
         }
-        return chestParts + godforgeRingParts + entityParts + particleParts + outlineEdges + damageQuads + nameplateCount
-                + heldTorchEffectQuads + endPortalQuads + gtswnWirelessQuads + nativeWeatherParticles;
+        return chestParts + godforgeRingParts + shaderVaoParts + entityParts + particleParts + outlineEdges
+                + damageQuads + nameplateCount + heldTorchEffectQuads + endPortalQuads + gtswnWirelessQuads
+                + modEffectsQuads + nativeWeatherParticles;
     }
 
     @Override
@@ -2020,6 +2046,36 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         RemixClient.LOG.warn("RTX Remix Forge of the Gods capture unavailable. Using the mod renderer.", error);
     }
 
+    void captureShaderVao(Object owner, Object shaderHandle, Matrix4fc modelMatrix, Object vao) {
+        if (!shaderVaoCaptureReady || shaderVaos == null || isCaptureOnlyActive()) return;
+        try {
+            String mteClass = WorldEntityCapture.extractGtMetaTileClass(owner);
+            shaderVaos.capture(owner, mteClass, shaderHandle, modelMatrix, vao, camera);
+        } catch (RuntimeException | LinkageError error) {
+            disableShaderVao(error);
+        }
+    }
+
+    private int submitShaderVaoParts(Minecraft game) {
+        if (shaderVaos == null) return 0;
+        if (shaderVaoCaptureReady) {
+            try {
+                return shaderVaos.submit(game.theWorld, camera.originX(), camera.originZ());
+            } catch (RuntimeException | LinkageError error) {
+                disableShaderVao(error);
+            }
+        }
+        shaderVaos.clearWorld();
+        return 0;
+    }
+
+    private void disableShaderVao(Throwable error) {
+        shaderVaoFailed = true;
+        shaderVaoCaptureReady = false;
+        if (shaderVaos != null) shaderVaos.discardCapture();
+        RemixClient.LOG.warn("RTX Remix GT5/TST/GTNL Shader-VAO capture unavailable. Using the mod renderer.", error);
+    }
+
     boolean captureWorldModel(Object owner, ModelRenderer model, float scale, boolean allowDepthOnly) {
         var proof = worldEntities.earlyShadow();
         int before = proof == null || model.cubeList.isEmpty() ? -1 : proof.checkpoint();
@@ -2365,7 +2421,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void afterEntities(Minecraft game) {
         if (SAME_FRAME_SCENE) {
             if (tessellatorColor == null && !game.gameSettings.anaglyph
-                    && !lateRasterCheckpointFailed && (chestCaptureReady || godforgeCaptureReady || entityCaptureReady
+                    && !lateRasterCheckpointFailed && (chestCaptureReady || godforgeCaptureReady
+                            || shaderVaoCaptureReady || entityCaptureReady
                             || (worldParticles != null && !particleCaptureFailed)
                             || waterAllowed(game) || glassAllowed(game))) {
                 if (worldFrame.deferOpaqueCapture(() -> checkpointLateRaster(game))) return;
@@ -2460,6 +2517,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void invalidateEntityTexture(int textureId) {
         if (worldEntities != null) {
             worldEntities.invalidateTexture(textureId);
+        }
+        if (shaderVaos != null) {
+            shaderVaos.invalidateTexture(textureId);
         }
     }
 
@@ -2951,7 +3011,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 composite.discardLateRasterCheckpoint();
                 clearDeferredTranslucency();
                 entityCaptureReady = false;
+                shaderVaoCaptureReady = false;
                 chests.discardCapture();
+                if (shaderVaos != null) shaderVaos.discardCapture();
                 worldEntities.discardCapture();
                 if (heldTorchEffects != null) heldTorchEffects.discardCapture();
                 if (endPortals != null) endPortals.discardCapture();
@@ -3827,6 +3889,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         gtswnCompositedThisFrame = false;
         SceneCleanup.runAll(chests::clearWorld,
                 () -> { if (godforge != null) godforge.clearWorld(); },
+                () -> { if (shaderVaos != null) shaderVaos.clearWorld(); },
                 () -> { if (worldParticles != null) worldParticles.clearWorld(); },
                 () -> { if (blockOutline != null) blockOutline.clearWorld(); },
                 () -> { if (blockDamage != null) blockDamage.clearWorld(); },
@@ -3834,6 +3897,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (heldTorchEffects != null) heldTorchEffects.clearWorld(); },
                 () -> { if (endPortals != null) endPortals.clearWorld(); },
                 () -> { if (gtswnWireless != null) gtswnWireless.clearWorld(); },
+                () -> { if (modEffects != null) modEffects.clearWorld(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.clearWorld(); },
                 () -> { if (shoreFoam != null) shoreFoam.clearWorld(); },
                 () -> { if (nativeWeather != null) nativeWeather.clearWorld(); });
@@ -3846,6 +3910,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         gtswnCompositedThisFrame = false;
         SceneCleanup.runAll(chests::releaseTextures,
                 () -> { if (godforge != null) godforge.releaseTextures(); },
+                () -> { if (shaderVaos != null) shaderVaos.releaseTextures(); },
                 () -> { if (worldParticles != null) worldParticles.releaseTextures(); },
                 () -> { if (blockOutline != null) blockOutline.releaseMaterials(); },
                 () -> { if (blockDamage != null) blockDamage.releaseMaterials(); },
@@ -3853,6 +3918,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (heldTorchEffects != null) heldTorchEffects.releaseTextures(); },
                 () -> { if (endPortals != null) endPortals.releaseTextures(); },
                 () -> { if (gtswnWireless != null) gtswnWireless.releaseTextures(); },
+                () -> { if (modEffects != null) modEffects.releaseTextures(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.releaseTextures(); },
                 () -> { if (shoreFoam != null) shoreFoam.releaseTextures(); },
                 () -> {
@@ -3963,6 +4029,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         chestParts = 0;
         godforgeCaptureReady = false;
         godforgeRingParts = 0;
+        shaderVaoCaptureReady = false;
+        shaderVaoParts = 0;
+        modEffectsQuads = 0;
         entityCaptureReady = false;
         entityParts = 0;
         particleParts = 0;
@@ -4270,6 +4339,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 + (godforge == null || (godforgeRingParts == 0 && godforge.activeStarLightCount() == 0) ? ""
                         : ", " + godforgeRingParts + " Godforge ring parts ("
                                 + godforge.activeStarLightCount() + " star lights)")
+                + (shaderVaoParts == 0 ? "" : ", " + shaderVaoParts + " Shader-VAO parts")
                 + (worldEntities == null ? "" : entityCaptureFailed ? ", world entity capture unavailable"
                         : ", " + entityParts + " world entity parts submitted"
                                 + (RemixClient.angelicaLoaded() && entityParts > 0 ? ", "
@@ -4303,6 +4373,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         ? ""
                         : ", gtswn=" + gtswnWireless.lastNodeCount() + " nodes / " + gtswnWireless.lastCubeCount()
                                 + " cubes / " + gtswnWireless.lastLightCount() + " lights")
+                + (modEffects == null || (modEffects.lastQuadCount() == 0 && modEffects.lastLightCount() == 0)
+                        ? ""
+                        : ", modFx=" + modEffects.lastQuadCount() + " quads / " + modEffects.lastLightCount() + " lights")
                 + (rainSurfaces == null || (rainSurfaces.wetnessLevel() == 0 && !rainSurfaces.ripplesActive()) ? ""
                         : ", rainWet=" + rainSurfaces.wetnessLevel() + "/" + WetSurfaceMath.LEVELS
                                 + " (puddles=" + rainSurfaces.puddleQuadCount()
@@ -4386,6 +4459,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 () -> { if (heldTorchEffects != null) heldTorchEffects.close(); },
                 () -> { if (endPortals != null) endPortals.close(); },
                 () -> { if (gtswnWireless != null) gtswnWireless.close(); },
+                () -> { if (modEffects != null) modEffects.close(); },
+                () -> { if (shaderVaos != null) shaderVaos.close(); },
                 () -> { if (rainSurfaces != null) rainSurfaces.close(); },
                 () -> { if (shoreFoam != null) shoreFoam.close(); },
                 () -> { if (nativeWeather != null) nativeWeather.close(); },

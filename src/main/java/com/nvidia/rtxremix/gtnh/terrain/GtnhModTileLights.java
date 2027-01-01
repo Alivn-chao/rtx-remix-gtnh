@@ -466,6 +466,14 @@ final class GtnhModTileLights {
         final Method isOvenMaster;
         final Method isOvenBurning;
         final Method hasLavaMethod;
+        final Method getStarSizeMethod;
+        final Method getPowerTierMethod;
+        final Method getRedMethod;
+        final Method getGreenMethod;
+        final Method getBlueMethod;
+        final Field starSizeField;
+        final Field nanoRadiusField;
+        final Field nanoColorField;
 
         TileInspector(Kind kind, Class<?> type) {
             this.kind = kind;
@@ -478,6 +486,9 @@ final class GtnhModTileLights {
                 heatField = null; furnaceBurnTimeField = null; getCurrentBlood = null;
                 isAltarActive = null; ritualRunningField = null; isOvenMaster = null;
                 isOvenBurning = null; hasLavaMethod = null;
+                getStarSizeMethod = null; getPowerTierMethod = null;
+                getRedMethod = null; getGreenMethod = null; getBlueMethod = null;
+                starSizeField = null; nanoRadiusField = null; nanoColorField = null;
                 return;
             }
             isOnlineMethod = findMethod(type, "isOnline");
@@ -506,6 +517,14 @@ final class GtnhModTileLights {
             isOvenMaster = oven ? findMethod(type, "isMaster") : null;
             isOvenBurning = oven ? findMethod(type, "isBurning") : null;
             hasLavaMethod = findMethod(type, "hasLava");
+            getStarSizeMethod = findMethod(type, "getStarSize");
+            getPowerTierMethod = findMethod(type, "getPowerTier");
+            getRedMethod = findMethod(type, "getRed");
+            getGreenMethod = findMethod(type, "getGreen");
+            getBlueMethod = findMethod(type, "getBlue");
+            starSizeField = findField(type, "size");
+            nanoRadiusField = findField(type, "radius");
+            nanoColorField = findField(type, "currentColor");
         }
 
         static TileInspector inspect(Class<?> type) {
@@ -573,6 +592,15 @@ final class GtnhModTileLights {
                     case BOTANIA_APOTHECARY -> active = readBool(tile, hasLavaMethod, null, false);
                     case BOTANIA_ALF_PORTAL -> active = readInt(tile, ticksOpenField, 0) > 0;
                     case GT_LASER -> rgbTint = readLaserRgb(tile);
+                    case DE_ENERGY_CRYSTAL -> level = readInt(tile, getPowerTierMethod, 0);
+                    case EOH_CORE -> level = readFloat(tile, getStarSizeMethod, null, 3.0f);
+                    case GTNL_ARTIFICIAL_STAR -> level = readFloat(tile, null, starSizeField, 2.5f);
+                    case GTNL_NANO_PHAGOCYTOSIS -> {
+                        level = readFloat(tile, null, nanoRadiusField, 3.0f);
+                        int col = readInt(tile, nanoColorField, -1);
+                        if (col > 0) rgbTint = col & 0xFFFFFF;
+                    }
+                    case TST_LASER_BEACON, GTNL_LASER_BEACON -> rgbTint = readBeaconMethodRgb(tile);
                     default -> {}
                 }
                 return GtnhModLightCatalog.resolveTileProfile(kind, meta, active, level, rgbTint, worldTime);
@@ -600,6 +628,33 @@ final class GtnhModTileLights {
                 return rgb instanceof Number n ? (n.intValue() & 0xFFFFFF) : -1;
             } catch (Exception ignored) {}
             return -1;
+        }
+
+        private int readBeaconMethodRgb(TileEntity tile) {
+            if (getRedMethod == null || getGreenMethod == null || getBlueMethod == null) return -1;
+            try {
+                float r = ((Number) getRedMethod.invoke(tile)).floatValue();
+                float g = ((Number) getGreenMethod.invoke(tile)).floatValue();
+                float b = ((Number) getBlueMethod.invoke(tile)).floatValue();
+                if (r <= 1.0f && g <= 1.0f && b <= 1.0f) {
+                    r *= 255f; g *= 255f; b *= 255f;
+                }
+                int ri = Math.max(0, Math.min(255, Math.round(r)));
+                int gi = Math.max(0, Math.min(255, Math.round(g)));
+                int bi = Math.max(0, Math.min(255, Math.round(b)));
+                return (ri << 16) | (gi << 8) | bi;
+            } catch (Exception ignored) {
+                return -1;
+            }
+        }
+
+        private static float readFloat(Object target, Method method, Field field, float fallback) {
+            try {
+                Object val = method != null ? method.invoke(target) : (field != null ? field.get(target) : null);
+                return val instanceof Number n ? n.floatValue() : fallback;
+            } catch (Exception ignored) {
+                return fallback;
+            }
         }
 
         private int readLaserRgb(TileEntity tile) {

@@ -8,6 +8,10 @@ record BlockLightColor(float red, float green, float blue) {
     static final BlockLightColor WARM = new BlockLightColor(1f, 0.35f, 0.10f);
     static final BlockLightColor NEUTRAL = new BlockLightColor(1f, 0.94f, 0.88f);
     static final BlockLightColor REDSTONE = fromSrgb(0xff2617);
+    static final BlockLightColor SOUL_CYAN = fromSrgb(0x38e8ff);
+    static final BlockLightColor END_ROD_PEARL = fromSrgb(0xfff5e6);
+    static final BlockLightColor AMETHYST_VIOLET = fromSrgb(0xb85cff);
+    static final BlockLightColor CAMPFIRE_WARM = fromSrgb(0xff7d26);
 
     static BlockLightColor fromSrgb(int rgb) {
         return new BlockLightColor(linear((rgb >>> 16) & 255), linear((rgb >>> 8) & 255), linear(rgb & 255));

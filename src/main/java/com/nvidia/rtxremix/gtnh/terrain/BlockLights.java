@@ -90,6 +90,10 @@ final class BlockLights {
     private static final int FLAG_LANTERN = 1;
     private static final int FLAG_FULL_AREA_LAMP = 2;
     private static final int FLAG_GT_MACHINE = 4;
+    private static final int FLAG_SOUL_FLAME = 8;
+    private static final int FLAG_END_ROD = 16;
+    private static final int FLAG_CAMPFIRE = 32;
+    private static final int FLAG_AMETHYST_CLUSTER = 64;
     private static final ConcurrentHashMap<Block, Byte> BLOCK_FLAGS = new ConcurrentHashMap<>();
     private static final ClassValue<GtMachineAccess> GT_MACHINE_ACCESS = new ClassValue<>() {
         @Override protected GtMachineAccess computeValue(Class<?> type) {
@@ -253,16 +257,36 @@ final class BlockLights {
                     }
                     if (isLanternBlock(block)) {
                         int meta = sectionStorage.getExtBlockMetadata(x, y, z);
-                        addLanternFaces(lights, wx, wy, wz, meta, level, atlas.lightColor(block, world, wx, wy, wz));
+                        BlockLightColor lanternColor = isSoulFlameBlock(block)
+                                ? BlockLightColor.SOUL_CYAN : atlas.lightColor(block, world, wx, wy, wz);
+                        addLanternFaces(lights, wx, wy, wz, meta, level, lanternColor);
                         continue;
                     }
                     if (isFullBlockAreaLamp(block)) {
                         addGlowstoneFaces(lights, world, block, wx, wy, wz, level, atlas.lightColor(block, world, wx, wy, wz));
                         continue;
                     }
+                    if (isCampfireBlock(block)) {
+                        BlockLightColor fireColor = isSoulFlameBlock(block)
+                                ? BlockLightColor.SOUL_CYAN : BlockLightColor.CAMPFIRE_WARM;
+                        lights.add(new Source(wx, wy, wz, level, Emitter.GENERIC, 0, false, null, fireColor, 0));
+                        continue;
+                    }
+                    if (isEndRodBlock(block)) {
+                        int meta = sectionStorage.getExtBlockMetadata(x, y, z);
+                        lights.add(new Source(wx, wy, wz, level, Emitter.GENERIC, meta, false, null,
+                                BlockLightColor.END_ROD_PEARL, 0));
+                        continue;
+                    }
+                    if (isAmethystClusterBlock(block)) {
+                        lights.add(new Source(wx, wy, wz, level, Emitter.GENERIC, 0, false, null,
+                                BlockLightColor.AMETHYST_VIOLET, 0));
+                        continue;
+                    }
                     var type = block instanceof BlockTorch ? Emitter.TORCH : Emitter.GENERIC;
                     int orientation = type == Emitter.TORCH ? world.getBlockMetadata(wx, wy, wz) : 0;
-                    var color = block == Blocks.redstone_torch ? BlockLightColor.REDSTONE
+                    var color = isSoulFlameBlock(block) ? BlockLightColor.SOUL_CYAN
+                            : block == Blocks.redstone_torch ? BlockLightColor.REDSTONE
                             : block == Blocks.torch ? null : atlas.lightColor(block, world, wx, wy, wz);
                     lights.add(new Source(wx, wy, wz, level, type, orientation, block.isOpaqueCube(), null, color, 0));
                 }
@@ -467,6 +491,22 @@ final class BlockLights {
         return (blockFlags(block) & FLAG_GT_MACHINE) != 0;
     }
 
+    static boolean isSoulFlameBlock(Block block) {
+        return (blockFlags(block) & FLAG_SOUL_FLAME) != 0;
+    }
+
+    static boolean isEndRodBlock(Block block) {
+        return (blockFlags(block) & FLAG_END_ROD) != 0;
+    }
+
+    static boolean isCampfireBlock(Block block) {
+        return (blockFlags(block) & FLAG_CAMPFIRE) != 0;
+    }
+
+    static boolean isAmethystClusterBlock(Block block) {
+        return (blockFlags(block) & FLAG_AMETHYST_CLUSTER) != 0;
+    }
+
     private static byte blockFlags(Block block) {
         Byte cached = BLOCK_FLAGS.get(block);
         if (cached != null) return cached;
@@ -474,16 +514,38 @@ final class BlockLights {
         for (Class<?> type = block.getClass(); type != null; type = type.getSuperclass()) {
             String name = type.getName();
             if ("ganymedes01.etfuturum.blocks.BlockLantern".equals(name)) flags |= FLAG_LANTERN;
-            else if ("ganymedes01.etfuturum.blocks.BlockSeaLantern".equals(name)) flags |= FLAG_FULL_AREA_LAMP;
+            else if ("ganymedes01.etfuturum.blocks.BlockSeaLantern".equals(name)
+                    || "ganymedes01.etfuturum.blocks.BlockShroomlight".equals(name)
+                    || "ganymedes01.etfuturum.blocks.BlockCopperBulb".equals(name)) flags |= FLAG_FULL_AREA_LAMP;
+            else if ("ganymedes01.etfuturum.blocks.BlockSoulTorch".equals(name)) flags |= FLAG_SOUL_FLAME;
+            else if ("ganymedes01.etfuturum.blocks.BlockEndRod".equals(name)) flags |= FLAG_END_ROD;
+            else if ("ganymedes01.etfuturum.blocks.BlockAmethystCluster".equals(name)) flags |= FLAG_AMETHYST_CLUSTER;
             else if ("gregtech.common.blocks.BlockMachines".equals(name)) flags |= FLAG_GT_MACHINE;
         }
-        if (flags == 0) {
-            String id = Block.blockRegistry.getNameForObject(block);
-            if ("etfuturum:lantern".equalsIgnoreCase(id) || "etfuturum:soul_lantern".equalsIgnoreCase(id)) {
+        String id = Block.blockRegistry != null ? Block.blockRegistry.getNameForObject(block) : null;
+        if (id != null) {
+            String lowerId = id.toLowerCase(java.util.Locale.ROOT);
+            if (lowerId.equals("etfuturum:lantern") || lowerId.equals("etfuturum:soul_lantern")) {
                 flags |= FLAG_LANTERN;
-            } else if ("etfuturum:sea_lantern".equalsIgnoreCase(id)) {
+            }
+            if (lowerId.equals("etfuturum:sea_lantern") || lowerId.equals("etfuturum:shroomlight")
+                    || lowerId.equals("etfuturum:copper_bulb")) {
                 flags |= FLAG_FULL_AREA_LAMP;
-            } else if ("gregtech:gt.blockmachines".equalsIgnoreCase(id)) {
+            }
+            if (lowerId.contains("soul_torch") || lowerId.contains("soul_lantern")
+                    || lowerId.contains("soul_fire") || lowerId.contains("soul_campfire")) {
+                flags |= FLAG_SOUL_FLAME;
+            }
+            if (lowerId.equals("etfuturum:end_rod") || lowerId.endsWith(":end_rod")) {
+                flags |= FLAG_END_ROD;
+            }
+            if (lowerId.contains("campfire")) {
+                flags |= FLAG_CAMPFIRE;
+            }
+            if (lowerId.contains("amethyst_cluster") || lowerId.contains("amethyst_bud")) {
+                flags |= FLAG_AMETHYST_CLUSTER;
+            }
+            if (lowerId.equals("gregtech:gt.blockmachines")) {
                 flags |= FLAG_GT_MACHINE;
             }
         }

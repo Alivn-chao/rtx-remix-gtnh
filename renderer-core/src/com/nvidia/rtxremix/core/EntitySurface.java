@@ -19,6 +19,8 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
         EMISSIVE_CUTOUT,
         /** Calibrated self-lit modded TESR surface (Draconic cores, Botania pylons/mana, GT lasers). */
         MOD_GLOW,
+        /** Additive self-lit modded TESR surface (beams, energy shields, aura nodes, arcane vortices, star coronas). */
+        ADDITIVE_GLOW,
         /** Additive color-emissive enchantment glint overlay offset slightly off the base mesh. */
         ENCHANT_GLINT
     }
@@ -46,16 +48,19 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
         boolean shaded = mode == Mode.STANDARD || mode == Mode.DOUSED;
         boolean beaconEmissive = mode == Mode.EMISSIVE || mode == Mode.EMISSIVE_CUTOUT;
         boolean glint = mode == Mode.ENCHANT_GLINT;
-        boolean emissiveSurface = beaconEmissive || mode == Mode.MOD_GLOW || glint;
-        int alphaOp = (mode == Mode.EMISSIVE || glint) ? InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS : compareOp();
-        int alphaRef = (mode == Mode.EMISSIVE || glint) ? 0 : Math.max(0, alphaReference);
+        boolean additiveGlow = mode == Mode.ADDITIVE_GLOW;
+        boolean emissiveSurface = beaconEmissive || mode == Mode.MOD_GLOW || additiveGlow || glint;
+        int alphaOp = (mode == Mode.EMISSIVE || glint || additiveGlow)
+                ? InstanceInfoBlendEXT.VK_COMPARE_OP_ALWAYS : compareOp();
+        int alphaRef = (mode == Mode.EMISSIVE || glint || additiveGlow) ? 0 : Math.max(0, alphaReference);
         var opaque = MaterialInfoOpaqueEXT.builder()
-                .roughnessConstant(beaconEmissive ? 1.0f : glint ? 0.25f : mode == Mode.MOD_GLOW ? 0.35f : 0.70f)
+                .roughnessConstant(beaconEmissive ? 1.0f : glint ? 0.25f
+                        : (mode == Mode.MOD_GLOW || additiveGlow) ? 0.35f : 0.70f)
                 .alphaTestType(alphaOp)
                 .alphaReferenceValue(alphaRef);
         if (shaded && roughness != 0) opaque.roughnessTexture(roughness).roughnessConstant(1f);
         if (shaded && metallic != 0) opaque.metallicTexture(metallic).metallicConstant(1f);
-        if (glint) {
+        if (glint || additiveGlow) {
             opaque.blendEnabled(true).blendType(MaterialInfoOpaqueEXT.BLEND_TYPE_COLOR_EMISSIVE)
                     .useDrawCallAlphaState(true);
         } else if (mode == Mode.EMISSIVE) {
@@ -67,10 +72,10 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
                 .hash(hash)
                 .albedoTexture(texture)
                 .normalTexture(shaded ? normal : 0L)
-                .filterMode(glint ? 1 : 0);
+                .filterMode((glint || additiveGlow) ? 1 : 0);
         if (emissiveSurface && texture != 0) {
             float intensity = glint ? ENCHANT_GLINT_INTENSITY
-                    : mode == Mode.MOD_GLOW ? MOD_GLOW_INTENSITY : EMISSIVE_SURFACE_INTENSITY;
+                    : (mode == Mode.MOD_GLOW || additiveGlow) ? MOD_GLOW_INTENSITY : EMISSIVE_SURFACE_INTENSITY;
             builder.emissiveTexture(texture)
                     .emissiveIntensity(intensity);
         }
@@ -78,10 +83,12 @@ public record EntitySurface(int alphaReference, boolean blended, Mode mode) {
     }
 
     public InstanceInfoBlendEXT instanceBlend() {
-        if (mode == Mode.ENCHANT_GLINT) {
+        if (mode == Mode.ENCHANT_GLINT || mode == Mode.ADDITIVE_GLOW) {
             var ext = InstanceInfoBlendEXT.textureTimesVertexColor();
             ext.alphaBlendEnabled = 1;
-            ext.srcColorBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
+            ext.srcColorBlendFactor = mode == Mode.ADDITIVE_GLOW
+                    ? InstanceInfoBlendEXT.VK_BLEND_FACTOR_SRC_ALPHA
+                    : InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
             ext.dstColorBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
             ext.srcAlphaBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ZERO;
             ext.dstAlphaBlendFactor = InstanceInfoBlendEXT.VK_BLEND_FACTOR_ONE;
