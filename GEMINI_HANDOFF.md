@@ -4,28 +4,33 @@
 
 ## 2027-01-01 · 任务 A：GTSWN 原生 RTX 同帧单一可见结果、渲染所有权与长存档动画精度（`gemini/gtswn-ownership-fix`，基线 `7c07d35`）
 
-- **工作树与分支**：`D:\workmainGemini\rtx-gtswn-ownership` · 分支 `gemini/gtswn-ownership-fix`（基线 `7c07d35be2e921bd3af636aa7f0a0aa43ed30d97`，独立于 Codex P0 分支与任务 B，未推送、未合并、未改动正式 293 实例）。
-- **追加提交记录（含 Codex 静态审查收尾修复）**：
+- **工作树与分支**：`D:\workmainGemini\rtx-gtswn-ownership` · 分支 `gemini/gtswn-ownership-fix`（基线 `7c07d35be2e921bd3af636aa7f0a0aa43ed30d97`，独立于 Codex P0 分支与已过静审的图集 `#172` 分支 `bbb4e39`，未推送、未合并、未改动正式 293 实例）。
+- **追加提交记录（含两轮 Codex 静态审查收尾修复）**：
   - `e438b6d3f500eb5cf4890f034e4182ed4e7a1edc` — 首轮所有权、预算边界与 `double` 时间精度修复
   - `bb59983a27075d16e3c5f191e9a4d5938fd3d255` — 首轮边界与长存档计时单测
   - `da0aabae7b48d231162f1676e2e99ddd827494db` — 首轮文档记录
-  - `e386db8f4ce42501c166be5f61c76d0134eede0f` — `fix(gtswn)`: 修正 Codex 静态审查指出的 4 项问题（第一人称晚提交防漏画、提前 Pass 0 GPU 条件回退、`RemixMeshStore.Instance#showDoubleSided` + `GtswnBatchCommitter` 整批原子撤销与灯光异常隔离、可选 Mixin `runtimeMissing` 优先阻止历史命中绕过）
-  - `9960abd0c6d933a290e880fb6fba3d09c05ade13` — `test(gtswn)`: 新增状态序列与可注入调用链单测（真实 `RemixMeshStore` + 假后端覆盖全部 7 类场景与回滚失败不吞异常）
-  - 最新文档提交见 `git log -n 1`
-- **Codex 静态审查 4 项收尾修复详情**：
-  1. **第一人称晚提交防漏画**：`RemixSession.renderGtswnBatch` 在 `RenderWorldLastEvent` 时若本帧尚未提交（第一人称可见手部路径，后续 `checkpointBeforeHand` + `EntityRenderer.renderHand` 会清空宿主世界深度且无跨出口深度恢复路径），不再保存延迟回放队列或依赖跨帧 `gtswnLateCompositeFaulted`，而是立即在当前完好世界深度/矩阵下执行原宿主绘制并调用 `gtswnWireless.forceHostFallbackForFrame(kind)` 禁止该批本帧原生几何；同步移除 `gtswnHandDepthCleared`、`gtswnLateCompositeFaulted` 与延迟回放队列。
-  2. **提前 Pass 0 GPU 条件回退**：`RemixSession.compositeOpaque` 拆分为 `gtswnPass0CandidateThisFrame`（Pass 0 发出查询）与 `gtswnCompositedThisFrame`（`drawTerrain` 同步合成完成）。Pass 0 路径下 `GtswnOwnershipPolicy.HostDecision.RUN_HOST_UNDER_PASS0_FALLBACK` 将宿主回调包入既有 `composite.drawPass0Fallback(pass0Target, hostDraw)`（`GL_QUERY_WAIT_INVERTED` 无阻塞 GPU 判定），0 样本时由 GPU 自动执行宿主绘制，目标失配时退回无条件宿主绘制；不改动 `TerrainComposite` 或任何 P0 策略。
-  3. **整批原子回滚与灯光异常隔离**：`RemixMeshStore.Instance` 增加 `showDoubleSided`（转发 `doubleSided=1` 至 `sceneInstanceAdd`/`sceneInstanceUpdate`）；新增 `GtswnBatchCommitter` 对 `LINK_NODES` 与 `QUANTUM_PARTICLES` 分别独立提交，任一中间 draw 抛错时逆序 `close()` 撤销同批已添加的原生实例，对已提交网格调用 `retire()`、未提交网格调用 `discard()`（绝不对已提交网格调 `discard()`，亦不吞回滚异常；若撤销本身失败则抛出 `PartialRollbackException`）；第二批失败不影响第一批，灯光 `reconcileLights` 异常与几何完全隔离。
-  4. **可选 Mixin 失效标记**：`GtswnOwnershipPolicy.isMixinVerified` 与 `GtswnBatchCommitter.MixinTracker` 改为优先检查 `runtimeMissing`；一旦发现回调缺失，禁止由历史 `observedEver` 或反射方法名绕过，直至真正再次收到该批 Mixin 回调才清除标志并恢复。
-- **仍有限制的场景**：
-  - 在第一人称可见手部且未命中提前 Pass 0 的帧上（`wantsStockHand == true` 且提交延后至 `afterFirstPersonItem`），为确保绝对不漏画、不叠画且不修改 P0 合成/清深度策略，GTSWN 几何本帧主动走宿主路径（单次宿主可见，彩色解析光可独立保留）；提前 Pass 0（含 GPU 条件回退）、第三人称 / F1 隐藏手部（`beforeRenderLast`）与即时实体提交路径正常使用原生 RTX 几何，并在条件满足后的下一帧自动恢复。
-  - 若运行期间原生 `sceneInstanceRemove` 自身抛错（`PartialRollbackException`），代表原生运行时撤销接口异常，对应异常会上报日志并触发该 pass 安全降级而非伪造回滚成功。
-- **回退条件与开关**：`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全停用原生 GTSWN 通道；单批超限（`128/129` 节点、`24/25` 变体、共享 `512/513` 立方体）、贴图更新失败、网格上传/提交失败、可选 Mixin 未命中、第一人称未提交路径、换世界或资源重载均自动按批次同帧回退宿主并在下一帧恢复。
-- **本轮验证状态与待验证清单（本轮按要求未运行编译、测试与游戏）**：
-  - 已完成：源码静态审查、字节码对照（确认 `gtswn-v2.2.31.jar` 的 `LinkNodeVisualHandler.render` 与 `QuantumVoxelParticleHandler.render` 无 FBO/Query/Clear 调用，适合 `glBeginConditionalRender`）、`git diff --check`。
+  - `e386db8f4ce42501c166be5f61c76d0134eede0f` — `fix(gtswn)`: 第一人称晚提交改一次宿主、提前 Pass 0 GPU 条件绘制、`RemixMeshStore.Instance#showDoubleSided` 原子回滚与灯光隔离、可选 Mixin `runtimeMissing` 优先
+  - `9960abd0c6d933a290e880fb6fba3d09c05ade13` — `test(gtswn)`: 状态序列与可注入调用链单测
+  - `ae00301c8de2dec1f725f28bdaf6f65fc42cc763` — 第二轮文档记录
+  - 合入前最终收尾提交（见 `git log -n 3`）：修正 `sceneInstanceRemove` / `retireActive` / `discardStaged` 失败时提前清空追踪列表导致实例与网格失踪的问题；新增 `GtswnBatchCommitter.CleanupGuard`（仅在单条释放成功后移除追踪，失败项保留强引用与有界自动重试 `MAX_AUTO_CLEANUP_RETRIES = 3`，显式 `clearWorld`/`releaseTextures`/`close` 仍执行清理，不重复销毁成功项，保留原始与次级清理异常防 `discardStaged` 掩盖 `PartialRollbackException`）；未证明原生残留清除前通过 `worldFrame.invalidate()` + `composite.resetCoverage()` 及 `RemixSession` 帧采集守卫阻止含旧实例的原生帧继续提交/合成，同时不因单次可恢复失败永久关闭全部 RTX；同步在 `GtswnWirelessPass.prepareFrame` 为已强制走宿主的批次提前跳过纯几何粒子采集与变体分组（保留解析光节点与 `quantumLights`，不影响另一批与 512 共用预算）；补齐 4 组失败注入调用链单测（连续两次 remove 失败后恢复、正常换帧退役多实例单点失败、清理已提交批次与丢弃另一批同时抛错、持续失败有界重试并支持最终关闭清理）。
+- **Codex 静态审查收尾修复详情**：
+  1. **第一人称晚提交防漏画**：`RemixSession.renderGtswnBatch` 在 `RenderWorldLastEvent` 时若本帧尚未提交（第一人称可见手部路径），立即在当前完好世界深度/矩阵下执行原宿主绘制并调用 `gtswnWireless.forceHostFallbackForFrame(kind)` 禁止该批本帧原生几何；`prepareFrame` 对已确定只能走宿主的批次提前跳过纯几何粒子采集与 `nodesByVariant`/`neededNewVariants` 分组（仍收集解析光所需节点与 `quantumLights`），减少无用 CPU 准备（不作为实测 GPU 重复绘制统计）。
+  2. **提前 Pass 0 GPU 条件回退**：`RemixSession.compositeOpaque` 拆分为 `gtswnPass0CandidateThisFrame` 与 `gtswnCompositedThisFrame`，Pass 0 经既有 `composite.drawPass0Fallback(pass0Target, hostDraw)`（`GL_QUERY_WAIT_INVERTED` 无阻塞 GPU 判定）回退，目标失配时无条件宿主绘制；不改动 `TerrainComposite` 或 P0 策略。
+  3. **实例删除失败保追踪、异常保留与帧中止安全方案**：
+     - `GtswnBatchCommitter.retireActive`、`discardStaged` 与 `commitBatch` 改为逐项先关实例再退网格，**仅在每项释放成功后移除追踪记录**，已成功释放项绝不重复删除/销毁，失败项保留强引用在 `activeInstances`/`activeMeshes`/`staged*Draws`；`publishBatches` 捕获 `retireActive` 失败与 `PartialRollbackException` 时经 `discardStagedSuppressing` 将次级清理异常挂入 `addSuppressed`，绝不掩盖原始异常。
+     - `GtswnWirelessPass.clearWorld`/`releaseTextures`/`close` 与 `VariantAsset.tryRelease` 改用 `SceneCleanup.runAll` 与仅成功清零语义（未闭材质的变体移入 `retiredVariants` 并单次释放离堆缓冲，防止重用已释放缓冲或丢失句柄）。
+     - 当 `cleanupGuard.hasUnremovedInstances()` 为真（无法证明原生实例已从 RTX 场景清除）时，`RemixSession.publishEntities` 立即调用 `worldFrame.invalidate()` + `composite.resetCoverage()` 中止当帧提交与合成（阻止地形继续推动 `RendererFrameCoordinator.renderScene` 提交含残留实例的画面），后续帧在 `beginWorldFrame` → `gtswnWireless.beginFrame()` 进行最多 `MAX_AUTO_CLEANUP_RETRIES = 3` 次有界重试，期间 `render` 与 `beginTerrainAssessment` 跳过原生采集让宿主完整绘制（无逐帧阻塞查询、无无限重试、不因可恢复失败永久关闭全部 RTX）；重试成功后自动恢复，若耗尽自动重试则停止逐帧重试并保留强引用，待显式换世界、资源重载、停用或最终 `close()` 时再行清理。
+  4. **可选 Mixin 失效标记**：`GtswnOwnershipPolicy.isMixinVerified` 与 `GtswnBatchCommitter.MixinTracker` 优先检查 `runtimeMissing`，发现回调缺失后禁止历史命中或反射绕过，直到再次真实收到回调才恢复。
+- **失败期间可见结果与仍有限制的场景**：
+  - **可恢复的单次/连续两次 `sceneInstanceRemove` 失败期间**：失败当帧经 `worldFrame.invalidate()` 中止原生提交与合成（若当帧为 Pass 0 / Forge / 全彩宿主帧则当帧即为完整宿主画面；若当帧已走 Angelica `DEPTH_ONLY` 地形掩码则当帧退回当前宿主缓冲并立即 `resetCoverage()`，下一帧起均以完整全彩宿主绘制），绝不将残留原生 GTSWN 实例与宿主回退叠加合成；一旦后续帧边界重试成功，立即可无重启恢复完整 RTX 与 GTSWN。
+  - **持续 `sceneInstanceRemove` 失败（超过 3 次有界自动重试）**：停止逐帧重试，保持完整全彩宿主绘制并阻止含残留实例的原生提交，强引用句柄保留至换世界 / 重载 / 停用 / 关闭时显式重试释放。
+  - **第一人称可见手部且未命中提前 Pass 0 的帧**：因 `EntityRenderer.renderHand` 必然在最终提交前清空宿主世界深度且不改动 P0 深度策略，GTSWN 几何走安全宿主路径（单次宿主可见，彩色解析光可独立保留）；提前 Pass 0、第三人称 / F1 隐藏手部与即时实体提交路径正常使用原生 RTX 几何并在下一帧自动恢复。
+- **回退条件与开关**：`-Drtxremix.gtnh.disableGtswnVisuals=true` 可完全停用原生 GTSWN 通道；单批超限（`128/129` 节点、`24/25` 变体、共享 `512/513` 立方体）、贴图更新失败、网格上传/提交失败（正常回滚成功仍仅按批次回退）、可选 Mixin 未命中、第一人称未提交路径、换世界或资源重载均自动按批次同帧回退宿主并在下一帧恢复。
+- **本轮验证状态与待验证清单（本轮按要求仅做源码路径分析、回归用例编写与 `git diff --check`，未运行编译、自动化测试与游戏）**：
+  - 已完成：源码静态审查、`remix_c.h` / `RemixAPI.sceneInstanceRemove` / `RemixMeshStore` / `RendererFrameCoordinator` / `RemixSession` 调用链逐行核对与 `git diff --check`。
   - **待 Codex 复核并执行**：
-    1. **JVM 单测**：运行 `:renderer-core:test` 与 `test`，重点核对 `GtswnOwnershipPolicyTest`（含第一人称清深度后提交失败、提前 Pass 0 零样本/非零样本/目标失配、第 2 个 draw 失败、第 2 批失败、灯光失败、命中过又缺失的可选 Mixin、回滚失败不吞异常与下一帧恢复）及 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds`。
-    2. **实机验证**：GTNH 2.9.3（含 `gtswn-v2.2.31.jar`）下分别测试提前 Pass 0（含触发 0 样本回退与正常非零样本）、第一人称可见手部（确认单次宿主绘制且即使晚提交失败也不漏画）、F1 隐藏手部/第三人称（确认单次 RTX 原生绘制）、超限边界（128/129、24/25、512/513）、`F3+T` 资源重载、切维度与高世界时间（≥ `40_000_000L` tick）脉冲平滑度。
+    1. **JVM 单测**：运行 `:renderer-core:test` 与 `test`，重点核对 `GtswnOwnershipPolicyTest`（含新增 4 组失败注入用例：连续两次 `remove` 失败后恢复、正常换帧退役多实例单点失败、清理已提交批次与丢弃另一批同时抛错、持续失败有界重试及显式关闭释放）及 `GtswnWirelessVisualMathTest#preservesSubTickAnimationPrecisionInLongRunningWorlds`。
+    2. **实机验证**：GTNH 2.9.3（含 `gtswn-v2.2.31.jar`）下验证提前 Pass 0（含 0 样本与非 0 样本）、第一人称可见手部、F1/第三人称、超限边界、`F3+T` 资源重载、切维度与高世界时间（≥ `40_000_000L` tick）脉冲平滑度。
 
 ## 2026-12-27 · P0-3 扩大 RTX 整帧直出与渲染所有权（`gemini/p0-optics-ownership`，基线 `2ff4391`）
 
