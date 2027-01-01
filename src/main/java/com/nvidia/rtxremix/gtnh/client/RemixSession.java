@@ -726,7 +726,12 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         firstPersonState = "not-reached";
     }
 
+    private boolean hasGtswnNativeRemnants() {
+        return gtswnWireless != null && gtswnWireless.hasUnremovedNativeInstances();
+    }
+
     void render(Minecraft minecraft, float partialTicks, boolean translucentHookSeen) {
+        if (hasGtswnNativeRemnants()) return;
         var frame = new OpaqueInput(minecraft, partialTicks, translucentHookSeen, SAME_FRAME_SCENE);
         if (frame.sameFrame()) worldFrame.beginOpaqueCapture(this, frame);
         else worldFrame.renderOpaque(this, frame);
@@ -898,7 +903,7 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     }
 
     private boolean beginTerrainAssessment(Minecraft game) {
-        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted) return false;
+        if (!Float.isFinite(primaryTerrainTicks) || primaryTerrainAttempted || hasGtswnNativeRemnants()) return false;
         primaryTerrainAttempted = true;
         if (distantTerrain) composite.markDistantTerrain(currentCompositeTarget(game.getFramebuffer()));
         return RemixClient.canCheckpointWorldRaster()
@@ -1445,6 +1450,11 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
         if (gtswnWireless != null) {
             gtswnWirelessQuads = gtswnWireless.publish(frame.minecraft(), camera, frame.partialTicks(),
                     !gtswnRenderLastReached);
+            if (gtswnWireless.hasUnremovedNativeInstances()) {
+                worldFrame.invalidate();
+                composite.resetCoverage();
+                return 0;
+            }
         }
         if (rainSurfaces != null && !rainSurfacesFailed) {
             try {

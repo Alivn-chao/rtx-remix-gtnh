@@ -12,6 +12,7 @@ import com.nvidia.rtxremix.core.RemixMeshStore.Instance;
 import com.nvidia.rtxremix.core.RemixMeshStore.Mesh;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.BiConsumer;
 
@@ -26,12 +27,165 @@ import java.util.function.BiConsumer;
  */
 public final class GtswnBatchCommitter {
 
+    /** Maximum automatic per-frame cleanup retries after an instance/mesh teardown failure. */
+    public static final int MAX_AUTO_CLEANUP_RETRIES = 3;
+
     public record StagedDraw(Mesh mesh, long blendPtr, int quadCount) {}
 
-    /** Raised when a mid-batch failure also fails to remove an already-added native instance. */
+    /** Raised when a mid-batch rollback or active-instance retirement fails to clear native state. */
     public static final class PartialRollbackException extends RuntimeException {
         public PartialRollbackException(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * Tracks unremoved native instances and failed mesh disposals across frames with bounded
+     * automatic retries while keeping strong references for explicit lifecycle cleanup
+     * ({@code clearWorld}, {@code releaseTextures}, {@code close}).
+     */
+    public static final class CleanupGuard {
+        private final int maxAutoRetries;
+        private boolean unremovedInstancesPending;
+        private boolean cleanupRetryPending;
+        private int autoRetryCount;
+        private boolean retriesExhaustedLogged;
+
+        public CleanupGuard() {
+            this(MAX_AUTO_CLEANUP_RETRIES);
+        }
+
+        public CleanupGuard(int maxAutoRetries) {
+            if (maxAutoRetries < 0) {
+                throw new IllegalArgumentException("maxAutoRetries must be >= 0");
+            }
+            this.maxAutoRetries = maxAutoRetries;
+        }
+
+        /**
+         * Returns {@code true} while at least one native GTSWN {@link Instance} failed removal
+         * and may still be live in the RTX scene; callers must not submit/composite native frames
+         * as a clean host fallback until this returns {@code false}.
+         */
+        public boolean hasUnremovedInstances() {
+            return unremovedInstancesPending;
+        }
+
+        public boolean isCleanupRetryPending() {
+            return cleanupRetryPending;
+        }
+
+        public int autoRetryCount() {
+            return autoRetryCount;
+        }
+
+        public boolean isAutoRetryExhausted() {
+            return cleanupRetryPending && autoRetryCount >= maxAutoRetries;
+        }
+
+        public boolean shouldLogExhausted() {
+            if (!isAutoRetryExhausted() || retriesExhaustedLogged) return false;
+            retriesExhaustedLogged = true;
+            return true;
+        }
+
+        /** Records a rollback or retirement failure from the current frame. */
+        public void recordFailure(
+                List<Instance> activeInstances,
+                List<Mesh> activeMeshes,
+                List<StagedDraw> stagedLink,
+                List<StagedDraw> stagedQuantum) {
+            if (!activeInstances.isEmpty()) {
+                unremovedInstancesPending = true;
+            }
+            cleanupRetryPending = unremovedInstancesPending
+                    || (activeInstances.isEmpty() && !activeMeshes.isEmpty())
+                    || !stagedLink.isEmpty()
+                    || !stagedQuantum.isEmpty();
+        }
+
+        /** Records a failed discard of unpublished staged draws when no native instances are stranded. */
+        public void recordStagedCleanupFailure() {
+            cleanupRetryPending = true;
+        }
+
+        /**
+         * Runs at the start of a frame: on a healthy frame discards any leftover unpublished staged
+         * draws without touching healthy previous-frame instances; when a cleanup failure is pending,
+         * executes at most one bounded retry up to {@code maxAutoRetries} frames.
+         *
+         * @return the cleanup failure if the attempt threw, or {@code null} when clean or skipped
+         *         because automatic retries are exhausted
+         */
+        public Throwable retryAtFrameBoundary(
+                List<Instance> activeInstances,
+                List<Mesh> activeMeshes,
+                List<StagedDraw> stagedLink,
+                List<StagedDraw> stagedQuantum) {
+            if (!unremovedInstancesPending && !cleanupRetryPending) {
+                Throwable failure = null;
+                failure = discardStagedCollecting(stagedLink, failure);
+                failure = discardStagedCollecting(stagedQuantum, failure);
+                if (failure != null) {
+                    cleanupRetryPending = !stagedLink.isEmpty() || !stagedQuantum.isEmpty();
+                }
+                return failure;
+            }
+            if (autoRetryCount >= maxAutoRetries) {
+                return null;
+            }
+            autoRetryCount++;
+            Throwable failure = null;
+            if (unremovedInstancesPending || (activeInstances.isEmpty() && !activeMeshes.isEmpty())) {
+                try {
+                    retireActive(activeInstances, activeMeshes);
+                } catch (RuntimeException | LinkageError error) {
+                    failure = combineFailure(failure, error);
+                }
+            }
+            failure = discardStagedCollecting(stagedLink, failure);
+            failure = discardStagedCollecting(stagedQuantum, failure);
+            if (activeInstances.isEmpty()) {
+                unremovedInstancesPending = false;
+            }
+            boolean pendingMeshes = activeInstances.isEmpty() && !activeMeshes.isEmpty();
+            boolean pendingStaged = !stagedLink.isEmpty() || !stagedQuantum.isEmpty();
+            cleanupRetryPending = unremovedInstancesPending || pendingMeshes || pendingStaged;
+            if (!cleanupRetryPending && failure == null) {
+                autoRetryCount = 0;
+                retriesExhaustedLogged = false;
+            }
+            return failure;
+        }
+
+        /**
+         * Explicit lifecycle teardown ({@code clearWorld}, {@code releaseTextures}, {@code close}):
+         * always attempts to release remaining tracked instances, meshes, and staged draws even if
+         * per-frame automatic retries were exhausted, updating state and rethrowing any failure.
+         */
+        public void cleanupExplicitly(
+                List<Instance> activeInstances,
+                List<Mesh> activeMeshes,
+                List<StagedDraw> stagedLink,
+                List<StagedDraw> stagedQuantum) {
+            Throwable failure = null;
+            try {
+                retireActive(activeInstances, activeMeshes);
+            } catch (RuntimeException | LinkageError error) {
+                failure = combineFailure(failure, error);
+            }
+            failure = discardStagedCollecting(stagedLink, failure);
+            failure = discardStagedCollecting(stagedQuantum, failure);
+            unremovedInstancesPending = !activeInstances.isEmpty();
+            cleanupRetryPending = unremovedInstancesPending
+                    || !activeMeshes.isEmpty()
+                    || !stagedLink.isEmpty()
+                    || !stagedQuantum.isEmpty();
+            if (!cleanupRetryPending) {
+                autoRetryCount = 0;
+                retriesExhaustedLogged = false;
+            }
+            rethrow(failure);
         }
     }
 
@@ -168,36 +322,43 @@ public final class GtswnBatchCommitter {
             staged.clear();
             return totalQuads;
         } catch (RuntimeException | LinkageError failure) {
-            RuntimeException rollbackError = null;
+            Throwable rollbackError = null;
             for (int i = batchInstances.size() - 1; i >= 0; i--) {
                 var instance = batchInstances.get(i);
                 try {
                     instance.close();
-                } catch (RuntimeException closeError) {
+                } catch (RuntimeException | LinkageError closeError) {
                     activeInstances.add(instance);
-                    if (rollbackError == null) rollbackError = closeError;
-                    else rollbackError.addSuppressed(closeError);
+                    rollbackError = combineFailure(rollbackError, closeError);
                 }
             }
-            for (int i = 0, n = staged.size(); i < n; i++) {
-                Mesh mesh = staged.get(i).mesh();
-                if (!mesh.available()) continue;
-                boolean wasSubmitted = i < submittedMeshes.size();
+            int submittedCount = submittedMeshes.size();
+            int index = 0;
+            Iterator<StagedDraw> stagedIt = staged.iterator();
+            while (stagedIt.hasNext()) {
+                Mesh mesh = stagedIt.next().mesh();
+                boolean wasSubmitted = index++ < submittedCount;
                 try {
-                    if (wasSubmitted) {
-                        mesh.retire();
-                    } else {
-                        mesh.discard();
+                    if (mesh.available()) {
+                        if (wasSubmitted) {
+                            mesh.retire();
+                        } else {
+                            mesh.discard();
+                        }
                     }
-                } catch (RuntimeException cleanupError) {
-                    activeMeshes.add(mesh);
-                    if (rollbackError == null) rollbackError = cleanupError;
-                    else rollbackError.addSuppressed(cleanupError);
+                    stagedIt.remove();
+                } catch (RuntimeException | LinkageError cleanupError) {
+                    if (wasSubmitted) {
+                        activeMeshes.add(mesh);
+                        stagedIt.remove();
+                    }
+                    rollbackError = combineFailure(rollbackError, cleanupError);
                 }
             }
-            staged.clear();
             if (rollbackError != null) {
-                failure.addSuppressed(rollbackError);
+                if (rollbackError != failure) {
+                    failure.addSuppressed(rollbackError);
+                }
                 throw new PartialRollbackException(
                         "Failed to roll back partially committed GTSWN native batch", failure);
             }
@@ -209,6 +370,10 @@ public final class GtswnBatchCommitter {
      * Publishes both GTSWN batches independently and reconciles analytic lights in an isolated
      * error boundary so neither a second-batch draw failure nor a lighting exception can wipe out
      * an already-committed geometry batch.
+     *
+     * <p>If retiring previous active instances fails or a mid-batch rollback fails, any remaining
+     * unpublished staged draws are still cleaned up while preserving both the primary failure and
+     * any secondary cleanup exception via {@link Throwable#addSuppressed(Throwable)}.</p>
      */
     public static PublishOutcome publishBatches(
             RemixMeshStore store,
@@ -224,7 +389,16 @@ public final class GtswnBatchCommitter {
             List<StagedDraw> stagedQuantumDraws,
             Runnable reconcileLights,
             BiConsumer<String, RuntimeException> onTransientError) {
-        retireActive(activeInstances, activeMeshes);
+        try {
+            retireActive(activeInstances, activeMeshes);
+        } catch (RuntimeException | LinkageError retireFailure) {
+            var wrapped = new PartialRollbackException(
+                    "Failed to retire previous GTSWN native instances before publishing next frame",
+                    retireFailure);
+            discardStagedSuppressing(stagedLinkDraws, wrapped);
+            discardStagedSuppressing(stagedQuantumDraws, wrapped);
+            throw wrapped;
+        }
 
         int totalQuads = 0;
         boolean linkSubmitted = false;
@@ -235,7 +409,7 @@ public final class GtswnBatchCommitter {
                 linkSubmitted = true;
                 linkReason = RejectReason.NONE;
             } catch (PartialRollbackException rollbackFailure) {
-                discardStaged(stagedQuantumDraws);
+                discardStagedSuppressing(stagedQuantumDraws, rollbackFailure);
                 throw rollbackFailure;
             } catch (RuntimeException error) {
                 linkSubmitted = false;
@@ -243,7 +417,11 @@ public final class GtswnBatchCommitter {
                 if (onTransientError != null) onTransientError.accept("link-commit", error);
             }
         } else {
-            discardStaged(stagedLinkDraws);
+            try {
+                discardStaged(stagedLinkDraws);
+            } catch (RuntimeException error) {
+                if (onTransientError != null) onTransientError.accept("link-discard", error);
+            }
             if (linkReadyToCommit && linkReason == RejectReason.NONE) {
                 linkReason = RejectReason.MESH_UPLOAD_FAILED;
             }
@@ -257,7 +435,6 @@ public final class GtswnBatchCommitter {
                 quantumSubmitted = true;
                 quantumReason = RejectReason.NONE;
             } catch (PartialRollbackException rollbackFailure) {
-                discardStaged(stagedQuantumDraws);
                 throw rollbackFailure;
             } catch (RuntimeException error) {
                 quantumSubmitted = false;
@@ -265,7 +442,11 @@ public final class GtswnBatchCommitter {
                 if (onTransientError != null) onTransientError.accept("quantum-commit", error);
             }
         } else {
-            discardStaged(stagedQuantumDraws);
+            try {
+                discardStaged(stagedQuantumDraws);
+            } catch (RuntimeException error) {
+                if (onTransientError != null) onTransientError.accept("quantum-discard", error);
+            }
             if (quantumReadyToCommit && quantumReason == RejectReason.NONE) {
                 quantumReason = RejectReason.MESH_UPLOAD_FAILED;
             }
@@ -339,41 +520,91 @@ public final class GtswnBatchCommitter {
         return true;
     }
 
-    /** Removes every active scene instance first, then retires every active mesh. */
+    /**
+     * Removes every active scene instance first, then retires every active mesh, removing each
+     * tracked handle only after its release succeeds so failed instances and pinned meshes remain
+     * strongly referenced for subsequent retry without ever re-releasing already-freed items.
+     */
     public static void retireActive(List<Instance> activeInstances, List<Mesh> activeMeshes) {
-        var actions = new ArrayList<Runnable>(activeInstances.size() + activeMeshes.size());
+        Throwable failure = null;
         for (int i = activeInstances.size() - 1; i >= 0; i--) {
             Instance instance = activeInstances.get(i);
-            actions.add(instance::close);
+            try {
+                instance.close();
+                activeInstances.remove(i);
+            } catch (RuntimeException | LinkageError error) {
+                failure = combineFailure(failure, error);
+            }
         }
-        activeInstances.clear();
-        for (int i = 0, n = activeMeshes.size(); i < n; i++) {
-            Mesh mesh = activeMeshes.get(i);
-            actions.add(() -> {
-                if (mesh.available()) mesh.retire();
-            });
+        Iterator<Mesh> meshIt = activeMeshes.iterator();
+        while (meshIt.hasNext()) {
+            Mesh mesh = meshIt.next();
+            try {
+                if (mesh.available()) {
+                    mesh.retire();
+                }
+                meshIt.remove();
+            } catch (RuntimeException | LinkageError error) {
+                failure = combineFailure(failure, error);
+            }
         }
-        activeMeshes.clear();
-        if (!actions.isEmpty()) {
-            SceneCleanup.runAll(actions.toArray(Runnable[]::new));
+        rethrow(failure);
+    }
+
+    /**
+     * Discards unpublished staged meshes cleanly, removing each tracked entry only after
+     * {@link Mesh#discard()} succeeds so failed disposals remain tracked for retry.
+     */
+    public static void discardStaged(List<StagedDraw> staged) {
+        if (staged.isEmpty()) return;
+        Throwable failure = null;
+        for (int i = staged.size() - 1; i >= 0; i--) {
+            Mesh mesh = staged.get(i).mesh();
+            try {
+                if (mesh.available()) {
+                    mesh.discard();
+                }
+                staged.remove(i);
+            } catch (RuntimeException | LinkageError error) {
+                failure = combineFailure(failure, error);
+            }
+        }
+        rethrow(failure);
+    }
+
+    /**
+     * Discards unpublished staged draws while attaching any secondary cleanup failure as a
+     * suppressed exception on {@code primaryFailure}, never masking the original failure.
+     */
+    public static void discardStagedSuppressing(List<StagedDraw> staged, Throwable primaryFailure) {
+        if (staged.isEmpty()) return;
+        try {
+            discardStaged(staged);
+        } catch (RuntimeException | LinkageError cleanupError) {
+            if (primaryFailure != null && cleanupError != primaryFailure) {
+                primaryFailure.addSuppressed(cleanupError);
+            }
         }
     }
 
-    /** Discards unpublished staged meshes cleanly. */
-    public static void discardStaged(List<StagedDraw> staged) {
-        if (staged.isEmpty()) return;
-        var meshes = new ArrayList<Mesh>(staged.size());
-        for (int i = 0, n = staged.size(); i < n; i++) {
-            meshes.add(staged.get(i).mesh());
+    private static Throwable discardStagedCollecting(List<StagedDraw> staged, Throwable existing) {
+        if (staged.isEmpty()) return existing;
+        try {
+            discardStaged(staged);
+            return existing;
+        } catch (RuntimeException | LinkageError cleanupError) {
+            return combineFailure(existing, cleanupError);
         }
-        staged.clear();
-        var actions = new ArrayList<Runnable>(meshes.size());
-        for (int i = 0, n = meshes.size(); i < n; i++) {
-            Mesh mesh = meshes.get(i);
-            actions.add(() -> {
-                if (mesh.available()) mesh.discard();
-            });
-        }
-        SceneCleanup.runAll(actions.toArray(Runnable[]::new));
+    }
+
+    private static Throwable combineFailure(Throwable existing, Throwable next) {
+        if (existing == null) return next;
+        if (existing != next) existing.addSuppressed(next);
+        return existing;
+    }
+
+    private static void rethrow(Throwable failure) {
+        if (failure instanceof RuntimeException error) throw error;
+        if (failure instanceof LinkageError error) throw error;
     }
 }
