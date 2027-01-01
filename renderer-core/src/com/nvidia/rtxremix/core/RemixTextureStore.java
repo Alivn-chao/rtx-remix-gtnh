@@ -53,6 +53,15 @@ public final class RemixTextureStore {
         live.remove(handle);
     }
 
+    public boolean isLive(long handle) {
+        return live.containsKey(handle);
+    }
+
+    public int referenceCount(long handle) {
+        var texture = live.get(handle);
+        return texture == null ? 0 : texture.references;
+    }
+
     void clear() {
         SceneCleanup.runAll(live.keySet().stream().map(handle -> (Runnable) () -> destroy(handle))
                 .toArray(Runnable[]::new));

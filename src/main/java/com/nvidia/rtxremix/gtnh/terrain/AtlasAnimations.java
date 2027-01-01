@@ -68,6 +68,7 @@ public final class AtlasAnimations {
     private long updates;
     private long pbrUpdates;
     private long skippedDuplicateUpdates;
+    private long bindGeneration;
     private boolean failed;
 
     public AtlasAnimations(RemixAPI api) {
@@ -166,7 +167,7 @@ public final class AtlasAnimations {
         }
         int bytes = pixels * Integer.BYTES;
         if (pendingBytes - previousBytes + bytes > MAX_BYTES) return;
-        pending.put(key, new Region(x, y, width, height, Arrays.copyOf(argb, pixels), fingerprint));
+        pending.put(key, new Region(x, y, width, height, Arrays.copyOf(argb, pixels), fingerprint, bindGeneration));
         pendingBytes += bytes - previousBytes;
     }
 
@@ -224,6 +225,17 @@ public final class AtlasAnimations {
 
     public void flush() {
         if (pending.isEmpty()) return;
+        if (texture == 0 || failed) {
+            pending.clear();
+            pendingBytes = 0;
+            return;
+        }
+        long flushGeneration = bindGeneration;
+        pending.values().removeIf(region -> region.generation() != flushGeneration);
+        if (pending.isEmpty()) {
+            pendingBytes = 0;
+            return;
+        }
         try {
             int totalPixelBytes = 0;
             int totalIndicatorBytes = 0;
@@ -631,8 +643,10 @@ public final class AtlasAnimations {
     }
 
     public void invalidate() {
+        bindGeneration++;
         renderThread = null;
         itemSprites = null;
+        atlas = 0;
         texture = 0;
         emission = 0;
         normal = 0;
@@ -640,6 +654,12 @@ public final class AtlasAnimations {
         metallic = 0;
         heightTex = 0;
         sssThickness = 0;
+        width = 0;
+        height = 0;
+        targetWidth = 0;
+        targetHeight = 0;
+        columns = 0;
+        failed = false;
         indicators = Map.of();
         animatedPbr = Map.of();
         animatedAutoPbr = Map.of();
@@ -672,5 +692,6 @@ public final class AtlasAnimations {
 
     private record TileFingerprint(int width, int height, long hashA, long hashB, FrameSampling sampling) {}
 
-    private record Region(int x, int y, int width, int height, int[] argb, TileFingerprint fingerprint) {}
+    private record Region(int x, int y, int width, int height, int[] argb, TileFingerprint fingerprint,
+            long generation) {}
 }

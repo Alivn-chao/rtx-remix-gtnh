@@ -6,6 +6,7 @@ import com.nvidia.rtxremix.TexturePurpose;
 import com.nvidia.rtxremix.core.AutoPbrClassifier;
 import com.nvidia.rtxremix.core.GtnhModLightCatalog;
 import com.nvidia.rtxremix.core.OctahedralNormal;
+import com.nvidia.rtxremix.core.PersistentTextures;
 import com.nvidia.rtxremix.core.RemixTextureStore;
 import com.nvidia.rtxremix.core.SceneCleanup;
 import com.nvidia.rtxremix.gtnh.mixin.TextureMapAccessor;
@@ -96,6 +97,7 @@ public final class AtlasMaterials implements AutoCloseable {
     private static final int MIN_POM_SPRITE_SIZE = Math.max(16, Math.min(MAX_POM_SPRITE_SIZE,
             Integer.getInteger("rtxremix.gtnh.pomMinSpriteSize", DEFAULT_MIN_POM_SPRITE_SIZE)));
     private final RemixTextureStore textures;
+    private final PersistentTextures persistentTextures;
     private final Map<Long, IndicatorTile> animatedIndicators = new HashMap<>();
     private final Map<Long, AnimatedPbrTile> animatedPbrTiles = new HashMap<>();
     private final Map<Long, AnimatedAutoPbrTile> animatedAutoPbrTiles = new HashMap<>();
@@ -122,7 +124,12 @@ public final class AtlasMaterials implements AutoCloseable {
     private boolean plainStaticStone;
 
     AtlasMaterials(RemixTextureStore textures) {
+        this(textures, null);
+    }
+
+    AtlasMaterials(RemixTextureStore textures, PersistentTextures persistentTextures) {
         this.textures = textures;
+        this.persistentTextures = persistentTextures;
     }
 
     /** Reuse the level-zero RGBA readback and channel encoder. No terrain lamps, decals or AO writes. */
@@ -386,29 +393,33 @@ public final class AtlasMaterials implements AutoCloseable {
             if (authored == 0 && generated == 0 && indicators == 0) return;
             if (pixels.normal != null) {
                 // RG8_UNORM + NORMAL_OTH halves normal-atlas VRAM and enables live updateTextureFromMemory patching.
-                normal = upload(pixels.normal, width, height, nextHash.getAsLong(), TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
+                normal = uploadBlockChannel(PersistentTextures.ATLAS_NORMAL, pixels.normal, width, height,
+                        nextHash.getAsLong(), TextureFormat.RG8_UNORM, TexturePurpose.NORMAL_OTH);
             }
             if (pixels.heightMap != null) {
                 pixels.normalizeHeightDepths(maxHeightUvScale);
                 normalizeAnimatedHeightTiles(maxHeightUvScale);
-                this.height = upload(pixels.heightMap, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.HEIGHTMAP);
+                this.height = uploadBlockChannel(PersistentTextures.ATLAS_HEIGHT, pixels.heightMap, width, height,
+                        nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.HEIGHTMAP);
                 heightUvScale = maxHeightUvScale;
             }
             if (pixels.roughness != null) {
-                roughness = upload(pixels.roughness, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
-                metallic = upload(pixels.metallic, width, height, nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                roughness = uploadBlockChannel(PersistentTextures.ATLAS_ROUGHNESS, pixels.roughness, width, height,
+                        nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
+                metallic = uploadBlockChannel(PersistentTextures.ATLAS_METALLIC, pixels.metallic, width, height,
+                        nextHash.getAsLong(), TextureFormat.R8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.sssThickness != null) {
-                sssThickness = upload(pixels.sssThickness, width, height, nextHash.getAsLong(),
-                        TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
+                sssThickness = uploadBlockChannel(PersistentTextures.ATLAS_SSS, pixels.sssThickness, width, height,
+                        nextHash.getAsLong(), TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.sssAlbedo != null) {
-                sssAlbedo = upload(pixels.sssAlbedo, width, height, nextHash.getAsLong(),
-                        TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
+                sssAlbedo = uploadBlockChannel(PersistentTextures.ATLAS_SSS_ALBEDO, pixels.sssAlbedo, width, height,
+                        nextHash.getAsLong(), TextureFormat.RGBA8_UNORM, TexturePurpose.DATA);
             }
             if (pixels.emission != null) {
-                emission = upload(pixels.emission, emissionWidth, emissionHeight, nextHash.getAsLong(),
-                        TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
+                emission = uploadBlockChannel(PersistentTextures.ATLAS_EMISSIVE, pixels.emission, emissionWidth,
+                        emissionHeight, nextHash.getAsLong(), TextureFormat.RGBA8_SRGB, TexturePurpose.COLOR);
             }
             LogManager.getLogger("RTXRemixGTNH").info(
                     "RTX Remix atlas materials: {} authored LabPBR sprites ({} height, displaceIn={}, {} AO, {} SSS, {} animated PBR, {}x{} NORMAL_OTH PBR atlas), {} with AutoPBR/generated detail.",
@@ -1623,6 +1634,14 @@ public final class AtlasMaterials implements AutoCloseable {
         return null;
     }
 
+    private long uploadBlockChannel(String slotName, ByteBuffer pixels, int width, int height, long hash,
+            int format, int purpose) {
+        if (persistentTextures != null) {
+            return persistentTextures.upload(slotName, pixels, width, height, hash, format, purpose);
+        }
+        return upload(pixels, width, height, hash, format, purpose);
+    }
+
     private long upload(ByteBuffer pixels, int width, int height, long hash, int format, int purpose) {
         return textures.createFromMemory(TextureFromMemoryInfo.builder().hash(hash).size(width, height)
                 .format(format).purpose(purpose).pixelData(pixels).build());
@@ -1665,6 +1684,16 @@ public final class AtlasMaterials implements AutoCloseable {
         staticTiles = null;
         heightUvScale = 0f;
         lightColors.clear();
+        if (persistentTextures != null) {
+            emission = 0;
+            normal = 0;
+            height = 0;
+            roughness = 0;
+            metallic = 0;
+            sssThickness = 0;
+            sssAlbedo = 0;
+            return;
+        }
         SceneCleanup.runAll(
                 () -> { if (emission != 0) { textures.destroy(emission); emission = 0; } },
                 () -> { if (normal != 0) { textures.destroy(normal); normal = 0; } },
