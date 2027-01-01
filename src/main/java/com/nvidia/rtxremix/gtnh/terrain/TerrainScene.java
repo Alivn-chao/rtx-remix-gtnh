@@ -133,6 +133,11 @@ public final class TerrainScene {
     public boolean accepts(TerrainSection section, int buildTime) { return chunks.accepts(section, buildTime); }
 
     public void accept(TerrainSection section, int buildTime, List<RawSurface> sources, World world, boolean waterEnabled) {
+        accept(section, buildTime, buildTime, sources, world, waterEnabled);
+    }
+
+    public void accept(TerrainSection section, int buildTime, int translucentBuildTime,
+            List<RawSurface> sources, World world, boolean waterEnabled) {
 
         long bytes = 0;
         long preparedBytes = 0;
@@ -163,7 +168,7 @@ public final class TerrainScene {
         final var capturedSection = section;
         boolean snapshotMedia = physicalGlassEnabled && captureMedia;
         long mediaBytes = snapshotMedia ? TerrainMediaSnapshot.BYTE_COUNT : 0;
-        chunks.accept(section, buildTime, bytes + mediaBytes, preparedBytes + mediaBytes, () -> {
+        chunks.accept(section, buildTime, translucentBuildTime, bytes + mediaBytes, preparedBytes + mediaBytes, () -> {
             var media = snapshotMedia ? TerrainMediaSnapshot.capture(world, capturedSection, optics(), waterEnabled) : null;
             return copySurfaces(sources, media);
         });

@@ -483,6 +483,10 @@ public final class GtnhModLightCatalog {
                             || p.equals("soul_torch") || p.equals("end_rod");
             case "gtswn" ->
                     p.contains("wireless_connector") || p.startsWith("matrix/") || p.contains("blocks/matrix/");
+            case "vendingmachine" ->
+                    p.contains("vending_machine_overlay_active_")
+                            || p.contains("vending_machine_front_on_glow")
+                            || p.contains("vending_uplink_machine_overlay_active");
             default -> false;
         };
     }

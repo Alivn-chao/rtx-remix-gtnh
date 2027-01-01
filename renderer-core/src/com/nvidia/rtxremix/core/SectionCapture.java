@@ -64,6 +64,12 @@ public final class SectionCapture<T> implements AutoCloseable {
 
     /** The loader copies its capture buffers only when a snapshot fits. */
     public void accept(TerrainSection section, int buildTime, long bytes, long preparedBytes, Supplier<List<T>> copy) {
+        accept(section, buildTime, buildTime, bytes, preparedBytes, copy);
+    }
+
+    /** The loader copies its capture buffers only when a snapshot fits. */
+    public void accept(TerrainSection section, int buildTime, int translucentBuildTime,
+            long bytes, long preparedBytes, Supplier<List<T>> copy) {
         // Splitting or publishing can call back into the loader and change the nearest batch.
         batchSize = 0;
         long key = section.key();
@@ -72,7 +78,7 @@ public final class SectionCapture<T> implements AutoCloseable {
             pressure.defer(section, buildTime);
             return;
         }
-        pending.put(key, new Snapshot<>(section, buildTime, copy.get(), bytes, preparedBytes));
+        pending.put(key, new Snapshot<>(section, buildTime, translucentBuildTime, copy.get(), bytes, preparedBytes));
         this.bytes += bytes;
         if (pressure != null) pressure.accepted(key);
     }
@@ -235,5 +241,10 @@ public final class SectionCapture<T> implements AutoCloseable {
         if (preparation != null) preparation.close();
     }
 
-    public record Snapshot<T>(TerrainSection section, int buildTime, List<T> surfaces, long bytes, long preparedBytes) {}
+    public record Snapshot<T>(TerrainSection section, int buildTime, int translucentBuildTime,
+            List<T> surfaces, long bytes, long preparedBytes) {
+        public Snapshot(TerrainSection section, int buildTime, List<T> surfaces, long bytes, long preparedBytes) {
+            this(section, buildTime, buildTime, surfaces, bytes, preparedBytes);
+        }
+    }
 }

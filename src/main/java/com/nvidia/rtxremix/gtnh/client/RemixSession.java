@@ -20,6 +20,7 @@ import com.nvidia.rtxremix.RemixException;
 import com.nvidia.rtxremix.StartupInfo;
 import com.nvidia.rtxremix.TextureFormat;
 import com.nvidia.rtxremix.core.CameraEffectsSettings;
+import com.nvidia.rtxremix.core.CapturedEntityGeometry;
 import com.nvidia.rtxremix.core.ChunkManager;
 import com.nvidia.rtxremix.core.CrashReportTags;
 import com.nvidia.rtxremix.core.DimensionSkyProfile;
@@ -2090,6 +2091,19 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
             return false;
         } finally {
             if (before >= 0) proof.verifyDraw(before);
+        }
+    }
+
+    boolean captureSimpleSkinLayer(Object owner, CapturedEntityGeometry geometry) {
+        var proof = worldEntities.earlyShadow();
+        int before = proof == null ? -1 : proof.checkpoint();
+        try {
+            return worldEntities.captureSkinLayer(owner, geometry, cameraCapture, camera);
+        } catch (RuntimeException | LinkageError error) {
+            disableWorldEntityCapture(error);
+            return false;
+        } finally {
+            if (proof != null) proof.verifyDraw(before);
         }
     }
 

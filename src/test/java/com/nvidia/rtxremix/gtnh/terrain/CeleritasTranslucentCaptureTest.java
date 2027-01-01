@@ -831,6 +831,47 @@ class CeleritasTranslucentCaptureTest {
         assertEquals((byte) 77, copied.get(1).data()[0]);
     }
 
+    @Test
+    void captureOpaqueRoutesRenderOverlayCellsToMachineLayer() {
+        var format = TerrainVertexFormat.VANILLA_LIKE;
+        int quadBytes = 4 * format.stride;
+        var vertices = ByteBuffer.allocate(2 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        quad(vertices, format, 2, 0.25f, 0.25f);
+        quad(vertices, format, 3, 0.25f, 0.25f);
+        vertices.flip();
+        var casing = new ProvenanceTestBlock(Material.iron, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null);
+        var solid = new TerrainScene.RawSurface(format, TerrainScene.Layer.SOLID, vertices);
+
+        var surfaces = CeleritasTranslucentCapture.captureOpaque(solid, optics, false,
+                (x, y, z) -> casing, (x, y, z) -> 0, null, (x, y, z) -> x == 2 && y == 0 && z == 4);
+
+        assertEquals(2, surfaces.size());
+        assertEquals(TerrainScene.Layer.MACHINE, surfaces.get(0).layer());
+        assertEquals(quadBytes, surfaces.get(0).vertices().remaining());
+        assertEquals(TerrainScene.Layer.SOLID, surfaces.get(1).layer());
+        assertEquals(quadBytes, surfaces.get(1).vertices().remaining());
+    }
+
+    @Test
+    void translucentSignatureMatchesIdenticalBuffersAndChangesOnEdits() {
+        var format = TerrainVertexFormat.COMPACT;
+        int quadBytes = 4 * format.stride;
+        var a = ByteBuffer.allocate(quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        var b = ByteBuffer.allocate(quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        var c = ByteBuffer.allocate(quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        quad(a, format, 4, 0.25f, 0.25f);
+        quad(b, format, 4, 0.25f, 0.25f);
+        quad(c, format, 5, 0.25f, 0.25f);
+        a.flip(); b.flip(); c.flip();
+
+        long sigA = CeleritasTranslucentCapture.translucentSignature(new CeleritasTranslucentCapture.Input(format, a));
+        long sigB = CeleritasTranslucentCapture.translucentSignature(new CeleritasTranslucentCapture.Input(format, b));
+        long sigC = CeleritasTranslucentCapture.translucentSignature(new CeleritasTranslucentCapture.Input(format, c));
+        assertEquals(sigA, sigB);
+        assertNotEquals(sigA, sigC);
+    }
+
     private static void horizontal(ByteBuffer output, TerrainVertexFormat format, float x0, float x1, float y,
             float z0, float z1, float u, float v) {
         vertex(output, format, x0, y, z0, u, v);

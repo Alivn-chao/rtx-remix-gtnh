@@ -55,10 +55,19 @@ public final class CapturedEntityGeometry {
     public int vertexCount() { return vertices.length / HardcodedVertex.STRIDE; }
     Topology topology() { return topology; }
 
-    /** Base-level coverage of a point-sampled, standalone cutout texture. */
+    /** Base-level coverage of a point-sampled, standalone cutout texture or item atlas. */
     public static final class CutoutCoverage {
+        private static final int MAX_EXACT_ALPHA_SIDE = 256;
+        private static final int MAX_FACE_TEXEL_SIDE = 256;
+        private static final int DEFAULT_ATLAS_CUTOUT_REF = 26;
+        private static final float UV_EPS = 1.0e-5f;
+        private static final int MAX_DEPTH_FLOATS = MAX_VERTICES * 6 * 9;
+
         private final int width, height;
         private final BitSet visible;
+        private final BitSet alphaCutout;
+        private final byte[] alpha;
+        private final int minAlpha;
 
         public CutoutCoverage(ByteBuffer rgba, int width, int height) {
             if (width <= 0 || height <= 0 || width > rgba.remaining() / 4 / height) {
@@ -66,11 +75,34 @@ public final class CapturedEntityGeometry {
             }
             this.width = width;
             this.height = height;
-            visible = new BitSet(width * height);
-            int alpha = rgba.position() + 3;
-            for (int i = 0; i < width * height; i++) {
-                if (rgba.get(alpha + 4 * i) != 0) visible.set(i);
+            int pixels = width * height;
+            visible = new BitSet(pixels);
+            boolean storeExact = width <= MAX_EXACT_ALPHA_SIDE && height <= MAX_EXACT_ALPHA_SIDE;
+            byte[] exact = storeExact ? new byte[pixels] : null;
+            BitSet cutout = storeExact ? null : new BitSet(pixels);
+            int min = 255;
+            int alphaOffset = rgba.position() + 3;
+            for (int i = 0; i < pixels; i++) {
+                byte a = rgba.get(alphaOffset + 4 * i);
+                int unsigned = a & 255;
+                if (unsigned != 0) visible.set(i);
+                if (unsigned < min) min = unsigned;
+                if (exact != null) {
+                    exact[i] = a;
+                } else if (unsigned > DEFAULT_ATLAS_CUTOUT_REF) {
+                    cutout.set(i);
+                }
             }
+            this.alpha = exact;
+            this.alphaCutout = cutout;
+            this.minAlpha = min;
+        }
+
+        private boolean isOpaqueTexel(int x, int y, int alphaRef) {
+            int index = y * width + x;
+            if (alpha != null) return (alpha[index] & 255) > alphaRef;
+            if (alphaRef >= DEFAULT_ATLAS_CUTOUT_REF && alphaCutout != null) return alphaCutout.get(index);
+            return visible.get(index);
         }
 
         /** A single nonzero texel anywhere in the UV envelope keeps the entire part.
@@ -95,6 +127,328 @@ public final class CapturedEntityGeometry {
                 if (first < row * width + right) return false;
             }
             return true;
+        }
+
+        /** True when no texel inside the UV envelope passes {@code alpha > alphaRef}. */
+        public boolean empty(CapturedEntityGeometry geometry, int alphaRef) {
+            if (alphaRef <= 0) return empty(geometry);
+            if (minAlpha > alphaRef) return false;
+            var data = ByteBuffer.wrap(geometry.vertices).order(ByteOrder.nativeOrder());
+            float minU = 1, minV = 1, maxU = 0, maxV = 0;
+            for (int i = 24; i < data.limit(); i += HardcodedVertex.STRIDE) {
+                float u = data.getFloat(i), v = data.getFloat(i + 4);
+                if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return false;
+                minU = Math.min(minU, u);
+                minV = Math.min(minV, v);
+                maxU = Math.max(maxU, u);
+                maxV = Math.max(maxV, v);
+            }
+            if (minU >= maxU || minV >= maxV) return false;
+            int left = Math.max(0, Math.min(width - 1, (int) Math.floor(minU * width + UV_EPS)));
+            int right = Math.max(left + 1, Math.min(width, (int) Math.ceil(maxU * width - UV_EPS)));
+            int top = Math.max(0, Math.min(height - 1, (int) Math.floor(minV * height + UV_EPS)));
+            int bottom = Math.max(top + 1, Math.min(height, (int) Math.ceil(maxV * height - UV_EPS)));
+            if (alpha == null) {
+                var bits = (alphaRef >= DEFAULT_ATLAS_CUTOUT_REF && alphaCutout != null) ? alphaCutout : visible;
+                for (int row = top; row < bottom; row++) {
+                    int first = bits.nextSetBit(row * width + left);
+                    if (first < 0) break;
+                    if (first < row * width + right) return false;
+                }
+                return true;
+            }
+            for (int row = top; row < bottom; row++) {
+                int rowStart = row * width;
+                for (int col = left; col < right; col++) {
+                    if ((alpha[rowStart + col] & 255) > alphaRef) return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Returns true when any face of {@code geometry} covers at least one texel failing
+         * {@code alpha > alphaRef} (or uses unverified out-of-range UVs on a texture containing holes).
+         */
+        public boolean hasTransparentHoles(CapturedEntityGeometry geometry, int alphaRef) {
+            if (alphaRef < 0 || minAlpha > alphaRef) return false;
+            var data = ByteBuffer.wrap(geometry.vertices).order(ByteOrder.nativeOrder());
+            int faceVerts = geometry.topology.verticesPerFace();
+            int faceBytes = faceVerts * HardcodedVertex.STRIDE;
+            for (int face = 0; face < data.limit(); face += faceBytes) {
+                float minU = 1, minV = 1, maxU = 0, maxV = 0;
+                for (int v = 0; v < faceVerts; v++) {
+                    int off = face + v * HardcodedVertex.STRIDE + 24;
+                    float u = data.getFloat(off), w = data.getFloat(off + 4);
+                    if (!(u >= 0 && u <= 1 && w >= 0 && w <= 1)) return true;
+                    minU = Math.min(minU, u);
+                    minV = Math.min(minV, w);
+                    maxU = Math.max(maxU, u);
+                    maxV = Math.max(maxV, w);
+                }
+                boolean constU = maxU - minU <= UV_EPS;
+                boolean constV = maxV - minV <= UV_EPS;
+                int left = constU
+                        ? Math.max(0, Math.min(width - 1, (int) Math.floor(minU * width)))
+                        : Math.max(0, Math.min(width - 1, (int) Math.floor(minU * width + UV_EPS)));
+                int right = constU
+                        ? left + 1
+                        : Math.max(left + 1, Math.min(width, (int) Math.ceil(maxU * width - UV_EPS)));
+                int top = constV
+                        ? Math.max(0, Math.min(height - 1, (int) Math.floor(minV * height)))
+                        : Math.max(0, Math.min(height - 1, (int) Math.floor(minV * height + UV_EPS)));
+                int bottom = constV
+                        ? top + 1
+                        : Math.max(top + 1, Math.min(height, (int) Math.ceil(maxV * height - UV_EPS)));
+                for (int row = top; row < bottom; row++) {
+                    for (int col = left; col < right; col++) {
+                        if (!isOpaqueTexel(col, row, alphaRef)) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Builds greedy-merged opaque-only triangle positions (in {@link MeshUploader.DepthWinding#REMIX}
+         * order) for a partially transparent cutout quad mesh (including 2D faces and 1D extruded item
+         * side slices) so the position-only host shape depth buffer matches hardware alpha-testing
+         * without occluding inner geometry through transparent holes.
+         *
+         * @return packed {@code (x, y, z)} triangle positions, or {@code null} if exact cutout meshing is unsupported
+         */
+        public float[] buildOpaqueDepthPositions(CapturedEntityGeometry geometry, int alphaRef) {
+            if (alphaRef < 0 || geometry.topology != Topology.QUADS) return null;
+            var data = ByteBuffer.wrap(geometry.vertices).order(ByteOrder.nativeOrder());
+            int stride = HardcodedVertex.STRIDE;
+            int quadBytes = 4 * stride;
+            float[] out = new float[Math.max(18, Math.min(4096, (data.limit() / quadBytes) * 36))];
+            int used = 0;
+
+            for (int base = 0; base < data.limit(); base += quadBytes) {
+                float x0 = data.getFloat(base), y0 = data.getFloat(base + 4), z0 = data.getFloat(base + 8);
+                float u0 = data.getFloat(base + 24), v0 = data.getFloat(base + 28);
+                int o1 = base + stride;
+                float x1 = data.getFloat(o1), y1 = data.getFloat(o1 + 4), z1 = data.getFloat(o1 + 8);
+                float u1 = data.getFloat(o1 + 24), v1 = data.getFloat(o1 + 28);
+                int o2 = base + 2 * stride;
+                float x2 = data.getFloat(o2), y2 = data.getFloat(o2 + 4), z2 = data.getFloat(o2 + 8);
+                float u2 = data.getFloat(o2 + 24), v2 = data.getFloat(o2 + 28);
+                int o3 = base + 3 * stride;
+                float x3 = data.getFloat(o3), y3 = data.getFloat(o3 + 4), z3 = data.getFloat(o3 + 8);
+                float u3 = data.getFloat(o3 + 24), v3 = data.getFloat(o3 + 28);
+
+                if (!(u0 >= 0 && u0 <= 1 && v0 >= 0 && v0 <= 1
+                        && u1 >= 0 && u1 <= 1 && v1 >= 0 && v1 <= 1
+                        && u2 >= 0 && u2 <= 1 && v2 >= 0 && v2 <= 1
+                        && u3 >= 0 && u3 <= 1 && v3 >= 0 && v3 <= 1)) {
+                    return null;
+                }
+                float du1 = u1 - u0, dv1 = v1 - v0;
+                float du2 = u3 - u0, dv2 = v3 - v0;
+                if (Math.abs((u2 - u0) - (du1 + du2)) > 1.0e-3f
+                        || Math.abs((v2 - v0) - (dv1 + dv2)) > 1.0e-3f) {
+                    return null;
+                }
+                boolean zeroDu1 = Math.abs(du1) <= UV_EPS;
+                boolean zeroDv1 = Math.abs(dv1) <= UV_EPS;
+                boolean zeroDu2 = Math.abs(du2) <= UV_EPS;
+                boolean zeroDv2 = Math.abs(dv2) <= UV_EPS;
+
+                // 0D: single-texel quad (all 4 corners at one point)
+                if (zeroDu1 && zeroDv1 && zeroDu2 && zeroDv2) {
+                    int tx = Math.max(0, Math.min(width - 1, (int) Math.floor(u0 * width)));
+                    int ty = Math.max(0, Math.min(height - 1, (int) Math.floor(v0 * height)));
+                    if (isOpaqueTexel(tx, ty, alphaRef)) {
+                        if (used + 18 > MAX_DEPTH_FLOATS) return null;
+                        out = ensureCapacity(out, used + 18);
+                        used = appendRemixQuad(out, used, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+                    }
+                    continue;
+                }
+
+                // 1D: constant-U or constant-V strip quad (e.g. extruded Item2D side slices)
+                if ((zeroDu1 && zeroDu2) || (zeroDv1 && zeroDv2)) {
+                    boolean alongU = zeroDv1 && zeroDv2;
+                    boolean alongS;
+                    float spanStart, spanDelta;
+                    if (alongU) {
+                        if (!zeroDu1 && zeroDu2) { alongS = true; spanStart = u0; spanDelta = du1; }
+                        else if (zeroDu1 && !zeroDu2) { alongS = false; spanStart = u0; spanDelta = du2; }
+                        else return null;
+                    } else {
+                        if (!zeroDv1 && zeroDv2) { alongS = true; spanStart = v0; spanDelta = dv1; }
+                        else if (zeroDv1 && !zeroDv2) { alongS = false; spanStart = v0; spanDelta = dv2; }
+                        else return null;
+                    }
+                    int fixedIdx = alongU
+                            ? Math.max(0, Math.min(height - 1, (int) Math.floor(v0 * height)))
+                            : Math.max(0, Math.min(width - 1, (int) Math.floor(u0 * width)));
+                    int dim = alongU ? width : height;
+                    float minC = Math.min(spanStart, spanStart + spanDelta);
+                    float maxC = Math.max(spanStart, spanStart + spanDelta);
+                    int lo = Math.max(0, Math.min(dim - 1, (int) Math.floor(minC * dim + UV_EPS)));
+                    int hi = Math.max(lo + 1, Math.min(dim, (int) Math.ceil(maxC * dim - UV_EPS)));
+                    if (hi - lo > MAX_FACE_TEXEL_SIDE) return null;
+                    float invDim = 1.0f / dim;
+                    int runStart = -1;
+                    for (int k = lo; k <= hi; k++) {
+                        boolean op = k < hi && (alongU
+                                ? isOpaqueTexel(k, fixedIdx, alphaRef)
+                                : isOpaqueTexel(fixedIdx, k, alphaRef));
+                        if (op) {
+                            if (runStart < 0) runStart = k;
+                        } else if (runStart >= 0) {
+                            float ca = runStart * invDim;
+                            float cb = k * invDim;
+                            float pa = (ca - spanStart) / spanDelta;
+                            float pb = (cb - spanStart) / spanDelta;
+                            float p0 = clamp01(Math.min(pa, pb));
+                            float p1 = clamp01(Math.max(pa, pb));
+                            runStart = -1;
+                            if (!(p1 > p0)) continue;
+                            float s0 = alongS ? p0 : 0f, s1 = alongS ? p1 : 1f;
+                            float t0 = alongS ? 0f : p0, t1 = alongS ? 1f : p1;
+                            if (used + 18 > MAX_DEPTH_FLOATS) return null;
+                            out = ensureCapacity(out, used + 18);
+                            used = appendBilerpSubQuad(out, used, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+                                    s0, s1, t0, t1);
+                        }
+                    }
+                    continue;
+                }
+
+                // 2D: rectilinear UV quad
+                boolean normalAxis = zeroDv1 && zeroDu2 && !zeroDu1 && !zeroDv2;
+                boolean rotatedAxis = !normalAxis && zeroDu1 && zeroDv2 && !zeroDv1 && !zeroDu2;
+                if (!normalAxis && !rotatedAxis) return null;
+
+                float minU = Math.min(Math.min(u0, u1), Math.min(u2, u3));
+                float maxU = Math.max(Math.max(u0, u1), Math.max(u2, u3));
+                float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
+                float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
+                int left = Math.max(0, Math.min(width - 1, (int) Math.floor(minU * width + UV_EPS)));
+                int right = Math.max(left + 1, Math.min(width, (int) Math.ceil(maxU * width - UV_EPS)));
+                int top = Math.max(0, Math.min(height - 1, (int) Math.floor(minV * height + UV_EPS)));
+                int bottom = Math.max(top + 1, Math.min(height, (int) Math.ceil(maxV * height - UV_EPS)));
+                int cols = right - left;
+                int rows = bottom - top;
+                if (cols > MAX_FACE_TEXEL_SIDE || rows > MAX_FACE_TEXEL_SIDE) return null;
+                boolean[] opaque = new boolean[rows * cols];
+                int opaqueCount = 0;
+                for (int r = 0; r < rows; r++) {
+                    int dstRow = r * cols;
+                    for (int c = 0; c < cols; c++) {
+                        if (isOpaqueTexel(left + c, top + r, alphaRef)) {
+                            opaque[dstRow + c] = true;
+                            opaqueCount++;
+                        }
+                    }
+                }
+                if (opaqueCount == 0) continue;
+                if (opaqueCount == rows * cols) {
+                    if (used + 18 > MAX_DEPTH_FLOATS) return null;
+                    out = ensureCapacity(out, used + 18);
+                    used = appendRemixQuad(out, used, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+                    continue;
+                }
+                float invW = 1.0f / width;
+                float invH = 1.0f / height;
+                for (int r = 0; r < rows; r++) {
+                    int dstRow = r * cols;
+                    for (int c = 0; c < cols; c++) {
+                        if (!opaque[dstRow + c]) continue;
+                        int c1 = c + 1;
+                        while (c1 < cols && opaque[dstRow + c1]) c1++;
+                        int r1 = r + 1;
+                        outer:
+                        while (r1 < rows) {
+                            int nextRow = r1 * cols;
+                            for (int cc = c; cc < c1; cc++) {
+                                if (!opaque[nextRow + cc]) break outer;
+                            }
+                            r1++;
+                        }
+                        for (int rr = r; rr < r1; rr++) {
+                            int clearRow = rr * cols;
+                            for (int cc = c; cc < c1; cc++) opaque[clearRow + cc] = false;
+                        }
+                        float ru0 = (left + c) * invW;
+                        float ru1 = (left + c1) * invW;
+                        float rv0 = (top + r) * invH;
+                        float rv1 = (top + r1) * invH;
+                        float sa, sb, ta, tb;
+                        if (normalAxis) {
+                            sa = (ru0 - u0) / du1;
+                            sb = (ru1 - u0) / du1;
+                            ta = (rv0 - v0) / dv2;
+                            tb = (rv1 - v0) / dv2;
+                        } else {
+                            sa = (rv0 - v0) / dv1;
+                            sb = (rv1 - v0) / dv1;
+                            ta = (ru0 - u0) / du2;
+                            tb = (ru1 - u0) / du2;
+                        }
+                        float s0 = clamp01(Math.min(sa, sb));
+                        float s1 = clamp01(Math.max(sa, sb));
+                        float t0 = clamp01(Math.min(ta, tb));
+                        float t1 = clamp01(Math.max(ta, tb));
+                        if (!(s1 > s0 && t1 > t0)) continue;
+                        if (used + 18 > MAX_DEPTH_FLOATS) return null;
+                        out = ensureCapacity(out, used + 18);
+                        used = appendBilerpSubQuad(out, used, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+                                s0, s1, t0, t1);
+                    }
+                }
+            }
+            return used == out.length ? out : Arrays.copyOf(out, used);
+        }
+
+        private static int appendBilerpSubQuad(float[] out, int used,
+                float x0, float y0, float z0, float x1, float y1, float z1,
+                float x2, float y2, float z2, float x3, float y3, float z3,
+                float s0, float s1, float t0, float t1) {
+            float q0x = bilerp(x0, x1, x2, x3, s0, t0);
+            float q0y = bilerp(y0, y1, y2, y3, s0, t0);
+            float q0z = bilerp(z0, z1, z2, z3, s0, t0);
+            float q1x = bilerp(x0, x1, x2, x3, s1, t0);
+            float q1y = bilerp(y0, y1, y2, y3, s1, t0);
+            float q1z = bilerp(z0, z1, z2, z3, s1, t0);
+            float q2x = bilerp(x0, x1, x2, x3, s1, t1);
+            float q2y = bilerp(y0, y1, y2, y3, s1, t1);
+            float q2z = bilerp(z0, z1, z2, z3, s1, t1);
+            float q3x = bilerp(x0, x1, x2, x3, s0, t1);
+            float q3y = bilerp(y0, y1, y2, y3, s0, t1);
+            float q3z = bilerp(z0, z1, z2, z3, s0, t1);
+            return appendRemixQuad(out, used, q0x, q0y, q0z, q1x, q1y, q1z, q2x, q2y, q2z, q3x, q3y, q3z);
+        }
+
+        private static float clamp01(float v) {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        private static float bilerp(float p0, float p1, float p2, float p3, float s, float t) {
+            float a = p0 + (p1 - p0) * s;
+            float b = p3 + (p2 - p3) * s;
+            return a + (b - a) * t;
+        }
+
+        private static float[] ensureCapacity(float[] buf, int needed) {
+            if (needed <= buf.length) return buf;
+            return Arrays.copyOf(buf, Math.max(needed, buf.length * 2));
+        }
+
+        private static int appendRemixQuad(float[] out, int idx,
+                float x0, float y0, float z0, float x1, float y1, float z1,
+                float x2, float y2, float z2, float x3, float y3, float z3) {
+            // Matches QuadIndexBuffer + MeshUploader.DepthWinding.REMIX: (0, 2, 1) and (2, 0, 3).
+            out[idx] = x0; out[idx + 1] = y0; out[idx + 2] = z0;
+            out[idx + 3] = x2; out[idx + 4] = y2; out[idx + 5] = z2;
+            out[idx + 6] = x1; out[idx + 7] = y1; out[idx + 8] = z1;
+            out[idx + 9] = x2; out[idx + 10] = y2; out[idx + 11] = z2;
+            out[idx + 12] = x0; out[idx + 13] = y0; out[idx + 14] = z0;
+            out[idx + 15] = x3; out[idx + 16] = y3; out[idx + 17] = z3;
+            return idx + 18;
         }
     }
 

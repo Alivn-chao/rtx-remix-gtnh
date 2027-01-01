@@ -10,7 +10,11 @@ import java.util.function.Supplier;
 
 /** Publishes render-thread section assets and retires replacements in dependency order. */
 public final class TerrainSectionStore<A> {
-    public record Resident<A>(TerrainSection section, int buildTime, A assets) {}
+    public record Resident<A>(TerrainSection section, int buildTime, int translucentBuildTime, A assets) {
+        public Resident(TerrainSection section, int buildTime, A assets) {
+            this(section, buildTime, buildTime, assets);
+        }
+    }
 
     private final List<Resident<A>> list = new ArrayList<>();
     private final List<Resident<A>> residents = Collections.unmodifiableList(list);
@@ -36,10 +40,15 @@ public final class TerrainSectionStore<A> {
     }
 
     public void publish(TerrainSection section, int buildTime, Supplier<A> upload) {
-        publish(section, buildTime, () -> true, upload);
+        publish(section, buildTime, buildTime, () -> true, upload);
     }
 
     void publish(TerrainSection section, int buildTime, BooleanSupplier currentCapture, Supplier<A> upload) {
+        publish(section, buildTime, buildTime, currentCapture, upload);
+    }
+
+    void publish(TerrainSection section, int buildTime, int translucentBuildTime,
+            BooleanSupplier currentCapture, Supplier<A> upload) {
         if (!accepts(section, buildTime)) return;
         long transactionGeneration = generation;
         var replacement = upload.get();
@@ -62,7 +71,7 @@ public final class TerrainSectionStore<A> {
                 throw error;
             }
         }
-        var next = new Resident<>(section, buildTime, replacement);
+        var next = new Resident<>(section, buildTime, translucentBuildTime, replacement);
         if (existingIndex >= 0) {
             list.set(existingIndex, next);
         } else {

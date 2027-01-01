@@ -579,6 +579,11 @@ public final class RemixClient {
 
     public static void capture(TerrainSection section, int buildTime, List<TerrainScene.RawSurface> surfaces,
             CeleritasTranslucentCapture.Input translucent) {
+        capture(section, buildTime, buildTime, surfaces, translucent);
+    }
+
+    public static void capture(TerrainSection section, int buildTime, int translucentBuildTime,
+            List<TerrainScene.RawSurface> surfaces, CeleritasTranslucentCapture.Input translucent) {
         var mc = Minecraft.getMinecraft();
         if (!wantsTerrainCapture() || mc.theWorld != world || mc.renderViewEntity == null) return;
         try {
@@ -610,7 +615,7 @@ public final class RemixClient {
                     else session.failWater(error);
                 }
             }
-            session.terrain.accept(section, buildTime, surfaces, mc.theWorld, WATER_ENABLED);
+            session.terrain.accept(section, buildTime, translucentBuildTime, surfaces, mc.theWorld, WATER_ENABLED);
         } catch (RuntimeException | LinkageError error) {
             fail(error);
         }
@@ -870,6 +875,20 @@ public final class RemixClient {
     public static void captureWorldModel(ModelRenderer model, float scale) {
         var owner = currentWorldEntity();
         if (owner != null) session.captureWorldModel(owner, model, scale, false);
+    }
+
+    /** Captures a SimpleSkinBackport 3D skin layer; returns true only when capture-only mode skips the host draw. */
+    public static boolean captureSimpleSkinLayer(int displayList) {
+        var owner = currentWorldEntity();
+        if (owner == null) return false;
+        var geometry = SimpleSkinLayerCapture.lookup(displayList);
+        if (geometry == null) return false;
+        boolean captureOnly = session.isCaptureOnlyActive();
+        if (session.captureSimpleSkinLayer(owner, geometry)) {
+            SimpleSkinLayerCapture.noteCapturedDraw();
+            return captureOnly;
+        }
+        return false;
     }
 
     public static boolean renderWorldModelPart(ModelRenderer model, float scale, BooleanSupplier draw) {

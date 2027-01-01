@@ -114,6 +114,7 @@ final class WorldEntityCapture {
     private int textureBytes;
     private int itemAtlasSource;
     private long itemAtlas;
+    private CutoutCoverage itemAtlasCoverage;
     private AtlasMaterials itemPbr;
     final AtlasAnimations itemAnimations;
     private long whiteTexture;
@@ -200,6 +201,33 @@ final class WorldEntityCapture {
         if (earlyShadow != null) earlyShadow.model(model, surface.texture(),
                 !surface.state().blended() && surface.state().mode() == EntitySurface.Mode.STANDARD);
         return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
+    }
+
+    boolean captureSkinLayer(Object owner, CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera) {
+        if (geometry == null || !submitter.hasCaptureRoom(geometry.vertexCount())) return false;
+        boolean angelica = RemixClient.angelicaLoaded();
+        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return false;
+        if (integerState(angelica, GL_ACTIVE_TEXTURE) != GL_TEXTURE0) return false;
+        boolean depthTest = angelica ? GLSMEnable.glIsEnabled(GL_DEPTH_TEST) : glIsEnabled(GL_DEPTH_TEST);
+        int depthFunc = integerState(angelica, GL_DEPTH_FUNC);
+        if (!depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL)) return false;
+        int texture = angelica ? GLSMTextures.getBoundTextureForServerState(0) : glGetInteger(GL_TEXTURE_BINDING_2D);
+        if (texture <= 0 && angelica) texture = glGetInteger(GL_TEXTURE_BINDING_2D);
+        if (texture <= 0) return false;
+        int color = currentColor(angelica);
+        var vertices = color == -1 ? geometry : geometry.withUniformColor(color);
+        if (angelica) {
+            var matrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
+            if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) {
+                vertices = vertices.withTextureTransform(matrix);
+                if (vertices == null) return false;
+            }
+        }
+        // SimpleSkinBackport enables GL_BLEND around its extruded voxel display list, but the mesh
+        // consists solely of solid extruded opaque texels and writes depth. Submit as opaque cutout
+        // so the 3D hair/sleeves write into shapeDepth and receive full RTX lighting and shadows.
+        var surface = new Surface(texture, null, new EntitySurface(26, false));
+        return capturePart(owner, surface, vertices, source, camera, null);
     }
 
     boolean captureItemIn2D(Object owner, float u1, float v1, float u2, float v2,
@@ -984,6 +1012,10 @@ final class WorldEntityCapture {
             var hostItemAtlas = game.getTextureManager().getTexture(TextureMap.locationItemsTexture);
             if (hostItemAtlas != null && hostItemAtlas.getGlTextureId() == textureId) {
                 albedo = itemAtlasAlbedo(textureId);
+                if (albedo != 0 && surface.state().alphaReference() >= 0
+                        && surface.state().mode() == EntitySurface.Mode.STANDARD) {
+                    coverage = itemAtlasCoverage;
+                }
             } else {
                 var texture = standaloneTexture(textureId, surface.hand());
                 if (texture != null) {
@@ -1009,7 +1041,7 @@ final class WorldEntityCapture {
         }
         var material = scene.entityMaterials().create(
                 description != null ? description : surface.state().material(matHash, albedo));
-        var binding = new SurfaceBinding(material, blend.nativePtr, coverage);
+        var binding = new SurfaceBinding(material, blend.nativePtr, coverage, surface.state().alphaReference());
         materials.put(resolved, binding);
         return binding;
     }
@@ -1096,7 +1128,9 @@ final class WorldEntityCapture {
         int bytes = itemAtlasBytes(width, height);
         if (bytes == 0) return 0;
         try {
-            itemAtlas = uploadTexture(glTexture, width, height, TextureUse.ITEM_ATLAS, null, null).handle();
+            var uploaded = uploadTexture(glTexture, width, height, TextureUse.ITEM_ATLAS, null, null);
+            itemAtlas = uploaded.handle();
+            itemAtlasCoverage = uploaded.coverage();
         } catch (RuntimeException | LinkageError error) {
             RemixClient.LOG.warn("RTX Remix cannot import the item atlas ({}×{}).", width, height, error);
         }
@@ -1137,7 +1171,7 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             var coverage = existing != null ? existing.coverage()
-                    : use == TextureUse.ITEM_ATLAS ? null : new CutoutCoverage(pixels, width, height);
+                    : new CutoutCoverage(pixels, width, height);
             int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             long handle = existing != null ? existing.handle()
                     : scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
@@ -1228,6 +1262,7 @@ final class WorldEntityCapture {
             if (itemAtlas != 0) scene.textures().destroy(itemAtlas);
             itemAtlas = 0;
             itemAtlasSource = 0;
+            itemAtlasCoverage = null;
             if (whiteTexture != 0) scene.textures().destroy(whiteTexture);
             whiteTexture = 0;
         }, () -> {

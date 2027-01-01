@@ -21,7 +21,7 @@ public abstract class CeleritasTranslucentSortMixin {
             CallbackInfoReturnable<ChunkBuilderSortTask> cir) {
         if (!this.isInShadowPass() && section instanceof CeleritasTerrainBuild version
                 && RemixClient.shouldSkipTranslucentSort(section.getOriginX(), section.getOriginY(),
-                        section.getOriginZ(), section, version.remixGtnh$meshVersion())) {
+                        section.getOriginZ(), section, version.remixGtnh$translucentVersion())) {
             cir.setReturnValue(null);
         }
     }

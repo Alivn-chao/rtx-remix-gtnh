@@ -756,7 +756,7 @@ final class TerrainComposite implements AutoCloseable {
                 if (surface(background) && depthMatches(traced, background, 0.0)) return true;
                 // Refracted rays can miss the model at the raster coordinate. Require a
                 // submitted shape at the live pre-glass depth before accepting that ray.
-                if (fullyCoveredTerrain && !hostTerrainColor && preserveColor && background < previewDepth
+                if (fullyCoveredTerrain && preserveColor && background < previewDepth
                         && surface(background) && hitsAtOrBeyond(traced, depth)
                         && submittedShapeAt(pixel, background)) return true;
                 if ((fullyCoveredTerrain || partialTerrain) && background == previewDepth
