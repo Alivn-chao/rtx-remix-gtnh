@@ -1555,3 +1555,19 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy**: 隔离集成基线为 `2890643e1cd719b1bd63da85d55917b6067dfb3f`（已核验 `411005e4833a6f2d25616ba7bf1fb9f8da753bc6` 为祖先），按 `A → C → B → D → E → F → G → H → I → J` 使用 `--no-ff` 独立合并，无冲突，各主题保持独立可回退。所有新增实验开关保持默认关闭。
 - **Required Differences**: 1.7.10 宿主 OpenGL 混合深度遮罩、分页区段/独立实体缓冲复用、Angelica 全局箱子边界与带边图集上传、单 Pass 1 光学深度差及无 C API GPU 调度回读均按各自边界保守适配；缺证据时同帧回退。
 - **Tests**: 集成树 JVM 单测 `245/245`（`renderer-core`）+ `539/539`（root）= `784/784` 全通过；Python 3.12.14 `test_compare_p0runtime.py` `9/9` 通过（含脱敏反例目录）；离屏 GPU 集成探针 `34/34` 通过（含 `RenderOwnershipProbe` 默认与混合、16/16 `DepthReview`、`MixedDepthSequence` 及各任务专项探针）。实机视觉与帧时间尚未验收。
+
+## 2027-01-02 · P0 第二批跨任务复审
+
+**Upstream Reference**　复核 `NVIDIAGameWorks/rtx-remix-minecraft` 的 `106a11a1be95714b9321a28eec35bbcdff5f9abe` 与 `NVIDIAGameWorks/dxvk-remix` 的 `fd5615daa85c9710af4ceeeadaba1296958ce308`。发行接口仍以 `bf4d8711020e01953bed13fa0eb13122ae79190e` 配对的 Runtime `remix-main+2555bbc3` 和 C API `0.19.0` 为准。宿主按 `GTNewHorizons/Angelica` 2.2.53 的 `dc59b57c7d7c4754f143da9f02713de65c066972` 复核。
+
+**Reference Files**　沿用本页 A 至 J 的逐文件映射。追加核对以下调用点。
+
+- 上游 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下的 `mixin/WorldRendererMixin.java` 中 `renderSnowAndRain` 注入点、`weather/RemixWeatherRenderer.java` 的 `beginCaptureFrame/capture/render`、`RemixRenderer.java` 的 `renderBlockEntityInPlace`、`entity/RemixBlockEntityPass.java` 的 `capture/submit` 和 `benchmark/BenchmarkController.java` 的 `onFrameEnd/captureFrame`。
+- 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/` 下的 `entity/RemixEntitySubmitter.java` 的 `submitEntity`、`terrain/ChunkManager.java` 的 `draw` 和 `terrain/TerrainLight.java` 的 `shouldDraw/thresholdFor`。
+- Angelica `src/main/java/com/gtnewhorizons/angelica/` 下的 `render/WeatherRenderer.java` 的 `WeatherBatch.draw`、`rendering/celeritas/CeleritasWorldRenderer.java` 的 `renderBlockEntityList` 和 `rendering/TileEntityRenderBoundsRegistry.java` 的 `classify`。
+
+**Porting Strategy**　沿用同帧采集和提交顺序、可达性筛选与测量窗口。灯光预算属于 B 类适配。E、F、G、H 的宿主绘制保护属于 C 类，J 的离线日志校验属于 E 类。前述字母分类与任务编号分开使用。
+
+**Required Differences**　1.7.10 允许同帧出现多个天气目标，双箱两半可分属不同区段，玩家皮肤也可能在两次提前采集之间失效并重用纹理名。仅复用经当前目标和当前派发确认的内容。宿主能统一提交、保证纹理代际并提供完整的同帧覆盖信息后，可移除对应保护。透明遮罩的缓存命中无法从输入列表长度推断，改用实际绘制计数。Runtime 未提供的 GPU 执行信息保持未知。
+
+**Tests**　定向回归覆盖异目标和嵌套异常、双箱缺失主箱和反序派发、同名皮肤重传、透明遮罩命中与回退、采样证据缺失和冲突。完整数据见 [交接记录](GEMINI_HANDOFF.md) 和 [离屏结果](BENCHMARKS.md)。未执行游戏内验收。

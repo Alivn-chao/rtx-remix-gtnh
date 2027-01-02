@@ -711,3 +711,9 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 | `dedupeDoubleChestHalves` | `false` | H | 在精确校验原生 `TileEntityChestRenderer` 双箱副半边时去重，避免重复计入 `opaqueModels`/`models` 上限 |
 
 其余既有开关（`sparseHybridHandColor`、`sparseHostColor`、`reuseWaterPassDepth`、`reuseWaterWithClearGlass`、`reuseGlassPassDepth`、`partialOpticsDepth`、`reachableLights`）默认状态均未改变；任务 B（`reuseEntityDepth` 保持默认开启）、C、D、G、I 的安全与去重修复在各自路径内保持同帧回退。
+
+### 2027-01-02 · P0 第二批复审补充
+
+`dedupeDoubleChestHalves` 与 `cullOffFrustumStaticChests` 同开时，副箱可见而主箱未派发或已被剔除，保留宿主背景。天气切换帧缓冲时由对应宿主继续绘制。玩家皮肤对象被替换且未收到失效通知时，提前投影继续回退。以上改动均保留原有实验开关和默认值。
+
+比较跨版本日志时注意旧版 `passDepthReplays` 统计回退请求。复审版将该口径改名为 `passDepthFallbacks`，新的 `passDepthReplays` 只统计确有区段绘制的回退帧。不能把两版同名计数直接相减。

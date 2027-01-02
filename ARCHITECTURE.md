@@ -544,3 +544,10 @@ WorldEntityCapture 复用物品图集首次导入时的 RGBA 缓冲。AtlasMater
 - **颜色快照、天气与透明归属（D + E + F）**：D 在 `TerrainComposite`/`DirectFrameProof` 拆分 `handTiles` 与 `hybridTiles`，使 DLSS 减深直出手部帧复用既有 proof dispatch，并在 `!needCurrentDepth` 且 `beforeHandColor` 有效时通过 `handColorOnlyFbo` 免除整幅颜色复制，同时强化 `validColorReference` 对单元 10/13/15 与 `destination != 0` 的校验（`sparseHybridHandColor` 默认关闭）；E 在 `RemixWeather` 补齐单批/多批/Tessellator 全前置校验、每批独立 `lightmap`/`WeatherSnapshot`、失败回滚与默认关闭的相邻无重叠合并（`mergeWeatherBatches`）；F 抽出纯策略 `P0FOpticsDepthPolicy`，在 `capturedPassDepth == 0` 时短路跳过 `clearCutoutsOutsideView`，并在 `FramePathStats` 区分回放与各回退原因计数。
 - **视锥外投影、方块实体与灯光/证据（G + H + I + J）**：G 在 `OffFrustumEntityPass` 短路实体/方块实体阻塞扫描并排除必失败的 `hurtTime`/`deathTime` 帧，修复失败退出遗留状态并补齐皮肤对象弱引用身份复用守卫；H 在 `EarlyEntityProbe` 提取纯分类接缝，新增默认关闭的 `cullOffFrustumStaticChests` 与 `dedupeDoubleChestHalves` 并收紧 `world == null` 与替换方块实体回退；I 为 `BlockLights.BY_DISTANCE` 补齐同距同坐标确定性 tie-break；J 新增仅依赖标准库的离线证据解析与同条件对照工具 `tools/Compare-P0Runtime.py`。
 - **交叉核验边界**：`RemixSession.java` 为唯一多分支触及文件（A 与 F 修改行段无重叠）。A+C 联合通过 16/16 `DepthReview`、`MixedDepthSequence`、`P0DamageRectsProbe`；D+E+F 与 G+H 均通过离屏探针与全量单测；正式包未混入任何测试、探针或 QA 类。
+
+## 2027-01-02 · P0 第二批复审后的同帧归属
+
+- 天气去重只覆盖同一目标。嵌套绘制切换目标时暂停外层采集，交给宿主，退出时恢复采集状态。原目标保留自己的延迟批次。
+- 双箱副箱能否省略由本次派发决定。世界里的邻接关系、当前列表里的主箱身份和捕获时的配对数均须匹配。只判定背景、未保留模型列表时仍检查主箱。
+- 玩家皮肤失效后清除对应的提前捕获记录。未确认失效的同名纹理换对象仍退回常规绘制。投影发布统计只在提前提交和绘制均成功后增加，GPU 异步判断另计。
+- 透明遮罩分开统计请求回退的帧、发生绘制的帧、实际绘制次数与缓存命中。状态统计用同一次调用前后的差值，不新增 GPU 同步查询。

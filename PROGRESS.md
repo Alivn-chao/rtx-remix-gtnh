@@ -589,3 +589,10 @@ P0-1 扩展到机房混合区段，省去整组越界时的逐盏处理。JVM 38
 - Python 工具单测：**9/9** 通过（含真实脱敏反例目录）。
 - 离屏 GPU 集成探针：**34/34** 通过（含双 `RenderOwnershipProbe`、16/16 `DepthReview`、`MixedDepthSequence`、`P0DamageRectsProbe`、`P0EntityBaseline`/`P0EntityDepthProbe`、`P0MixedGuardsProbe`、`P0HybridColorProbe`、`P0WeatherBatchesProbe`、`P0OpticsReentryProbe`、`P0ShadowStagingProbe`）。
 - 未推送、未合入正式主线、未启动游戏、未修改 293。`GOAL.md` 中实机视觉与帧时间验收项保持未勾选。
+
+## 2027-01-02 · P0 第二批合入前复审
+
+已对照 `2890643` 重算 `35e7d3b` 中十次主题合并的文件树。代码审查修复异目标天气漏绘、双箱主箱缺席时的误判、玩家换肤后提前投影恢复与发布计数、透明深度回退统计和性能对照误判。审查分支代码截至 `b498227`，保留原提交历史与默认画质。
+
+- 全量通过 JVM 787 项和 Python 13 项。离屏专项 43 组通过，完整渲染流程另测默认和多开关两组。分阶段构建差异见 [交接记录](GEMINI_HANDOFF.md)。
+- 仍需在同一基地、镜头和运行配置下验收远水、玻璃边缘、箱盖、玩家投影和 GPU 帧时间。保留 `GOAL.md` 的实机验收状态。
