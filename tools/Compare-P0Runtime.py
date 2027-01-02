@@ -32,7 +32,7 @@ from statistics import fmean, quantiles
 import sys
 from typing import Any
 
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.0.1"
 
 PROVENANCE_LEVELS = (
     "authored_config",
@@ -1132,7 +1132,8 @@ def sanitize_meta(meta: dict[str, Any]) -> dict[str, Any]:
     for k in allowed:
         if k in meta:
             v = meta[k]
-            out[k] = sanitize_text(v) if isinstance(v, str) else v
+            if v is None or isinstance(v, (bool, int, float, str)):
+                out[k] = sanitize_text(v) if isinstance(v, str) else v
     return out
 
 
@@ -1195,6 +1196,12 @@ def evaluate_comparability(runs: list[dict[str, Any]]) -> dict[str, Any]:
     values: dict[str, set[str]] = {key: set() for key in fields}
     if len({run["label"] for run in runs}) != len(runs):
         reasons.append("duplicate_run_labels")
+    order = [run["metadata"].get("round_index") for run in runs]
+    if any(index is not None for index in order):
+        if any(type(index) is not int for index in order) or any(
+            left >= right for left, right in zip(order, order[1:])
+        ):
+            reasons.append("invalid_round_order")
 
     for run in runs:
         label = run["label"]
@@ -1278,6 +1285,10 @@ def build_report(inputs: list[tuple[str, Path]], manifest_path: Path | None) -> 
         runs.append(parse_input(label, path, run_meta_map.get(label)))
 
     comparability = evaluate_comparability(runs)
+    # Resolve aliases without copying local paths to the exported report.
+    if len({path.resolve() for _, path in inputs}) != len(inputs):
+        comparability["reasons"].append("duplicate_run_inputs")
+        comparability["comparable"] = False
     return {
         "tool": "Compare-P0Runtime.py",
         "version": TOOL_VERSION,

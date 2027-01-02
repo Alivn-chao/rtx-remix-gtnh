@@ -259,6 +259,22 @@ class CompareP0RuntimeTest(unittest.TestCase):
             for expected in ("dh_mismatch", "path_max_bounces_mismatch", "lights_budget_mismatch", "zero_warmup:B1", "queue_not_drained:B1"):
                 self.assertIn(expected, reasons)
 
+    def test_abba_requires_independent_inputs_in_declared_round_order(self) -> None:
+        manifest = FIXTURES / "synthetic_abba" / "manifest.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            inputs = [(label, write_synthetic_run(base / label, tag=label, frames=[12_000_000, 16_000_000]))
+                      for label in ("A1", "B1", "B2", "A2")]
+            self.assertTrue(MOD.build_report(inputs, manifest)["comparability"]["comparable"])
+            duplicate = [(label, inputs[0][1]) for label, _ in inputs]
+            comparison = MOD.build_report(duplicate, manifest)["comparability"]
+            self.assertFalse(comparison["comparable"])
+            self.assertIn("duplicate_run_inputs", comparison["reasons"])
+            inputs[1], inputs[2] = inputs[2], inputs[1]
+            comparison = MOD.build_report(inputs, manifest)["comparability"]
+            self.assertFalse(comparison["comparable"])
+            self.assertIn("invalid_round_order", comparison["reasons"])
+
     def test_manifest_cannot_hide_mismatched_or_incomplete_rounds(self) -> None:
         manifest = FIXTURES / "synthetic_abba" / "manifest.json"
         faults = (
