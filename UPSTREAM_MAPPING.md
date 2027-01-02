@@ -2,6 +2,17 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
+## 2027-01-02 P0-3 机器区段与动态模型同帧局部深度修复（`gemini/p0-mixed-depth-repair`）
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`（发行接口基线 `bf4d8711020e01953bed13fa0eb13122ae79190e`、Runtime `2555bbc3`、C API `0.19.0`）；GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972`。本地基线：`origin/codex/gtnh-rtx-remix` `8d84d67a4aaf424b3c1f4fd10c29a4ee1cfab7d9`。
+- **Reference Files**　上游 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java` 与 `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java`（1.21.1 采用完整场景替换，不存在 1.7.10 宿主 OpenGL 几何深度遮罩层）；本地 `src/main/java/com/nvidia/rtxremix/gtnh/client/{GeometryDepthMask,ShapeDepthDamage,ShapeDepthRegion,RemixSession}.java`、`src/test/java/com/nvidia/rtxremix/gtnh/client/GeometryDepthMaskTest.java`、`tools/fixtures/RenderOwnershipProbe.java`。
+- **Porting Strategy**　C 类（1.7.10 深度遮罩增量优化，直接复用既有基础设施）：
+  1. 在 `GeometryDepthMask.renderShapes` 新增默认关闭的实验开关 `-Drtxremix.gtnh.mixedShapeDepthRepair=true`（同时受 `partialShapeDepth`、`reuseSectionDepthMasks`、`reuseShapeDepthMasks` 约束），复用现有 `includeChanges`、`ShapeBatch.collectPartial`、`ShapeDepthDamage`（最多 4 个分离矩形清除 + 单次合并重放）、`collectPartialSections` 与 `renderShapeLayer`，将同帧变化的机器区段旧/新包围盒与动态模型旧/新包围盒合入同一份 `ShapeDepthDamage`，清零脏区后按原顺序对所有潜在遮挡者各重放一次（跨多个脏区的静止模型不重复提交）。
+  2. 混合局部修复成功返回后同步更新两份快照（`recordSectionLayer` 与 `cachedShapes.replaceChanged`），任一步返回 `0` 或抛错则立即 `invalidateCache()`，绝不留存半更新缓存；同时在 `RemixSession.status()` 补充混合修复计数（非零时显示）。
+  3. 安全守卫与缓存身份不放松：继续保留最小可见对象数 `>= 32`、变化数上限 `<= 16`、清除面积 `<= 1/4` 与重放比例 `<= total / 2`；按对象身份与包围盒校验命中，永不按 GL 缓冲编号单独命中缓存；在 `includeChanges`（`recycledStandaloneBuffer`）与 `ShapeBatch.collectPartial`（`ShapeDraw.recycledBuffer`，覆盖同槽与跨槽）保守回退被复用的非分页/重命名 GL 缓冲句柄，同时放行 `SectionDepthBuffers.Page` 分页多绘制替换与不同缓冲句柄替换；保留无界/非有限变化的整帧回退与未变化无界对象的保守重放。
+- **Required Differences**　上游 1.21.1 无需宿主 OpenGL 机器/实体深度遮罩；本改动严格限定在 GTNH 1.7.10 `GeometryDepthMask` 层，不修改画质、灯光、反弹次数、分辨率、合成策略或默认开关，也不引入售货机/夜草等其他分支改动。当 1.7.10 宿主深度遮罩层被全原生场景取代后可整体移除。
+- **Tests**　JDK 25 离线 `:renderer-core:test :test :reobfJar` 共 658 项全通过（`renderer-core` 228 + root 430，含 4 项新增 `GeometryDepthMaskTest` 边界单测）；RTX 5070（`4.5.0 NVIDIA 621.24`）离屏 `MixedDepthBaseline` 与全量 `RenderOwnershipProbe`（Core 4.5 与 Compatibility 4.5 双配置，含 `verifyMixedSectionAndModelDepthRepair` 与 4 开关组合校验）全项通过且逐像素深度 `mismatch=-1`（详数见 [BENCHMARKS.md](BENCHMARKS.md#2027-01-02-p0-3-机器区段与动态模型同帧局部深度修复离屏验证)）。本轮未启动游戏，实机基地与帧率尚未验证。
+
 ## 2027-01-01 P0 深度复用、视觉选项和 GTSWN 缓存集成
 
 - **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行接口基线 `bf4d8711020e01953bed13fa0eb13122ae79190e`，本地 Runtime `2555bbc3` 和 C API `0.19.0`。另核对 NVIDIAGameWorks/dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`、GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972` 和 CuteEthanLeo/rtx-remix-minecraft-ce `29722259c0629461bb63a9aaf8b825af46df2c0e`。

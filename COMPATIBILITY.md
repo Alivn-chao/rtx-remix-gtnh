@@ -2,6 +2,14 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
 
+### 2027-01-02 P0-3 机器区段与动态模型同帧局部深度修复实验（`gemini/p0-mixed-depth-repair`）
+
+- **实验开关与默认行为**：`-Drtxremix.gtnh.mixedShapeDepthRepair=true`（**默认 `false`**）。未显式开启时行为与主线 `8d84d67` 一致；当 `rtxremix.gtnh.partialShapeDepth=false`、`rtxremix.gtnh.reuseSectionDepthMasks=false` 或 `rtxremix.gtnh.reuseShapeDepthMasks=false` 任一关闭时，同帧混合局部修复自动关闭并回退完整重画。
+- **适用范围与保守回退条件**：
+  - 仅在视角、投影、帧缓冲尺寸、标准深度/多边形/裁剪状态及 `forgeExpansion` 均稳定，且可见区段 + 模型总数 `>= 32`、变化区段数 `<= 16`、变化模型数 `<= min(commands/4, 16)`、清除总面积 `<= 1/4` 帧且重放总数 `<= total/2` 时生效。
+  - 任意变化对象为无界/非有限矩阵、独立非分页区段或动态模型发生 GL 缓冲编号跨身份复用（含同槽与跨槽）、出现 `GL_DEPTH_CLAMP` 等非标准 GL 状态、或局部绘制返回 `0`/抛异常时，自动回退完整重画并失效两份快照，下一帧干净恢复；`SectionDepthBuffers.Page` 分页区段替换允许正常走局部修复与 `glMultiDrawArrays`。
+- **已验证与待验证范围**：已完成 JDK 25 658/658 离线单测与 RTX 5070（`4.5.0 NVIDIA 621.24`）OpenGL 4.5 Core & Compatibility 双配置离屏验证（Forge `false`/`true` 逐像素深度 `mismatch=-1`）；**尚未进行真实游戏内实机与大型基地验证**，不可仅凭离屏结果改默认开启。
+
 ### 2027-01-01 视觉工具与合并后的 P0
 
 - 目标依赖为 GTNH 2.9.3、Angelica 2.2.53、LWJGL3ify 3.1.0、GTNHLib 0.11.60 与 GTSWN 2.2.31。运行时沿用 `2555bbc3`。已有配置和资源包保持原样。
