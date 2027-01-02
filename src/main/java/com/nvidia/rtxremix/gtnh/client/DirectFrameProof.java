@@ -403,8 +403,8 @@ final class DirectFrameProof implements AutoCloseable {
         boolean useRegions = allowRegions && compareSnapshots && texels <= maxResultTexels;
         if (optics.vetoMasks != 0 && (!useRegions || shapes || !writesDepth || translucentDepthOnly)) return 0;
         boolean track = source != 0;
-        if (track && (texels > maxResultTexels || !compareSnapshots || source == destination
-                || (beforeHand && referenceUnit != 15))) return 0;
+        if (!validColorReference(track, snapshotOnly, beforeHand, optics != Optics.NONE,
+                source, destination, referenceUnit, texels, maxResultTexels, compareSnapshots)) return 0;
         ensureResult(useRegions || track ? texels : HEADER_TEXELS);
         var previousDestination = track ? ImageBinding.read(0) : null;
         int previousProgram = glGetInteger(GL_CURRENT_PROGRAM);
@@ -442,6 +442,17 @@ final class DirectFrameProof implements AutoCloseable {
             if (track) previousDestination.restore(0);
             glUseProgram(previousProgram);
         }
+    }
+
+    static boolean validColorReference(boolean track, boolean snapshotOnly, boolean beforeHand,
+            boolean compareOptics, int source, int destination, int referenceUnit,
+            int texels, int maxResultTexels, boolean compareSnapshots) {
+        if (!track) return true;
+        if (destination == 0 || texels > maxResultTexels || !compareSnapshots || source == destination) {
+            return false;
+        }
+        if (beforeHand || snapshotOnly) return referenceUnit == 15;
+        return referenceUnit == (compareOptics ? 13 : 10);
     }
 
     static int groupCount(int width, int height) { return groups(width) * groups(height); }
