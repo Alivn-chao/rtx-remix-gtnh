@@ -1952,11 +1952,17 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                 }
             }
             if (mask == 0) {
-                if (pathStats != null) pathStats.passDepthFallback(fallbackReason);
                 if (specialMask == null) specialMask = new GeometryDepthMask();
+                // The geometry fallback may hit a cached mask or find no visible sections.
+                int beforeDraws = specialMask.lastSectionDrawCalls();
+                long beforeHits = specialMask.reusedTranslucentMasks();
                 mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
                         deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
                         : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+                if (pathStats != null) {
+                    pathStats.passDepthFallback(fallbackReason, specialMask.lastSectionDrawCalls() - beforeDraws,
+                            specialMask.reusedTranslucentMasks() != beforeHits);
+                }
             }
             if (mask == 0) return null;
             int fallback = 0;

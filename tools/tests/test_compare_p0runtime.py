@@ -193,6 +193,20 @@ class CompareP0RuntimeTest(unittest.TestCase):
             self.assertNotIn("FakeUser", serialized)
             self.assertNotIn("secret_env_val", serialized)
 
+    def test_optics_fallbacks_are_distinct_from_replays_draw_calls_and_cache_hits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "fml-client-latest.log"
+            log.write_text(
+                "RTX Remix on: 100 submitted frames, passDepthFallbacks=7 passDepthReplays=4 "
+                "passDepthReplayCalls=20 passDepthMaskHits=3\n"
+                "RTX Remix on: 200 submitted frames, passDepthFallbacks=13 passDepthReplays=6 "
+                "passDepthReplayCalls=29 passDepthMaskHits=6\n", encoding="utf-8")
+            delta = MOD.parse_input("stats", log)["segments"][-1]["frame_path_deltas"]
+            self.assertEqual(delta["pass_depth_fallbacks"], 6)
+            self.assertEqual(delta["pass_depth_replays"], 2)
+            self.assertEqual(delta["pass_depth_replay_calls"], 9)
+            self.assertEqual(delta["pass_depth_mask_hits"], 3)
+
     def test_log_reset_and_counter_rollback_are_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = write_synthetic_run(Path(tmp) / "reset", tag="R", include_reset=True)

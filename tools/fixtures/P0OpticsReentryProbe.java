@@ -61,6 +61,8 @@ final class P0OpticsReentryProbe {
         long extraPassFallbacks;
         long maskPrimitives;
         long referencePrimitives;
+        long maskMeshes;
+        long referenceMeshes;
         long maskDrawCalls;
         long referenceDrawCalls;
         long colorMismatches;
@@ -103,8 +105,10 @@ final class P0OpticsReentryProbe {
                         + " frames=" + partialMetrics.framesCompared
                         + " candidatePrims=" + partialMetrics.maskPrimitives
                         + " referencePrims=" + partialMetrics.referencePrimitives
-                        + " candidateMeshes=" + partialMetrics.maskDrawCalls
-                        + " referenceMeshes=" + partialMetrics.referenceDrawCalls
+                        + " candidateMeshes=" + partialMetrics.maskMeshes
+                        + " referenceMeshes=" + partialMetrics.referenceMeshes
+                        + " candidateCalls=" + partialMetrics.maskDrawCalls
+                        + " referenceCalls=" + partialMetrics.referenceDrawCalls
                         + " classMaskMismatches=" + partialMetrics.classMaskMismatches
                         + " depthMismatches=" + partialMetrics.depthMismatches);
 
@@ -242,12 +246,15 @@ final class P0OpticsReentryProbe {
                     }
 
                     // Render exact reference RG32F mask and compute Pass 1 after-depth from actual GL geometry.
+                    refMask.invalidateCache();
+                    int refDraws = refMask.lastSectionDrawCalls(), refMeshes = refMask.lastSubmittedSections();
                     long refPrims = beginPrimQuery(primQuery);
                     int fullMaskTex = refMask.renderPhysicalTranslucency(width, height, camera,
                             waterList, glassList, includeCutout ? cutoutList : List.of(), 1, false);
                     refPrims = endPrimQuery(primQuery);
                     metrics.referencePrimitives += refPrims;
-                    metrics.referenceDrawCalls += waterList.size() + glassList.size() + cutoutList.size();
+                    metrics.referenceDrawCalls += refMask.lastSectionDrawCalls() - refDraws;
+                    metrics.referenceMeshes += refMask.lastSubmittedSections() - refMeshes;
                     require(fullMaskTex != 0, mode + " reference mask non-zero phase=" + phase);
 
                     // Compute actual Pass 1 depth (water/glass only, NOT Pass 0 clear cutouts).
@@ -359,7 +366,7 @@ final class P0OpticsReentryProbe {
                     boolean candGlass = ctx.baseGlass();
                     var fallbackReason = decision.fallbackReason();
                     long candPrims = 0;
-                    int candMeshes = 0;
+                    int startDraws = mask.lastSectionDrawCalls(), startMeshes = mask.lastSubmittedSections();
 
                     if (decision.reusesPassDepth()) {
                         int cap = decision.capturedDepth();
@@ -368,7 +375,6 @@ final class P0OpticsReentryProbe {
                             candMask = mask.renderPhysicalTranslucency(width, height, camera,
                                     List.of(), List.of(), cutoutList, 1, false);
                             candPrims = endPrimQuery(primQuery);
-                            candMeshes = cutoutList.size();
                             if (candMask != 0) waterPassTex = cap;
                             else fallbackReason = P0FOpticsDepthPolicy.FallbackReason.CLEAR_GLASS_MASK_FAILED;
                         } else {
@@ -391,7 +397,8 @@ final class P0OpticsReentryProbe {
                     }
                     if (candMask == 0) {
                         metrics.protectiveFallbacks++;
-                        stats.passDepthFallback(fallbackReason);
+                        int replayStart = mask.lastSectionDrawCalls();
+                        long hitStart = mask.reusedTranslucentMasks();
                         if (fallbackReason == P0FOpticsDepthPolicy.FallbackReason.GLASS_WITH_VISIBLE_CLEAR_GLASS) {
                             metrics.glassCutoutFallbacks++;
                         } else if (fallbackReason == P0FOpticsDepthPolicy.FallbackReason.MIXED_WATER_AND_GLASS) {
@@ -403,10 +410,12 @@ final class P0OpticsReentryProbe {
                         candMask = mask.renderPhysicalTranslucency(width, height, camera,
                                 waterList, glassList, cutoutList, 1, false);
                         candPrims = endPrimQuery(primQuery);
-                        candMeshes = waterList.size() + glassList.size() + cutoutList.size();
+                        stats.passDepthFallback(fallbackReason, mask.lastSectionDrawCalls() - replayStart,
+                                mask.reusedTranslucentMasks() != hitStart);
                     }
                     metrics.maskPrimitives += candPrims;
-                    metrics.maskDrawCalls += candMeshes;
+                    metrics.maskDrawCalls += mask.lastSectionDrawCalls() - startDraws;
+                    metrics.maskMeshes += mask.lastSubmittedSections() - startMeshes;
 
                     // Verify RG32F classification parity when candidate uses a geometry mask directly
                     if (waterPassTex == 0 && !decision.reusesPassDepth()) {
@@ -537,6 +546,8 @@ final class P0OpticsReentryProbe {
             int width, int height, SceneCamera camera,
             List<TerrainScene.DepthGeometry> water, List<TerrainScene.DepthGeometry> glass,
             List<TerrainScene.DepthGeometry> clear, Metrics metrics) {
+        int startDraws = cand.lastSectionDrawCalls(), startMeshes = cand.lastSubmittedSections();
+        int refDraws = ref.lastSectionDrawCalls(), refMeshes = ref.lastSubmittedSections();
         long cp = beginPrimQuery(primQuery);
         int candTex = cand.renderPhysicalTranslucency(width, height, camera, water, glass, clear, 1, false);
         cp = endPrimQuery(primQuery);
@@ -549,8 +560,13 @@ final class P0OpticsReentryProbe {
         metrics.framesCompared++;
         metrics.maskPrimitives += cp;
         metrics.referencePrimitives += rp;
-        metrics.maskDrawCalls += (cp == 0 ? 0 : water.size() + glass.size() + clear.size());
-        metrics.referenceDrawCalls += water.size() + glass.size() + clear.size();
+        int submitted = cand.lastSubmittedSections() - startMeshes;
+        int draws = cand.lastSectionDrawCalls() - startDraws;
+        require((cp == 0) == (draws == 0) && submitted >= draws, "unexpected mask draw counters");
+        metrics.maskDrawCalls += draws;
+        metrics.maskMeshes += submitted;
+        metrics.referenceDrawCalls += ref.lastSectionDrawCalls() - refDraws;
+        metrics.referenceMeshes += ref.lastSubmittedSections() - refMeshes;
 
         float[] actual = readRgTexture(candTex, width, height);
         float[] expected = readRgTexture(refTex, width, height);
@@ -573,8 +589,10 @@ final class P0OpticsReentryProbe {
                 + " expiredChecks=" + m.expiredAttachmentChecks
                 + " candidatePrims=" + m.maskPrimitives
                 + " referencePrims=" + m.referencePrimitives
-                + " candidateSubmittedMeshes=" + m.maskDrawCalls
-                + " referenceSubmittedMeshes=" + m.referenceDrawCalls
+                + " candidateSubmittedMeshes=" + m.maskMeshes
+                + " referenceSubmittedMeshes=" + m.referenceMeshes
+                + " candidateCalls=" + m.maskDrawCalls
+                + " referenceCalls=" + m.referenceDrawCalls
                 + " colorMismatches=" + m.colorMismatches
                 + " depthMismatches=" + m.depthMismatches
                 + " classMaskMismatches=" + m.classMaskMismatches);
