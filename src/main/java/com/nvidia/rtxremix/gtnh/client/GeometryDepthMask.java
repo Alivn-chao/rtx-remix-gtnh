@@ -121,6 +121,7 @@ final class GeometryDepthMask implements AutoCloseable {
     private int lastSectionDrawCalls, lastShapeDrawCalls, lastSubmittedSections, lastQueuedShapeParts;
     private final List<TerrainScene.DepthGeometry> partialSections = new ArrayList<>();
     private final int[] changedSectionSlots = new int[16];
+    private final int[] opticsSpans = new int[9];
     private final SectionMask cachedSections = new SectionMask();
     private static final boolean PARTIAL_OPTICS = Boolean.getBoolean("rtxremix.gtnh.partialOpticsDepth");
     private final List<TerrainScene.DepthGeometry> partialGlass = new ArrayList<>(), partialClear = new ArrayList<>();
@@ -252,8 +253,11 @@ final class GeometryDepthMask implements AutoCloseable {
         return sameSections || hasCachedShapes;
     }
 
+    // Reject any GL buffer name shared by distinct immutable entries unless both belong
+    // to the same live paged DepthStorage (whose allocator guarantees disjoint ranges).
     static boolean recycledStandaloneBuffer(TerrainScene.DepthGeometry old, TerrainScene.DepthGeometry next) {
-        return old != next && old.storage() == null && next.storage() == null && old.buffer() == next.buffer();
+        return old != next && old.buffer() == next.buffer()
+                && (old.storage() == null || old.storage() != next.storage());
     }
 
     // Removed geometry may uncover any unchanged occluder in the cleared area.
@@ -665,9 +669,12 @@ final class GeometryDepthMask implements AutoCloseable {
         if (size < 32) return 0;
         frustum.set(camera.rasterProjection());
         dirtyRegion.reset(width, height);
-        if (!includeChanges(camera, cachedSections.primary, primary)
-                || !includeChanges(camera, cachedSections.glass, glass)
-                || !includeChanges(camera, cachedSections.clearGlass, clear)
+        if (!includeChanges(camera, cachedSections.primary, primary, 0)
+                || !includeChanges(camera, cachedSections.glass, glass, 3)
+                || !includeChanges(camera, cachedSections.clearGlass, clear, 6)
+                || hasCrossLayerRecycledBuffer(cachedSections.primary, primary, 0, cachedSections.glass, glass, 3)
+                || hasCrossLayerRecycledBuffer(cachedSections.primary, primary, 0, cachedSections.clearGlass, clear, 6)
+                || hasCrossLayerRecycledBuffer(cachedSections.glass, glass, 3, cachedSections.clearGlass, clear, 6)
                 || !dirtyRegion.finish(width, height, mode == SurfaceMode.DEPTH_ONLY)) return 0;
         try {
             int visible = collectPartialSections(camera, primary, partialSections)
@@ -696,10 +703,15 @@ final class GeometryDepthMask implements AutoCloseable {
 
     private static int sizeOf(List<?> items) { return items == null ? 0 : items.size(); }
 
+    private boolean includeChanges(SceneCamera camera, List<TerrainScene.DepthGeometry> old,
+            List<TerrainScene.DepthGeometry> next) {
+        return includeChanges(camera, old, next, -1);
+    }
+
     // Match immutable mesh identities, never recycled GL names or page offsets.
     // A shifted middle span is deliberately treated as entirely changed.
     private boolean includeChanges(SceneCamera camera, List<TerrainScene.DepthGeometry> old,
-            List<TerrainScene.DepthGeometry> next) {
+            List<TerrainScene.DepthGeometry> next, int spanSlot) {
         int first = 0, a = old.size(), b = sizeOf(next);
         while (first < a && first < b && old.get(first) == next.get(first)) first++;
         while (a > first && b > first && old.get(a - 1) == next.get(b - 1)) {
@@ -719,7 +731,6 @@ final class GeometryDepthMask implements AutoCloseable {
         if (a == b) {
             for (int x = 0; x < changes; x++) {
                 var removed = old.get(changedSectionSlots[x]);
-                if (removed.storage() != null) continue;
                 for (int y = 0; y < changes; y++) {
                     if (recycledStandaloneBuffer(removed, next.get(changedSectionSlots[y]))) return false;
                 }
@@ -727,13 +738,52 @@ final class GeometryDepthMask implements AutoCloseable {
         } else {
             for (int i = first; i < a; i++) {
                 var removed = old.get(i);
-                if (removed.storage() != null) continue;
                 for (int j = first; j < b; j++) {
                     if (recycledStandaloneBuffer(removed, next.get(j))) return false;
                 }
             }
         }
+        if (spanSlot >= 0) {
+            opticsSpans[spanSlot] = first;
+            opticsSpans[spanSlot + 1] = a;
+            opticsSpans[spanSlot + 2] = b;
+        }
         return true;
+    }
+
+    private boolean hasCrossLayerRecycledBuffer(
+            List<TerrainScene.DepthGeometry> oldA, List<TerrainScene.DepthGeometry> nextA, int slotA,
+            List<TerrainScene.DepthGeometry> oldB, List<TerrainScene.DepthGeometry> nextB, int slotB) {
+        return recycledBetween(oldA, nextA, slotA, oldB, nextB, slotB)
+                || recycledBetween(oldB, nextB, slotB, oldA, nextA, slotA);
+    }
+
+    private boolean recycledBetween(
+            List<TerrainScene.DepthGeometry> oldRemoved, List<TerrainScene.DepthGeometry> nextRemoved, int slotRemoved,
+            List<TerrainScene.DepthGeometry> oldAdded, List<TerrainScene.DepthGeometry> nextAdded, int slotAdded) {
+        return hasRecycledBufferBetween(
+                oldRemoved, nextRemoved, opticsSpans[slotRemoved], opticsSpans[slotRemoved + 1], opticsSpans[slotRemoved + 2],
+                oldAdded, nextAdded, opticsSpans[slotAdded], opticsSpans[slotAdded + 1], opticsSpans[slotAdded + 2]);
+    }
+
+    static boolean hasRecycledBufferBetween(
+            List<TerrainScene.DepthGeometry> oldRemoved, List<TerrainScene.DepthGeometry> nextRemoved,
+            int rFirst, int rOld, int rNew,
+            List<TerrainScene.DepthGeometry> oldAdded, List<TerrainScene.DepthGeometry> nextAdded,
+            int aFirst, int aOld, int aNew) {
+        if (rFirst >= rOld || aFirst >= aNew) return false;
+        boolean rShifted = rOld != rNew;
+        boolean aShifted = aOld != aNew;
+        for (int i = rFirst; i < rOld; i++) {
+            var removed = oldRemoved.get(i);
+            if (!rShifted && removed == nextRemoved.get(i)) continue;
+            for (int j = aFirst; j < aNew; j++) {
+                var added = nextAdded.get(j);
+                if (!aShifted && oldAdded.get(j) == added) continue;
+                if (recycledStandaloneBuffer(removed, added)) return true;
+            }
+        }
+        return false;
     }
 
     private boolean includeSection(SceneCamera camera, TerrainScene.DepthGeometry mesh) {
