@@ -18,9 +18,17 @@ final class EarlyPlayerShadow {
         this.owner = owner;
         this.body = body;
         this.skin = skin;
+        if (owner == null || body == null || skin <= 0) {
+            incomplete = true;
+        }
     }
 
     void model(ModelRenderer part, int texture, boolean standard) {
+        if (body == null) {
+            incomplete = true;
+            return;
+        }
+        if (part == null) return;
         int bit = part == body.bipedHead ? 1 : part == body.bipedBody ? 2
                 : part == body.bipedLeftArm ? 4 : part == body.bipedRightArm ? 8
                 : part == body.bipedLeftLeg ? 16 : part == body.bipedRightLeg ? 32 : 0;
@@ -42,9 +50,10 @@ final class EarlyPlayerShadow {
     int checkpoint() { return parts + emptyDraws; }
     void verifiedEmpty() { emptyDraws++; }
     void verifyDraw(int before) {
-        if (checkpoint() != before + 1) reject();
+        if (before < 0 || checkpoint() != before + 1) reject();
     }
     void reject() { incomplete = true; }
+    boolean isIncomplete() { return incomplete; }
 
     int expectedParts() {
         return !incomplete && seen == BODY && parts >= Integer.bitCount(BODY) ? parts : 0;

@@ -32,6 +32,7 @@ import net.minecraftforge.client.MinecraftForgeClient;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.system.MemoryStack;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -97,6 +98,11 @@ final class OffFrustumEntityPass {
     private int lastOffFrustumTesrs;
     private boolean lastFirstPersonPlayerCaptured;
     private boolean loggedSweep;
+    private WeakReference<Object> lastSkinTexture;
+    private int lastSkinId;
+    private int lastEarlyEntityScans;
+    private int lastEarlyTileScans;
+    private int lastChestCaptureCalls;
 
     OffFrustumEntityPass(boolean captureEntities, boolean captureFirstPersonPlayer) {
         this(captureEntities, captureFirstPersonPlayer, DEFAULT_ENTITY_BUDGET, DEFAULT_ENTITY_RANGE);
@@ -117,6 +123,46 @@ final class OffFrustumEntityPass {
         lastOffFrustumBeacons = 0;
         lastOffFrustumTesrs = 0;
         lastFirstPersonPlayerCaptured = false;
+        lastSkinTexture = null;
+        lastSkinId = 0;
+        lastEarlyEntityScans = 0;
+        lastEarlyTileScans = 0;
+        lastChestCaptureCalls = 0;
+    }
+
+    /**
+     * Pure eligibility check for the early player-only shadow stage.
+     * Excludes hurt/death flash frames because MC 1.7.10 RendererLivingEntity.doRender
+     * disables GL_TEXTURE_2D and renders mainModel a second time, which guarantees
+     * EarlyPlayerShadow rejection and forces a same-frame late rescan.
+     */
+    static boolean isPlayerEligibleForEarlyShadow(boolean captureFirstPersonPlayer, boolean hasWorld,
+            boolean sameWorld, boolean dead, boolean invisible, boolean sleeping, boolean hurtOrDying,
+            int ticksExisted, boolean isViewEntity, int thirdPersonView, boolean managerMatches,
+            boolean seenInFrustum, boolean quarantined, boolean hasRendererModel) {
+        return captureFirstPersonPlayer && hasWorld && sameWorld && !dead && !invisible && !sleeping
+                && !hurtOrDying && ticksExisted != 0 && isViewEntity && thirdPersonView == 0
+                && managerMatches && !seenInFrustum && !quarantined && hasRendererModel;
+    }
+
+    /**
+     * Guards against GL texture ID reuse when a skin texture object is replaced without
+     * invalidating {@link WorldEntityCapture}'s GL-ID-keyed texture cache.
+     */
+    boolean acceptShadowSkinIdentity(Object textureObj, int skinId, boolean cachedInEntities) {
+        if (textureObj == null || skinId <= 0 || !cachedInEntities) {
+            lastSkinTexture = null;
+            lastSkinId = 0;
+            return false;
+        }
+        if (lastSkinId == skinId) {
+            Object previous = lastSkinTexture == null ? null : lastSkinTexture.get();
+            if (previous != textureObj) return false;
+            return true;
+        }
+        lastSkinTexture = new WeakReference<>(textureObj);
+        lastSkinId = skinId;
+        return true;
     }
 
     /**
@@ -127,21 +173,41 @@ final class OffFrustumEntityPass {
     int stagePlayerShadow(Minecraft game, float partialTicks, SceneCamera camera,
             WorldEntityCapture entities, ChestScene chests, IntPredicate ownsEntityLight,
             List<LightConstraint> lights) {
+        lastEarlyEntityScans = 0;
+        lastEarlyTileScans = 0;
+        lastChestCaptureCalls = 0;
+        if (game == null || camera == null || entities == null
+                || game.gameSettings == null || game.getTextureManager() == null) return 0;
         var player = game.thePlayer;
         var manager = RenderManager.instance;
-        if (!captureFirstPersonPlayer || player == null || player.worldObj != game.theWorld || player.isDead
-                || player.isInvisible() || player.isPlayerSleeping() || player.ticksExisted == 0
-                || game.renderViewEntity != player || game.gameSettings.thirdPersonView != 0
-                || manager == null || manager.worldObj != game.theWorld || manager.livingPlayer != player
-                || manager.options != game.gameSettings || manager.renderEngine != game.getTextureManager()
-                || manager.getFontRenderer() != game.fontRenderer || entities.wasSeenInFrustum(player)
-                || quarantinedClasses.contains(player.getClass())
-                || !(manager.getEntityRenderObject(player) instanceof RenderPlayer renderer)
-                || renderer.modelBipedMain == null) return 0;
+        boolean hasWorld = game.theWorld != null;
+        boolean managerMatches = manager != null && manager.worldObj == game.theWorld
+                && manager.livingPlayer == player && manager.options == game.gameSettings
+                && manager.renderEngine == game.getTextureManager()
+                && manager.getFontRenderer() == game.fontRenderer;
+        RenderPlayer renderer = player != null && managerMatches
+                && manager.getEntityRenderObject(player) instanceof RenderPlayer r ? r : null;
+        if (!isPlayerEligibleForEarlyShadow(captureFirstPersonPlayer, hasWorld,
+                player != null && player.worldObj == game.theWorld,
+                player != null && player.isDead,
+                player != null && player.isInvisible(),
+                player != null && player.isPlayerSleeping(),
+                player != null && (player.hurtTime > 0 || player.deathTime > 0),
+                player == null ? 0 : player.ticksExisted,
+                player != null && game.renderViewEntity == player,
+                game.gameSettings.thirdPersonView,
+                managerMatches,
+                player != null && entities.wasSeenInFrustum(player),
+                player != null && quarantinedClasses.contains(player.getClass()),
+                renderer != null && renderer.modelBipedMain != null)) return 0;
         var location = player.getLocationSkin();
-        if (!(game.getTextureManager().getTexture(location) instanceof SimpleTexture)) return 0;
+        if (location == null || !(game.getTextureManager().getTexture(location) instanceof SimpleTexture skinTexture)) {
+            return 0;
+        }
         int skin = EarlyEntityProbe.texture(location);
-        if (!entities.hasShadowSkin(skin)) return 0; // first upload and reload use the normal late path
+        if (!acceptShadowSkinIdentity(skinTexture, skin, entities.hasShadowSkin(skin))) {
+            return 0; // first upload, reload, or replaced texture under a reused GL ID uses the late path
+        }
 
         var proof = new EarlyPlayerShadow(player, renderer.modelBipedMain, skin);
         int previousPass = MinecraftForgeClient.getRenderPass();
@@ -149,6 +215,8 @@ final class OffFrustumEntityPass {
         double vx = manager.viewerPosX, vy = manager.viewerPosY, vz = manager.viewerPosZ;
         float yaw = manager.playerViewY, pitch = manager.playerViewX;
         var pointed = manager.field_147941_i;
+        long prevFrameNanos = lastFrameNanos;
+        boolean committed = false;
         try {
             manager.cacheActiveRenderInfo(game.theWorld, game.getTextureManager(), game.fontRenderer, player,
                     game.pointedEntity, game.gameSettings, partialTicks);
@@ -160,7 +228,12 @@ final class OffFrustumEntityPass {
             ForgeHooksClient.setRenderPass(0);
             entities.observeEarlyShadow(proof);
             sweep(game, partialTicks, camera, entities, chests, ownsEntityLight, lights);
-            return lastFirstPersonPlayerCaptured ? proof.expectedParts() : 0;
+            int staged = lastFirstPersonPlayerCaptured ? proof.expectedParts() : 0;
+            if (staged > 0) {
+                committed = true;
+                return staged;
+            }
+            return 0;
         } finally {
             entities.observeEarlyShadow(null);
             RenderManager.renderPosX = x;
@@ -173,6 +246,11 @@ final class OffFrustumEntityPass {
             manager.playerViewX = pitch;
             manager.field_147941_i = pointed;
             ForgeHooksClient.setRenderPass(previousPass);
+            if (!committed) {
+                lastFrameNanos = prevFrameNanos;
+                lastFirstPersonPlayerCaptured = false;
+                lastOffFrustumChests = 0;
+            }
         }
     }
 
@@ -184,92 +262,119 @@ final class OffFrustumEntityPass {
         lastOffFrustumBeacons = 0;
         lastOffFrustumTesrs = 0;
         lastFirstPersonPlayerCaptured = false;
+        lastEarlyEntityScans = 0;
+        lastEarlyTileScans = 0;
+        lastChestCaptureCalls = 0;
 
         World world = game.theWorld;
         if (world == null || worldEntities == null) return;
 
-        // Pure-math off-frustum chests need no OpenGL dispatch at all.
-        if (captureEntities && chests != null) {
-            lastOffFrustumChests = chests.captureOffFrustumChests(
-                    world, camera, partialTicks, DEFAULT_CHEST_RANGE, DEFAULT_CHEST_BUDGET);
-        }
-
-        // Guard against the very first frame after a server reconnect before RenderManager caches renderEngine.
-        if (RenderManager.instance == null || RenderManager.instance.renderEngine == null) return;
-
+        boolean early = worldEntities.earlyShadow() != null;
         Entity localPlayer = game.thePlayer;
-        boolean wantsLocalPlayer = captureFirstPersonPlayer
-                && localPlayer != null
-                && game.renderViewEntity == localPlayer
-                && game.gameSettings.thirdPersonView == 0
-                && !localPlayer.isDead
-                && !localPlayer.isInvisible()
-                && !worldEntities.wasSeenInFrustum(localPlayer)
-                && !quarantinedClasses.contains(localPlayer.getClass());
-
+        boolean wantsLocalPlayer;
         int candidates = 0;
-        if (captureEntities && planner.begin(0)) {
-            double eyeX = camera.eyeX();
-            double eyeY = camera.eyeY();
-            double eyeZ = camera.eyeZ();
-            List<?> loaded = world.loadedEntityList;
-            for (int i = 0, n = loaded.size(); i < n; i++) {
-                Object entry = loaded.get(i);
-                if (!(entry instanceof Entity entity)) continue;
-                if (entity == localPlayer && game.gameSettings.thirdPersonView == 0) continue;
-                if (!isSweepCandidate(entity, world, worldEntities)) continue;
-                double dx = entity.posX - eyeX;
-                double dy = entity.posY - eyeY;
-                double dz = entity.posZ - eyeZ;
-                double distSq = dx * dx + dy * dy + dz * dz;
-                boolean ownsLight = ownsEntityLight != null && ownsEntityLight.test(entity.getEntityId());
-                planner.offer(entity, distSq, maxEntityRangeSq, ownsLight);
-            }
-            candidates = planner.size();
-        }
-
         int beaconCandidates = 0;
         int tesrCandidates = 0;
-        if (captureEntities && beaconPlanner.begin(0) && tesrPlanner.begin(0)) {
-            double eyeX = camera.eyeX();
-            double eyeY = camera.eyeY();
-            double eyeZ = camera.eyeZ();
-            double maxBeaconRangeSq = DEFAULT_BEACON_RANGE * DEFAULT_BEACON_RANGE;
-            double maxTesrRangeSq = DEFAULT_TESR_RANGE * DEFAULT_TESR_RANGE;
-            List<?> loadedTiles = world.loadedTileEntityList;
-            for (int i = 0, n = loadedTiles.size(); i < n; i++) {
-                Object entry = loadedTiles.get(i);
-                if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) {
-                    continue;
+        if (early) {
+            // Early player-only staging must not mutate chests or walk full planner heaps.
+            // Short-circuit on the first off-frustum blocker and leave the entire frame for late sweep.
+            if (RenderManager.instance == null || RenderManager.instance.renderEngine == null) return;
+            wantsLocalPlayer = wantsLocalPlayer(game, localPlayer, worldEntities);
+            if (!wantsLocalPlayer) {
+                lastOffFrustumChests = 0;
+                return;
+            }
+            if (captureEntities) {
+                if (hasEarlyEntityBlocker(world, camera, localPlayer, game.gameSettings.thirdPersonView,
+                        worldEntities, ownsEntityLight)
+                        || hasEarlyTileBlocker(world, camera, worldEntities)) {
+                    lastOffFrustumChests = 0;
+                    return;
                 }
-                if (worldEntities.wasSeenInFrustum(tile)) continue;
-                if (quarantinedClasses.contains(tile.getClass())) continue;
-                if (tile instanceof TileEntityBeacon beacon) {
-                    if (!((TileEntityBeaconAccessor) beacon).remixGtnh$isComplete()) continue;
-                    double dx = (beacon.xCoord + 0.5) - eyeX;
-                    double dz = (beacon.zCoord + 0.5) - eyeZ;
-                    beaconPlanner.offer(beacon, dx * dx + dz * dz, maxBeaconRangeSq, true);
-                } else if (isHighValueOffFrustumTesr(tile)) {
-                    double dx = (tile.xCoord + 0.5) - eyeX;
-                    double dy = (tile.yCoord + 0.5) - eyeY;
-                    double dz = (tile.zCoord + 0.5) - eyeZ;
-                    tesrPlanner.offer(tile, dx * dx + dy * dy + dz * dz, maxTesrRangeSq, false);
+                if (chests != null) {
+                    lastChestCaptureCalls++;
+                    lastOffFrustumChests = chests.captureOffFrustumChests(
+                            world, camera, partialTicks, DEFAULT_CHEST_RANGE, DEFAULT_CHEST_BUDGET);
+                    if (lastOffFrustumChests > 0) {
+                        lastOffFrustumChests = 0;
+                        return;
+                    }
                 }
             }
-            beaconCandidates = beaconPlanner.size();
-            tesrCandidates = tesrPlanner.size();
-        }
+            if (!canStagePlayerOnly(wantsLocalPlayer, 0, lastOffFrustumChests, 0, 0)) {
+                lastOffFrustumChests = 0;
+                return;
+            }
+        } else {
+            // Pure-math off-frustum chests need no OpenGL dispatch at all.
+            if (captureEntities && chests != null) {
+                lastChestCaptureCalls++;
+                lastOffFrustumChests = chests.captureOffFrustumChests(
+                        world, camera, partialTicks, DEFAULT_CHEST_RANGE, DEFAULT_CHEST_BUDGET);
+            }
 
-        // Off-screen lamps, chests and machines must keep contributing. If the sweep finds any such
-        // work, leave the entire frame for normal traversal instead of counting it as player geometry.
-        boolean early = worldEntities.earlyShadow() != null;
-        if (early ? !canStagePlayerOnly(wantsLocalPlayer, candidates, lastOffFrustumChests, beaconCandidates, tesrCandidates)
-                : !wantsLocalPlayer && candidates == 0 && beaconCandidates == 0 && tesrCandidates == 0) {
-            if (!early) shadowPlacement.clear();
-            planner.clear();
-            beaconPlanner.clear();
-            tesrPlanner.clear();
-            return;
+            // Guard against the very first frame after a server reconnect before RenderManager caches renderEngine.
+            if (RenderManager.instance == null || RenderManager.instance.renderEngine == null) return;
+
+            wantsLocalPlayer = wantsLocalPlayer(game, localPlayer, worldEntities);
+
+            if (captureEntities && planner.begin(0)) {
+                double eyeX = camera.eyeX();
+                double eyeY = camera.eyeY();
+                double eyeZ = camera.eyeZ();
+                List<?> loaded = world.loadedEntityList;
+                for (int i = 0, n = loaded.size(); i < n; i++) {
+                    Object entry = loaded.get(i);
+                    if (!(entry instanceof Entity entity)) continue;
+                    if (entity == localPlayer && game.gameSettings.thirdPersonView == 0) continue;
+                    if (!isSweepCandidate(entity, world, worldEntities)) continue;
+                    double dx = entity.posX - eyeX;
+                    double dy = entity.posY - eyeY;
+                    double dz = entity.posZ - eyeZ;
+                    double distSq = dx * dx + dy * dy + dz * dz;
+                    boolean ownsLight = ownsEntityLight != null && ownsEntityLight.test(entity.getEntityId());
+                    planner.offer(entity, distSq, maxEntityRangeSq, ownsLight);
+                }
+                candidates = planner.size();
+            }
+
+            if (captureEntities && beaconPlanner.begin(0) && tesrPlanner.begin(0)) {
+                double eyeX = camera.eyeX();
+                double eyeY = camera.eyeY();
+                double eyeZ = camera.eyeZ();
+                double maxBeaconRangeSq = DEFAULT_BEACON_RANGE * DEFAULT_BEACON_RANGE;
+                double maxTesrRangeSq = DEFAULT_TESR_RANGE * DEFAULT_TESR_RANGE;
+                List<?> loadedTiles = world.loadedTileEntityList;
+                for (int i = 0, n = loadedTiles.size(); i < n; i++) {
+                    Object entry = loadedTiles.get(i);
+                    if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) {
+                        continue;
+                    }
+                    if (worldEntities.wasSeenInFrustum(tile)) continue;
+                    if (quarantinedClasses.contains(tile.getClass())) continue;
+                    if (tile instanceof TileEntityBeacon beacon) {
+                        if (!((TileEntityBeaconAccessor) beacon).remixGtnh$isComplete()) continue;
+                        double dx = (beacon.xCoord + 0.5) - eyeX;
+                        double dz = (beacon.zCoord + 0.5) - eyeZ;
+                        beaconPlanner.offer(beacon, dx * dx + dz * dz, maxBeaconRangeSq, true);
+                    } else if (isHighValueOffFrustumTesr(tile)) {
+                        double dx = (tile.xCoord + 0.5) - eyeX;
+                        double dy = (tile.yCoord + 0.5) - eyeY;
+                        double dz = (tile.zCoord + 0.5) - eyeZ;
+                        tesrPlanner.offer(tile, dx * dx + dy * dy + dz * dz, maxTesrRangeSq, false);
+                    }
+                }
+                beaconCandidates = beaconPlanner.size();
+                tesrCandidates = tesrPlanner.size();
+            }
+
+            if (!wantsLocalPlayer && candidates == 0 && beaconCandidates == 0 && tesrCandidates == 0) {
+                shadowPlacement.clear();
+                planner.clear();
+                beaconPlanner.clear();
+                tesrPlanner.clear();
+                return;
+            }
         }
 
         long now = System.nanoTime();
@@ -360,6 +465,68 @@ final class OffFrustumEntityPass {
 
     static boolean canStagePlayerOnly(boolean player, int entities, int chests, int beacons, int tesrs) {
         return player && entities == 0 && chests == 0 && beacons == 0 && tesrs == 0;
+    }
+
+    private boolean wantsLocalPlayer(Minecraft game, Entity localPlayer, WorldEntityCapture worldEntities) {
+        return captureFirstPersonPlayer
+                && localPlayer != null
+                && game.gameSettings != null
+                && game.renderViewEntity == localPlayer
+                && game.gameSettings.thirdPersonView == 0
+                && !localPlayer.isDead
+                && !localPlayer.isInvisible()
+                && !worldEntities.wasSeenInFrustum(localPlayer)
+                && !quarantinedClasses.contains(localPlayer.getClass());
+    }
+
+    private boolean hasEarlyEntityBlocker(World world, SceneCamera camera, Entity localPlayer,
+            int thirdPersonView, WorldEntityCapture worldEntities, IntPredicate ownsEntityLight) {
+        double eyeX = camera.eyeX();
+        double eyeY = camera.eyeY();
+        double eyeZ = camera.eyeZ();
+        List<?> loaded = world.loadedEntityList;
+        for (int i = 0, n = loaded.size(); i < n; i++) {
+            lastEarlyEntityScans++;
+            Object entry = loaded.get(i);
+            if (!(entry instanceof Entity entity)) continue;
+            if (entity == localPlayer && thirdPersonView == 0) continue;
+            if (!isSweepCandidate(entity, world, worldEntities)) continue;
+            double dx = entity.posX - eyeX;
+            double dy = entity.posY - eyeY;
+            double dz = entity.posZ - eyeZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            boolean ownsLight = ownsEntityLight != null && ownsEntityLight.test(entity.getEntityId());
+            if (EntitySweepPlanner.admits(distSq, maxEntityRangeSq, ownsLight)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasEarlyTileBlocker(World world, SceneCamera camera, WorldEntityCapture worldEntities) {
+        double eyeX = camera.eyeX();
+        double eyeY = camera.eyeY();
+        double eyeZ = camera.eyeZ();
+        double maxBeaconRangeSq = DEFAULT_BEACON_RANGE * DEFAULT_BEACON_RANGE;
+        double maxTesrRangeSq = DEFAULT_TESR_RANGE * DEFAULT_TESR_RANGE;
+        List<?> loadedTiles = world.loadedTileEntityList;
+        for (int i = 0, n = loadedTiles.size(); i < n; i++) {
+            lastEarlyTileScans++;
+            Object entry = loadedTiles.get(i);
+            if (!(entry instanceof TileEntity tile) || tile.isInvalid() || tile.getWorldObj() != world) continue;
+            if (worldEntities.wasSeenInFrustum(tile)) continue;
+            if (quarantinedClasses.contains(tile.getClass())) continue;
+            if (tile instanceof TileEntityBeacon beacon) {
+                if (!((TileEntityBeaconAccessor) beacon).remixGtnh$isComplete()) continue;
+                double dx = (beacon.xCoord + 0.5) - eyeX;
+                double dz = (beacon.zCoord + 0.5) - eyeZ;
+                if (EntitySweepPlanner.admits(dx * dx + dz * dz, maxBeaconRangeSq, true)) return true;
+            } else if (isHighValueOffFrustumTesr(tile)) {
+                double dx = (tile.xCoord + 0.5) - eyeX;
+                double dy = (tile.yCoord + 0.5) - eyeY;
+                double dz = (tile.zCoord + 0.5) - eyeZ;
+                if (EntitySweepPlanner.admits(dx * dx + dy * dy + dz * dz, maxTesrRangeSq, false)) return true;
+            }
+        }
+        return false;
     }
 
     private Vec3d resolveLocalPlayerOffset(World world, SceneCamera camera, Entity player,
@@ -506,4 +673,7 @@ final class OffFrustumEntityPass {
     int lastOffFrustumTesrs() { return lastOffFrustumTesrs; }
     boolean lastFirstPersonPlayerCaptured() { return lastFirstPersonPlayerCaptured; }
     int quarantinedClassCount() { return quarantinedClasses.size(); }
+    int lastEarlyEntityScans() { return lastEarlyEntityScans; }
+    int lastEarlyTileScans() { return lastEarlyTileScans; }
+    int lastChestCaptureCalls() { return lastChestCaptureCalls; }
 }
