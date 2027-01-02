@@ -28,6 +28,7 @@ import static org.lwjgl.opengl.GL45C.*;
 final class RemixWeather implements AutoCloseable {
     private static final ResourceLocation RAIN = new ResourceLocation("textures/environment/rain.png");
     private static final ResourceLocation SNOW = new ResourceLocation("textures/environment/snow.png");
+    static final boolean MERGE_INSTANCED_BATCHES = Boolean.getBoolean("rtxremix.gtnh.mergeWeatherBatches");
     private static final String VERTEX_HEADER = """
             #version 330 core
             uniform mat4 ModelViewMat;
@@ -67,8 +68,9 @@ final class RemixWeather implements AutoCloseable {
     private boolean capturing, disabled;
     private boolean loggedDraw;
     private int lastInputBatches, lastBatchCount, lastValidInstances, lastDrawCalls;
-    private int lastEmptyRequests, lastRejectedRequests;
+    private int lastEmptyRequests, lastRejectedRequests, lastMergedCount;
     private boolean lastDrawNeededSceneColor;
+    private boolean mergeInstancedBatches = MERGE_INSTANCED_BATCHES;
 
     RemixWeather() {
         this.backend = null;
@@ -107,7 +109,7 @@ final class RemixWeather implements AutoCloseable {
     }
 
     private int backendSaveActiveTexture() {
-        return backend != null ? 0 : glGetInteger(GL_ACTIVE_TEXTURE);
+        return backend != null ? backend.activeTexture() : glGetInteger(GL_ACTIVE_TEXTURE);
     }
 
     private void backendRestoreUnit0(int activeUnit, int previousTexture0) {
@@ -136,6 +138,7 @@ final class RemixWeather implements AutoCloseable {
         lastDrawCalls = 0;
         lastEmptyRequests = 0;
         lastRejectedRequests = 0;
+        lastMergedCount = 0;
         lastDrawNeededSceneColor = false;
         try {
             if (backend == null) camera.captureMatrices(model, projection);
@@ -210,7 +213,7 @@ final class RemixWeather implements AutoCloseable {
             }
             int lightmapId = backendBoundTexture(1);
             var params = backendSnapshot();
-            batches.add(new Batch(textureId, texture.equals(SNOW), null, vaoId, buffer, first, count, lightmapId, params));
+            appendInstanced(new Batch(textureId, texture.equals(SNOW), null, vaoId, buffer, first, count, lightmapId, params));
             lastInputBatches++;
             lastValidInstances += count;
             lastBatchCount = batches.size();
@@ -274,7 +277,7 @@ final class RemixWeather implements AutoCloseable {
             int lightmapId = backendBoundTexture(1);
             var params = backendSnapshot();
             for (int i = 0; i < nonEmpty; i++) {
-                batches.add(new Batch(resolvedTextures[i], resolvedSnow[i], null, vaoId, buffer,
+                appendInstanced(new Batch(resolvedTextures[i], resolvedSnow[i], null, vaoId, buffer,
                         resolvedFirsts[i], resolvedCounts[i], lightmapId, params));
             }
             lastInputBatches += nonEmpty;
@@ -288,6 +291,34 @@ final class RemixWeather implements AutoCloseable {
         } finally {
             if (!committed) backendRestoreUnit0(active, previousTexture0);
         }
+    }
+
+    private void appendInstanced(Batch next) {
+        if (mergeInstancedBatches && !batches.isEmpty()) {
+            var previous = batches.get(batches.size() - 1);
+            if (canMergeInstanced(previous, next)) {
+                batches.set(batches.size() - 1, new Batch(previous.texture(), previous.snow(), null,
+                        previous.vao(), previous.buffer(), previous.first(),
+                        previous.count() + next.count(), previous.lightmap(), previous.params()));
+                lastMergedCount++;
+                return;
+            }
+        }
+        batches.add(next);
+    }
+
+    static boolean canMergeInstanced(Batch previous, Batch next) {
+        if (previous == null || next == null || previous.data() != null || next.data() != null) return false;
+        if (previous.texture() <= 0 || previous.texture() != next.texture()) return false;
+        if (previous.snow() != next.snow()) return false;
+        if (previous.vao() <= 0 || previous.vao() != next.vao()) return false;
+        if (previous.buffer() <= 0 || previous.buffer() != next.buffer()) return false;
+        if (previous.lightmap() != next.lightmap()) return false;
+        if (previous.params() == null || !previous.params().sameValues(next.params())) return false;
+        long prevEnd = (long) previous.first() + previous.count();
+        return previous.first() >= 0 && previous.count() > 0 && next.count() > 0
+                && prevEnd == next.first()
+                && (long) previous.count() + next.count() <= Integer.MAX_VALUE;
     }
 
     static boolean isPrecipitationTexture(ResourceLocation texture) {
@@ -567,7 +598,10 @@ final class RemixWeather implements AutoCloseable {
     int lastDrawCalls() { return lastDrawCalls; }
     int lastEmptyRequests() { return lastEmptyRequests; }
     int lastRejectedRequests() { return lastRejectedRequests; }
+    int lastMergedCount() { return lastMergedCount; }
     boolean lastDrawNeededSceneColor() { return lastDrawNeededSceneColor; }
+    boolean isMergeInstancedBatches() { return mergeInstancedBatches; }
+    void setMergeInstancedBatches(boolean enabled) { mergeInstancedBatches = enabled; }
 
     boolean prepareForTest(boolean instanced) { return prepare(instanced); }
     WeatherSnapshot currentWeatherSnapshot() { return WeatherSnapshot.capture(instancedLayout); }
@@ -653,6 +687,7 @@ final class RemixWeather implements AutoCloseable {
         int knownTexture(ResourceLocation texture);
         WeatherSnapshot snapshot();
         void restoreUnit0(int activeUnit, int previousTexture0);
+        default int activeTexture() { return GL_TEXTURE0; }
     }
 
     /** Runtime-resolved Angelica WeatherInstancedAttribs & WeatherParams layout (2.2.43 and 2.2.46+). */

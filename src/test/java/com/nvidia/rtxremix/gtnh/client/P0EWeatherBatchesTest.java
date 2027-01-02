@@ -257,6 +257,105 @@ class P0EWeatherBatchesTest {
         assertEquals(4, weather.lastRejectedRequests());
     }
 
+    @Test
+    void adjacentCoalescingDefaultsOffAndPreservesCallerCountWhenEnabled() {
+        assertFalse(RemixWeather.MERGE_INSTANCED_BATCHES);
+        var backend = new FakeBackend();
+        var weather = new RemixWeather(backend);
+        assertFalse(weather.isMergeInstancedBatches());
+
+        // Default OFF: 2 adjacent rain + 1 snow stays 3 internal batches.
+        weather.capture(TARGET, CAMERA, () -> assertEquals(3, weather.captureInstancedBatch(
+                new ResourceLocation[]{RAIN, RAIN, SNOW}, new int[]{0, 2, 5}, 3, 8, 10)));
+        assertEquals(3, weather.lastInputBatches());
+        assertEquals(3, weather.lastBatchCount());
+        assertEquals(0, weather.lastMergedCount());
+        assertEquals(8, weather.lastValidInstances());
+        weather.reset();
+
+        // Enabled: coalesces adjacent equivalent rain, preserves caller return count 3.
+        weather.setMergeInstancedBatches(true);
+        weather.capture(TARGET, CAMERA, () -> assertEquals(3, weather.captureInstancedBatch(
+                new ResourceLocation[]{RAIN, RAIN, SNOW}, new int[]{0, 2, 5}, 3, 8, 10)));
+        assertEquals(3, weather.lastInputBatches());
+        assertEquals(2, weather.lastBatchCount());
+        assertEquals(1, weather.lastMergedCount());
+        assertEquals(8, weather.lastValidInstances());
+        weather.reset();
+
+        // Coalesces across an empty layer (RAIN[0,2), SNOW[2,2) empty, RAIN[2,5)).
+        weather.capture(TARGET, CAMERA, () -> assertEquals(2, weather.captureInstancedBatch(
+                new ResourceLocation[]{RAIN, SNOW, RAIN}, new int[]{0, 2, 2}, 3, 5, 10)));
+        assertEquals(2, weather.lastInputBatches());
+        assertEquals(1, weather.lastBatchCount());
+        assertEquals(1, weather.lastMergedCount());
+        assertEquals(5, weather.lastValidInstances());
+        weather.reset();
+
+        // Never merges interleaved RAIN, SNOW, RAIN.
+        weather.capture(TARGET, CAMERA, () -> assertEquals(3, weather.captureInstancedBatch(
+                new ResourceLocation[]{RAIN, SNOW, RAIN}, new int[]{0, 2, 4}, 3, 6, 10)));
+        assertEquals(3, weather.lastBatchCount());
+        assertEquals(0, weather.lastMergedCount());
+        weather.reset();
+
+        // Consecutive equivalent single calls merge; overlapping/gapped/changed calls do not.
+        weather.capture(TARGET, CAMERA, () -> {
+            assertTrue(weather.captureInstanced(RAIN, 10, 0, 2));
+            assertTrue(weather.captureInstanced(RAIN, 10, 2, 3));
+            assertTrue(weather.captureInstanced(RAIN, 10, 4, 2)); // overlaps [0,5) -> kept separate
+            assertTrue(weather.captureInstanced(RAIN, 10, 7, 2)); // gap after [4,6) -> kept separate
+            backend.lightmap = 99;
+            assertTrue(weather.captureInstanced(RAIN, 10, 9, 2)); // lightmap changed -> kept separate
+            backend.currentParams = new RemixWeather.WeatherSnapshot(
+                    0f, 0f, 0f, 0.1f, 0f, 0f, 0.5f, 2f, 1f, 1f, 1f, 1f, 0.1f);
+            assertTrue(weather.captureInstanced(RAIN, 10, 11, 2)); // params changed -> kept separate
+        });
+        assertEquals(6, weather.lastInputBatches());
+        assertEquals(5, weather.lastBatchCount());
+        assertEquals(1, weather.lastMergedCount());
+        assertEquals(13, weather.lastValidInstances());
+    }
+
+    @Test
+    void canMergeInstancedRejectsEveryUnsafeDifference() {
+        var params = new RemixWeather.WeatherSnapshot(
+                0f, 0f, 0f, 0.1f, 0f, 0f, 0f, 1f, 1f, 1f, 1f, 1f, 0.1f);
+        var otherParams = new RemixWeather.WeatherSnapshot(
+                0f, 0f, 0f, 0.2f, 0f, 0f, 0f, 1f, 1f, 1f, 1f, 1f, 0.1f);
+        var nanParams = new RemixWeather.WeatherSnapshot(
+                Float.NaN, 0f, 0f, 0.1f, 0f, 0f, 0f, 1f, 1f, 1f, 1f, 1f, 0.1f);
+        var base = new RemixWeather.Batch(11, false, null, 21, 10, 0, 5, 13, params);
+        var validNext = new RemixWeather.Batch(11, false, null, 21, 10, 5, 4, 13, params);
+
+        assertTrue(RemixWeather.canMergeInstanced(base, validNext));
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(12, false, null, 21, 10, 5, 4, 13, params))); // texture
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, true, null, 21, 10, 5, 4, 13, params))); // snow flag
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, false, null, 22, 10, 5, 4, 13, params))); // VAO
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, false, null, 21, 11, 5, 4, 13, params))); // buffer
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, false, null, 21, 10, 5, 4, 14, params))); // lightmap
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, false, null, 21, 10, 5, 4, 13, otherParams))); // params
+        assertFalse(RemixWeather.canMergeInstanced(
+                new RemixWeather.Batch(11, false, null, 21, 10, 0, 5, 13, nanParams),
+                new RemixWeather.Batch(11, false, null, 21, 10, 5, 4, 13, nanParams))); // NaN
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, false, null, 21, 10, 4, 4, 13, params))); // overlap
+        assertFalse(RemixWeather.canMergeInstanced(base,
+                new RemixWeather.Batch(11, false, null, 21, 10, 6, 4, 13, params))); // gap
+        assertFalse(RemixWeather.canMergeInstanced(
+                new RemixWeather.Batch(11, false, new int[32], 0, 0, 0, 0, 13, null),
+                new RemixWeather.Batch(11, false, new int[32], 0, 0, 0, 0, 13, null))); // tessellator
+        assertFalse(RemixWeather.canMergeInstanced(
+                new RemixWeather.Batch(11, false, null, 21, 10, 0, Integer.MAX_VALUE, 13, params),
+                new RemixWeather.Batch(11, false, null, 21, 10, Integer.MAX_VALUE, 1, 13, params))); // overflow
+    }
+
     private static final class FakeBackend implements RemixWeather.WeatherBackend {
         int rainTex = 11, snowTex = 12, lightmap = 13, unit0 = 0, vaoId = 21;
         int prepareCalls, bindCalls, restoreCalls;
