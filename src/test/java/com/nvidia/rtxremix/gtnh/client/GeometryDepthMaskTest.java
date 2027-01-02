@@ -144,6 +144,93 @@ class GeometryDepthMaskTest {
         assertTrue(GeometryDepthMask.recycledStandaloneBuffer(standaloneOld, standaloneSameId));
         assertFalse(GeometryDepthMask.recycledStandaloneBuffer(standaloneOld, standaloneNewId));
         assertFalse(GeometryDepthMask.recycledStandaloneBuffer(pagedOld, pagedNew));
+
+        com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthStorage otherPage = (first, count) -> {};
+        var otherPagedSameId = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(
+                7, 6, 0, 0, -16, 0, otherPage, bounds);
+        assertTrue(GeometryDepthMask.recycledStandaloneBuffer(pagedOld, otherPagedSameId),
+                "different DepthStorage pages sharing a GL buffer name must fall back");
+        assertTrue(GeometryDepthMask.recycledStandaloneBuffer(pagedOld, standaloneSameId),
+                "paged entry replaced by standalone entry with same GL buffer name must fall back");
+        assertTrue(GeometryDepthMask.recycledStandaloneBuffer(standaloneSameId, pagedOld),
+                "standalone entry replaced by paged entry with same GL buffer name must fall back");
+    }
+
+    @Test
+    void crossLayerOpticsRecycledBufferCheckRejectsUnprovenReuseAndIgnoresSamePageOrUnchanged() {
+        var bounds = new DepthBounds(0, 0, 0, 16, 16, 16);
+        com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthStorage pageA = (first, count) -> {};
+        com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthStorage pageB = (first, count) -> {};
+        var waterOld = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(11, 6, 0, 0, -16, 0, null, bounds);
+        var waterNew = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(12, 6, 0, 0, -16, 0, null, bounds);
+        var glassOld = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(13, 6, 0, 0, -16, 0, null, bounds);
+        var glassRecycled = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(11, 6, 0, 0, -16, 0, null, bounds);
+
+        assertTrue(GeometryDepthMask.hasRecycledBufferBetween(
+                java.util.List.of(waterOld), java.util.List.of(waterNew), 0, 1, 1,
+                java.util.List.of(glassOld), java.util.List.of(glassRecycled), 0, 1, 1),
+                "standalone GL buffer name recycled from water to glass must fall back");
+
+        var pagedWaterOld = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(21, 6, 0, 0, -16, 0, pageA, bounds);
+        var pagedGlassSame = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(21, 6, 0, 0, -16, 6, pageA, bounds);
+        var pagedGlassOther = new com.nvidia.rtxremix.gtnh.terrain.TerrainScene.DepthGeometry(21, 6, 0, 0, -16, 6, pageB, bounds);
+        assertFalse(GeometryDepthMask.hasRecycledBufferBetween(
+                java.util.List.of(pagedWaterOld), java.util.List.of(waterNew), 0, 1, 1,
+                java.util.List.of(glassOld), java.util.List.of(pagedGlassSame), 0, 1, 1),
+                "same live DepthStorage page across layers is safe");
+        assertTrue(GeometryDepthMask.hasRecycledBufferBetween(
+                java.util.List.of(pagedWaterOld), java.util.List.of(waterNew), 0, 1, 1,
+                java.util.List.of(glassOld), java.util.List.of(pagedGlassOther), 0, 1, 1),
+                "different DepthStorage page reusing same GL buffer name across layers must fall back");
+        assertFalse(GeometryDepthMask.hasRecycledBufferBetween(
+                java.util.List.of(waterOld), java.util.List.of(waterOld), 0, 1, 1,
+                java.util.List.of(glassOld), java.util.List.of(glassRecycled), 0, 1, 1),
+                "unchanged water entry was not freed and cannot trigger cross-layer recycle");
+    }
+
+    @Test
+    void shapeBatchCollectPartialHandlesBoundsChangeAndChangeCapAndCacheRecovery() {
+        int width = 321, height = 137;
+        var unit = new DepthBounds(-1, -1, 0, 1, 1, 0);
+        var wider = new DepthBounds(-1, -1, 0, 1.5f, 1, 0);
+        var mesh = new Object();
+        var pose = new Matrix4f().translation(-0.6f, -0.5f, -0.5f).scale(0.05f, 0.1f, 1f);
+
+        var previous = new GeometryDepthMask.ShapeBatch();
+        var current = new GeometryDepthMask.ShapeBatch();
+        previous.add(mesh, 10, 3, pose, unit);
+        current.add(mesh, 10, 3, pose, wider);
+
+        var replay = new GeometryDepthMask.ShapeBatch();
+        var dirty = new ShapeDepthDamage();
+        var scratch = new ShapeDepthRegion();
+        dirty.reset(width, height);
+        assertEquals(0, previous.commonPrefix(current), "bounds change must invalidate prefix match");
+        assertTrue(current.collectPartial(previous, 0, replay, dirty, scratch, width, height, 36));
+        assertEquals(1, replay.count());
+        previous.replaceChanged(current, replay);
+        assertEquals(1, previous.commonPrefix(current), "cache recovers cleanly after bounds update");
+
+        // Changing bounds to UNBOUNDED must force conservative full redraw.
+        var unbounded = new GeometryDepthMask.ShapeBatch();
+        unbounded.add(mesh, 10, 3, pose, DepthBounds.UNBOUNDED);
+        replay.clear();
+        dirty.reset(width, height);
+        assertFalse(unbounded.collectPartial(previous, 0, replay, dirty, scratch, width, height, 36));
+
+        // Exceeding the 16-entry change cap must force full redraw.
+        var manyOld = new GeometryDepthMask.ShapeBatch();
+        var manyNew = new GeometryDepthMask.ShapeBatch();
+        for (int i = 0; i < 32; i++) {
+            float x = -0.9f + 0.05f * i;
+            manyOld.add(mesh, 10, 3, new Matrix4f().translation(x, -0.5f, -0.5f).scale(0.01f, 0.02f, 1f), unit);
+            float y = i < 17 ? -0.4f : -0.5f;
+            manyNew.add(mesh, 10, 3, new Matrix4f().translation(x, y, -0.5f).scale(0.01f, 0.02f, 1f), unit);
+        }
+        replay.clear();
+        dirty.reset(width, height);
+        assertFalse(manyNew.collectPartial(manyOld, manyOld.commonPrefix(manyNew), replay, dirty, scratch,
+                width, height, 32));
     }
 
     @Test

@@ -5,9 +5,9 @@
 ## 2027-01-02 P0-3 机器区段与动态模型同帧局部深度修复（离屏验证）
 
 - **环境与产物**：NVIDIA GeForce RTX 5070/PCIe/SSE2（OpenGL `4.5.0 NVIDIA 621.24`，Core & Compatibility 4.5 离屏上下文，JDK 25）；基线为 `origin/codex/gtnh-rtx-remix` `8d84d67`（JAR SHA-256 `D79D805BFB10D3F63443736A8D7900B055043C3BB3F18F1E4FCE7D6BB26AE45C`），候选为 `gemini/p0-mixed-depth-repair` 构建产物 `rtxremixgtnh-0.1.0-alpha.1.jar`（SHA-256 `CF3C56EA00C0AFBBB9FE66CD0D5060B0CC6747F365C6167915AAC323460C5011`，零 QA/测试类）。
-- **测试场景**：Codex 提供的 `MixedDepthBaseline`（512×256，32 个区段含 1 个 `UNBOUNDED` 区段 + 1 个动态模型，`Forge=false` 与 `Forge=true` 两套结果完全一致）及 `RenderOwnershipProbe#verifyMixedSectionAndModelDepthRepair`（覆盖独立缓冲与分页 `DepthStorage` 多绘制路径）。下列各项指标严格分开统计：**图元数**为硬件 `GL_PRIMITIVES_GENERATED`，**GL 绘制调用**为 `glDrawArrays` / `glMultiDrawArrays` / `glDrawArraysInstanced` 实发次数，**提交区段数 / 入队部件数**为遍历提交规模，**额外缓冲上传**为新分配/上传 VBO 次数（本路径为 `0`，仅使用既有几何缓冲与 uniform 写入）。**本轮仅做离屏对照，不折算游戏帧率，未启动游戏。**
+- **测试场景**：`MixedDepthBaseline` 与 `RenderOwnershipProbe#verifyMixedSectionAndModelDepthRepair` 实际被比对的遮罩尺寸均为 **321×137**（隐藏 GL 上下文窗口尺寸 64×32 另计；32 个区段含 1 个 `UNBOUNDED` 区段 + 1 个动态模型，`Forge=false` 与 `Forge=true` 两套结果一致，覆盖独立缓冲与分页 `DepthStorage` 多绘制路径）。下列各项指标严格分开统计：**硬件图元数**来自 `GL_PRIMITIVES_GENERATED` 硬件查询，**GL 绘制调用**为 `GeometryDepthMask` 提交点实计的 `glDrawArrays` / `glMultiDrawArrays` / `glDrawArraysInstanced` 次数，**提交区段数 / 入队部件数**为提交点计数，**遮罩自身额外缓冲上传**仅统计本遮罩绘制步骤是否新分配/上传 VBO（为 `0`，复用既有几何缓冲与 uniform 写入，**不代表整条渲染流水线无上传**）。**本轮仅做离屏对照，不折算游戏帧率，未启动游戏。**
 
-| 场景 / 帧 | 模式与路径 | 硬件图元数 | 实际 GL 绘制调用 | 提交区段数 | 入队模型部件数 | 额外缓冲上传 | 逐像素深度差 | 累计 `partial` / `split` |
+| 场景 / 帧 | 模式与路径 | 硬件图元数 | 实际 GL 绘制调用 | 提交区段数 | 入队模型部件数 | 遮罩自身缓冲上传 | 逐像素深度差 | 累计 `partial` / `split` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | `warm` | 默认 / 开启（独立缓冲） | 65 → 65 | 33 → 33 | 32 → 32 | 1 → 1 | 0 → 0 | `mismatch=-1` | `0/0` → `0/0` |
 | `model`（首次移动） | 默认 / 开启（独立缓冲） | 7 → 7 | 4 → 4 | 3 → 3 | 1 → 1 | 0 → 0 | `mismatch=-1` | `1/0` → `1/0` |
@@ -20,10 +20,14 @@
 | `model`（混合后单独移动） | 默认 / 开启 | 7 → 7 | 4 → 4 | 3 → 3 | 1 → 1 | 0 → 0 | `mismatch=-1` | `3/0` → `5/1` |
 | `stable`（末尾静止帧） | 默认 / 开启 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | `mismatch=-1` | `3/0` → `5/1` |
 
-- **开关与回归矩阵（RTX 5070 离屏全 PASS）**：
-  - `partialShapeDepth=true` + 默认 `mixedShapeDepthRepair=false`：输出与基线 `8d84d67` 完全一致（`mixed-apart=65`、`mixed-overlap=65`、`mismatch=-1`）。
-  - `partialShapeDepth=false` / `reuseShapeDepthMasks=false` / `reuseSectionDepthMasks=false` 与 `mixedShapeDepthRepair=true` 组合：均严格关闭混合局部修复，所有绘制帧回退 `65` 图元（`mismatch=-1`）。
-  - 全量 `RenderOwnershipProbe`（Core 4.5 + Compatibility 4.5，覆盖 `mixed=false`、`mixed=true`、`partial=false + mixed=true` 三组）全部 `RC=0`，原有 `verifyMovingShapeOverSections` 等所有断言一字未改全部通过。
+- **默认关闭路径的同名 GL 缓冲守卫开销（`DefaultGuardReview`，321×137，`mixedShapeDepthRepair=false`）**：
+  - 由于 `TerrainScene.DepthGeometry` 独立缓冲与 `ShapeBatch` 条目不携带缓冲分配代际/所有权证明，同名 GL 缓冲保护（含跨分页/分页与独立缓冲混用及光学层间复用守卫）在实验开关关闭时同样生效：
+    - `section-reidentified`（同缓冲号、同几何、更换区段对象）：主线 `8d84d67` 为 **4** 图元 → 本分支为 **65** 图元（`mismatch=-1`）。
+    - `model-reidentified`（同缓冲号、更换网格对象并移动）：主线 `8d84d67` 为 **7** 图元 → 本分支为 **65** 图元（`mismatch=-1`）。
+  - 以上为安全保守回退，尚无实机触发频率统计；在引入可靠缓冲代际/所有权凭证前不可删除。
+- **开关与回归矩阵（RTX 5070 离屏）**：
+  - `partialShapeDepth=true` + 默认 `mixedShapeDepthRepair=false`：`mixed-apart=65`、`mixed-overlap=65`、`mismatch=-1`。
+  - `c03ba82` 上原版 `RenderOwnershipProbe` 四开关矩阵为 12/16（`0010`/`0110`/`1010`/`1110` 均因 B3 把纯区段 0 模型静止帧误判为 `64` 而实际 `0` 失败）；修正 B3 测试预期并增加逐像素深度核对后，全部 16/16 开关组合（Core 4.5 + Compatibility 4.5、`Forge=false`/`true`，每组 4 行 PASS）通过。
 
 ## 2027-01-01 合并版本的测量口径
 

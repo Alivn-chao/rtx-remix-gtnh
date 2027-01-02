@@ -3272,8 +3272,9 @@ final class RenderOwnershipProbe {
     }
 
     private static void verifyMixedSectionAndModelDepthRepair(boolean forgeExpansion) {
-        boolean reuse = REUSE_SHAPES && Boolean.parseBoolean(
+        boolean reuseSections = Boolean.parseBoolean(
                 System.getProperty("rtxremix.gtnh.reuseSectionDepthMasks", "true"));
+        boolean reuse = REUSE_SHAPES && reuseSections;
         boolean partial = reuse && Boolean.parseBoolean(
                 System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
         boolean mixed = partial && Boolean.getBoolean("rtxremix.gtnh.mixedShapeDepthRepair");
@@ -3447,8 +3448,11 @@ final class RenderOwnershipProbe {
                     forgeExpansion, models), mixed ? 6 : 64, "phase B3 1->0 model + section change");
             glGetTextureImage(b3Drop, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
             require(Arrays.equals(expected, actual), "phase B3 1->0 match");
-            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
-                    reuse ? 0 : 64, "phase B3 0-model stationary");
+            // With no models left the section mask can be reused independently of the shape switch.
+            int b3Stable = countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    reuseSections ? 0 : 64, "phase B3 0-model stationary");
+            glGetTextureImage(b3Stable, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B3 stationary section-only depth");
             sections.set(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
             models.add(mesh, part, 3, moving1, unit); // 0 -> 1
             reference.invalidateCache();
