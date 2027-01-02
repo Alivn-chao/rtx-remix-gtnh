@@ -700,3 +700,14 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 | `reuseWaterPassDepth`、`reuseGlassPassDepth` | 关 | 独立镂空玻璃全在视锥外时，沿用各自单材质路径。Pass 1 的材质、完整覆盖、深度对及回退限制不变 |
 
 没有调整运行时采样、反弹、分辨率、灯数、玩家投影、DH 远水或 HUD。
+
+### 2027-01-02 P0 第二批新增实验开关（全部默认关闭）
+
+| 开关（前缀 `rtxremix.gtnh.`） | 默认 | 所属任务 | 说明与保守回退 |
+| --- | --- | --- | --- |
+| `mixedShapeDepthRepair` | `false` | A（基线 `1db6896`） | 同帧区段+模型混合局部深度修复；关闭或任一前置复用关闭时回退完整重画 |
+| `mergeWeatherBatches` | `false` | E | 合并相邻、同纹理/类型/VAO/VBO/光照/参数且严格连续无重叠的实例化天气段；重叠/交错/参数变化保持分离 |
+| `cullOffFrustumStaticChests` | `false` | H | 依据 `currentViewport` 提前剔除视锥外全局 `STATIC` 箱子，跳过无用 `renderer`/`stockChest` 查询与误退全彩 |
+| `dedupeDoubleChestHalves` | `false` | H | 在精确校验原生 `TileEntityChestRenderer` 双箱副半边时去重，避免重复计入 `opaqueModels`/`models` 上限 |
+
+其余既有开关（`sparseHybridHandColor`、`sparseHostColor`、`reuseWaterPassDepth`、`reuseWaterWithClearGlass`、`reuseGlassPassDepth`、`partialOpticsDepth`、`reachableLights`）默认状态均未改变；任务 B（`reuseEntityDepth` 保持默认开启）、C、D、G、I 的安全与去重修复在各自路径内保持同帧回退。

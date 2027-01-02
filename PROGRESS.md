@@ -580,3 +580,12 @@ P0-1 扩展到机房混合区段，省去整组越界时的逐盏处理。JVM 38
 | 透明层 | `4a23eec` | 镂空玻璃全部可确认在视锥外时，允许原有单材质深度复用 |
 
 本轮开发时只审阅源码与 Git 差异，后续集成的编译、单测和打包结果见本文开头。P0-1 和 P0-2 的实机验收、P0-3 的同帧对照及帧时间结论均保留。
+
+## 2027-01-02 · P0 第二批 A–J 隔离集成完成（待 Codex 审核与实机验收）
+
+已在隔离分支 `gemini/p0-r2-integration`（基线 `2890643e1cd719b1bd63da85d55917b6067dfb3f`，含 `411005e`）按 `A → C → B → D → E → F → G → H → I → J` 完成全部十项主题分支的 `--no-ff` 无冲突集成：
+
+- JVM 全量测试：`renderer-core` **245/245** + root **539/539** = **784/784** 通过；`reobfJar` SHA-256 `1FE9F841056E9234C8BE963F80F75942EEABDCC767E02BC4735E9255C4E8F08C`（纯净度通过）。
+- Python 工具单测：**9/9** 通过（含真实脱敏反例目录）。
+- 离屏 GPU 集成探针：**34/34** 通过（含双 `RenderOwnershipProbe`、16/16 `DepthReview`、`MixedDepthSequence`、`P0DamageRectsProbe`、`P0EntityBaseline`/`P0EntityDepthProbe`、`P0MixedGuardsProbe`、`P0HybridColorProbe`、`P0WeatherBatchesProbe`、`P0OpticsReentryProbe`、`P0ShadowStagingProbe`）。
+- 未推送、未合入正式主线、未启动游戏、未修改 293。`GOAL.md` 中实机视觉与帧时间验收项保持未勾选。

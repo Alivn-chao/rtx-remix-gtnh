@@ -1537,3 +1537,21 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。在现有天气合成中只改变 GL_TEXTURE_2D，连续使用同一降水贴图时不重复绑定。
 - **Required Differences** 无宿主颜色时，对整个单元绑定零会影响其他目标。逐单元保存原有二维绑定与采样器，退出时恢复活动单元，保留天气批次的顺序和数量。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对比纯雪、雨雪切换和同纹理单元上其他目标的恢复。
+
+## 2027-01-02 · P0 第二批隔离集成（A–J，`gemini/p0-r2-integration`）
+
+- **Upstream Reference**: `NVIDIAGameWorks/rtx-remix-minecraft` `106a11a1be95714b9321a28eec35bbcdff5f9abe`；发行配对接口 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `remix-main+2555bbc3`，C API `0.19.0`）；公开 `dxvk-remix` `fd5615daa85c9710af4ceeeadaba1296958ce308`（稀疏采样预门控参考 `98b84ec85ecafc8a75d63e85e855987f5b078c0c`）；`Angelica` `dc59b57c7d7c4754f143da9f02713de65c066972`（任务 H 另对照 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files**: 各任务独立记录已列明具体上游文件与方法，统一索引如下：
+  - A（`8dd4a81792d0742a3edc31ad4105fe647a062878`, `07a565623282c8e992fb27897277e68220c5337d`）：[docs/p0/20270102-r2-A.md](docs/p0/20270102-r2-A.md)
+  - B（`472020b5a6377a8192db5a102ec6e345cb5d5e23`）：[docs/p0/20270102-r2-B.md](docs/p0/20270102-r2-B.md)
+  - C（`d99039afc058496943c230b949fa96f92801a214`）：[docs/p0/20270102-r2-C.md](docs/p0/20270102-r2-C.md)
+  - D（`56f38f445def4fce8f295ee636b04e865d46c2f4`）：[docs/p0/20270102-r2-D.md](docs/p0/20270102-r2-D.md)
+  - E（`1a34750bf695b9ac9472c0b37e095c568c0abf49`, `1f4a92ac32e400ca72d663f26d1c2ce4a3a06513`）：[docs/p0/20270102-r2-E.md](docs/p0/20270102-r2-E.md)
+  - F（`7a26f0fed0b3622a6718b015c5438746a420ccab`）：[docs/p0/20270102-r2-F.md](docs/p0/20270102-r2-F.md)
+  - G（`8ae696c70f1c415d353e530ec356fba52659e73e`）：[docs/p0/20270102-r2-G.md](docs/p0/20270102-r2-G.md)
+  - H（`63a00017522785a52437a9616e137c585db4f5e0`）：[docs/p0/20270102-r2-H.md](docs/p0/20270102-r2-H.md)
+  - I（`281154a1bd716f548c5bc33579343356e4be3078`）：[docs/p0/20270102-r2-I.md](docs/p0/20270102-r2-I.md)
+  - J（`1d8a83fcfdba5841b22851e8135e5652de7b92fe`）：[docs/p0/20270102-r2-J.md](docs/p0/20270102-r2-J.md)
+- **Porting Strategy**: 隔离集成基线为 `2890643e1cd719b1bd63da85d55917b6067dfb3f`（已核验 `411005e4833a6f2d25616ba7bf1fb9f8da753bc6` 为祖先），按 `A → C → B → D → E → F → G → H → I → J` 使用 `--no-ff` 独立合并，无冲突，各主题保持独立可回退。所有新增实验开关保持默认关闭。
+- **Required Differences**: 1.7.10 宿主 OpenGL 混合深度遮罩、分页区段/独立实体缓冲复用、Angelica 全局箱子边界与带边图集上传、单 Pass 1 光学深度差及无 C API GPU 调度回读均按各自边界保守适配；缺证据时同帧回退。
+- **Tests**: 集成树 JVM 单测 `245/245`（`renderer-core`）+ `539/539`（root）= `784/784` 全通过；Python 3.12.14 `test_compare_p0runtime.py` `9/9` 通过（含脱敏反例目录）；离屏 GPU 集成探针 `34/34` 通过（含 `RenderOwnershipProbe` 默认与混合、16/16 `DepthReview`、`MixedDepthSequence` 及各任务专项探针）。实机视觉与帧时间尚未验收。

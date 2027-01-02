@@ -1055,3 +1055,15 @@ P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机
 2. 检查局部清深度后前景移除、背景重现、同名 GL 缓冲复用、镜头移动和未知边界。机器与模型同时变化仍要全量回退。水和玻璃的分类更新默认关闭。
 3. 检查纯雪、混合雨雪、手部和世界深度的生命周期。混合帧颜色分块不得授予直出，切换区块表和临时颜色时不得留下旧内容。镂空玻璃边缘重新入镜必须恢复原判定。
 4. 对照 NVIDIA 的提交、网格管理和最终输出，确认这些宿主层适配仍有必要。后续按[验收记录](BENCHMARKS.md) 补同帧图像、交错帧时间和异常回退。
+
+## 2027-01-02 · P0 第二批（A–J）隔离集成交接给 Codex
+
+- **集成分支**：`gemini/p0-r2-integration`（基线 `2890643e1cd719b1bd63da85d55917b6067dfb3f`，祖先校验 `411005e` 通过，各主题 `--no-ff` 独立可回退）。
+- **产物校验**：`rtxremixgtnh-0.1.0-alpha.1.jar` SHA-256 = `1FE9F841056E9234C8BE963F80F75942EEABDCC767E02BC4735E9255C4E8F08C`（863 条目，无测试/探针/QA 类）。
+- **测试汇总**：JVM `784/784`（`renderer-core` 245 + root 539）；Python 3.12.14 `9/9`；离屏 GPU 探针 `34/34` 全通过（0 失败）。详见 `BENCHMARKS.md` 与 `docs/p0/20270102-r2-A.md` 至 `docs/p0/20270102-r2-J.md`。
+- **留待后续排期的跨任务改进建议**（本轮未越界修改）：
+  1. **B 提示**：`interleavedAB N=32` 去重到 2 个实例后会低于 `GeometryDepthMask.MIN_SHAPE_INSTANCES=3`，以减少 30 个图元/实例换取 +1 次 GL 调用；是否评估降至 2 留待后续决定。
+  2. **G 建议 1**：在 `ChestScene` 增加只读 `hasOffFrustumChest(...)` 检查（不触发 `checkForAdjacentChests()`、纹理绑定或网格上传），进一步省去提前玩家投影中无阻塞实体但仅有视锥外箱子时的无效捕获。
+  3. **G 建议 2**：将 `RemixSession.compositeOpaque` 中的 `shadowPublished()` 移至 `earlyProbe.published(...)` 与 `composite.drawPass0(...)` 成功之后，避免发布失败时误计数。
+  4. **G 建议 3**：在 `WorldEntityCapture` 暴露纹理代际或校验 `AbstractTexture` 对象身份，强化跳过 `invalidateTexture` 的模组换肤防护。
+- **操作边界**：未推送远端、未合入正式主线、未启动游戏、未修改正式 293 目录。等待 Codex 审核与用户决定下一步合并或实机验收。
