@@ -29,6 +29,8 @@ final class FramePathStats {
     private long finalColorCopies, tiledColorFrames, sampledColorTiles, writtenColorTiles;
     private long hybridColorFrames, sampledHybridTiles, writtenHybridTiles;
     private long weatherColorCopies, weatherBorrowedHandDepth, offscreenCutoutFrames;
+    private long passDepthReplayFrames;
+    private final long[] passDepthFallbacks = new long[P0FOpticsDepthPolicy.FallbackReason.values().length];
 
     FramePathStats() { this(32); }
     FramePathStats(int interval) { sampleInterval = interval; }
@@ -148,6 +150,11 @@ final class FramePathStats {
             case REPLAY -> { }
         }
     }
+    void passDepthFallback(P0FOpticsDepthPolicy.FallbackReason reason) {
+        if (reason == null || reason == P0FOpticsDepthPolicy.FallbackReason.NONE) return;
+        passDepthReplayFrames++;
+        passDepthFallbacks[reason.ordinal()]++;
+    }
     void pass0Optics() { pass0OpticsCandidates++; }
     void pass0Translucent() { pass0TranslucentConditional++; }
     void lateOwnedOptics(boolean owned, boolean host) {
@@ -224,7 +231,7 @@ final class FramePathStats {
                 .append(" backgroundReleased=").append(backgroundReleased)
                 .append(" largeOpaqueLists=").append(largeOpaqueLists);
         if (lastBlocker != null) result.append(" lastTileBlocker=").append(lastBlocker.getName());
-        return result.append(", finalDepthCopies=").append(finalDepthCopies)
+        result.append(", finalDepthCopies=").append(finalDepthCopies)
                 .append(" borrowedDepth=").append(borrowedDepth)
                 .append(" handDepthCopies=").append(handDepthCopies).append(" borrowedHandDepth=").append(borrowedHandDepth)
                 .append(" finalColorCopies=").append(finalColorCopies).append(" tiledColorFrames=").append(tiledColorFrames)
@@ -236,7 +243,15 @@ final class FramePathStats {
                 .append(" waterPassDepthFrames=").append(waterPassDepthFrames)
                 .append(" glassPassDepthFrames=").append(glassPassDepthFrames)
                 .append(" waterWithClearGlassFrames=").append(waterWithClearGlassFrames)
-                .append(" offscreenCutoutFrames=").append(offscreenCutoutFrames)
+                .append(" offscreenCutoutFrames=").append(offscreenCutoutFrames);
+        if (passDepthReplayFrames != 0) {
+            result.append(" passDepthReplays=").append(passDepthReplayFrames);
+            for (var reason : P0FOpticsDepthPolicy.FallbackReason.values()) {
+                long n = passDepthFallbacks[reason.ordinal()];
+                if (n != 0) result.append(" passDepthFallback_").append(reason.name()).append('=').append(n);
+            }
+        }
+        return result
                 .append(" pass0Optics=").append(pass0OpticsCandidates)
                 .append(" pass0TransConditional=").append(pass0TranslucentConditional)
                 .append(" pass0WrittenSamples=").append(pass0Written).append(" pass0FallbackSamples=").append(pass0Fallback)

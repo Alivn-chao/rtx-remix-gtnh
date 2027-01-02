@@ -386,6 +386,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean REUSE_WATER_WITH_CLEAR_GLASS = REUSE_WATER_DEPTH
             && Boolean.getBoolean("rtxremix.gtnh.reuseWaterWithClearGlass");
     private static final boolean REUSE_GLASS_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseGlassPassDepth");
+    private static final P0FOpticsDepthPolicy.Flags OPTICS_DEPTH_FLAGS = new P0FOpticsDepthPolicy.Flags(
+            REUSE_WATER_DEPTH, REUSE_WATER_WITH_CLEAR_GLASS, REUSE_GLASS_DEPTH);
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
     private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
@@ -1907,56 +1909,49 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private TerrainComposite.DeferredTranslucency prepareDeferredTranslucentComposite(CompositeDepthFrame.Target target,
             int previewDepth) {
         boolean clearGlass = previewDepth != 0 && !terrain.visibleClearGlass().isEmpty();
-        boolean glass = clearGlass || !deferredGlassGeometry.isEmpty();
-        if (!glass && deferredWaterGeometry.isEmpty()) return null;
+        boolean waterDrawn = !deferredWaterGeometry.isEmpty();
+        boolean glassDrawn = !deferredGlassGeometry.isEmpty();
+        boolean glass = clearGlass || glassDrawn;
+        if (!glass && !waterDrawn) return null;
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
             int mask = 0;
             int waterPass = 0;
-            if ((REUSE_WATER_DEPTH || REUSE_GLASS_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
-                    && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0) {
-                boolean waterDrawn = !deferredWaterGeometry.isEmpty();
-                boolean glassDrawn = !deferredGlassGeometry.isEmpty();
-                // Only clear cutouts are external to Pass 1. Never prune the actual
-                // translucent draw list to make a mixed capture look homogeneous.
-                boolean cutoutsOutside = false;
-                if (clearGlass && translucentDepthOnly && coveredHostTranslucency
-                        && waterDrawn != glassDrawn && (waterDrawn ? REUSE_WATER_DEPTH : REUSE_GLASS_DEPTH)
-                        && deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()) {
-                    if (specialMask == null) specialMask = new GeometryDepthMask();
-                    cutoutsOutside = specialMask.outsideView(camera, terrain.visibleClearGlass());
-                }
-                var source = deferredPass.depthSource(translucentDepthOnly, coveredHostTranslucency,
-                        waterDrawn, glassDrawn, clearGlass && !cutoutsOutside,
-                        !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
-                boolean enabled = switch (source) {
-                    case WATER -> REUSE_WATER_DEPTH;
-                    case GLASS -> REUSE_GLASS_DEPTH;
-                    case WATER_WITH_CLEAR_GLASS -> REUSE_WATER_WITH_CLEAR_GLASS;
-                    case REPLAY -> false;
-                };
-                int captured = enabled ? composite.translucentPassDepth(target) : 0;
-                if (captured != 0 && source == DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS) {
+            var context = new P0FOpticsDepthPolicy.Context(
+                    celeritas, cameraUnderwater, distantTerrain, deferredTranslucencyFailed,
+                    primaryTerrainCovered, previewDepth != 0, translucentDepthOnly, coveredHostTranslucency,
+                    waterDrawn, glassDrawn, clearGlass,
+                    !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
+            var decision = P0FOpticsDepthPolicy.decide(deferredPass, OPTICS_DEPTH_FLAGS, context,
+                    () -> {
+                        if (specialMask == null) specialMask = new GeometryDepthMask();
+                        return specialMask.outsideView(camera, terrain.visibleClearGlass());
+                    },
+                    () -> composite.translucentPassDepth(target));
+            var fallbackReason = decision.fallbackReason();
+            if (decision.reusesPassDepth()) {
+                int captured = decision.capturedDepth();
+                if (decision.source() == DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS) {
                     // Keep clear cutouts separate. A missing mask must fall back
                     // to the combined geometry pass, never a water-only result.
                     if (specialMask == null) specialMask = new GeometryDepthMask();
                     mask = specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
                             List.of(), List.of(), terrain.visibleClearGlass(), previewDepth, false);
                     if (mask != 0) waterPass = captured;
+                    else fallbackReason = P0FOpticsDepthPolicy.FallbackReason.CLEAR_GLASS_MASK_FAILED;
                 } else {
                     mask = captured;
                 }
                 if (mask != 0) {
-                    // A homogeneous depth texture has no surface IDs. Classify it by
-                    // the submitted Pass 1 material, never by an out-of-view cutout.
-                    if (cutoutsOutside) glass = glassDrawn;
+                    glass = decision.classifyAsGlass();
                     if (pathStats != null) {
-                        pathStats.passDepthReused(source);
-                        if (cutoutsOutside) pathStats.offscreenCutouts();
+                        pathStats.passDepthReused(decision.source());
+                        if (decision.cutoutsOutside()) pathStats.offscreenCutouts();
                     }
                 }
             }
             if (mask == 0) {
+                if (pathStats != null) pathStats.passDepthFallback(fallbackReason);
                 if (specialMask == null) specialMask = new GeometryDepthMask();
                 mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
                         deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
