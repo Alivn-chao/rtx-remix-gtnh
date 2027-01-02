@@ -1684,7 +1684,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         worldEntities.offFrustumParts(), entityParts);
                 if (visibleParts < 0) return false;
                 if (!stagedEntities && (visibleParts != 0 || chestParts != 0)) return false;
-                if (pathStats != null) pathStats.shadowPublished();
             }
             if (stagedEntities && !earlyProbe.published(visibleParts, chestParts)) return false;
             boolean waterOk = waterAllowed(Minecraft.getMinecraft());
@@ -1705,6 +1704,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     || !coverageOk
                     || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
                             params.nearPlane, hostFar)) return false;
+            // A rejected entity publication, stale coverage or failed Pass 0 draw never published a shadow.
+            if (pathStats != null && stagedPlayerShadowParts != 0) pathStats.shadowPublished();
             if (stagedEntities && earlyProbe.machineScene()) machineCandidates++;
             if (pass0OwnedOptics) {
                 pass0OpticsCandidates++;
@@ -2526,6 +2527,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void invalidateEntityTexture(int textureId) {
         if (worldEntities != null) {
             worldEntities.invalidateTexture(textureId);
+            if (offFrustumEntities != null && !worldEntities.hasShadowSkin(textureId)) {
+                offFrustumEntities.invalidateShadowSkin(textureId);
+            }
         }
         if (shaderVaos != null) {
             shaderVaos.invalidateTexture(textureId);

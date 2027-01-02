@@ -145,6 +145,13 @@ final class OffFrustumEntityPass {
                 && managerMatches && !seenInFrustum && !quarantined && hasRendererModel;
     }
 
+    // Invalidation and a new upload can both happen between two early passes.
+    void invalidateShadowSkin(int textureId) {
+        if (textureId != lastSkinId) return;
+        lastSkinTexture = null;
+        lastSkinId = 0;
+    }
+
     /**
      * Guards against GL texture ID reuse when a skin texture object is replaced without
      * invalidating {@link WorldEntityCapture}'s GL-ID-keyed texture cache.

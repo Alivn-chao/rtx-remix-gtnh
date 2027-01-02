@@ -218,6 +218,20 @@ class P0GShadowStagingTest {
     }
 
     @Test
+    void sameIdReplacementRequiresExplicitInvalidationOrAColdObservation() {
+        var pass = new OffFrustumEntityPass(true, true);
+        var oldSkin = new Object();
+        var newSkin = new Object();
+        assertTrue(pass.acceptShadowSkinIdentity(oldSkin, 9, true));
+        pass.invalidateShadowSkin(8);
+        assertFalse(pass.acceptShadowSkinIdentity(newSkin, 9, true));
+        pass.invalidateShadowSkin(9);
+        // A late capture may already have uploaded the new skin before the next early pass.
+        assertTrue(pass.acceptShadowSkinIdentity(newSkin, 9, true));
+        assertFalse(pass.acceptShadowSkinIdentity(oldSkin, 9, true));
+    }
+
+    @Test
     void skinIdentityGuardBlocksReusedGlTextureIdAcrossReload() {
         var pass = new OffFrustumEntityPass(true, true);
         Object skinA = new Object();
