@@ -204,10 +204,10 @@ class P0EWeatherBatchesTest {
         });
         weather.capture(OTHER_TARGET, CAMERA, () -> {
             runs[0]++;
-            weather.captureInstanced(RAIN, 10, 0, 2);
+            assertFalse(weather.captureInstanced(RAIN, 10, 0, 2), "the other target stays with the host");
         });
 
-        assertEquals(1, runs[0]);
+        assertEquals(2, runs[0], "only a repeated call for the same target is redundant");
         assertTrue(weather.hasPendingDraws());
         assertFalse(weather.needsSceneColor(TARGET));
         assertFalse(weather.needsSceneColor(OTHER_TARGET));
@@ -222,6 +222,21 @@ class P0EWeatherBatchesTest {
         assertTrue(weather.hasPendingDraws());
         assertTrue(weather.needsSceneColor(OTHER_TARGET));
         assertEquals(3, weather.lastValidInstances());
+    }
+
+    @Test
+    void nestedTargetFallbackNeverAppendsToTheOuterBatchAndRestoresCaptureOnFailure() {
+        var weather = new RemixWeather(new FakeBackend());
+        weather.capture(TARGET, CAMERA, () -> {
+            assertTrue(weather.captureInstanced(SNOW, 10, 0, 1));
+            assertThrows(IllegalStateException.class, () -> weather.capture(OTHER_TARGET, CAMERA, () -> {
+                assertFalse(weather.captureInstanced(RAIN, 10, 0, 8));
+                throw new IllegalStateException("host draw failed");
+            }));
+            assertTrue(weather.captureInstanced(SNOW, 10, 1, 1));
+        });
+        assertEquals(2, weather.lastValidInstances());
+        assertFalse(weather.needsSceneColor(TARGET));
     }
 
     @Test

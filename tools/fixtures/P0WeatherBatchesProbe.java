@@ -340,6 +340,11 @@ public final class P0WeatherBatchesProbe {
                 weather.captureInstanced(RAIN, weatherVbo, 1, 1);
             });
             require(calls[0] == 1, "duplicate same-target capture skipped");
+            weather.capture(otherTarget, camera, () -> {
+                calls[0]++;
+                require(!weather.captureInstanced(RAIN, weatherVbo, 0, 1), "other target escaped host fallback");
+            });
+            require(calls[0] == 2, "the host must draw for a different target");
             require(!weather.needsSceneColor(otherTarget), "mismatched target needsSceneColor false");
             weather.draw(otherTarget, remixColor, remixDepth, hostDepth, hostColor, false, false);
             require(weather.lastDrawCalls() == 0, "mismatched target draw skipped");

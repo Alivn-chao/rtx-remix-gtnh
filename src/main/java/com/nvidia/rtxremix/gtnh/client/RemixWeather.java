@@ -123,13 +123,20 @@ final class RemixWeather implements AutoCloseable {
     }
 
     void capture(CompositeDepthFrame.Target current, WorldCamera camera, Runnable draw) {
-        if (current == null || camera == null || draw == null) {
-            if (target == null && draw != null) draw.run();
+        if (draw == null) return;
+        // MCPatcher can repeat the standard pass. Only the same target is redundant.
+        if (target != null && target.equals(current)) return;
+        if (target != null || current == null || camera == null) {
+            if (target != null) lastRejectedRequests++;
+            // A nested draw for a different target must not append to the outer capture.
+            boolean previous = capturing;
+            capturing = false;
+            try {
+                draw.run();
+            } finally {
+                capturing = previous;
+            }
             return;
-        }
-        if (target != null) {
-            if (!target.equals(current)) lastRejectedRequests++;
-            return; // MCPatcher can call the same standard precipitation pass twice.
         }
         target = current;
         lastInputBatches = 0;
