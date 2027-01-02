@@ -19,7 +19,22 @@ public final class GtnhModLightCatalog {
         DE_ENERGY_STORAGE_CORE,
         DE_REACTOR_CORE,
         DE_ENERGY_PYLON,
+        DE_ENERGY_CRYSTAL,
         DE_CHAOS_SHARD,
+        EOH_CORE,
+        GT_WORMHOLE,
+        GT_NANO_FORGE,
+        TST_ARTIFICIAL_STAR,
+        TST_ARCANE_HOLE,
+        TST_MIRACLE_TOP,
+        TST_STAR_CONTAINMENT,
+        TST_SOLAR_BOILER,
+        TST_LASER_BEACON,
+        GTNL_ARTIFICIAL_STAR,
+        GTNL_ETERNAL_WORKSHOP,
+        GTNL_NANO_PHAGOCYTOSIS,
+        GTNL_LASER_BEACON,
+        GTNL_WATER_CANDLE,
         TC_NODE,
         TC_NODE_ENERGIZED,
         TC_JAR_NODE,
@@ -82,9 +97,29 @@ public final class GtnhModLightCatalog {
                     Kind.DE_REACTOR_CORE;
             case "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.TileEnergyPylon" ->
                     Kind.DE_ENERGY_PYLON;
+            case "com.brandon3055.draconicevolution.common.tileentities.energynet.TileEnergyRelay",
+                    "com.brandon3055.draconicevolution.common.tileentities.energynet.TileEnergyTransceiver",
+                    "com.brandon3055.draconicevolution.common.tileentities.energynet.TileWirelessEnergyTransceiver" ->
+                    Kind.DE_ENERGY_CRYSTAL;
             case "com.brandon3055.draconicevolution.common.tileentities.TileChaosShard",
                     "com.brandon3055.draconicevolution.common.tileentities.TileChaosCrystal" ->
                     Kind.DE_CHAOS_SHARD;
+            case "tectech.thing.block.TileEntityEyeOfHarmony" -> Kind.EOH_CORE;
+            case "gregtech.common.tileentities.render.RenderingTileEntityWormhole" -> Kind.GT_WORMHOLE;
+            case "gregtech.common.tileentities.render.RenderingTileEntityNanoForge" -> Kind.GT_NANO_FORGE;
+            case "com.Nxer.TwistSpaceTechnology.common.tile.TileStar" -> Kind.TST_ARTIFICIAL_STAR;
+            case "com.Nxer.TwistSpaceTechnology.common.tile.TileArcaneHole" -> Kind.TST_ARCANE_HOLE;
+            case "com.Nxer.TwistSpaceTechnology.common.tile.TileMiracleTopRender" -> Kind.TST_MIRACLE_TOP;
+            case "com.Nxer.TwistSpaceTechnology.common.tile.TileStarContainment" -> Kind.TST_STAR_CONTAINMENT;
+            case "com.Nxer.TwistSpaceTechnology.common.tile.TileLargeSolarBoilerRender" -> Kind.TST_SOLAR_BOILER;
+            case "com.Nxer.TwistSpaceTechnology.common.entity.TileEntityLaserBeacon" -> Kind.TST_LASER_BEACON;
+            case "com.science.gtnl.common.block.blocks.tile.TileEntityArtificialStar" -> Kind.GTNL_ARTIFICIAL_STAR;
+            case "com.science.gtnl.common.block.blocks.tile.TileEntityEternalGregTechWorkshop" ->
+                    Kind.GTNL_ETERNAL_WORKSHOP;
+            case "com.science.gtnl.common.block.blocks.tile.TileEntityNanoPhagocytosisPlant" ->
+                    Kind.GTNL_NANO_PHAGOCYTOSIS;
+            case "com.science.gtnl.common.block.blocks.tile.TileEntityLaserBeacon" -> Kind.GTNL_LASER_BEACON;
+            case "com.science.gtnl.common.block.blocks.tile.TileEntityWaterCandle" -> Kind.GTNL_WATER_CANDLE;
             case "thaumcraft.common.tiles.TileNode" -> Kind.TC_NODE;
             case "thaumcraft.common.tiles.TileNodeEnergized" -> Kind.TC_NODE_ENERGIZED;
             case "thaumcraft.common.tiles.TileJarNode" -> Kind.TC_JAR_NODE;
@@ -166,6 +201,21 @@ public final class GtnhModLightCatalog {
         if (lower.contains("hatchdynamotunnel") || lower.contains("hatchenergytunnel")) {
             return new LightProfile(ox, oy, oz, 0.20f, 0.85f, 1.0f, 0.24f, 260f, 0.60f, 96.0, OrbPalette.NONE, 0f);
         }
+        // TST & GTNL endgame multiblock controllers (calibrated for ~0.35-0.45m radius flux)
+        if (lower.contains("kuangbiao") || lower.contains("kerrnewman") || lower.contains("epsilonbec")) {
+            return new LightProfile(ox, oy, oz, 0.42f, 0.72f, 1.0f, 0.42f, 130f, 0.50f, 144.0, OrbPalette.NONE, 0f);
+        }
+        if (lower.contains("atomicenergyexcitation") || lower.contains("advancedhypernaquadah")
+                || lower.contains("meganqreactor") || lower.contains("eyeofharmonyinjector")) {
+            return new LightProfile(ox, oy, oz, 0.30f, 0.96f, 0.68f, 0.40f, 125f, 0.45f, 128.0, OrbPalette.NONE, 0f);
+        }
+        if (lower.contains("miracletop") || lower.contains("lagrangedyson") || lower.contains("spacescaler")
+                || lower.contains("stellarmaterialsiphon") || lower.contains("photonicquantum")) {
+            return new LightProfile(ox, oy, oz, 1.0f, 0.84f, 0.45f, 0.42f, 130f, 0.50f, 144.0, OrbPalette.NONE, 0f);
+        }
+        if (lower.contains("highperformancecomputation")) {
+            return new LightProfile(ox, oy, oz, 0.26f, 0.84f, 1.0f, 0.34f, 140f, 0.40f, 112.0, OrbPalette.NONE, 0f);
+        }
         return null;
     }
 
@@ -201,9 +251,63 @@ public final class GtnhModLightCatalog {
             case DE_ENERGY_PYLON ->
                     new LightProfile(0.5f, 0.5f, 0.5f, 0.25f, 0.85f, 1.0f, 0.28f, 160f, 0.35f, 80.0,
                             OrbPalette.NONE, 0f);
+            case DE_ENERGY_CRYSTAL -> {
+                boolean draconic = (meta & 1) == 1 || level >= 1f;
+                float r = draconic ? 1.0f : 0.22f;
+                float g = draconic ? 0.58f : 0.82f;
+                float b = draconic ? 0.14f : 1.0f;
+                yield new LightProfile(0.5f, 0.5f, 0.5f, r, g, b, 0.22f, 110f, 0.35f, 72.0, OrbPalette.NONE, 0f);
+            }
             case DE_CHAOS_SHARD ->
-                    new LightProfile(0.5f, 0.5f, 0.5f, 0.78f, 0.14f, 0.96f, 0.50f, 240f, 0.55f, 112.0,
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.78f, 0.14f, 0.96f, 0.50f, 90f, 0.50f, 112.0,
                             OrbPalette.CHAOS_CRIMSON, 0.26f);
+            // Large stellar/megastructure spheres use Godforge-calibrated surface luminance (~18-45 nits)
+            // because RTX sphere flux scales with 4*pi*r^2; higher radiance clips nearby halls to white.
+            case EOH_CORE -> {
+                float sz = Math.max(0.8f, Math.min(8.0f, level > 0.05f ? level : 3.0f));
+                yield new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.78f, 0.42f, sz * 0.42f,
+                        16f + Math.min(12f, sz * 1.5f), 0.45f, 192.0, OrbPalette.NONE, 0f);
+            }
+            case GT_WORMHOLE ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.52f, 0.32f, 1.0f, 0.85f, 36f, 0.45f, 144.0,
+                            OrbPalette.NONE, 0f);
+            case GT_NANO_FORGE ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.28f, 0.86f, 1.0f, 0.75f, 42f, 0.45f, 144.0,
+                            OrbPalette.NONE, 0f);
+            case TST_ARTIFICIAL_STAR, GTNL_ARTIFICIAL_STAR -> {
+                float sz = Math.max(0.6f, Math.min(7.0f, level > 0.05f ? level : 2.5f));
+                yield new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.82f, 0.48f, sz * 0.42f,
+                        18f + Math.min(12f, sz * 1.5f), 0.50f, 192.0, OrbPalette.NONE, 0f);
+            }
+            case TST_ARCANE_HOLE ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.62f, 0.24f, 1.0f, 0.65f, 45f, 0.50f, 128.0,
+                            OrbPalette.NONE, 0f);
+            case TST_MIRACLE_TOP ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.58f, 0.88f, 1.0f, 1.40f, 22f, 0.50f, 192.0,
+                            OrbPalette.NONE, 0f);
+            case TST_STAR_CONTAINMENT ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 0.68f, 0.90f, 1.0f, 1.10f, 24f, 0.50f, 192.0,
+                            OrbPalette.NONE, 0f);
+            case TST_SOLAR_BOILER ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.74f, 0.28f, 0.90f, 28f, 0.45f, 144.0,
+                            OrbPalette.NONE, 0f);
+            case TST_LASER_BEACON, GTNL_LASER_BEACON -> {
+                float[] rgb = rgbOrDefault(rgbTint, 0.22f, 0.92f, 1.0f);
+                yield new LightProfile(0.5f, 1.5f, 0.5f, rgb[0], rgb[1], rgb[2], 0.32f, 120f, 0.60f, 144.0,
+                        OrbPalette.NONE, 0f);
+            }
+            case GTNL_ETERNAL_WORKSHOP ->
+                    new LightProfile(0.5f, 0.5f, 0.5f, 1.0f, 0.76f, 0.38f, 1.80f, 20f, 0.50f, 224.0,
+                            OrbPalette.NONE, 0f);
+            case GTNL_NANO_PHAGOCYTOSIS -> {
+                float[] rgb = rgbOrDefault(rgbTint, 0.38f, 0.86f, 1.0f);
+                float sz = Math.max(0.8f, Math.min(7.0f, level > 0.05f ? level : 3.0f));
+                yield new LightProfile(0.5f, 0.5f, 0.5f, rgb[0], rgb[1], rgb[2], sz * 0.45f, 20f, 0.50f, 224.0,
+                        OrbPalette.NONE, 0f);
+            }
+            case GTNL_WATER_CANDLE ->
+                    new LightProfile(0.5f, 0.65f, 0.5f, 0.32f, 0.78f, 1.0f, 0.10f, 120f, 0.25f, 56.0,
+                            OrbPalette.NONE, 0f);
             case TC_NODE -> {
                 float[] rgb = rgbOrDefault(rgbTint, 0.72f, 0.90f, 1.0f);
                 yield new LightProfile(0.5f, 0.5f, 0.5f, rgb[0], rgb[1], rgb[2], 0.24f, 250f, 0.50f, 80.0,
@@ -379,6 +483,10 @@ public final class GtnhModLightCatalog {
                             || p.equals("soul_torch") || p.equals("end_rod");
             case "gtswn" ->
                     p.contains("wireless_connector") || p.startsWith("matrix/") || p.contains("blocks/matrix/");
+            case "vendingmachine" ->
+                    p.contains("vending_machine_overlay_active_")
+                            || p.contains("vending_machine_front_on_glow")
+                            || p.contains("vending_uplink_machine_overlay_active");
             default -> false;
         };
     }

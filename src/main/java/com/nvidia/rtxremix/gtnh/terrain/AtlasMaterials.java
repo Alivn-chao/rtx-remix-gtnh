@@ -122,6 +122,9 @@ public final class AtlasMaterials implements AutoCloseable {
     private long sssThickness;
     private long sssAlbedo;
     private boolean plainStaticStone;
+    private VendingPanel vendingPanel;
+
+    VendingPanel vendingPanel() { return vendingPanel; }
 
     AtlasMaterials(RemixTextureStore textures) {
         this(textures, null);
@@ -164,7 +167,8 @@ public final class AtlasMaterials implements AutoCloseable {
                 if (n != null || s != null) authored++;
                 if (surface != null) generated++;
                 if (sprite.getFrameCount() > 1) {
-                    long key = tileKey(sprite.getOriginX(), sprite.getOriginY());
+                    long key = centerKey(sprite.getOriginX(), sprite.getOriginY(),
+                            sprite.getIconWidth(), sprite.getIconHeight());
                     if (hasMultiFrameStrip(n) || hasMultiFrameStrip(s)) {
                         var tile = buildAnimatedPbrTile(sprite, atlasWidth, atlasHeight, width, height,
                                 0, 0, n, s, false, false, false, false);
@@ -278,8 +282,14 @@ public final class AtlasMaterials implements AutoCloseable {
             int indicators = 0;
             int lampSprites = 0;
             int paddedLeafPixels = 0;
+            TextureAtlasSprite vendingFront = null;
+            TextureAtlasSprite vendingLights = null;
             for (var sprite : accessor.remixGtnh$sprites().values()) {
                 var id = new ResourceLocation(sprite.getIconName());
+                if ("vendingmachine".equals(id.getResourceDomain())) {
+                    if (VendingPanel.FRONT.equals(id.getResourcePath())) vendingFront = sprite;
+                    if (VendingPanel.LIGHTS.equals(id.getResourcePath())) vendingLights = sprite;
+                }
                 if (!"missingno".equals(id.getResourcePath())) {
                     indexDecalSprite(sprite, id, albedo);
                     var light = BlockLightColor.sample(albedo, atlasWidth, atlasHeight, sprite.getOriginX(), sprite.getOriginY(),
@@ -352,7 +362,8 @@ public final class AtlasMaterials implements AutoCloseable {
                             emissionWidth, emissionHeight, normalMap, specular,
                             authoredHeight, authoredAo, authoredSss, !vertexTintedAe2 && authoredEmission);
                     if (pbrTile != null) {
-                        animatedPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), pbrTile);
+                        animatedPbrTiles.put(centerKey(sprite.getOriginX(), sprite.getOriginY(),
+                                sprite.getIconWidth(), sprite.getIconHeight()), pbrTile);
                     }
                 }
                 if (sprite.getFrameCount() > 1 && autoPbr != null) {
@@ -360,7 +371,8 @@ public final class AtlasMaterials implements AutoCloseable {
                             autoPbr, normalMap == null && glassNormal == null,
                             needsAutoPbrMaterial(specular, loadAuthoredPbr));
                     if (autoTile != null) {
-                        animatedAutoPbrTiles.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), autoTile);
+                        animatedAutoPbrTiles.put(centerKey(sprite.getOriginX(), sprite.getOriginY(),
+                                sprite.getIconWidth(), sprite.getIconHeight()), autoTile);
                     }
                 }
                 if (hasMask) {
@@ -368,7 +380,8 @@ public final class AtlasMaterials implements AutoCloseable {
                     if (animated) {
                         var tile = IndicatorTile.of(sprite, atlasWidth, atlasHeight, emissionWidth, emissionHeight, mask);
                         if (tile.width() > 0 && tile.height() > 0) {
-                            animatedIndicators.put(tileKey(sprite.getOriginX(), sprite.getOriginY()), tile);
+                            animatedIndicators.put(centerKey(sprite.getOriginX(), sprite.getOriginY(),
+                                    sprite.getIconWidth(), sprite.getIconHeight()), tile);
                         }
                     }
                     if (!mask.isLampSurface() && (!animated || mask == EmissionMask.HEATING_COIL)) {
@@ -395,6 +408,8 @@ public final class AtlasMaterials implements AutoCloseable {
                 if (((relief != null || autoPbr != null) && (normalMap == null || specular == null))
                         || (glassNormal != null && normalMap == null)) generated++;
             }
+            // Build emission from the original mask first, irrespective of atlas iteration order.
+            vendingPanel = VendingPanel.install(albedo, atlasWidth, vendingFront, vendingLights);
             if (authored == 0 && generated == 0 && indicators == 0 && autoSssCount == 0) return;
             if (pixels.normal != null) {
                 // RG8_UNORM + NORMAL_OTH halves normal-atlas VRAM and enables live updateTextureFromMemory patching.
@@ -1356,6 +1371,14 @@ public final class AtlasMaterials implements AutoCloseable {
 
     static long tileKey(int x, int y) { return (long) x << 32 | (y & 0xffffffffL); }
 
+    /**
+     * Symmetric-padding-invariant sprite lookup key: {@code 2*(x-g) + (w+2g) == 2*x + w}.
+     * Matches both unpadded vanilla uploads and Angelica {@code SpritePadding.uploadPadded} uploads.
+     */
+    static long centerKey(int x, int y, int width, int height) {
+        return tileKey(x * 2 + width, y * 2 + height);
+    }
+
     Map<Long, IndicatorTile> animatedIndicators() { return animatedIndicators; }
 
     Map<Long, AnimatedPbrTile> animatedPbrTiles() { return animatedPbrTiles; }
@@ -1486,7 +1509,8 @@ public final class AtlasMaterials implements AutoCloseable {
         }
         float uvScale = spriteUvScale(sprite.getIconWidth(), sprite.getIconHeight(), atlasWidth, atlasHeight);
         return new AnimatedPbrTile(sprite, pLeft, pTop, pw, ph, eLeft, eTop, ew, eh,
-                sprite.getIconWidth(), sprite.getIconHeight(), totalFrames, uvScale,
+                sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(), sprite.getIconHeight(),
+                totalFrames, uvScale,
                 normArr, aoArr, heightArr, roughArr, metalArr, sssArr, emAlphaArr);
     }
 
@@ -1506,7 +1530,8 @@ public final class AtlasMaterials implements AutoCloseable {
         int ph = pBottom - pTop;
         if (pw <= 0 || ph <= 0) return null;
         return new AnimatedAutoPbrTile(pLeft, pTop, pw, ph,
-                sprite.getIconWidth(), sprite.getIconHeight(), surface, writeNormal, writeMaterial);
+                sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(), sprite.getIconHeight(),
+                surface, writeNormal, writeMaterial);
     }
 
     private void normalizeAnimatedHeightTiles(float referenceUvScale) {
@@ -1526,20 +1551,21 @@ public final class AtlasMaterials implements AutoCloseable {
     record AnimatedPbrTile(TextureAtlasSprite sprite,
             int pbrX, int pbrY, int pbrWidth, int pbrHeight,
             int emX, int emY, int emWidth, int emHeight,
-            int sourceWidth, int sourceHeight, int frameCount, float uvScale,
+            int sourceX, int sourceY, int sourceWidth, int sourceHeight, int frameCount, float uvScale,
             byte[][] normalOthFrames, byte[][] aoFrames, byte[][] heightFrames,
             byte[][] roughnessFrames, byte[][] metallicFrames,
             byte[][] sssFrames, byte[][] emissiveAlphaFrames) {}
 
     record AnimatedAutoPbrTile(int pbrX, int pbrY, int pbrWidth, int pbrHeight,
-            int sourceWidth, int sourceHeight, AutoPbrClassifier.Surface surface,
+            int sourceX, int sourceY, int sourceWidth, int sourceHeight, AutoPbrClassifier.Surface surface,
             boolean writeNormal, boolean writeMaterial) {}
 
     static byte encodeAuthoredEmissionChannel(int input, int brightness) {
         return emissionChannel(input, brightness);
     }
 
-    record IndicatorTile(int x, int y, int width, int height, int sourceWidth, int sourceHeight, EmissionMask mask) {
+    record IndicatorTile(int x, int y, int width, int height,
+            int sourceX, int sourceY, int sourceWidth, int sourceHeight, EmissionMask mask) {
         private static IndicatorTile of(TextureAtlasSprite sprite, int atlasWidth, int atlasHeight, int width, int height,
                 EmissionMask mask) {
             int sourceX = sprite.getOriginX();
@@ -1548,7 +1574,8 @@ public final class AtlasMaterials implements AutoCloseable {
             int top = sourceY * height / atlasHeight;
             int right = Math.min(atlasWidth, sourceX + sprite.getIconWidth()) * width / atlasWidth;
             int bottom = Math.min(atlasHeight, sourceY + sprite.getIconHeight()) * height / atlasHeight;
-            return new IndicatorTile(left, top, right - left, bottom - top, sprite.getIconWidth(), sprite.getIconHeight(), mask);
+            return new IndicatorTile(left, top, right - left, bottom - top,
+                    sourceX, sourceY, sprite.getIconWidth(), sprite.getIconHeight(), mask);
         }
     }
 
@@ -1677,6 +1704,7 @@ public final class AtlasMaterials implements AutoCloseable {
 
     @Override
     public void close() {
+        vendingPanel = null;
         animatedIndicators.clear();
         animatedPbrTiles.clear();
         animatedAutoPbrTiles.clear();

@@ -4,10 +4,13 @@ import com.nvidia.rtxremix.core.TerrainSection;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockPane;
 import net.minecraft.init.Blocks;
+import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.IIcon;
 import net.minecraft.world.World;
 import org.joml.Vector3f;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -15,6 +18,7 @@ import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Separates native physical surfaces from the translucent geometry still drawn by Celeritas. */
@@ -91,6 +95,7 @@ public final class CeleritasTranslucentCapture {
         var storage = storages[cy];
         if (storage == null || storage.isEmpty()) return new ArrayList<>(sources);
 
+        BitSet overlayCells = GtRenderOverlayLookup.sectionOverlays(world, section);
         var glass = Blocks.glass;
         var glassPane = Blocks.glass_pane;
         var alloyGlass = optics.ic2GlassBlock();
@@ -100,7 +105,7 @@ public final class CeleritasTranslucentCapture {
         var machines = optics.gtMachineBlock();
         var grass = Blocks.grass;
         var cauldron = Blocks.cauldron;
-        int present = 0;
+        int present = overlayCells != null ? 512 : 0;
         Block previous = Blocks.air;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
@@ -127,10 +132,11 @@ public final class CeleritasTranslucentCapture {
         if (present == 0) return new ArrayList<>(sources);
         BlockAt at = storage::getBlockByExtId;
         MetaAt metadata = storage::getExtBlockMetadata;
+        OverlayAt overlays = overlayCells == null ? null : (x, y, z) -> overlayCells.get(x | (y << 4) | (z << 8));
         var result = new ArrayList<TerrainScene.RawSurface>(sources.size());
         for (var source : sources) {
             if (source.layer() == TerrainScene.Layer.CUTOUT || source.layer() == TerrainScene.Layer.SOLID) {
-                result.addAll(captureOpaque(source, optics, clearGlass, at, metadata, machines, present));
+                result.addAll(captureOpaque(source, optics, clearGlass, at, metadata, machines, overlays, present));
             } else {
                 result.add(source);
             }
@@ -145,14 +151,19 @@ public final class CeleritasTranslucentCapture {
 
     static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
             boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines) {
-        return captureOpaque(opaque, optics, clearGlass, blockAt, metaAt, machines,
-                clearGlass ? 511 : (4 | 8 | 16 | 32 | 64 | 128 | 256));
+        return captureOpaque(opaque, optics, clearGlass, blockAt, metaAt, machines, null);
+    }
+
+    static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
+            boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines, OverlayAt overlayAt) {
+        int present = (clearGlass ? 511 : (4 | 8 | 16 | 32 | 64 | 128 | 256)) | (overlayAt != null ? 512 : 0);
+        return captureOpaque(opaque, optics, clearGlass, blockAt, metaAt, machines, overlayAt, present);
     }
 
     private static List<TerrainScene.RawSurface> captureOpaque(TerrainScene.RawSurface opaque, TerrainOptics optics,
-            boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines, int present) {
+            boolean clearGlass, BlockAt blockAt, MetaAt metaAt, Block machines, OverlayAt overlayAt, int present) {
         boolean hasGlass = (present & (1 | 2 | 4 | 32 | 64 | 128)) != 0;
-        boolean hasOpaque = (present & (8 | 16)) != 0;
+        boolean hasOpaque = (present & (8 | 16 | 512)) != 0;
         boolean hasCauldron = (present & 256) != 0 && Blocks.water != null;
         if (!hasGlass && !hasOpaque && !hasCauldron) return List.of(opaque);
         if (hasGlass) optics.sprites.beginCapture();
@@ -179,6 +190,7 @@ public final class CeleritasTranslucentCapture {
             return null;
         };
         OpaqueAt opaqueAt = !hasOpaque ? null : (x, y, z) -> {
+            if (overlayAt != null && overlayAt.hasOverlay(x, y, z)) return TerrainScene.Layer.MACHINE;
             var block = blockAt.at(x, y, z);
             if (block == null) return null;
             if (machines != null && block == machines) return TerrainScene.Layer.MACHINE;
@@ -187,6 +199,45 @@ public final class CeleritasTranslucentCapture {
         var surfaces = classify(new Input(opaque.format(), opaque.vertices()), cauldronWaterSprite, null,
                 cauldronWaterAt, glassAt, opaque.layer(), opaqueAt);
         return surfaces.isEmpty() ? List.of(opaque) : surfaces;
+    }
+
+    /**
+     * Compare the actual classified output, including contacts, dyes and the one-block
+     * border. Raw Pass-1 bytes alone do not prove that the host still owns the same faces.
+     */
+    static int version(TerrainSection section, int buildTime, List<TerrainSurface> captured) {
+        if (!(section.owner() instanceof CeleritasTerrainBuild owner)) return buildTime;
+        long signature = section.translucentComplete() ? translucentSignature(captured) : 0L;
+        return owner.remixGtnh$prepareTranslucentUpload(buildTime, signature != 0L, signature);
+    }
+
+    static long translucentSignature(List<TerrainSurface> captured) {
+        long h = 0xcbf29ce484222325L;
+        boolean present = false;
+        TerrainMediaSnapshot media = null;
+        for (var surface : captured) {
+            var layer = surface.layer();
+            if (layer == TerrainScene.Layer.TRANSLUCENT_FALLBACK) return 0L;
+            if (!layer.isTranslucent() && !layer.isClearGlass()) continue;
+            present = true;
+            h = (h ^ layer.ordinal()) * 0x100000001b3L;
+            h = (h ^ surface.format().ordinal()) * 0x100000001b3L;
+            h = (h ^ (surface.synthesized() ? 1 : 0)) * 0x100000001b3L;
+            h = mix(h, surface.data());
+            media = surface.media(); // All surfaces in one accepted section share the same snapshot.
+        }
+        if (!present) return 0L;
+        if (media != null) h = media.mixInto(h);
+        return h ^ (h >>> 33);
+    }
+
+    static long mix(long h, byte[] bytes) {
+        h = (h ^ bytes.length) * 0x100000001b3L;
+        var buf = ByteBuffer.wrap(bytes);
+        int i = 0;
+        for (; i <= bytes.length - 8; i += 8) h = (h ^ buf.getLong(i)) * 0x100000001b3L;
+        for (; i < bytes.length; i++) h = (h ^ (bytes[i] & 0xffL)) * 0x100000001b3L;
+        return h;
     }
 
     public static List<TerrainScene.RawSurface> capture(World world, TerrainSection section, Input input,
@@ -594,6 +645,76 @@ public final class CeleritasTranslucentCapture {
 
         boolean contains(float u, float v) {
             return u >= minU - UV_STEP && u <= maxU + UV_STEP && v >= minV - UV_STEP && v <= maxV + UV_STEP;
+        }
+    }
+
+    @FunctionalInterface
+    interface OverlayAt {
+        boolean hasOverlay(int x, int y, int z);
+    }
+
+    /**
+     * GT5 indexes tickets by the owner's chunk (for cleanup), but the actual target
+     * can be in a different chunk. Only the target coordinates define ownership.
+     * Bound the work for large multiblock bases to at most one section of lookups.
+     */
+    static BitSet overlayCells(Map<?, ?> targets, int x, int y, int z) {
+        if (targets.isEmpty()) return null;
+        BitSet mask = null;
+        if (targets.size() > 4096) {
+            var pos = new ChunkCoordinates();
+            for (int cell = 0; cell < 4096; cell++) {
+                pos.set(x + (cell & 15), y + (cell >> 4 & 15), z + (cell >> 8));
+                if (!hasOverlay(targets.get(pos))) continue;
+                if (mask == null) mask = new BitSet(4096);
+                mask.set(cell);
+            }
+        } else {
+            for (var key : targets.keySet()) {
+                if (!(key instanceof ChunkCoordinates pos)) continue;
+                int dx = pos.posX - x, dy = pos.posY - y, dz = pos.posZ - z;
+                if (((dx | dy | dz) & ~15) != 0 || !hasOverlay(targets.get(key))) continue;
+                if (mask == null) mask = new BitSet(4096);
+                mask.set(dx | (dy << 4) | (dz << 8));
+            }
+        }
+        return mask;
+    }
+
+    private static boolean hasOverlay(Object value) {
+        if (value instanceof Object[] sides) {
+            for (Object side : sides) if (side != null) return true;
+        }
+        return false;
+    }
+
+    /** Read the existing GT5 client cache only. Never create or retain a world. */
+    private record GtRenderOverlayLookup(Object instances, Method getIfPresent, Field overlays) {
+        private static final GtRenderOverlayLookup ACCESS = resolve();
+
+        private static GtRenderOverlayLookup resolve() {
+            try {
+                var type = Class.forName("gregtech.api.render.RenderOverlay");
+                var cache = type.getDeclaredField("instances");
+                var targets = type.getDeclaredField("overlays");
+                cache.setAccessible(true);
+                targets.setAccessible(true);
+                return new GtRenderOverlayLookup(cache.get(null),
+                        cache.getType().getMethod("getIfPresent", Object.class), targets);
+            } catch (RuntimeException | ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
+        }
+
+        static BitSet sectionOverlays(World world, TerrainSection section) {
+            if (ACCESS == null || world == null) return null;
+            try {
+                var overlay = ACCESS.getIfPresent.invoke(ACCESS.instances, world);
+                if (overlay == null || !(ACCESS.overlays.get(overlay) instanceof Map<?, ?> targets)) return null;
+                return overlayCells(targets, section.x(), section.y(), section.z());
+            } catch (RuntimeException | ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
         }
     }
 }

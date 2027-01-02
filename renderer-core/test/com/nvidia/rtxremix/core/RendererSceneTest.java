@@ -743,5 +743,112 @@ class RendererSceneTest {
         @Override public void closeHostResources() {}
     }
 
+    @Test
+    void unchangedTranslucentVersionStaysCoveredAcrossOpaqueChunkRebuilds() {
+        var fixture = new Fixture(false);
+        var section = new TerrainSection(16, 64, 32, new Object(), () -> false, true, true);
+        var manager = fixture.scene.attachTerrain(new ChunkManager.Host<String, String, String, String>() {
+            @Override public boolean prepareMaterials(String frame) { return true; }
+            @Override public List<String> splitSurfaces(List<String> surfaces) { return surfaces; }
+            @Override public TerrainSectionMeshes<String, String> buildSection(String frame, TerrainSection current,
+                    List<String> surfaces) {
+                String tag = surfaces.get(0);
+                return new TerrainSectionMeshes<>(
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "opaque-" + tag),
+                        null, null,
+                        new TerrainSectionMeshes.Layer<>(fixture.createMesh(), "glass-" + tag),
+                        null, "meta-" + tag);
+            }
+            @Override public void requestRebuild(String frame, TerrainSection current) { fail("No backpressure"); }
+            @Override public void releaseDepth(String depth) {}
+            @Override public void sectionChanged(String previous, String replacement) {}
+        }, false, value -> value);
+
+        // Initial build v10 (translucent v10).
+        manager.accept(section, 10, 10, 1, 1, () -> List.of("v10"));
+        assertTrue(manager.update("world", 0, 64, 0));
+        var glassBuildV10 = new TerrainSection.Build(16, 64, 32, section.owner(), 10);
+        assertTrue(manager.coversTranslucent(glassBuildV10));
+        assertTrue(manager.ownsTranslucentSection(16, 64, 32, section.owner(), 10, true, true));
+
+        // Opaque machine in same section updates -> buildTime=11, translucentBuildTime stays 10.
+        manager.accept(section, 11, 10, 1, 1, () -> List.of("v11"));
+        // Even BEFORE v11 finishes uploading, v10 glass stays covered with ZERO unresolved flicker!
+        assertFalse(manager.coversOpaque(16, 64, 32, section.owner(), 11));
+        assertTrue(manager.hasLiveOpaque(16, 64, 32, section.owner(), 11));
+        assertTrue(manager.coversTranslucent(glassBuildV10));
+        var unresolved = new ArrayList<TerrainSection.Build>();
+        var glass = new ArrayList<String>();
+        assertTrue(manager.collectTranslucentGeometry(List.of(glassBuildV10), ignored -> {}, glass::add,
+                ignored -> {}, unresolved::add));
+        assertTrue(unresolved.isEmpty());
+        assertEquals(List.of("glass-v10"), glass);
+
+        // After v11 publishes, opaque is at 11 and translucent STILL matches 10.
+        assertTrue(manager.update("world", 0, 64, 0));
+        assertTrue(manager.coversOpaque(16, 64, 32, section.owner(), 11));
+        assertTrue(manager.coversTranslucent(glassBuildV10));
+
+        // Real glass edit -> buildTime=12, translucentBuildTime=12. Must wait until published!
+        manager.accept(section, 12, 12, 1, 1, () -> List.of("v12"));
+        var glassBuildV12 = new TerrainSection.Build(16, 64, 32, section.owner(), 12);
+        assertFalse(manager.coversTranslucent(glassBuildV12));
+        assertTrue(manager.update("world", 0, 64, 0));
+        assertTrue(manager.coversTranslucent(glassBuildV12));
+        fixture.scene.clearTerrain();
+    }
+
     private record Placement(float x, float y, float z, int category, long blend) {}
+
+    @Test
+    void shaderTextureReplacementWaitsForPlacementsThenReleasesMeshMaterialAndTextureInOrder() {
+        var f = new Fixture(false);
+        var assets = new ShaderMeshCache(f.scene.textures());
+        long tex = f.scene.textures().createFromFile("animation");
+        assets.imported(7, tex, 4096);
+        var key = new ShaderMeshCache.MaterialKey(tex, false, 0xffaa00);
+        var material = f.scene.entityMaterials().create(MaterialInfo.builder().albedoTexture(tex).build());
+        assets.store(key, material);
+        var meshInfo = new MeshInfo(1);
+        meshInfo.surfaces = new MeshInfoSurfaceTriangles[]{new MeshInfoSurfaceTriangles()};
+        var mesh = f.scene.entities().create(meshInfo, List.of(material), 256);
+        var vao = new Object();
+        var geometry = new ShaderMeshCache.MeshKey(vao, 8, 9, 6, material, 15);
+        assets.store(geometry, mesh);
+        var placement = f.scene.entities().newInstance();
+        placement.show(mesh, new Transform(), 0, 0);
+        assets.invalidate(7);
+        assertEquals(0, assets.imported(7));
+        assertSame(material, assets.find(key));
+        assertNull(assets.find(new ShaderMeshCache.MaterialKey(tex + 1, false, key.rgb())));
+        assertNull(assets.find(new ShaderMeshCache.MeshKey(vao, 8, 99, 6, material, 15)));
+        assets.endFrame();
+        assertTrue(f.scene.textures().isLive(tex));
+        assertSame(mesh, assets.find(geometry));
+        assets.endFrame();
+        assertEquals(List.of("create", "add"), f.calls);
+        placement.close();
+        assets.endFrame();
+        assertNull(assets.find(geometry));
+        assertNull(assets.find(key));
+        assertFalse(f.scene.textures().isLive(tex));
+        assets.clear();
+        assertEquals(List.of("create", "add", "remove", "destroy mesh", "destroy material", "destroy texture"),
+                f.calls);
+    }
+
+    @Test
+    void shaderImportsStayBoundedAndCanBeReclaimedWithoutUploadingAMesh() {
+        var fixture = new Fixture(false);
+        var assets = new ShaderMeshCache(fixture.scene.textures());
+        assertFalse(assets.fits(Integer.MAX_VALUE));
+        assertFalse(assets.fitsTexture(Integer.MAX_VALUE));
+        long handle = fixture.scene.textures().createFromFile("unused");
+        assets.imported(31, handle, 64 * 1024 * 1024);
+        assertFalse(assets.fitsTexture(65 * 1024 * 1024));
+        assets.clear();
+        assertEquals(0, assets.imported(31));
+        assertTrue(assets.fitsTexture(65 * 1024 * 1024));
+        assertEquals(List.of("destroy texture"), fixture.calls);
+    }
 }

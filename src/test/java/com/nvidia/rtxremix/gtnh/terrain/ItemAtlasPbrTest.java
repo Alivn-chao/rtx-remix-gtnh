@@ -319,4 +319,48 @@ class ItemAtlasPbrTest {
             assertEquals(0.70f, atlas.describeItem(1, 2, new EntitySurface(-1, false)).opaqueExt.roughnessConstant);
         }
     }
+
+    @Test
+    void paddedAnimatedItemUploadUpdatesAlbedoAndGeneratedPbrChannelsAtInnerCoords() {
+        var tool = new TextureAtlasSprite("minecraft:iron_sword") {
+            {
+                setIconWidth(4);
+                setIconHeight(4);
+                initSprite(32, 32, 16, 16, false);
+            }
+            @Override public int getFrameCount() { return 2; }
+        };
+        var fake = new FakeRendererScene(false);
+        var inner = new int[16];
+        java.util.Arrays.fill(inner, 0xFF336699);
+        int[] padded = VendingPanelTest.padClamped(inner, 4, 4, 4);
+        try (var atlas = new AtlasMaterials(fake.scene.textures())) {
+            atlas.loadItemSprites(List.of(tool), 32, 32, new AtomicLong(1)::getAndIncrement,
+                    ByteBuffer.allocateDirect(32 * 32 * 4), true, null);
+            var handles = new ArrayList<Long>();
+            var anim = new AtlasAnimations(info -> {
+                for (var entry : info.entries) {
+                    handles.add(entry.handle);
+                    var patch = entry.patches[0];
+                    if (entry.handle == 99L) {
+                        assertEquals(12, patch.dstX);
+                        assertEquals(12, patch.dstY);
+                        assertEquals(12, patch.width);
+                        assertEquals(12, patch.height);
+                    } else {
+                        assertEquals(16, patch.dstX);
+                        assertEquals(16, patch.dstY);
+                        assertEquals(4, patch.width);
+                        assertEquals(4, patch.height);
+                    }
+                }
+            }, ByteBuffer::allocate, b -> {});
+            anim.bindItems(7, 99L, 32, 32, TextureFormat.RGBA8_UNORM, atlas, List.of(tool));
+            anim.recordChecked(padded, 12, 12, 12, 12);
+            anim.flush();
+            assertEquals(List.of(99L, atlas.normal(), atlas.roughness(), atlas.metallic()), handles);
+            anim.invalidate();
+        }
+        assertTrue(fake.liveTextures.isEmpty());
+    }
 }

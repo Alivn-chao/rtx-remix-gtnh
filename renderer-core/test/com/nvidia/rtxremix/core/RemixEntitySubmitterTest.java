@@ -411,4 +411,66 @@ class RemixEntitySubmitterTest {
             }
         }
     }
+
+    @Test
+    void partialAlphaCutoutUploadsOnlyOpaqueDepthRegionOnImmediateAndDeferredPromotion() {
+        var backend = new RecordingBackend();
+        var materialStore = new RemixMaterialStore(info -> 1, handle -> {});
+        var meshes = new RemixMeshStore(backend, materialStore, false);
+        var uploaded = new ArrayList<float[]>();
+        var depthHost = new RemixEntitySubmitter.DepthHost<String>() {
+            @Override public boolean includeInDepth(String key) { return true; }
+            @Override public Object uploadDepth(FloatBuffer positions) {
+                float[] copy = new float[positions.remaining()];
+                positions.get(copy);
+                uploaded.add(copy);
+                return copy;
+            }
+            @Override public void releaseDepth(Object mesh) {}
+        };
+        try (var material = materialStore.create(new MaterialInfo());
+                var indices = new QuadIndexBuffer(ByteBuffer::allocateDirect, ignored -> {})) {
+            var uploader = new MeshUploader(indices, ByteBuffer::allocateDirect, ignored -> {});
+            var submitter = new RemixEntitySubmitter<>(uploader, meshes, depthHost);
+            // 4x2 texture: columns 0..1 opaque, columns 2..3 transparent.
+            var rgba = ByteBuffer.allocate(4 * 2 * 4);
+            for (int y = 0; y < 2; y++) {
+                for (int x = 0; x < 2; x++) rgba.put((y * 4 + x) * 4 + 3, (byte) 255);
+            }
+            var coverage = new CapturedEntityGeometry.CutoutCoverage(rgba, 4, 2);
+            var binding = new RemixEntitySubmitter.SurfaceBinding(material, 23, coverage, 26);
+
+            var data = ByteBuffer.allocate(4 * HardcodedVertex.STRIDE).order(java.nio.ByteOrder.nativeOrder());
+            for (int i = 0; i < 4; i++) {
+                int off = i * HardcodedVertex.STRIDE;
+                float x = (i == 1 || i == 2) ? 1f : 0f;
+                float y = i >= 2 ? 1f : 0f;
+                data.putFloat(off, x).putFloat(off + 4, y).putFloat(off + 24, x).putFloat(off + 28, y);
+            }
+            var hat = new CapturedEntityGeometry(data);
+            var owner = new Object();
+
+            // Immediate world upload with depth.
+            assertTrue(submitter.capture(owner, "hat-immediate", hat, new Matrix4f(), 0, 0));
+            assertEquals(1, submitter.publish(o -> true, k -> binding, 0, 0));
+            assertEquals(1, uploaded.size());
+            assertEquals(18, uploaded.get(0).length);
+            for (int i = 0; i < uploaded.get(0).length; i += 3) {
+                assertTrue(uploaded.get(0)[i] <= 0.5001f, "Depth triangle leaked into transparent half: x=" + uploaded.get(0)[i]);
+            }
+
+            // Deferred depth upload (shadow/view-model first, world depth second) must use the same opaque cutout!
+            assertTrue(submitter.capture(owner, "hat-deferred", hat, new Matrix4f(), 0, 0, 0, false, null));
+            assertEquals(1, submitter.publish(o -> true, k -> binding, 0, 0));
+            assertEquals(1, uploaded.size());
+            assertTrue(submitter.capture(owner, "hat-deferred", hat, new Matrix4f(), 0, 0, 0, true, null));
+            assertEquals(1, submitter.publish(o -> true, k -> fail("material already cached"), 0, 0));
+            assertEquals(2, uploaded.size());
+            assertArrayEquals(uploaded.get(0), uploaded.get(1), 1e-6f);
+
+            submitter.clearWorld();
+            meshes.clear();
+            submitter.forgetMeshes();
+        }
+    }
 }

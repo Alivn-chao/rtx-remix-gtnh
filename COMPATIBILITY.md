@@ -1,5 +1,13 @@
 # 兼容性记录
 
+## 2027-01-02 · Angelica 带边动画上传与夜草/树叶/花朵自动散射实机验收
+
+293、Angelica 2.2.53（实测 `gutter=8`，支持 0..64 对称 mipmap padding）、VM 0.4.107、GT5 5.09.54.279。`AtlasMaterials`/`AtlasAnimations` 统一改为对称中心键 + `resolvePadding`/`extractInnerArgb` 识别带边框上传，并将 `VendingPanel` 静态底图同步合成至 `vending_machine_front_on_glow` 初始图集（含 gutter）及后续全部动画帧（保留原始透明遮罩供发光通道使用），实机 1052 次动态图集更新跨越完整动画周期无黑洞且仅 4 颗指示灯发光。`AutoPbrClassifier.classifySubsurface` 同步取消所有 cutout 植被（草/蕨/树叶/花朵/作物/藤蔓/树苗）的程序化薄片自动散射（不覆盖手工 LabPBR `_s`/`_sss`），实机昼夜切换与远近移动均自然压暗无荧光。
+
+## 2027-01-02 · 7b73527 独立复核
+
+293、Angelica 2.2.53、VM 0.4.107、GT5 5.09.54.279。对原版草和蕨类收窄自动散射，不覆盖手工材质。售货机广告与控制面板是独立贴图，右中控制面板修复尚未通过实机验收。动画上传要区分带边框的外区与原始图标内区。
+
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
 
 ### 2027-01-01 视觉工具与合并后的 P0

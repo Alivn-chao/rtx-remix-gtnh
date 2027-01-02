@@ -20,6 +20,7 @@ import com.nvidia.rtxremix.core.CapturedEntityGeometry.CutoutCoverage;
 import com.nvidia.rtxremix.core.EntitySurface;
 import com.nvidia.rtxremix.core.MeshUploader;
 import com.nvidia.rtxremix.core.MeshUploader.Topology;
+import com.nvidia.rtxremix.core.ModEntitySurfaceCatalog;
 import com.nvidia.rtxremix.gtnh.client.LegacyEntityVertices.Primitive;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter;
 import com.nvidia.rtxremix.core.RemixEntitySubmitter.SurfaceBinding;
@@ -47,6 +48,7 @@ import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -112,6 +114,7 @@ final class WorldEntityCapture {
     private int textureBytes;
     private int itemAtlasSource;
     private long itemAtlas;
+    private CutoutCoverage itemAtlasCoverage;
     private AtlasMaterials itemPbr;
     final AtlasAnimations itemAnimations;
     private long whiteTexture;
@@ -198,6 +201,33 @@ final class WorldEntityCapture {
         if (earlyShadow != null) earlyShadow.model(model, surface.texture(),
                 !surface.state().blended() && surface.state().mode() == EntitySurface.Mode.STANDARD);
         return allowDepthOnly && angelica && canDepthOnlyModelPart(owner, surface, vertices);
+    }
+
+    boolean captureSkinLayer(Object owner, CapturedEntityGeometry geometry, WorldCamera source, SceneCamera camera) {
+        if (geometry == null || !submitter.hasCaptureRoom(geometry.vertexCount())) return false;
+        boolean angelica = RemixClient.angelicaLoaded();
+        if (angelica ? GLStateManager.isRecordingDisplayList() : glGetInteger(GL_LIST_INDEX) != 0) return false;
+        if (integerState(angelica, GL_ACTIVE_TEXTURE) != GL_TEXTURE0) return false;
+        boolean depthTest = angelica ? GLSMEnable.glIsEnabled(GL_DEPTH_TEST) : glIsEnabled(GL_DEPTH_TEST);
+        int depthFunc = integerState(angelica, GL_DEPTH_FUNC);
+        if (!depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL)) return false;
+        int texture = angelica ? GLSMTextures.getBoundTextureForServerState(0) : glGetInteger(GL_TEXTURE_BINDING_2D);
+        if (texture <= 0 && angelica) texture = glGetInteger(GL_TEXTURE_BINDING_2D);
+        if (texture <= 0) return false;
+        int color = currentColor(angelica);
+        var vertices = color == -1 ? geometry : geometry.withUniformColor(color);
+        if (angelica) {
+            var matrix = GLSMTextures.getTextures().getTextureUnitMatrix(0);
+            if (matrix != null && (matrix.properties() & Matrix4fc.PROPERTY_IDENTITY) == 0) {
+                vertices = vertices.withTextureTransform(matrix);
+                if (vertices == null) return false;
+            }
+        }
+        // SimpleSkinBackport enables GL_BLEND around its extruded voxel display list, but the mesh
+        // consists solely of solid extruded opaque texels and writes depth. Submit as opaque cutout
+        // so the 3D hair/sleeves write into shapeDepth and receive full RTX lighting and shadows.
+        var surface = new Surface(texture, null, new EntitySurface(26, false));
+        return capturePart(owner, surface, vertices, source, camera, null);
     }
 
     boolean captureItemIn2D(Object owner, float u1, float v1, float u2, float v2,
@@ -511,6 +541,7 @@ final class WorldEntityCapture {
         boolean equalDepthOverlay = depthFunc == GL_EQUAL && blended;
         if (!depthTest || (depthFunc != GL_LESS && depthFunc != GL_LEQUAL && !equalDepthOverlay)) return null;
         boolean enchantGlint = false;
+        boolean additiveModGlow = false;
         if (blended) {
             if (!captureBlended || !unrestrictiveStencil(angelica)) return null;
             int srcRgb = integerState(angelica, GL_BLEND_SRC_RGB);
@@ -522,6 +553,9 @@ final class WorldEntityCapture {
             if (equalDepthOverlay && supportsAdditiveGlintBlend(srcRgb, dstRgb, rgbEq, alphaEq,
                     texture, glintTextureId())) {
                 enchantGlint = true;
+            } else if (supportsAdditiveModGlowBlend(srcRgb, dstRgb, rgbEq, alphaEq)
+                    && isAdditiveGlowOwner(owner)) {
+                additiveModGlow = true;
             } else if (!supportsAlphaBlend(srcRgb, dstRgb, rgbEq, srcAlpha, dstAlpha, alphaEq)) {
                 return null;
             }
@@ -530,6 +564,9 @@ final class WorldEntityCapture {
         }
         if (enchantGlint) {
             return new Surface(texture, null, new EntitySurface(-1, true, EntitySurface.Mode.ENCHANT_GLINT));
+        }
+        if (additiveModGlow) {
+            return new Surface(texture, null, new EntitySurface(-1, true, EntitySurface.Mode.ADDITIVE_GLOW));
         }
         boolean alphaTest = angelica ? GLSMEnable.glIsEnabled(GL_ALPHA_TEST) : glIsEnabled(GL_ALPHA_TEST);
         int function = alphaTest ? integerState(angelica, GL_ALPHA_TEST_FUNC) : GL_ALWAYS;
@@ -582,6 +619,27 @@ final class WorldEntityCapture {
         return (h ^ Math.round(v * 2048.0f)) * 1099511628211L;
     }
 
+    private static volatile Class<?> cachedBaseMteClass;
+    private static volatile Method cachedGetMetaTileEntity;
+
+    static String extractGtMetaTileClass(Object owner) {
+        if (owner == null) return null;
+        Class<?> cls = owner.getClass();
+        if (!cls.getName().endsWith(".BaseMetaTileEntity")) return null;
+        try {
+            Method m = cachedGetMetaTileEntity;
+            if (m == null || cachedBaseMteClass != cls) {
+                m = cls.getMethod("getMetaTileEntity");
+                cachedBaseMteClass = cls;
+                cachedGetMetaTileEntity = m;
+            }
+            Object mte = m.invoke(owner);
+            return mte == null ? null : mte.getClass().getName();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     static EntitySurface.Mode classifySurfaceMode(Object owner, boolean blended, boolean heldItemDoused) {
         return classifySurfaceMode(owner, blended, heldItemDoused, false);
     }
@@ -591,7 +649,8 @@ final class WorldEntityCapture {
         if (owner instanceof TileEntityBeacon) {
             return blended ? EntitySurface.Mode.EMISSIVE : EntitySurface.Mode.EMISSIVE_CUTOUT;
         }
-        if (owner != null && isGlowingModOwnerClass(owner.getClass().getName(), blended, isTessellator)) {
+        if (owner != null && ModEntitySurfaceCatalog.isGlowingModOwner(
+                owner.getClass().getName(), extractGtMetaTileClass(owner), blended, isTessellator)) {
             return EntitySurface.Mode.MOD_GLOW;
         }
         if (heldItemDoused) {
@@ -602,28 +661,18 @@ final class WorldEntityCapture {
 
     static boolean isUntexturedEmissiveOwner(Object owner) {
         if (owner == null) return false;
-        return "gregtech.common.tileentities.render.RenderingTileEntityLaser".equals(owner.getClass().getName());
+        return ModEntitySurfaceCatalog.isUntexturedEmissiveOwner(
+                owner.getClass().getName(), extractGtMetaTileClass(owner));
+    }
+
+    static boolean isAdditiveGlowOwner(Object owner) {
+        if (owner == null) return false;
+        return ModEntitySurfaceCatalog.allowsAdditiveGlow(
+                owner.getClass().getName(), extractGtMetaTileClass(owner));
     }
 
     static boolean isGlowingModOwnerClass(String className, boolean blended, boolean isTessellator) {
-        if (className == null) return false;
-        return switch (className) {
-            case "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.TileEnergyStorageCore",
-                    "com.brandon3055.draconicevolution.common.tileentities.multiblocktiles.reactor.TileReactorCore",
-                    "com.brandon3055.draconicevolution.common.tileentities.TileChaosShard",
-                    "com.brandon3055.draconicevolution.common.tileentities.TileChaosCrystal",
-                    "vazkii.botania.common.block.tile.TilePylon",
-                    "vazkii.botania.common.block.tile.TileAlfPortal",
-                    "vazkii.botania.common.block.tile.TileTerraPlate",
-                    "thaumcraft.common.tiles.TileInfusionMatrix",
-                    "twilightforest.tileentity.TileEntityTFFirefly",
-                    "twilightforest.tileentity.TileEntityTFMoonworm",
-                    "gregtech.common.tileentities.render.RenderingTileEntityLaser" -> true;
-            // Botania's TilePool stone basin & Blood Altar render via ModelRenderer; only Tessellator fluid glows.
-            case "vazkii.botania.common.block.tile.mana.TilePool",
-                    "WayofTime.alchemicalWizardry.common.tileEntity.TEAltar" -> isTessellator;
-            default -> false;
-        };
+        return ModEntitySurfaceCatalog.isGlowingModOwner(className, null, blended, isTessellator);
     }
 
     private String diagnoseSurface() {
@@ -682,6 +731,11 @@ final class WorldEntityCapture {
     static boolean supportsAdditiveGlintBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation,
             int boundTexture, int glintTexture) {
         return boundTexture > 0 && boundTexture == glintTexture && srcRgb == GL_SRC_COLOR && dstRgb == GL_ONE
+                && rgbEquation == GL_FUNC_ADD && alphaEquation == GL_FUNC_ADD;
+    }
+
+    static boolean supportsAdditiveModGlowBlend(int srcRgb, int dstRgb, int rgbEquation, int alphaEquation) {
+        return (srcRgb == GL_SRC_ALPHA || srcRgb == GL_ONE) && dstRgb == GL_ONE
                 && rgbEquation == GL_FUNC_ADD && alphaEquation == GL_FUNC_ADD;
     }
 
@@ -958,6 +1012,10 @@ final class WorldEntityCapture {
             var hostItemAtlas = game.getTextureManager().getTexture(TextureMap.locationItemsTexture);
             if (hostItemAtlas != null && hostItemAtlas.getGlTextureId() == textureId) {
                 albedo = itemAtlasAlbedo(textureId);
+                if (albedo != 0 && surface.state().alphaReference() >= 0
+                        && surface.state().mode() == EntitySurface.Mode.STANDARD) {
+                    coverage = itemAtlasCoverage;
+                }
             } else {
                 var texture = standaloneTexture(textureId, surface.hand());
                 if (texture != null) {
@@ -983,7 +1041,7 @@ final class WorldEntityCapture {
         }
         var material = scene.entityMaterials().create(
                 description != null ? description : surface.state().material(matHash, albedo));
-        var binding = new SurfaceBinding(material, blend.nativePtr, coverage);
+        var binding = new SurfaceBinding(material, blend.nativePtr, coverage, surface.state().alphaReference());
         materials.put(resolved, binding);
         return binding;
     }
@@ -1070,7 +1128,9 @@ final class WorldEntityCapture {
         int bytes = itemAtlasBytes(width, height);
         if (bytes == 0) return 0;
         try {
-            itemAtlas = uploadTexture(glTexture, width, height, TextureUse.ITEM_ATLAS, null, null).handle();
+            var uploaded = uploadTexture(glTexture, width, height, TextureUse.ITEM_ATLAS, null, null);
+            itemAtlas = uploaded.handle();
+            itemAtlasCoverage = uploaded.coverage();
         } catch (RuntimeException | LinkageError error) {
             RemixClient.LOG.warn("RTX Remix cannot import the item atlas ({}×{}).", width, height, error);
         }
@@ -1092,17 +1152,34 @@ final class WorldEntityCapture {
         return itemAtlasAlbedo(glTex);
     }
 
+    private static void includeItemFrames(CutoutCoverage coverage, TextureMapAccessor atlas) {
+        for (var sprite : atlas.remixGtnh$sprites().values()) {
+            if (sprite == null || sprite.getFrameCount() < 2) continue;
+            int x = sprite.getOriginX(), y = sprite.getOriginY();
+            int w = sprite.getIconWidth(), h = sprite.getIconHeight();
+            for (int i = 0; i < sprite.getFrameCount(); i++) {
+                int[] frame = null;
+                try {
+                    int[][] levels = sprite.getFrameTextureData(i);
+                    if (levels != null && levels.length > 0) frame = levels[0];
+                } catch (RuntimeException | LinkageError ignored) {
+                    // Some animated sprites do not retain CPU copies of every frame.
+                }
+                coverage.includeFrame(x, y, w, h, frame);
+                if (frame == null) break;
+            }
+        }
+    }
+
     private enum TextureUse { ITEM_ATLAS, WORLD, HAND }
 
-    private Texture uploadTexture(int glTexture, int width, int height, TextureUse use,
-            HandTextureSource source, Texture existing) {
-        int bytes = width * height * 4;
+    /** Isolate texture readback from pixel packing left by the current TESR. */
+    static void readRgba(int glTexture, ByteBuffer pixels) {
         int packBuffer = glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
         int alignment = glGetInteger(GL_PACK_ALIGNMENT);
         int rowLength = glGetInteger(GL_PACK_ROW_LENGTH);
         int skipRows = glGetInteger(GL_PACK_SKIP_ROWS);
         int skipPixels = glGetInteger(GL_PACK_SKIP_PIXELS);
-        var pixels = MemoryUtil.memAlloc(bytes);
         try {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -1110,8 +1187,23 @@ final class WorldEntityCapture {
             glPixelStorei(GL_PACK_SKIP_ROWS, 0);
             glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glGetTextureImage(glTexture, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        } finally {
+            glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+            glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
+            glPixelStorei(GL_PACK_SKIP_ROWS, skipRows);
+            glPixelStorei(GL_PACK_SKIP_PIXELS, skipPixels);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
+        }
+    }
+
+    private Texture uploadTexture(int glTexture, int width, int height, TextureUse use,
+            HandTextureSource source, Texture existing) {
+        int bytes = width * height * 4;
+        var pixels = MemoryUtil.memAlloc(bytes);
+        try {
+            readRgba(glTexture, pixels);
             var coverage = existing != null ? existing.coverage()
-                    : use == TextureUse.ITEM_ATLAS ? null : new CutoutCoverage(pixels, width, height);
+                    : new CutoutCoverage(pixels, width, height);
             int albedoFormat = RemixClient.angelicaLoaded() ? TextureFormat.RGBA8_UNORM : TextureFormat.RGBA8_SRGB;
             long handle = existing != null ? existing.handle()
                     : scene.textures().createFromMemory(TextureFromMemoryInfo.builder().hash(NEXT_HASH.getAndIncrement())
@@ -1129,6 +1221,7 @@ final class WorldEntityCapture {
                     try {
                         itemAnimations.bindItems(glTexture, handle, width, height, albedoFormat,
                                 itemPbr, accessor.remixGtnh$sprites().values());
+                    includeItemFrames(coverage, accessor);
                     } catch (RuntimeException | LinkageError error) {
                         itemAnimations.invalidate();
                         RemixClient.LOG.warn("RTX Remix item animation unavailable, retaining the initial frame.", error);
@@ -1146,11 +1239,6 @@ final class WorldEntityCapture {
             }
             return new Texture(handle, pbr == null ? bytes : bytes * 2, coverage, use == TextureUse.HAND, pbr);
         } finally {
-            glPixelStorei(GL_PACK_ALIGNMENT, alignment);
-            glPixelStorei(GL_PACK_ROW_LENGTH, rowLength);
-            glPixelStorei(GL_PACK_SKIP_ROWS, skipRows);
-            glPixelStorei(GL_PACK_SKIP_PIXELS, skipPixels);
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
             MemoryUtil.memFree(pixels);
         }
     }
@@ -1202,6 +1290,7 @@ final class WorldEntityCapture {
             if (itemAtlas != 0) scene.textures().destroy(itemAtlas);
             itemAtlas = 0;
             itemAtlasSource = 0;
+            itemAtlasCoverage = null;
             if (whiteTexture != 0) scene.textures().destroy(whiteTexture);
             whiteTexture = 0;
         }, () -> {

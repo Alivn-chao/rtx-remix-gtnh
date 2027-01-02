@@ -21,9 +21,14 @@ import java.util.function.Predicate;
 
 /** Publishes captured entity parts into the native world scene. */
 public final class RemixEntitySubmitter<T> {
-    public record SurfaceBinding(Material material, long blend, CapturedEntityGeometry.CutoutCoverage coverage) {
+    public record SurfaceBinding(Material material, long blend,
+            CapturedEntityGeometry.CutoutCoverage coverage, int alphaRef) {
         public SurfaceBinding(Material material, long blend) {
-            this(material, blend, null);
+            this(material, blend, null, -1);
+        }
+
+        public SurfaceBinding(Material material, long blend, CapturedEntityGeometry.CutoutCoverage coverage) {
+            this(material, blend, coverage, -1);
         }
     }
 
@@ -193,7 +198,7 @@ public final class RemixEntitySubmitter<T> {
         lookupKey.clear();
         if (existing != null) {
             if (needsDepth && existing.depthDeferred) {
-                existing.depth = uploader.uploadEntityDepth(geometry, depthHost::uploadDepth);
+                existing.depth = uploadEntityDepth(geometry, existing.coverage, existing.alphaRef);
                 existing.depthDeferred = false;
                 if (existing.depth != null) promotedDepthMeshes++;
             }
@@ -203,23 +208,52 @@ public final class RemixEntitySubmitter<T> {
         if (meshes.size() >= MAX_MESHES || meshVertices + vertices > MAX_MESH_VERTICES) return null;
         var surface = resolveSurface.apply(material);
         if (surface == null) return null;
+        var coverage = surface.coverage();
+        int alphaRef = surface.alphaRef();
         // The host depth replay has positions only. An empty skin layer must not
         // generate a solid shell in front of the textured part, even on its first frame.
-        if (surface.coverage() != null && surface.coverage().empty(geometry)) return null;
+        if (coverage != null && (alphaRef >= 0 ? coverage.empty(geometry, alphaRef) : coverage.empty(geometry))) {
+            return null;
+        }
         boolean depthEligible = depthHost != null && depthHost.includeInDepth(material);
-        boolean includeDepth = depthEligible && needsDepth;
-        var source = new MeshUploader.Source(vertices, includeDepth, geometry.topology(), output -> {
+        boolean hasTransparentHoles = depthEligible && coverage != null && alphaRef >= 0
+                && coverage.hasTransparentHoles(geometry, alphaRef);
+        boolean includeDepthInUpload = depthEligible && needsDepth && !hasTransparentHoles;
+        var source = new MeshUploader.Source(vertices, includeDepthInUpload, geometry.topology(), output -> {
             geometry.write(output);
             return new MeshUploader.WrittenSurface(vertices, surface.material());
         });
         var upload = uploader.upload(store, List.of(source), MeshUploader.DepthWinding.REMIX,
-                includeDepth ? depthHost::uploadDepth : null);
-        var resident = new Resident(upload.mesh(), surface.material(), surface.blend(), upload.depthGeometry(), frame);
+                includeDepthInUpload ? depthHost::uploadDepth : null);
+        Object depthGeometry = upload.depthGeometry();
+        if (hasTransparentHoles && needsDepth) {
+            try {
+                depthGeometry = uploadEntityDepth(geometry, coverage, alphaRef);
+            } catch (RuntimeException | LinkageError error) {
+                try {
+                    upload.mesh().discard();
+                } catch (RuntimeException | LinkageError cleanup) {
+                    if (cleanup != error) error.addSuppressed(cleanup);
+                }
+                throw error;
+            }
+        }
+        var resident = new Resident(upload.mesh(), surface.material(), surface.blend(), depthGeometry,
+                hasTransparentHoles ? coverage : null, hasTransparentHoles ? alphaRef : -1, frame);
         resident.depthDeferred = depthEligible && !needsDepth;
         if (resident.depthDeferred) deferredDepthMeshes++;
         meshes.put(new MeshKey<>(material, geometry), resident);
         meshVertices += vertices;
         return resident;
+    }
+
+    private Object uploadEntityDepth(CapturedEntityGeometry geometry,
+            CapturedEntityGeometry.CutoutCoverage coverage, int alphaRef) {
+        if (coverage != null && alphaRef >= 0) {
+            float[] opaquePositions = coverage.buildOpaqueDepthPositions(geometry, alphaRef);
+            return opaquePositions == null ? null : uploader.uploadDepthPositions(opaquePositions, depthHost::uploadDepth);
+        }
+        return uploader.uploadEntityDepth(geometry, depthHost::uploadDepth);
     }
 
     /**
@@ -393,15 +427,20 @@ public final class RemixEntitySubmitter<T> {
         final Mesh mesh;
         final Material material;
         final long blend;
+        final CapturedEntityGeometry.CutoutCoverage coverage;
+        final int alphaRef;
         Object depth;
         boolean depthDeferred;
         long frame;
 
-        Resident(Mesh mesh, Material material, long blend, Object depth, long frame) {
+        Resident(Mesh mesh, Material material, long blend, Object depth,
+                CapturedEntityGeometry.CutoutCoverage coverage, int alphaRef, long frame) {
             this.mesh = mesh;
             this.material = material;
             this.blend = blend;
             this.depth = depth;
+            this.coverage = coverage;
+            this.alphaRef = alphaRef;
             this.frame = frame;
         }
     }

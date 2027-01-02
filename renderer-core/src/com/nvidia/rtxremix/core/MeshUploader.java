@@ -133,6 +133,18 @@ public final class MeshUploader {
         }
     }
 
+    <D> D uploadDepthPositions(float[] rawPositions, Function<FloatBuffer, D> uploadDepth) {
+        if (rawPositions == null || rawPositions.length == 0) return null;
+        var buffer = allocate.apply(Math.multiplyExact(rawPositions.length, Float.BYTES)).order(ByteOrder.nativeOrder());
+        try {
+            var positions = buffer.asFloatBuffer();
+            positions.put(rawPositions).flip();
+            return uploadDepth.apply(positions);
+        } finally {
+            free.accept(buffer);
+        }
+    }
+
     private void prepareIndices(MeshInfoSurfaceTriangles surface, Topology topology) {
         surface.indexCount = topology == Topology.QUADS
                 ? QuadIndexBuffer.indexCount(surface.vertexCount) : surface.vertexCount;

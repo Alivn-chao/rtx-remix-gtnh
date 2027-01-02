@@ -36,12 +36,12 @@ public final class AutoPbrClassifier {
      */
     public record SubsurfaceProfile(float thickness, int fallbackTintRgb, boolean useSpriteColor, float warmBoost) {}
 
-    private static final SubsurfaceProfile SSS_FOLIAGE = new SubsurfaceProfile(0.42f, 0x72C442, true, 0.22f);
-    private static final SubsurfaceProfile SSS_CROP_FLOWER = new SubsurfaceProfile(0.44f, 0x9AD448, true, 0.20f);
     private static final SubsurfaceProfile SSS_SNOW = new SubsurfaceProfile(0.56f, 0xD4ECFF, false, 0.0f);
     private static final SubsurfaceProfile SSS_HONEY = new SubsurfaceProfile(0.48f, 0xFFB82E, false, 0.12f);
     private static final SubsurfaceProfile SSS_SLIME = new SubsurfaceProfile(0.46f, 0x62EB52, false, 0.08f);
     private static final SubsurfaceProfile SSS_WAX_MUSHROOM = new SubsurfaceProfile(0.52f, 0xE6D8B8, true, 0.10f);
+    private static final SubsurfaceProfile SSS_AMETHYST = new SubsurfaceProfile(0.40f, 0xB86BFF, true, 0.15f);
+    private static final SubsurfaceProfile SSS_SHROOMLIGHT = new SubsurfaceProfile(0.46f, 0xFFAE38, true, 0.16f);
 
     private static final Surface ITEM = new Surface(0.70f, false, 0.55f, 0.08f);
     private static final Surface GOLD = new Surface(0.16f, true, 0.35f, 0.08f);
@@ -83,8 +83,13 @@ public final class AutoPbrClassifier {
             Map.entry("diamond_block", new Surface(0.06f, false, 0.30f, 0.04f)),
             Map.entry("emerald_block", GEM),
             Map.entry("lapis_block", new Surface(0.25f, false, 0.50f, 0.06f)),
-            Map.entry("amethyst_block", GLOSSY),
-            Map.entry("budding_amethyst", GLOSSY),
+            Map.entry("amethyst_block", GEM),
+            Map.entry("budding_amethyst", GEM),
+            Map.entry("amethyst_cluster", GEM),
+            Map.entry("large_amethyst_bud", GEM),
+            Map.entry("medium_amethyst_bud", GEM),
+            Map.entry("small_amethyst_bud", GEM),
+            Map.entry("end_rod", GLOSSY),
             Map.entry("honey_block_side", GLOSSY),
             Map.entry("slime_block", GLOSSY),
             Map.entry("redstone_block", new Surface(0.30f, false, 0.60f, 0.08f)),
@@ -375,21 +380,29 @@ public final class AutoPbrClassifier {
         int slash = p.lastIndexOf('/');
         if (slash >= 0 && slash + 1 < p.length()) leaf = p.substring(slash + 1);
 
-        if (isFoliagePath(dom, p, leaf)) return SSS_FOLIAGE;
-        if (containsAny(p, "tallgrass", "fern", "vine", "sapling", "double_plant", "reeds", "sugar_cane",
-                "lilypad", "waterlily", "bush", "clover", "moss", "foliage")) {
-            return SSS_FOLIAGE;
-        }
-        if (containsAny(p, "wheat", "carrots", "potatoes", "nether_wart", "flower", "rose", "tulip",
+        // Never assign procedural thin-opaque subsurface scattering to cutout foliage, grass,
+        // leaves, flowers or crops. Grayscale biome-tinted sprites lose their vertex biome tint
+        // in the separate scattering albedo, and dxvk-remix's thin-opaque SHaRC radiance cache
+        // (queryThinOpaquePrimaryRadiance) makes distant foliage/grass/flowers glow at night and
+        // turn normal up close. Authored LabPBR _s/_sss maps are selected before this fallback.
+        if (isFoliagePath(dom, p, leaf)) return null;
+        if (containsAny(p, "tallgrass", "short_grass", "fern", "vine", "sapling", "double_plant",
+                "reeds", "sugar_cane", "lilypad", "waterlily", "bush", "clover", "moss", "foliage",
+                "wheat", "carrots", "potatoes", "nether_wart", "flower", "rose", "tulip",
                 "orchid", "daisy", "poppy", "dandelion", "petal", "crop", "berry", "plant")) {
-            return SSS_CROP_FLOWER;
+            return null;
         }
         if (leaf.equals("snow") || leaf.startsWith("snow_") || leaf.endsWith("_snow")) {
             return SSS_SNOW;
         }
         if (p.contains("honey") && !p.contains("comb_empty")) return SSS_HONEY;
         if (p.contains("slime") && !p.contains("ore")) return SSS_SLIME;
-        if (containsAny(p, "mushroom", "wax", "candles", "coral")) return SSS_WAX_MUSHROOM;
+        if (p.contains("amethyst")) return SSS_AMETHYST;
+        if (p.contains("shroomlight")) return SSS_SHROOMLIGHT;
+        if (containsAny(p, "wax", "candles", "coral")
+                || (p.contains("mushroom") && (p.contains("block") || p.contains("skin") || p.contains("stem")))) {
+            return SSS_WAX_MUSHROOM;
+        }
         return null;
     }
 

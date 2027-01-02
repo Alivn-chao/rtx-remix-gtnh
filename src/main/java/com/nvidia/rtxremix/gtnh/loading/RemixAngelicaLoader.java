@@ -20,6 +20,16 @@ public final class RemixAngelicaLoader implements ILateMixinLoader {
         if (hasClass("tectech/thing/block/RenderForgeOfGods.class")) {
             mixins.add("GodforgeRenderMixin");
         }
+        if (hasClass("gregtech/common/render/shader/ShaderHandle.class")
+                && hasClass("com/gtnewhorizon/gtnhlib/client/renderer/vao/BaseVAO.class")) {
+            mixins.add("ShaderHandleMixin");
+            if (hasClass("com/gtnewhorizon/gtnhlib/client/renderer/shader/ShaderProgram.class")) {
+                mixins.add("ShaderProgramClearMixin");
+            }
+            if (hasClass("com/gtnewhorizon/gtnhlib/client/renderer/vao/IndexedVAO.class")) {
+                mixins.add("IndexedVaoDrawMixin");
+            }
+        }
         if (!loadedMods.contains("angelica")) return mixins;
         String dh = "com/seibel/distanthorizons/common/render/openGl/postProcessing/";
         if (Boolean.parseBoolean(System.getProperty("rtxremix.gtnh.distantHorizons", "true"))

@@ -3,11 +3,13 @@ package com.nvidia.rtxremix.gtnh.terrain;
 import com.nvidia.rtxremix.HardcodedVertex;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
+import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.IIcon;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -831,6 +833,50 @@ class CeleritasTranslucentCaptureTest {
         assertEquals((byte) 77, copied.get(1).data()[0]);
     }
 
+    @Test
+    void captureOpaqueRoutesRenderOverlayCellsToMachineLayer() {
+        var format = TerrainVertexFormat.VANILLA_LIKE;
+        int quadBytes = 4 * format.stride;
+        var vertices = ByteBuffer.allocate(2 * quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        quad(vertices, format, 2, 0.25f, 0.25f);
+        quad(vertices, format, 3, 0.25f, 0.25f);
+        vertices.flip();
+        var casing = new ProvenanceTestBlock(Material.iron, STILL);
+        var optics = new TerrainOptics(TranslucentMaterialRegistry.defaults(), null, null, null);
+        var solid = new TerrainScene.RawSurface(format, TerrainScene.Layer.SOLID, vertices);
+
+        var surfaces = CeleritasTranslucentCapture.captureOpaque(solid, optics, false,
+                (x, y, z) -> casing, (x, y, z) -> 0, null, (x, y, z) -> x == 2 && y == 0 && z == 4);
+
+        assertEquals(2, surfaces.size());
+        assertEquals(TerrainScene.Layer.MACHINE, surfaces.get(0).layer());
+        assertEquals(quadBytes, surfaces.get(0).vertices().remaining());
+        assertEquals(TerrainScene.Layer.SOLID, surfaces.get(1).layer());
+        assertEquals(quadBytes, surfaces.get(1).vertices().remaining());
+    }
+
+    @Test
+    void translucentSignatureMatchesIdenticalBuffersAndChangesOnEdits() {
+        var format = TerrainVertexFormat.COMPACT;
+        int quadBytes = 4 * format.stride;
+        var a = ByteBuffer.allocate(quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        var b = ByteBuffer.allocate(quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        var c = ByteBuffer.allocate(quadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        quad(a, format, 4, 0.25f, 0.25f);
+        quad(b, format, 4, 0.25f, 0.25f);
+        quad(c, format, 5, 0.25f, 0.25f);
+        a.flip(); b.flip(); c.flip();
+
+        long sigA = CeleritasTranslucentCapture.translucentSignature(List.of(
+                new TerrainSurface(format, TerrainScene.Layer.WATER, a.array())));
+        long sigB = CeleritasTranslucentCapture.translucentSignature(List.of(
+                new TerrainSurface(format, TerrainScene.Layer.WATER, b.array())));
+        long sigC = CeleritasTranslucentCapture.translucentSignature(List.of(
+                new TerrainSurface(format, TerrainScene.Layer.WATER, c.array())));
+        assertEquals(sigA, sigB);
+        assertNotEquals(sigA, sigC);
+    }
+
     private static void horizontal(ByteBuffer output, TerrainVertexFormat format, float x0, float x1, float y,
             float z0, float z1, float u, float v) {
         vertex(output, format, x0, y, z0, u, v);
@@ -863,5 +909,45 @@ class CeleritasTranslucentCaptureTest {
         int tu = Math.round(u * 131072), tv = Math.round(v * 131072);
         output.putShort((short) (tu >>> 2)).putShort((short) (tv >>> 2));
         output.putInt((tu & 3) << 4 | (tv & 3) << 6).putInt(0);
+    }
+
+    @Test
+    void overlayTicketBelongsToTheTargetAcrossChunkAndSectionBoundaries() {
+        var targets = new HashMap<ChunkCoordinates, Object[]>();
+        // Controller at (0, 63, 0) owns a decal on the neighboring casing.
+        var target = new ChunkCoordinates(-1, 64, 0);
+        targets.put(target, new Object[] {null, null, new Object()});
+        targets.put(new ChunkCoordinates(-2, 65, 0), new Object[6]);
+        targets.put(new ChunkCoordinates(-1, 64, -1), new Object[] {new Object()});
+        for (int size : new int[]{3, 4200}) {
+            for (int i = 3; i < size; i++) targets.put(new ChunkCoordinates(i, 90, 1), new Object[6]);
+            var mask = CeleritasTranslucentCapture.overlayCells(targets, -16, 64, 0);
+            assertEquals(1, mask.cardinality());
+            assertTrue(mask.get(15));
+            assertNull(CeleritasTranslucentCapture.overlayCells(targets, 0, 48, 0));
+        }
+        targets.remove(target);
+        assertNull(CeleritasTranslucentCapture.overlayCells(targets, -16, 64, 0));
+    }
+
+    @Test
+    void identicalVertexBytesCannotReuseChangedClassificationNeighborOrHostFallback() {
+        var format = TerrainVertexFormat.FORGE;
+        byte[] bytes = new byte[format.stride * 4];
+        var section = new com.nvidia.rtxremix.core.TerrainSection(0, 0, 0, new Object(), () -> false);
+        var noContact = TerrainMediaSnapshot.capture(section, (x, y, z) -> 0);
+        var adjacent = TerrainMediaSnapshot.capture(section, (x, y, z) -> x == -1 ? 3 : 0);
+        var water = new TerrainSurface(format, TerrainScene.Layer.WATER, bytes, false, noContact);
+        var glass = new TerrainSurface(format, TerrainScene.Layer.STAINED_GLASS, bytes, false, noContact);
+        var edge = new TerrainSurface(format, TerrainScene.Layer.WATER, bytes, false, adjacent);
+        var host = new TerrainSurface(format, TerrainScene.Layer.TRANSLUCENT_FALLBACK, bytes);
+        var opaque = new TerrainSurface(format, TerrainScene.Layer.SOLID, bytes);
+        long original = CeleritasTranslucentCapture.translucentSignature(List.of(water));
+        assertNotEquals(0L, original);
+        assertNotEquals(original, CeleritasTranslucentCapture.translucentSignature(List.of(glass)));
+        assertNotEquals(original, CeleritasTranslucentCapture.translucentSignature(List.of(edge)));
+        assertEquals(original, CeleritasTranslucentCapture.translucentSignature(List.of(opaque, water)));
+        assertEquals(0L, CeleritasTranslucentCapture.translucentSignature(List.of(host, water)));
+        assertEquals(0L, CeleritasTranslucentCapture.translucentSignature(List.of(opaque)));
     }
 }

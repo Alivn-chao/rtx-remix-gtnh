@@ -91,6 +91,10 @@ final class GtnhModLightCatalogTest {
                 "iconsets/OVERLAY_FRONT_ELECTRIC_BLAST_FURNACE_ANIMATED_ACTIVE"));
         assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("botania", "seaLamp"));
         assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("etfuturum", "shroomlight"));
+        assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("vendingmachine", "vending_machine_overlay_active_0"));
+        assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("vendingmachine", "vending_machine_front_on_glow"));
+        assertTrue(GtnhModLightCatalog.isVerifiedModEmissiveTexture("vendingmachine", "vending_uplink_machine_overlay_active"));
+        assertFalse(GtnhModLightCatalog.isVerifiedModEmissiveTexture("vendingmachine", "vending_machine_casing"));
         assertFalse(GtnhModLightCatalog.isVerifiedModEmissiveTexture("minecraft", "stone"));
     }
 }

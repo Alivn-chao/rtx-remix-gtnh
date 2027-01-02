@@ -10,5 +10,7 @@
     "EffectRendererAccessor", "EntityFXAccessor", "EffectRendererMixin",
     "IrisShaderLoadMixin", "AngelicaModelPartMixin", "AngelicaEntityLayerMixin", "AngelicaTesrBatchMixin", "AngelicaTranslucencyLayersMixin",
     "GtswnLinkNodeMixin", "GtswnQuantumParticleMixin",
+    "SimpleSkinLayersMixin",
+    "BaseVaoDrawMixin",
     "ExplosionMixin", "FurnaceMinecartMixin", "LightningBoltAccessor"]
 }

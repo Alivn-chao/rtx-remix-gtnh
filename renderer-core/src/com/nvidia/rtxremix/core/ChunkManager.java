@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
 
 /** Schedules captured sections and owns their native layers and placements. */
@@ -213,10 +214,10 @@ public final class ChunkManager<F, S, D, M> {
     }
 
     /** True when a single section's translucent geometry is completely covered by live RTX optics with no host fallback. */
-    public boolean ownsTranslucentSection(int x, int y, int z, Object owner, int buildTime,
+    public boolean ownsTranslucentSection(int x, int y, int z, Object owner, int translucentBuildTime,
             boolean water, boolean glass) {
         var resident = sections.resident(TerrainSection.key(x, y, z));
-        if (resident == null || resident.buildTime() != buildTime) return false;
+        if (resident == null || resident.translucentBuildTime() != translucentBuildTime) return false;
         var section = resident.section();
         var assets = resident.assets();
         return section.owner() == owner && !section.isDisposed() && section.translucentComplete()
@@ -228,7 +229,7 @@ public final class ChunkManager<F, S, D, M> {
 
     private TerrainSectionMeshes<D, M> translucentAssets(TerrainSection.Build build) {
         var resident = sections.resident(TerrainSection.key(build.x(), build.y(), build.z()));
-        if (resident == null || resident.buildTime() != build.version()) return null;
+        if (resident == null || resident.translucentBuildTime() != build.version()) return null;
         var section = resident.section();
         var assets = resident.assets();
         boolean covered = section.owner() == build.owner() && !section.isDisposed() && section.translucentComplete()
@@ -266,7 +267,19 @@ public final class ChunkManager<F, S, D, M> {
     }
 
     public void accept(TerrainSection section, int buildTime, long bytes, long preparedBytes, Supplier<List<S>> copy) {
-        if (accepts(section, buildTime)) capture.accept(section, buildTime, bytes, preparedBytes, copy);
+        accept(section, buildTime, buildTime, bytes, preparedBytes, copy);
+    }
+
+    public void accept(TerrainSection section, int buildTime, int translucentBuildTime,
+            long bytes, long preparedBytes, Supplier<List<S>> copy) {
+        accept(section, buildTime, ignored -> translucentBuildTime, bytes, preparedBytes, copy);
+    }
+
+    public void accept(TerrainSection section, int buildTime, ToIntFunction<List<S>> translucentVersion,
+            long bytes, long preparedBytes, Supplier<List<S>> copy) {
+        if (accepts(section, buildTime)) {
+            capture.accept(section, buildTime, translucentVersion, bytes, preparedBytes, copy);
+        }
     }
 
     /** Shares terrain maintenance limits between coverage and scene publication in the same world render. */
@@ -291,7 +304,8 @@ public final class ChunkManager<F, S, D, M> {
         if (capture.pendingCount() != 0 && host.prepareMaterials(frame) && generation == frameGeneration) {
             capture.upload(x, y, z, meshes::hasUploadBudget, host::splitSurfaces,
                     capture.async() ? host.workerSplit() : null, (snapshot, surfaces) ->
-                    sections.publish(snapshot.section(), snapshot.buildTime(), () -> capture.isCurrent(snapshot),
+                    sections.publish(snapshot.section(), snapshot.buildTime(), snapshot.translucentBuildTime(),
+                            () -> capture.isCurrent(snapshot),
                             () -> host.buildSection(frame, snapshot.section(), surfaces)));
         }
         if (generation != frameGeneration) return false;

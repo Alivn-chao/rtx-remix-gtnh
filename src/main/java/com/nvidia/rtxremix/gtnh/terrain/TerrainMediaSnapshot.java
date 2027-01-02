@@ -26,6 +26,10 @@ final class TerrainMediaSnapshot {
 
     private TerrainMediaSnapshot(TerrainSection section) { this.section = section; }
 
+    long mixInto(long hash) {
+        return CeleritasTranslucentCapture.mix(hash, media);
+    }
+
     static TerrainMediaSnapshot capture(World world, TerrainSection section, TerrainOptics optics, boolean waterEnabled) {
         var provider = world.getChunkProvider();
         var greenScreen = Block.getBlockFromName("ExtraUtilities:greenscreen");
