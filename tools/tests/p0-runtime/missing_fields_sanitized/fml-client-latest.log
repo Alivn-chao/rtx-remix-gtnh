@@ -1,0 +1,3 @@
+[01:32:00] [RFB-Main/DEBUG] [FML/]: Enabling runtime deobfuscation
+[01:33:19] [Client thread/INFO] [RTXRemixGTNH/]: Verified RTX Remix runtime (C API 0.19.0): dir=<redacted-path> d3d9='dxvk-remix (remix-main+2555bbc3)' d3d9Sha256=<redacted-hash> bridgeSha256=<redacted-hash>
+[01:33:27] [Client thread/INFO] [RTXRemixGTNH/]: RTX Remix generated runtime native water normal flipbook in 0.795 s (0.858 s total with upload, 240 MiB).
