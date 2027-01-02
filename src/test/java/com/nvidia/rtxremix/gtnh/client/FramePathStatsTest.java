@@ -36,6 +36,29 @@ class FramePathStatsTest {
         stats.passDepthReused(DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS);
         stats.passDepthReused(DeferredTranslucentPass.DepthSource.REPLAY);
         assertTrue(stats.status().contains("waterPassDepthFrames=1 glassPassDepthFrames=2 waterWithClearGlassFrames=1"));
+        assertFalse(stats.status().contains("passDepthReplays="));
+    }
+
+    @Test void reportsProtectivePassDepthFallbacksWithoutInflatingReuseOrMixedStats() {
+        var stats = new FramePathStats();
+        stats.passDepthReused(DeferredTranslucentPass.DepthSource.WATER);
+        stats.offscreenCutouts();
+        stats.passDepthFallback(null);
+        stats.passDepthFallback(P0FOpticsDepthPolicy.FallbackReason.NONE);
+        stats.passDepthFallback(P0FOpticsDepthPolicy.FallbackReason.MIXED_WATER_AND_GLASS);
+        stats.passDepthFallback(P0FOpticsDepthPolicy.FallbackReason.GLASS_WITH_VISIBLE_CLEAR_GLASS);
+        stats.passDepthFallback(P0FOpticsDepthPolicy.FallbackReason.GLASS_WITH_VISIBLE_CLEAR_GLASS);
+        stats.passDepthFallback(P0FOpticsDepthPolicy.FallbackReason.CLEAR_GLASS_MASK_FAILED);
+        stats.passDepthFallback(P0FOpticsDepthPolicy.FallbackReason.WATER_WITH_CLEAR_GLASS_DISABLED);
+        String status = stats.status();
+        assertTrue(status.contains("waterPassDepthFrames=1 glassPassDepthFrames=0 waterWithClearGlassFrames=0 offscreenCutoutFrames=1"), status);
+        assertTrue(status.contains("passDepthReplays=5"), status);
+        assertTrue(status.contains("passDepthFallback_MIXED_WATER_AND_GLASS=1"), status);
+        assertTrue(status.contains("passDepthFallback_GLASS_WITH_VISIBLE_CLEAR_GLASS=2"), status);
+        assertTrue(status.contains("passDepthFallback_CLEAR_GLASS_MASK_FAILED=1"), status);
+        assertTrue(status.contains("passDepthFallback_WATER_WITH_CLEAR_GLASS_DISABLED=1"), status);
+        assertFalse(status.contains("passDepthFallback_NONE="), status);
+        assertTrue(status.contains("mixedChecks=0 mixedSamples=0"), status);
     }
 
     @Test void proofAndDrawSamplesAdvanceIndependently() {

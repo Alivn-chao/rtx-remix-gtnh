@@ -9,6 +9,7 @@ final class DeferredTranslucentPass {
 
     void reset() { state = State.EMPTY; }
     boolean untouched() { return state == State.EMPTY; }
+    boolean isOwned() { return state == State.OWNED; }
     boolean permitsDirect() { return untouched() || state == State.OWNED; }
     boolean capturedMixed() { return state == State.MIXED; }
 
