@@ -6,6 +6,14 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  区段队列、几何缓存、发光层及缩放时的资源归属。
 
+## 2027-01-02 机器区段与动态模型同帧局部深度修复
+
+`GeometryDepthMask.renderShapes` 此前仅允许纯区段替换（`changedSections && sameModels`）或纯模型变化（`sameSections && !sameModels`）走局部深度修复，两者同帧发生时会退回整张深度遮罩重画。现通过默认关闭的实验开关 `-Drtxremix.gtnh.mixedShapeDepthRepair=true`（同时受 `partialShapeDepth`、`reuseSectionDepthMasks`、`reuseShapeDepthMasks` 约束），复用同一份 `ShapeDepthDamage` 合并变化区段与变化模型的旧/新保守屏幕投影：
+
+- **多矩形清除与单次按序重放**：分离的区段与模型变化保留为多个独立裁剪矩形（最多 4 组，按实际清除面积执行 `<= 1/4` 预算），逐矩形以 `1.0f` 清除深度后将裁剪框设为联合包围盒 `region.bounds()`，在 `GL_LESS` 下按原绘制顺序对重叠脏区（及未变化无界对象）的每个区段和模型至多提交一次；未清除间隙中的既有最浅深度不会被未变化遮挡者拉浅，跨多个脏区的静止模型不重复绘制。
+- **双快照原子推进与失败失效**：混合局部修复绘制成功后同步执行 `recordSectionLayer` 与 `cachedShapes.replaceChanged`（支持原位修改与增删索引位移）；若返回 `0` 或任一步抛异常则统一 `invalidateCache()`，避免残留半更新快照导致下一帧错误命中或残影。
+- **身份与缓冲复用保护**：所有缓存复用均依赖不可变网格对象身份与包围盒匹配，不以 GL 缓冲 ID 作为命中依据。`includeChanges`（`recycledStandaloneBuffer`）与 `ShapeBatch.collectPartial`（`ShapeDraw.recycledBuffer`）对同槽及跨槽复用独立 GL 缓冲编号的新身份保持保守整帧回退，同时允许共享 `SectionDepthBuffers.Page`（`storage != null`）的分页区段继续走局部多绘制修复。
+
 ## 2027-01-01 缓存网格与每帧实例
 
 无线节点的端盖按材质变体保留，侧壁按脉冲时间和布局复用。渲染原点、朝向、坐标、颜色、环数或透明度变化会使缓存失效。观察距离只影响灯光排序。缓存命中仍暂存可撤销的实例请求，整批发布失败时撤销本次实例。替换和清场时把旧网格交给现有的清理队列，先移除实例，再退役网格。动态粒子继续使用每帧网格。
