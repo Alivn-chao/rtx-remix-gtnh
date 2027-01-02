@@ -6,6 +6,14 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  区段队列、几何缓存、发光层及缩放时的资源归属。
 
+## 2027-01-02 机器区段与动态模型同帧局部深度修复
+
+`GeometryDepthMask.renderShapes` 此前仅允许纯区段替换（`changedSections && sameModels`）或纯模型变化（`sameSections && !sameModels`）走局部深度修复，两者同帧发生时会退回整张深度遮罩重画。现通过默认关闭的实验开关 `-Drtxremix.gtnh.mixedShapeDepthRepair=true`（同时受 `partialShapeDepth`、`reuseSectionDepthMasks`、`reuseShapeDepthMasks` 约束），复用同一份 `ShapeDepthDamage` 合并变化区段与变化模型的旧/新保守屏幕投影：
+
+- **多矩形清除与单次按序重放**：分离的区段与模型变化保留为多个独立裁剪矩形（最多 4 组，按实际清除面积执行 `<= 1/4` 预算），逐矩形以 `1.0f` 清除深度后将裁剪框设为联合包围盒 `region.bounds()`，在 `GL_LESS` 下按原绘制顺序对重叠脏区（及未变化无界对象）的每个区段和模型至多提交一次；未清除间隙中的既有最浅深度不会被未变化遮挡者拉浅，跨多个脏区的静止模型不重复绘制。
+- **双快照原子推进与失败失效**：混合局部修复绘制成功后同步执行 `recordSectionLayer` 与 `cachedShapes.replaceChanged`（支持原位修改与增删索引位移）；若返回 `0` 或任一步抛异常则统一 `invalidateCache()`，避免残留半更新快照导致下一帧错误命中或残影。
+- **身份与缓冲复用保护**：所有缓存复用均依赖不可变网格对象身份与包围盒匹配，不以 GL 缓冲 ID 作为命中依据。`includeChanges`（`recycledStandaloneBuffer`）与 `ShapeBatch.collectPartial`（`ShapeDraw.recycledBuffer`）对同槽及跨槽复用独立 GL 缓冲编号的新身份保持保守整帧回退，同时允许共享 `SectionDepthBuffers.Page`（`storage != null`）的分页区段继续走局部多绘制修复。
+
 ## 2027-01-01 缓存网格与每帧实例
 
 无线节点的端盖按材质变体保留，侧壁按脉冲时间和布局复用。渲染原点、朝向、坐标、颜色、环数或透明度变化会使缓存失效。观察距离只影响灯光排序。缓存命中仍暂存可撤销的实例请求，整批发布失败时撤销本次实例。替换和清场时把旧网格交给现有的清理队列，先移除实例，再退役网格。动态粒子继续使用每帧网格。
@@ -529,3 +537,17 @@ WorldEntityCapture 复用物品图集首次导入时的 RGBA 缓冲。AtlasMater
 - **共享边界**　`EntityDepthMeshes` 按三角形展开后每个坐标的原始位模式比较，哈希仅用于查找。每个引用对应一个驻留项，最终释放时删除缓冲。留存坐标上限为 4 MiB。部件的上次槽位仅供定位，当前批次、网格对象和矩阵完全相同时才能跳过入队。漏掉的重复项照常绘制。
 - **局部深度重画**　`ShapeDepthDamage` 汇总变化前后的包围盒。纯深度最多分别清除四块区域，再用一份相交遮挡物列表重放。旧区块网格只提供边界，实际绘制始终使用当前对象。仅在深度测试为 `GL_LESS` 的纯深度路径允许跨过中间未清除的区域。机器区块与可见模型同时变化时整层重画。水和玻璃分类只允许单矩形，同时清除深度及 RG32F。
 - **宿主附件**　手部绘制前保存世界深度，有降水时仍可只读借用当前手部深度。纯雪不读取折射颜色。独立的混合帧分块实验使用手部前颜色作为参照，逐块比较全 RGBA。区块表和分块标志使用同一纹理单元，不能同时工作。只复制颜色时将结果头设为无效，`directProofGroups` 保持零。
+
+## 2027-01-02 · P0 第二批隔离集成要点（`gemini/p0-r2-integration`）
+
+- **深度缓存与局部修复（A + C + B）**：A 补齐跨分页/分页↔独立缓冲与光学跨层同名 GL 缓冲复用保护（`GeometryDepthMask`）并修正 B3 探针预期；C 在 `ShapeDepthDamage`/`ShapeDepthRegion` 中保持 `MAX_RECTS = 4` 与 `<= 1/4` 帧面积上限，在第五个及以上分离矩形抵达时模拟最小净增面积合并与连锁零浪费融合；B 在 `EntityDepthMeshes` 引入每批有界开放寻址去重（`BatchCache`）并分离已有键零拷贝查询与 4 MiB 新键预算分配，最后仍以 `ShapeBatch.matches` 严格校验。
+- **颜色快照、天气与透明归属（D + E + F）**：D 在 `TerrainComposite`/`DirectFrameProof` 拆分 `handTiles` 与 `hybridTiles`，使 DLSS 减深直出手部帧复用既有 proof dispatch，并在 `!needCurrentDepth` 且 `beforeHandColor` 有效时通过 `handColorOnlyFbo` 免除整幅颜色复制，同时强化 `validColorReference` 对单元 10/13/15 与 `destination != 0` 的校验（`sparseHybridHandColor` 默认关闭）；E 在 `RemixWeather` 补齐单批/多批/Tessellator 全前置校验、每批独立 `lightmap`/`WeatherSnapshot`、失败回滚与默认关闭的相邻无重叠合并（`mergeWeatherBatches`）；F 抽出纯策略 `P0FOpticsDepthPolicy`，在 `capturedPassDepth == 0` 时短路跳过 `clearCutoutsOutsideView`，并在 `FramePathStats` 区分回放与各回退原因计数。
+- **视锥外投影、方块实体与灯光/证据（G + H + I + J）**：G 在 `OffFrustumEntityPass` 短路实体/方块实体阻塞扫描并排除必失败的 `hurtTime`/`deathTime` 帧，修复失败退出遗留状态并补齐皮肤对象弱引用身份复用守卫；H 在 `EarlyEntityProbe` 提取纯分类接缝，新增默认关闭的 `cullOffFrustumStaticChests` 与 `dedupeDoubleChestHalves` 并收紧 `world == null` 与替换方块实体回退；I 为 `BlockLights.BY_DISTANCE` 补齐同距同坐标确定性 tie-break；J 新增仅依赖标准库的离线证据解析与同条件对照工具 `tools/Compare-P0Runtime.py`。
+- **交叉核验边界**：`RemixSession.java` 为唯一多分支触及文件（A 与 F 修改行段无重叠）。A+C 联合通过 16/16 `DepthReview`、`MixedDepthSequence`、`P0DamageRectsProbe`；D+E+F 与 G+H 均通过离屏探针与全量单测；正式包未混入任何测试、探针或 QA 类。
+
+## 2027-01-02 · P0 第二批复审后的同帧归属
+
+- 天气去重只覆盖同一目标。嵌套绘制切换目标时暂停外层采集，交给宿主，退出时恢复采集状态。原目标保留自己的延迟批次。
+- 双箱副箱能否省略由本次派发决定。世界里的邻接关系、当前列表里的主箱身份和捕获时的配对数均须匹配。只判定背景、未保留模型列表时仍检查主箱。
+- 玩家皮肤失效后清除对应的提前捕获记录。未确认失效的同名纹理换对象仍退回常规绘制。投影发布统计只在提前提交和绘制均成功后增加，GPU 异步判断另计。
+- 透明遮罩分开统计请求回退的帧、发生绘制的帧、实际绘制次数与缓存命中。状态统计用同一次调用前后的差值，不新增 GPU 同步查询。

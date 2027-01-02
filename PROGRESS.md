@@ -10,6 +10,8 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  本地七轮改动与尚待复核项目。
 
+2027-01-02 推进 P0-3 单项优化（分支 `gemini/p0-mixed-depth-repair`，基线 `8d84d67`）：在 `GeometryDepthMask.renderShapes` 新增默认关闭的实验开关 `-Drtxremix.gtnh.mixedShapeDepthRepair=true`，复用既有 `includeChanges`、`ShapeBatch.collectPartial` 与多矩形 `ShapeDepthDamage` 合并机器区段替换与动态模型同帧变化的脏区，单次按序重放潜在遮挡者并同步推进区段与模型两份快照；在 `includeChanges` 与 `ShapeBatch.collectPartial` 保留被复用独立 GL 缓冲编号（含同槽/跨槽）的保守整帧回退并兼容分页 `DepthStorage` 多重绘制；为 `GeometryDepthMask` 补充单帧实际 GL 绘制调用、提交区段与入队模型部件计数及 `/rtxremix status` 混合修复计数。JDK 25 `:renderer-core:test :test :reobfJar` 658/658 通过（新增 4 项 `GeometryDepthMaskTest` 边界用例），产出干净 JAR（SHA-256 `CF3C56EA00C0AFBBB9FE66CD0D5060B0CC6747F365C6167915AAC323460C5011`，零 QA/测试类）；RTX 5070 离屏 `MixedDepthBaseline` 在 `mixed-apart` 将图元由 `65` 降至 `9`（−86.2%，独立缓冲 GL 绘制由 `33` 降至 `5`，分页缓冲为 `2`）、`mixed-overlap` 由 `65` 降至 `7`（−89.2%，独立缓冲 GL 绘制由 `33` 降至 `4`），逐像素深度全部 `mismatch=-1`；全量 `RenderOwnershipProbe`（Core + Compatibility 4.5，含新增 `verifyMixedSectionAndModelDepthRepair` 回归及全部原有断言零弱化）及开关关闭矩阵全部通过。未启动游戏，真实基地实机表现与性能收益仍待验证，开关保持默认关闭（整份 P0 未标完成）。见[源码映射](UPSTREAM_MAPPING.md#2027-01-02-p0-3-机器区段与动态模型同帧局部深度修复geminip0-mixed-depth-repair)、[离屏对照](BENCHMARKS.md#2027-01-02-p0-3-机器区段与动态模型同帧局部深度修复离屏验证)与[交接文档](GEMINI_HANDOFF.md)。
+
 2027-01-01 复核 `b951770` 和 `2fe3346`，在 `7a405c2` 上集成 P0、图集复用、GTSWN 静态网格、视觉与基准工具。合并前 654 项单测与正式包预构建通过，详见[复核记录](GEMINI_HANDOFF.md)。
 
 2027-01-01 在独立工作树分支 `gemini/atlas-reload-172`（基线 `51d6cde`）独立移植 NVIDIA PR #172（`aca09af`，明确区别于 #173 `e5a631c`）的块图集纹理持久化机制，并完成 Codex 静态审查收尾修正：在 `renderer-core` 新增逐场景 `PersistentTextures`（保留上游 NVIDIA SPDX 版权声明）并接入 `RendererScene.blockAtlasTextures()`，为 `RemixTextureStore` 补充 `isLive`/`referenceCount` 查询；明确区分普通换世界（保留）、`F3+T` 资源重载（就地 `updateTextureFromMemory` 覆写，零整图堆拷贝）、显式停用 `/rtxremix off`（`clearWorld(host, true)` 在旧帧与材质解绑后调用 `releaseUnreferenced()` 释放无引用块图集句柄并保留设备，有活引用时不提前销毁）与最终 `close`（恰好释放一次）；保留 `OctahedralNormal`（`RG8_UNORM + NORMAL_OTH`）、LabPBR 动画、AutoPBR、Angelica/Forge 颜色格式差异、mip 降级与 `>8192` 2x 降采样回退，并保持物品/手部/实体/粒子/GTSWN/P0 合成完全隔离；同时为 `AtlasAnimations` 补齐 `bindGeneration` 与完整 `invalidate()` 清理以隔离同句柄跨重载旧补丁。已补齐 `PersistentTexturesTest`（含复用→停用→重启→关停及活引用保护）、`AtlasAnimationsTest` 与 `ItemAtlasPbrTest` 边界单测并完成静态审查与 `git diff --check`；集成单元测试已通过，实机显存变化仍待测量。见[源码映射](UPSTREAM_MAPPING.md#2027-01-01-上游-172-块图集纹理持久化与重载显存优化geminiatlas-reload-172)与[交接文档](GEMINI_HANDOFF.md)。
@@ -578,3 +580,19 @@ P0-1 扩展到机房混合区段，省去整组越界时的逐盏处理。JVM 38
 | 透明层 | `4a23eec` | 镂空玻璃全部可确认在视锥外时，允许原有单材质深度复用 |
 
 本轮开发时只审阅源码与 Git 差异，后续集成的编译、单测和打包结果见本文开头。P0-1 和 P0-2 的实机验收、P0-3 的同帧对照及帧时间结论均保留。
+
+## 2027-01-02 · P0 第二批 A–J 隔离集成完成（待 Codex 审核与实机验收）
+
+已在隔离分支 `gemini/p0-r2-integration`（基线 `2890643e1cd719b1bd63da85d55917b6067dfb3f`，含 `411005e`）按 `A → C → B → D → E → F → G → H → I → J` 完成全部十项主题分支的 `--no-ff` 无冲突集成：
+
+- JVM 全量测试：`renderer-core` **245/245** + root **539/539** = **784/784** 通过；`reobfJar` SHA-256 `1FE9F841056E9234C8BE963F80F75942EEABDCC767E02BC4735E9255C4E8F08C`（纯净度通过）。
+- Python 工具单测：**9/9** 通过（含真实脱敏反例目录）。
+- 离屏 GPU 集成探针：**34/34** 通过（含双 `RenderOwnershipProbe`、16/16 `DepthReview`、`MixedDepthSequence`、`P0DamageRectsProbe`、`P0EntityBaseline`/`P0EntityDepthProbe`、`P0MixedGuardsProbe`、`P0HybridColorProbe`、`P0WeatherBatchesProbe`、`P0OpticsReentryProbe`、`P0ShadowStagingProbe`）。
+- 未推送、未合入正式主线、未启动游戏、未修改 293。`GOAL.md` 中实机视觉与帧时间验收项保持未勾选。
+
+## 2027-01-02 · P0 第二批合入前复审
+
+已对照 `2890643` 重算 `35e7d3b` 中十次主题合并的文件树。代码审查修复异目标天气漏绘、双箱主箱缺席时的误判、玩家换肤后提前投影恢复与发布计数、透明深度回退统计和性能对照误判。审查分支代码截至 `b498227`，保留原提交历史与默认画质。
+
+- 全量通过 JVM 787 项和 Python 13 项。离屏专项 43 组通过，完整渲染流程另测默认和多开关两组。分阶段构建差异见 [交接记录](GEMINI_HANDOFF.md)。
+- 仍需在同一基地、镜头和运行配置下验收远水、玻璃边缘、箱盖、玩家投影和 GPU 帧时间。保留 `GOAL.md` 的实机验收状态。

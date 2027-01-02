@@ -19,6 +19,17 @@ B 类沿用上游图集、材质和资源释放顺序。C 类适配旧版压缩�
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  上游版本、复用范围和适配差异。
 
+## 2027-01-02 P0-3 机器区段与动态模型同帧局部深度修复（`gemini/p0-mixed-depth-repair`）
+
+- **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`（发行接口基线 `bf4d8711020e01953bed13fa0eb13122ae79190e`、Runtime `2555bbc3`、C API `0.19.0`）；GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972`。本地基线：`origin/codex/gtnh-rtx-remix` `8d84d67a4aaf424b3c1f4fd10c29a4ee1cfab7d9`。
+- **Reference Files**　上游 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/RemixRenderer.java` 与 `renderer-core/src/com/nvidia/rtxremix/minecraft/terrain/ChunkManager.java`（1.21.1 采用完整场景替换，不存在 1.7.10 宿主 OpenGL 几何深度遮罩层）；本地 `src/main/java/com/nvidia/rtxremix/gtnh/client/{GeometryDepthMask,ShapeDepthDamage,ShapeDepthRegion,RemixSession}.java`、`src/test/java/com/nvidia/rtxremix/gtnh/client/GeometryDepthMaskTest.java`、`tools/fixtures/RenderOwnershipProbe.java`。
+- **Porting Strategy**　C 类（1.7.10 深度遮罩增量优化，直接复用既有基础设施）：
+  1. 在 `GeometryDepthMask.renderShapes` 新增默认关闭的实验开关 `-Drtxremix.gtnh.mixedShapeDepthRepair=true`（同时受 `partialShapeDepth`、`reuseSectionDepthMasks`、`reuseShapeDepthMasks` 约束），复用现有 `includeChanges`、`ShapeBatch.collectPartial`、`ShapeDepthDamage`（最多 4 个分离矩形清除 + 单次合并重放）、`collectPartialSections` 与 `renderShapeLayer`，将同帧变化的机器区段旧/新包围盒与动态模型旧/新包围盒合入同一份 `ShapeDepthDamage`，清零脏区后按原顺序对所有潜在遮挡者各重放一次（跨多个脏区的静止模型不重复提交）。
+  2. 混合局部修复成功返回后同步更新两份快照（`recordSectionLayer` 与 `cachedShapes.replaceChanged`），任一步返回 `0` 或抛错则立即 `invalidateCache()`，绝不留存半更新缓存；同时在 `RemixSession.status()` 补充混合修复计数（非零时显示）。
+  3. 安全守卫与缓存身份不放松：继续保留最小可见对象数 `>= 32`、变化数上限 `<= 16`、清除面积 `<= 1/4` 与重放比例 `<= total / 2`；按对象身份与包围盒校验命中，永不按 GL 缓冲编号单独命中缓存；在 `includeChanges`（`recycledStandaloneBuffer`）与 `ShapeBatch.collectPartial`（`ShapeDraw.recycledBuffer`，覆盖同槽与跨槽）保守回退被复用的非分页/重命名 GL 缓冲句柄，同时放行 `SectionDepthBuffers.Page` 分页多绘制替换与不同缓冲句柄替换；保留无界/非有限变化的整帧回退与未变化无界对象的保守重放。
+- **Required Differences**　上游 1.21.1 无需宿主 OpenGL 机器/实体深度遮罩；本改动严格限定在 GTNH 1.7.10 `GeometryDepthMask` 层，不修改画质、灯光、反弹次数、分辨率、合成策略或默认开关，也不引入售货机/夜草等其他分支改动。当 1.7.10 宿主深度遮罩层被全原生场景取代后可整体移除。
+- **Tests**　JDK 25 离线 `:renderer-core:test :test :reobfJar` 共 658 项全通过（`renderer-core` 228 + root 430，含 4 项新增 `GeometryDepthMaskTest` 边界单测）；RTX 5070（`4.5.0 NVIDIA 621.24`）离屏 `MixedDepthBaseline` 与全量 `RenderOwnershipProbe`（Core 4.5 与 Compatibility 4.5 双配置，含 `verifyMixedSectionAndModelDepthRepair` 与 4 开关组合校验）全项通过且逐像素深度 `mismatch=-1`（详数见 [BENCHMARKS.md](BENCHMARKS.md#2027-01-02-p0-3-机器区段与动态模型同帧局部深度修复离屏验证)）。本轮未启动游戏，实机基地与帧率尚未验证。
+
 ## 2027-01-01 P0 深度复用、视觉选项和 GTSWN 缓存集成
 
 - **Upstream Reference**　NVIDIAGameWorks/rtx-remix-minecraft `106a11a1be95714b9321a28eec35bbcdff5f9abe`，发行接口基线 `bf4d8711020e01953bed13fa0eb13122ae79190e`，本地 Runtime `2555bbc3` 和 C API `0.19.0`。另核对 NVIDIAGameWorks/dxvk-remix `fd5615daa85c9710af4ceeeadaba1296958ce308`、GTNewHorizons/Angelica `dc59b57c7d7c4754f143da9f02713de65c066972` 和 CuteEthanLeo/rtx-remix-minecraft-ce `29722259c0629461bb63a9aaf8b825af46df2c0e`。
@@ -1526,3 +1537,37 @@ DH preview8 的 GlDhTerrainShaderProgram 把顶点颜色作为归一化字节属
 - **Porting Strategy** C 类。在现有天气合成中只改变 GL_TEXTURE_2D，连续使用同一降水贴图时不重复绑定。
 - **Required Differences** 无宿主颜色时，对整个单元绑定零会影响其他目标。逐单元保存原有二维绑定与采样器，退出时恢复活动单元，保留天气批次的顺序和数量。
 - **Tests** 本轮按要求只做源码和差异审阅，未编译、未运行测试。待对比纯雪、雨雪切换和同纹理单元上其他目标的恢复。
+
+## 2027-01-02 · P0 第二批隔离集成（A–J，`gemini/p0-r2-integration`）
+
+- **Upstream Reference**: `NVIDIAGameWorks/rtx-remix-minecraft` `106a11a1be95714b9321a28eec35bbcdff5f9abe`；发行配对接口 `bf4d8711020e01953bed13fa0eb13122ae79190e`（Runtime `remix-main+2555bbc3`，C API `0.19.0`）；公开 `dxvk-remix` `fd5615daa85c9710af4ceeeadaba1296958ce308`（稀疏采样预门控参考 `98b84ec85ecafc8a75d63e85e855987f5b078c0c`）；`Angelica` `dc59b57c7d7c4754f143da9f02713de65c066972`（任务 H 另对照 `2b46b4f602dfd7c6b5dd67f42acd853adfa1d9c6`）。
+- **Reference Files**: 各任务独立记录已列明具体上游文件与方法，统一索引如下：
+  - A（`8dd4a81792d0742a3edc31ad4105fe647a062878`, `07a565623282c8e992fb27897277e68220c5337d`）：[docs/p0/20270102-r2-A.md](docs/p0/20270102-r2-A.md)
+  - B（`472020b5a6377a8192db5a102ec6e345cb5d5e23`）：[docs/p0/20270102-r2-B.md](docs/p0/20270102-r2-B.md)
+  - C（`d99039afc058496943c230b949fa96f92801a214`）：[docs/p0/20270102-r2-C.md](docs/p0/20270102-r2-C.md)
+  - D（`56f38f445def4fce8f295ee636b04e865d46c2f4`）：[docs/p0/20270102-r2-D.md](docs/p0/20270102-r2-D.md)
+  - E（`1a34750bf695b9ac9472c0b37e095c568c0abf49`, `1f4a92ac32e400ca72d663f26d1c2ce4a3a06513`）：[docs/p0/20270102-r2-E.md](docs/p0/20270102-r2-E.md)
+  - F（`7a26f0fed0b3622a6718b015c5438746a420ccab`）：[docs/p0/20270102-r2-F.md](docs/p0/20270102-r2-F.md)
+  - G（`8ae696c70f1c415d353e530ec356fba52659e73e`）：[docs/p0/20270102-r2-G.md](docs/p0/20270102-r2-G.md)
+  - H（`63a00017522785a52437a9616e137c585db4f5e0`）：[docs/p0/20270102-r2-H.md](docs/p0/20270102-r2-H.md)
+  - I（`281154a1bd716f548c5bc33579343356e4be3078`）：[docs/p0/20270102-r2-I.md](docs/p0/20270102-r2-I.md)
+  - J（`1d8a83fcfdba5841b22851e8135e5652de7b92fe`）：[docs/p0/20270102-r2-J.md](docs/p0/20270102-r2-J.md)
+- **Porting Strategy**: 隔离集成基线为 `2890643e1cd719b1bd63da85d55917b6067dfb3f`（已核验 `411005e4833a6f2d25616ba7bf1fb9f8da753bc6` 为祖先），按 `A → C → B → D → E → F → G → H → I → J` 使用 `--no-ff` 独立合并，无冲突，各主题保持独立可回退。所有新增实验开关保持默认关闭。
+- **Required Differences**: 1.7.10 宿主 OpenGL 混合深度遮罩、分页区段/独立实体缓冲复用、Angelica 全局箱子边界与带边图集上传、单 Pass 1 光学深度差及无 C API GPU 调度回读均按各自边界保守适配；缺证据时同帧回退。
+- **Tests**: 集成树 JVM 单测 `245/245`（`renderer-core`）+ `539/539`（root）= `784/784` 全通过；Python 3.12.14 `test_compare_p0runtime.py` `9/9` 通过（含脱敏反例目录）；离屏 GPU 集成探针 `34/34` 通过（含 `RenderOwnershipProbe` 默认与混合、16/16 `DepthReview`、`MixedDepthSequence` 及各任务专项探针）。实机视觉与帧时间尚未验收。
+
+## 2027-01-02 · P0 第二批跨任务复审
+
+**Upstream Reference**　复核 `NVIDIAGameWorks/rtx-remix-minecraft` 的 `106a11a1be95714b9321a28eec35bbcdff5f9abe` 与 `NVIDIAGameWorks/dxvk-remix` 的 `fd5615daa85c9710af4ceeeadaba1296958ce308`。发行接口仍以 `bf4d8711020e01953bed13fa0eb13122ae79190e` 配对的 Runtime `remix-main+2555bbc3` 和 C API `0.19.0` 为准。宿主按 `GTNewHorizons/Angelica` 2.2.53 的 `dc59b57c7d7c4754f143da9f02713de65c066972` 复核。
+
+**Reference Files**　沿用本页 A 至 J 的逐文件映射。追加核对以下调用点。
+
+- 上游 `versions/1.21.1/minecraft/main/java/com/nvidia/rtxremix/minecraft/` 下的 `mixin/WorldRendererMixin.java` 中 `renderSnowAndRain` 注入点、`weather/RemixWeatherRenderer.java` 的 `beginCaptureFrame/capture/render`、`RemixRenderer.java` 的 `renderBlockEntityInPlace`、`entity/RemixBlockEntityPass.java` 的 `capture/submit` 和 `benchmark/BenchmarkController.java` 的 `onFrameEnd/captureFrame`。
+- 上游 `renderer-core/src/com/nvidia/rtxremix/minecraft/` 下的 `entity/RemixEntitySubmitter.java` 的 `submitEntity`、`terrain/ChunkManager.java` 的 `draw` 和 `terrain/TerrainLight.java` 的 `shouldDraw/thresholdFor`。
+- Angelica `src/main/java/com/gtnewhorizons/angelica/` 下的 `render/WeatherRenderer.java` 的 `WeatherBatch.draw`、`rendering/celeritas/CeleritasWorldRenderer.java` 的 `renderBlockEntityList` 和 `rendering/TileEntityRenderBoundsRegistry.java` 的 `classify`。
+
+**Porting Strategy**　沿用同帧采集和提交顺序、可达性筛选与测量窗口。灯光预算属于 B 类适配。E、F、G、H 的宿主绘制保护属于 C 类，J 的离线日志校验属于 E 类。前述字母分类与任务编号分开使用。
+
+**Required Differences**　1.7.10 允许同帧出现多个天气目标，双箱两半可分属不同区段，玩家皮肤也可能在两次提前采集之间失效并重用纹理名。仅复用经当前目标和当前派发确认的内容。宿主能统一提交、保证纹理代际并提供完整的同帧覆盖信息后，可移除对应保护。透明遮罩的缓存命中无法从输入列表长度推断，改用实际绘制计数。Runtime 未提供的 GPU 执行信息保持未知。
+
+**Tests**　定向回归覆盖异目标和嵌套异常、双箱缺失主箱和反序派发、同名皮肤重传、透明遮罩命中与回退、采样证据缺失和冲突。完整数据见 [交接记录](GEMINI_HANDOFF.md) 和 [离屏结果](BENCHMARKS.md)。未执行游戏内验收。

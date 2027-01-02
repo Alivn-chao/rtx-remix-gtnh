@@ -386,6 +386,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private static final boolean REUSE_WATER_WITH_CLEAR_GLASS = REUSE_WATER_DEPTH
             && Boolean.getBoolean("rtxremix.gtnh.reuseWaterWithClearGlass");
     private static final boolean REUSE_GLASS_DEPTH = Boolean.getBoolean("rtxremix.gtnh.reuseGlassPassDepth");
+    private static final P0FOpticsDepthPolicy.Flags OPTICS_DEPTH_FLAGS = new P0FOpticsDepthPolicy.Flags(
+            REUSE_WATER_DEPTH, REUSE_WATER_WITH_CLEAR_GLASS, REUSE_GLASS_DEPTH);
     private static final boolean ANGELICA_TRANSLUCENT_DEPTH_ONLY =
             PRIMARY_SCENE && RemixClient.booleanProperty("rtxremix.gtnh.angelicaTranslucentDepthOnly", true);
     private static final boolean ANGELICA_ENTITY_DEPTH_ONLY =
@@ -1682,7 +1684,6 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         worldEntities.offFrustumParts(), entityParts);
                 if (visibleParts < 0) return false;
                 if (!stagedEntities && (visibleParts != 0 || chestParts != 0)) return false;
-                if (pathStats != null) pathStats.shadowPublished();
             }
             if (stagedEntities && !earlyProbe.published(visibleParts, chestParts)) return false;
             boolean waterOk = waterAllowed(Minecraft.getMinecraft());
@@ -1703,6 +1704,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                     || !coverageOk
                     || !composite.drawPass0(target, interop.getTexture(), interop.getDepthTexture(),
                             params.nearPlane, hostFar)) return false;
+            // A rejected entity publication, stale coverage or failed Pass 0 draw never published a shadow.
+            if (pathStats != null && stagedPlayerShadowParts != 0) pathStats.shadowPublished();
             if (stagedEntities && earlyProbe.machineScene()) machineCandidates++;
             if (pass0OwnedOptics) {
                 pass0OpticsCandidates++;
@@ -1907,60 +1910,59 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     private TerrainComposite.DeferredTranslucency prepareDeferredTranslucentComposite(CompositeDepthFrame.Target target,
             int previewDepth) {
         boolean clearGlass = previewDepth != 0 && !terrain.visibleClearGlass().isEmpty();
-        boolean glass = clearGlass || !deferredGlassGeometry.isEmpty();
-        if (!glass && deferredWaterGeometry.isEmpty()) return null;
+        boolean waterDrawn = !deferredWaterGeometry.isEmpty();
+        boolean glassDrawn = !deferredGlassGeometry.isEmpty();
+        boolean glass = clearGlass || glassDrawn;
+        if (!glass && !waterDrawn) return null;
         try {
             boolean celeritas = RemixClient.angelicaLoaded();
             int mask = 0;
             int waterPass = 0;
-            if ((REUSE_WATER_DEPTH || REUSE_GLASS_DEPTH) && celeritas && !cameraUnderwater && !distantTerrain
-                    && !deferredTranslucencyFailed && primaryTerrainCovered && previewDepth != 0) {
-                boolean waterDrawn = !deferredWaterGeometry.isEmpty();
-                boolean glassDrawn = !deferredGlassGeometry.isEmpty();
-                // Only clear cutouts are external to Pass 1. Never prune the actual
-                // translucent draw list to make a mixed capture look homogeneous.
-                boolean cutoutsOutside = false;
-                if (clearGlass && translucentDepthOnly && coveredHostTranslucency
-                        && waterDrawn != glassDrawn && (waterDrawn ? REUSE_WATER_DEPTH : REUSE_GLASS_DEPTH)
-                        && deferredFallbackGeometry.isEmpty() && unresolvedTranslucency.isEmpty()) {
-                    if (specialMask == null) specialMask = new GeometryDepthMask();
-                    cutoutsOutside = specialMask.outsideView(camera, terrain.visibleClearGlass());
-                }
-                var source = deferredPass.depthSource(translucentDepthOnly, coveredHostTranslucency,
-                        waterDrawn, glassDrawn, clearGlass && !cutoutsOutside,
-                        !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
-                boolean enabled = switch (source) {
-                    case WATER -> REUSE_WATER_DEPTH;
-                    case GLASS -> REUSE_GLASS_DEPTH;
-                    case WATER_WITH_CLEAR_GLASS -> REUSE_WATER_WITH_CLEAR_GLASS;
-                    case REPLAY -> false;
-                };
-                int captured = enabled ? composite.translucentPassDepth(target) : 0;
-                if (captured != 0 && source == DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS) {
+            var context = new P0FOpticsDepthPolicy.Context(
+                    celeritas, cameraUnderwater, distantTerrain, deferredTranslucencyFailed,
+                    primaryTerrainCovered, previewDepth != 0, translucentDepthOnly, coveredHostTranslucency,
+                    waterDrawn, glassDrawn, clearGlass,
+                    !deferredFallbackGeometry.isEmpty(), !unresolvedTranslucency.isEmpty());
+            var decision = P0FOpticsDepthPolicy.decide(deferredPass, OPTICS_DEPTH_FLAGS, context,
+                    () -> {
+                        if (specialMask == null) specialMask = new GeometryDepthMask();
+                        return specialMask.outsideView(camera, terrain.visibleClearGlass());
+                    },
+                    () -> composite.translucentPassDepth(target));
+            var fallbackReason = decision.fallbackReason();
+            if (decision.reusesPassDepth()) {
+                int captured = decision.capturedDepth();
+                if (decision.source() == DeferredTranslucentPass.DepthSource.WATER_WITH_CLEAR_GLASS) {
                     // Keep clear cutouts separate. A missing mask must fall back
                     // to the combined geometry pass, never a water-only result.
                     if (specialMask == null) specialMask = new GeometryDepthMask();
                     mask = specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
                             List.of(), List.of(), terrain.visibleClearGlass(), previewDepth, false);
                     if (mask != 0) waterPass = captured;
+                    else fallbackReason = P0FOpticsDepthPolicy.FallbackReason.CLEAR_GLASS_MASK_FAILED;
                 } else {
                     mask = captured;
                 }
                 if (mask != 0) {
-                    // A homogeneous depth texture has no surface IDs. Classify it by
-                    // the submitted Pass 1 material, never by an out-of-view cutout.
-                    if (cutoutsOutside) glass = glassDrawn;
+                    glass = decision.classifyAsGlass();
                     if (pathStats != null) {
-                        pathStats.passDepthReused(source);
-                        if (cutoutsOutside) pathStats.offscreenCutouts();
+                        pathStats.passDepthReused(decision.source());
+                        if (decision.cutoutsOutside()) pathStats.offscreenCutouts();
                     }
                 }
             }
             if (mask == 0) {
                 if (specialMask == null) specialMask = new GeometryDepthMask();
+                // The geometry fallback may hit a cached mask or find no visible sections.
+                int beforeDraws = specialMask.lastSectionDrawCalls();
+                long beforeHits = specialMask.reusedTranslucentMasks();
                 mask = glass ? specialMask.renderPhysicalTranslucency(target.width(), target.height(), camera,
                         deferredWaterGeometry, deferredGlassGeometry, terrain.visibleClearGlass(), previewDepth, !celeritas)
                         : specialMask.renderWater(target.width(), target.height(), camera, deferredWaterGeometry, !celeritas);
+                if (pathStats != null) {
+                    pathStats.passDepthFallback(fallbackReason, specialMask.lastSectionDrawCalls() - beforeDraws,
+                            specialMask.reusedTranslucentMasks() != beforeHits);
+                }
             }
             if (mask == 0) return null;
             int fallback = 0;
@@ -2531,6 +2533,9 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
     void invalidateEntityTexture(int textureId) {
         if (worldEntities != null) {
             worldEntities.invalidateTexture(textureId);
+            if (offFrustumEntities != null && !worldEntities.hasShadowSkin(textureId)) {
+                offFrustumEntities.invalidateShadowSkin(textureId);
+            }
         }
         if (shaderVaos != null) {
             shaderVaos.invalidateTexture(textureId);
@@ -4419,6 +4424,8 @@ final class RemixSession implements AutoCloseable, RendererScene.HostResources,
                         + machineMask.savedShapeDraws() + " batched depth draws avoided, "
                         + machineMask.reusedSectionMasks() + " machine section mask reuses, "
                         + machineMask.partialShapeMasks() + " partial depth updates, "
+                        + (machineMask.mixedShapeMasks() == 0 ? ""
+                                : machineMask.mixedShapeMasks() + " mixed section+model depth updates, ")
                         + machineMask.splitShapeMasks() + " multi-region depth updates, "
                         + machineMask.skippedShapeParts() + " unchanged depth parts skipped, "
                         + machineMask.skippedMachineSections() + " unaffected machine sections skipped")

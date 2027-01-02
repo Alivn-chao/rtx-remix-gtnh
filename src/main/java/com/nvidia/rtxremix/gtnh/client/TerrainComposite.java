@@ -2346,6 +2346,14 @@ final class TerrainComposite implements AutoCloseable {
                 allowLiveDepth ? RasterAccess.LIVE_DEPTH : RasterAccess.COPIES, allowShapeColor);
     }
 
+    static boolean allowsHandTileColor(boolean enabled, boolean directProofFailed, boolean strictDepth,
+            boolean hand, boolean useSections, boolean ownedTerrain, boolean hasBeforeHandColor,
+            RasterAccess access, boolean rtxSkyActive) {
+        return enabled && !directProofFailed && !strictDepth && hand
+                && !useSections && ownedTerrain && hasBeforeHandColor
+                && (access == RasterAccess.LIVE_COLOR_AND_DEPTH || (access == RasterAccess.WEATHER && rtxSkyActive));
+    }
+
     enum RasterAccess {
         COPIES, LIVE_DEPTH, LIVE_COLOR_AND_DEPTH, WEATHER;
 
@@ -2496,9 +2504,9 @@ final class TerrainComposite implements AutoCloseable {
         boolean allowReducedDirectDepth = early || terrainPreview != TerrainPreview.UNVERIFIED;
         // A hybrid frame may need its section table on unit 18. Never replace it with tile flags.
         // Native-sky rain takes its own post-composite snapshot. Other weather needs complete host color.
-        boolean hybridTiles = SPARSE_HYBRID_HAND && !direct && !directProofFailed && !strictDepth && hand && handDrawn
-                && !useSections && ownedTerrain && beforeHandColor != 0
-                && (access == RasterAccess.LIVE_COLOR_AND_DEPTH || (access == RasterAccess.WEATHER && rtxSkyActive));
+        boolean handTiles = allowsHandTileColor(SPARSE_HYBRID_HAND, directProofFailed, strictDepth,
+                hand, useSections, ownedTerrain, beforeHandColor != 0, access, rtxSkyActive);
+        boolean hybridTiles = handTiles && !direct;
         if (direct || hybridTiles) usedUnits |= (1 << SECTION_TEXTURE_UNIT);
         boolean seedDepth = candidateSeed && standardClip;
         boolean writeDepth = leaves != 0 || seedDepth
@@ -2531,9 +2539,18 @@ final class TerrainComposite implements AutoCloseable {
                     && needCurrentDepth && preserveRaster && ownedTerrain
                     && !writeDepth && !keepTerrainDepth && handoff == null && srcColor != 0
                     && glGetInteger(GL_DRAW_BUFFER1) == GL_NONE && hostDepth.begin(target, srcColor, depthCopyFormat);
+            boolean wantSparseColor = !early && (handTiles
+                    || (SPARSE_HOST_COLOR && access == RasterAccess.LIVE_COLOR_AND_DEPTH && direct));
+            boolean srcSampleable = wantSparseColor
+                    && (borrow || (BORROW_DEPTH && handTiles && !needCurrentDepth))
+                    && srcColor != 0 && canSampleColor(srcColor, width, height);
+            boolean handColorOnlyFbo = !borrow && BORROW_DEPTH && handTiles && !needCurrentDepth
+                    && srcSampleable && access != RasterAccess.COPIES && preserveRaster && ownedTerrain
+                    && !writeDepth && !keepTerrainDepth && handoff == null
+                    && glGetInteger(GL_DRAW_BUFFER1) == GL_NONE && hostDepth.begin(target, srcColor, depthCopyFormat);
             boolean liveWorldDepth = borrow && !hand;
             boolean liveHandDepth = borrow && needHandDepth;
-            int drawTarget = borrow ? hostDepth.framebuffer() : framebuffer;
+            int drawTarget = (borrow || handColorOnlyFbo) ? hostDepth.framebuffer() : framebuffer;
             boolean copyCurrentDepth = needCurrentDepth && !borrow;
             boolean needReadFbo = (needsRasterColor && srcColor == 0)
                     || (copyCurrentDepth && !canDirectCopyDepth(target, depthCopyFormat));
@@ -2559,9 +2576,9 @@ final class TerrainComposite implements AutoCloseable {
             }
             // The caller opts in to live attachments only when weather does not
             // need an independent, complete copy of the pre-composite framebuffer.
-            boolean sparseColor = borrow && !early && (hybridTiles
-                    || (SPARSE_HOST_COLOR && access == RasterAccess.LIVE_COLOR_AND_DEPTH && direct))
-                    && canSampleColor(srcColor, width, height);
+            // On direct hand frames, reuse the already-scheduled proof dispatch instead
+            // of issuing a redundant full-screen color copy before checking tiles.
+            boolean sparseColor = (borrow || handColorOnlyFbo) && srcSampleable;
             if (needsRasterColor) {
                 if (rasterColor == 0) rasterColor = makeColorCopy(width, height);
                 if (!sparseColor) {

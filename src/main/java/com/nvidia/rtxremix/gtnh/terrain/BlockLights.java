@@ -85,8 +85,60 @@ final class BlockLights {
         if (order == 0) order = Integer.compare(a.source().x(), b.source().x());
         if (order == 0) order = Integer.compare(a.source().y(), b.source().y());
         if (order == 0) order = Integer.compare(a.source().z(), b.source().z());
+        if (order == 0) order = compareSourceTie(a.source(), b.source());
         return order;
     };
+
+    // Keep equal-(distance, x, y, z) selection order independent of input batch order.
+    private static int compareSourceTie(Source a, Source b) {
+        if (a == b) return 0;
+        int order = Integer.compare(a.type().ordinal(), b.type().ordinal());
+        if (order == 0) order = Integer.compare(a.slot(), b.slot());
+        if (order == 0) order = Integer.compare(a.orientation(), b.orientation());
+        if (order == 0) order = Integer.compare(b.level(), a.level());
+        if (order == 0) order = Boolean.compare(b.opaque(), a.opaque());
+        if (order == 0) order = compareColor(a.color(), b.color());
+        if (order == 0) order = compareLamp(a.lamp(), b.lamp());
+        return order;
+    }
+
+    private static int compareColor(BlockLightColor a, BlockLightColor b) {
+        if (a == b) return 0;
+        if (a == null) return -1;
+        if (b == null) return 1;
+        int order = Float.compare(a.red(), b.red());
+        if (order == 0) order = Float.compare(a.green(), b.green());
+        if (order == 0) order = Float.compare(a.blue(), b.blue());
+        return order;
+    }
+
+    private static int compareLamp(Lamp a, Lamp b) {
+        if (a == b) return 0;
+        if (a == null) return -1;
+        if (b == null) return 1;
+        int order = Double.compare(a.x(), b.x());
+        if (order == 0) order = Double.compare(a.y(), b.y());
+        if (order == 0) order = Double.compare(a.z(), b.z());
+        if (order == 0) order = Float.compare(a.width(), b.width());
+        if (order == 0) order = Float.compare(a.height(), b.height());
+        if (order == 0) order = Float.compare(a.red(), b.red());
+        if (order == 0) order = Float.compare(a.green(), b.green());
+        if (order == 0) order = Float.compare(a.blue(), b.blue());
+        if (order == 0) order = compareVec(a.directionU(), b.directionU());
+        if (order == 0) order = compareVec(a.directionV(), b.directionV());
+        if (order == 0) order = compareVec(a.outward(), b.outward());
+        return order;
+    }
+
+    private static int compareVec(Vector3f a, Vector3f b) {
+        if (a == b) return 0;
+        if (a == null) return -1;
+        if (b == null) return 1;
+        int order = Float.compare(a.x, b.x);
+        if (order == 0) order = Float.compare(a.y, b.y);
+        if (order == 0) order = Float.compare(a.z, b.z);
+        return order;
+    }
     private static final int FLAG_LANTERN = 1;
     private static final int FLAG_FULL_AREA_LAMP = 2;
     private static final int FLAG_GT_MACHINE = 4;

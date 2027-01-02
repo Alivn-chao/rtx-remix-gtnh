@@ -2,6 +2,33 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  RTX 4070 Ti 的同机位短采样、灯光排序和离屏记录。
 
+## 2027-01-02 P0-3 机器区段与动态模型同帧局部深度修复（离屏验证）
+
+- **环境与产物**：NVIDIA GeForce RTX 5070/PCIe/SSE2（OpenGL `4.5.0 NVIDIA 621.24`，Core & Compatibility 4.5 离屏上下文，JDK 25）；基线为 `origin/codex/gtnh-rtx-remix` `8d84d67`（JAR SHA-256 `D79D805BFB10D3F63443736A8D7900B055043C3BB3F18F1E4FCE7D6BB26AE45C`），候选为 `gemini/p0-mixed-depth-repair` 构建产物 `rtxremixgtnh-0.1.0-alpha.1.jar`（SHA-256 `CF3C56EA00C0AFBBB9FE66CD0D5060B0CC6747F365C6167915AAC323460C5011`，零 QA/测试类）。
+- **测试场景**：`MixedDepthBaseline` 与 `RenderOwnershipProbe#verifyMixedSectionAndModelDepthRepair` 实际被比对的遮罩尺寸均为 **321×137**（隐藏 GL 上下文窗口尺寸 64×32 另计；32 个区段含 1 个 `UNBOUNDED` 区段 + 1 个动态模型，`Forge=false` 与 `Forge=true` 两套结果一致，覆盖独立缓冲与分页 `DepthStorage` 多绘制路径）。下列各项指标严格分开统计：**硬件图元数**来自 `GL_PRIMITIVES_GENERATED` 硬件查询，**GL 绘制调用**为 `GeometryDepthMask` 提交点实计的 `glDrawArrays` / `glMultiDrawArrays` / `glDrawArraysInstanced` 次数，**提交区段数 / 入队部件数**为提交点计数，**遮罩自身额外缓冲上传**仅统计本遮罩绘制步骤是否新分配/上传 VBO（为 `0`，复用既有几何缓冲与 uniform 写入，**不代表整条渲染流水线无上传**）。**本轮仅做离屏对照，不折算游戏帧率，未启动游戏。**
+
+| 场景 / 帧 | 模式与路径 | 硬件图元数 | 实际 GL 绘制调用 | 提交区段数 | 入队模型部件数 | 遮罩自身缓冲上传 | 逐像素深度差 | 累计 `partial` / `split` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `warm` | 默认 / 开启（独立缓冲） | 65 → 65 | 33 → 33 | 32 → 32 | 1 → 1 | 0 → 0 | `mismatch=-1` | `0/0` → `0/0` |
+| `model`（首次移动） | 默认 / 开启（独立缓冲） | 7 → 7 | 4 → 4 | 3 → 3 | 1 → 1 | 0 → 0 | `mismatch=-1` | `1/0` → `1/0` |
+| `section`（纯区段替换） | 默认 / 开启（独立缓冲） | 4 → 4 | 2 → 2 | 2 → 2 | 0 → 0 | 0 → 0 | `mismatch=-1` | `2/0` → `2/0` |
+| **`mixed-apart`（区段 22 + 模型分离变化）** | **默认 (`mixed=false`) → 开启 (`mixed=true`)，独立缓冲** | **65 → 9 (−86.2%)** | **33 → 5 (−84.8%)** | **32 → 4 (−87.5%)** | **1 → 1** | **0 → 0** | **`mismatch=-1`** | **`2/0` → `3/1`** |
+| **`mixed-apart`（分页 `DepthStorage` 路径）** | **全量重画 → 开启 (`mixed=true`)，多绘制分页** | **65 → 9 (−86.2%)** | **2 → 2**（1×`glMultiDrawArrays` + 1×`glDrawArrays`） | **32 → 4 (−87.5%)** | **1 → 1** | **0 → 0** | **`mismatch=-1`** | 分页 `C3` 通过 |
+| `same-after-apart`（混合后静止帧） | 默认 / 开启 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | `mismatch=-1` | `2/0` → `3/1` |
+| **`mixed-overlap`（区段 2 + 模型重叠变化）** | **默认 (`mixed=false`) → 开启 (`mixed=true`)，独立缓冲** | **65 → 7 (−89.2%)** | **33 → 4 (−87.9%)** | **32 → 3 (−90.6%)** | **1 → 1** | **0 → 0** | **`mismatch=-1`** | **`2/0` → `4/1`** |
+| `same-after-overlap`（混合后静止帧） | 默认 / 开启 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | `mismatch=-1` | `2/0` → `4/1` |
+| `model`（混合后单独移动） | 默认 / 开启 | 7 → 7 | 4 → 4 | 3 → 3 | 1 → 1 | 0 → 0 | `mismatch=-1` | `3/0` → `5/1` |
+| `stable`（末尾静止帧） | 默认 / 开启 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | `mismatch=-1` | `3/0` → `5/1` |
+
+- **默认关闭路径的同名 GL 缓冲守卫开销（`DefaultGuardReview`，321×137，`mixedShapeDepthRepair=false`）**：
+  - 由于 `TerrainScene.DepthGeometry` 独立缓冲与 `ShapeBatch` 条目不携带缓冲分配代际/所有权证明，同名 GL 缓冲保护（含跨分页/分页与独立缓冲混用及光学层间复用守卫）在实验开关关闭时同样生效：
+    - `section-reidentified`（同缓冲号、同几何、更换区段对象）：主线 `8d84d67` 为 **4** 图元 → 本分支为 **65** 图元（`mismatch=-1`）。
+    - `model-reidentified`（同缓冲号、更换网格对象并移动）：主线 `8d84d67` 为 **7** 图元 → 本分支为 **65** 图元（`mismatch=-1`）。
+  - 以上为安全保守回退，尚无实机触发频率统计；在引入可靠缓冲代际/所有权凭证前不可删除。
+- **开关与回归矩阵（RTX 5070 离屏）**：
+  - `partialShapeDepth=true` + 默认 `mixedShapeDepthRepair=false`：`mixed-apart=65`、`mixed-overlap=65`、`mismatch=-1`。
+  - `c03ba82` 上原版 `RenderOwnershipProbe` 四开关矩阵为 12/16（`0010`/`0110`/`1010`/`1110` 均因 B3 把纯区段 0 模型静止帧误判为 `64` 而实际 `0` 失败）；修正 B3 测试预期并增加逐像素深度核对后，全部 16/16 开关组合（Core 4.5 + Compatibility 4.5、`Forge=false`/`true`，每组 4 行 PASS）通过。
+
 ## 2027-01-01 合并版本的测量口径
 
 `/rtxremix bench start 15` 统计连续两次 `presentFrame` 调用之间的时间。`/rtxremix bench path <name>` 可按路线采样。分位数使用 0.25 ms 桶上界，100 ms 及以上的溢出桶取观测最大值。1% Low 和 0.1% Low 按 P99 和 P99.9 的倒数报告。这些数据反映客户端帧间隔，无法直接给出 GPU 各阶段耗时。合并版本未采集游戏性能数据。
@@ -1205,3 +1232,41 @@ Java 25 用 2.9.3 正式依赖全量执行 418 + 187 项，重混淆产物与隔
 - 模型与机器记录局部更新数、多区域更新数、跳过的部件和区块。光学、远叶和回退层分别记录修复次数与省略的可见网格。逐像素核对完整深度，分类层还要比对两个颜色通道。
 - 实体区分延后上传、已补齐、共享上传和省略入队的部件。部件数不等于实际 GPU 绘制调用。需要对比材质切换和多实例复用时的资源占用。
 - 颜色复制记录 `finalColorCopies`、`tiledColorFrames`、`hybridColorFrames`。混合帧单独看 `writtenHybridTiles / sampledHybridTiles`，不可将其计入直出命中。另看 `weatherColorCopies`、`weatherBorrowedHandDepth`。透明层的 `offscreenCutoutFrames` 已包含在单材质计数内，不重复相加。
+
+## 2027-01-02 · P0 第二批隔离集成离屏对照（`gemini/p0-r2-integration`，未测实机 FPS）
+
+环境：JDK 25、`NVIDIA GeForce RTX 5070`、驱动 `621.24`。正式集成包 `rtxremixgtnh-0.1.0-alpha.1.jar` SHA-256：`1FE9F841056E9234C8BE963F80F75942EEABDCC767E02BC4735E9255C4E8F08C`（共 863 条目，无测试/探针/QA 类）。硬件图元来自 `GL_PRIMITIVES_GENERATED`，调用次数来自提交点计数；不将离线图元/CPU 检查减少等同于游戏帧率提升。
+
+| 场景 / 探针 | 集成前/对照 | 集成后/开启 | 差错与备注 |
+| --- | --- | --- | --- |
+| `RenderOwnershipProbe`（混合 `apart` / `overlap` 调用） | `33 / 33`（默认） | `5 / 4`（`mixed=true`） | Core & Compat 双 profile 与双 Forge 取值均 PASS |
+| `DepthReview` 16 组合开关矩阵（A+C） | `12 / 16`（旧 `c03ba82` 原探针） | **`16 / 16`（64/64 PASS）** | B3 修正后纯区段静止帧深度逐像素一致 |
+| `MixedDepthSequence` 220 帧（`mixed=true`，A+C） | `4,756` 次 GL 调用（默认） | **`2,147` 次 GL 调用** | `stable=55 zeroCalls=55 mixed=94 partial=117 pixelDifferences=0` |
+| `P0RectBaseline -CheckFix` 六处分离变化（C） | `67` 图元（主线 `2890643`） | **`17` 图元**，静止 `0` | `partialTotal=2 splitTotal=2 mismatch=-1` |
+| `P0DamageRectsProbe` 六处/八处变化（默认与 `mixed=true`） | 6r `67` / 8r `70` 图元，整幅 `43,977` px | 6r **`17` 图元 / `8` 调用 / `2,304` px**；8r **`22` 图元 / `10` 调用 / `2,544` px** | `mismatch=-1`，相对外接框分别少清 `93.5%` / `92.4%` 面积 |
+| `P0EntityBaseline -CheckFix`（B） | `AB=2 AAB=2 ABA=3 sameKeyNearLimit=false` | **`AB=2 AAB=2 ABA=2 sameKeyNearLimit=true`** | `equalDepth=true`，`2 shared depth uploads, 2 duplicate depth parts omitted` |
+| `P0MixedGuardsProbe`（A） | 默认守卫 `4→65` / `7→65` | `samePage=4 crossPage=65 pagedToStandalone=65 cap=65 recover=4 crossSlot=68 opticsCross=66` | 跨页/跨层同名 GL 缓冲复用保守回退，零像素差 |
+| `P0HybridColorProbe`（D，`17×17`/`33×33`/`49×17`/`321×137`） | `fullCopies=112 tiled=0 rasterPx=1,293,264 compute=64` | **`fullCopies=52 tiled=60 rasterPx=694,952 compute=96`** | `rgbaDiffs=0 depthDiffs=0`；DLSS 直出手部 `28→0` 全幅复制且 **0 额外 compute dispatch** |
+| `P0WeatherBatchesProbe`（E） | 相邻雨段 `3` 调用（`merge=false`） | 相邻雨段 **`2` 调用**（`merge=true`），交错/重叠保持 `3`/`2` | 空批零状态副作用，返回批次数保持 `3`；不宣称已省实际 `weatherHostColor` 复制 |
+| `P0OpticsReentryProbe`（F，`D24`/`D32F`/`REBUILD`） | `refPrims=76`，`PARTIAL_COMPARE 338` | `all_reuse` **`56`** 图元（`10` 回退）；`all_partial` **`146`** / 单项 `80`（按运行配置） | `colorMismatches=0 depthMismatches=0 classMaskMismatches=0` |
+| `P0ShadowStagingProbe`（G，MCP 类路径） | 阻塞/闪烁/复用皮肤导致无效提前捕获 | `hurt=excluded skinReuse=rejected success=6 partial=0 exception=restored recovery=6 glErrors=0` | 单测 3 帧追踪验证实体扫描 `50→2`、瓷砖扫描 `100→4`、箱子提前捕获 `1→0` |
+| `P0HTileBackgroundMatrixTest`（H，JVM） | 65 双箱 `opaqueModels=130` 触发 `lateOnly`；离屏全局箱误退全彩 | 开启 opt-in 后 `opaqueModels=65`、`culledStaticChests=1` 免 `renderer/stockChest` 查询 | CPU 分类与宿主全彩回退分别计账 |
+| `P0ILightBudgetTest`（I，JVM，128 灯预算） | 边界同分扰动 `false/false/false` | **`true/true/true`**，35 步回放 `nearMiss=0` | 默认开关未变，预算仍为 128 |
+| `test_compare_p0runtime.py`（J，Python 3.12.14） | — | **`9/9` 通过（含真实脱敏反例目录）** | 纯离线证据工具，不改产品 Java |
+
+注：`GOAL.md` 中所有实机视觉（重影、远水横纹、近水反射折射、工业玻璃边框、灯漏光、玩家投影同机位）及 FPS / P95 / P99 仍待 RTX 5070 实机验收。
+
+## 2027-01-02 · P0 第二批复审数据
+
+RTX 5070，驱动 621.24，JDK 25。以下为离屏合成样例。发布包专项共 43 组，其中 16 种深度开关组合分别覆盖两种 GL 配置与两个 Forge 取值，64 项均通过。玩家投影探针使用同源的 MCP 类。两组完整渲染流程在双箱派发修复前另跑，构建范围见 [交接记录](GEMINI_HANDOFF.md)。
+
+| 核对项 | 对照 | 候选 | 观察 |
+| --- | --- | --- | --- |
+| 220 帧区段和模型变化 | 4,756 次调用 | 2,147 次调用 | 开启混合修复，两种 Forge 取值均无深度差异 |
+| 同一网格的 A、B、A 姿态 | 3 个图元 | 2 个图元 | 深度相同。32 次交错的样例减少 30 个图元，但退出实例化后由 1 次绘制增至 2 次 |
+| 6 处分离变化 | 全量绘制 67 个图元 | 局部绘制 17 个图元 | 稳定帧为 0，逐像素深度一致 |
+| 混合帧手部颜色 | 112 次整幅复制，64 次计算调度 | 52 次整幅复制，96 次计算调度 | 60 帧改为分块，颜色和深度差异均为 0。关闭深度借用时仍为 112 次整幅复制 |
+| 20 帧水与玻璃再入镜 | 38 次实际绘制，76 个图元 | 28 次实际绘制，56 个图元 | 开启三项复用。D24、D32F 和重建均无颜色、深度或分类遮罩差异 |
+| 5 帧局部透明遮罩 | 强制全量 169 次，默认缓存 135 次 | 局部修复 73 次，146 个图元 | 两次修复跳过 62 个可见网格，深度与分类一致 |
+
+原透明统计把输入列表长度作为实际提交数，20 帧对照中的 42 项包含 4 次被裁剪的输入。上表记录绘制前后的计数差值。[透明遮罩明细](docs/p0/20270102-r2-F.md) 列出七种配置。以上结果不代表真实游戏 FPS 或尾部帧时间变化。

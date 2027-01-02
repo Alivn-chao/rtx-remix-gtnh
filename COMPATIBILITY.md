@@ -10,6 +10,14 @@
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md)  ·  GTNH 2.9.3、Win10、Angelica 2.2.53 与 2555bbc3 的兼容性。
 
+### 2027-01-02 P0-3 机器区段与动态模型同帧局部深度修复实验（`gemini/p0-mixed-depth-repair`）
+
+- **实验开关与默认行为**：`-Drtxremix.gtnh.mixedShapeDepthRepair=true`（**默认 `false`**）。未显式开启时行为与主线 `8d84d67` 一致；当 `rtxremix.gtnh.partialShapeDepth=false`、`rtxremix.gtnh.reuseSectionDepthMasks=false` 或 `rtxremix.gtnh.reuseShapeDepthMasks=false` 任一关闭时，同帧混合局部修复自动关闭并回退完整重画。
+- **适用范围与保守回退条件**：
+  - 仅在视角、投影、帧缓冲尺寸、标准深度/多边形/裁剪状态及 `forgeExpansion` 均稳定，且可见区段 + 模型总数 `>= 32`、变化区段数 `<= 16`、变化模型数 `<= min(commands/4, 16)`、清除总面积 `<= 1/4` 帧且重放总数 `<= total/2` 时生效。
+  - 任意变化对象为无界/非有限矩阵、独立非分页区段或动态模型发生 GL 缓冲编号跨身份复用（含同槽与跨槽）、出现 `GL_DEPTH_CLAMP` 等非标准 GL 状态、或局部绘制返回 `0`/抛异常时，自动回退完整重画并失效两份快照，下一帧干净恢复；`SectionDepthBuffers.Page` 分页区段替换允许正常走局部修复与 `glMultiDrawArrays`。
+- **已验证与待验证范围**：已完成 JDK 25 658/658 离线单测与 RTX 5070（`4.5.0 NVIDIA 621.24`）OpenGL 4.5 Core & Compatibility 双配置离屏验证（Forge `false`/`true` 逐像素深度 `mismatch=-1`）；**尚未进行真实游戏内实机与大型基地验证**，不可仅凭离屏结果改默认开启。
+
 ### 2027-01-01 视觉工具与合并后的 P0
 
 - 目标依赖为 GTNH 2.9.3、Angelica 2.2.53、LWJGL3ify 3.1.0、GTNHLib 0.11.60 与 GTSWN 2.2.31。运行时沿用 `2555bbc3`。已有配置和资源包保持原样。
@@ -692,3 +700,20 @@ P0 灯光预筛随 reachableLights 启用。含机器指示灯或独立装饰面
 | `reuseWaterPassDepth`、`reuseGlassPassDepth` | 关 | 独立镂空玻璃全在视锥外时，沿用各自单材质路径。Pass 1 的材质、完整覆盖、深度对及回退限制不变 |
 
 没有调整运行时采样、反弹、分辨率、灯数、玩家投影、DH 远水或 HUD。
+
+### 2027-01-02 P0 第二批新增实验开关（全部默认关闭）
+
+| 开关（前缀 `rtxremix.gtnh.`） | 默认 | 所属任务 | 说明与保守回退 |
+| --- | --- | --- | --- |
+| `mixedShapeDepthRepair` | `false` | A（基线 `1db6896`） | 同帧区段+模型混合局部深度修复；关闭或任一前置复用关闭时回退完整重画 |
+| `mergeWeatherBatches` | `false` | E | 合并相邻、同纹理/类型/VAO/VBO/光照/参数且严格连续无重叠的实例化天气段；重叠/交错/参数变化保持分离 |
+| `cullOffFrustumStaticChests` | `false` | H | 依据 `currentViewport` 提前剔除视锥外全局 `STATIC` 箱子，跳过无用 `renderer`/`stockChest` 查询与误退全彩 |
+| `dedupeDoubleChestHalves` | `false` | H | 在精确校验原生 `TileEntityChestRenderer` 双箱副半边时去重，避免重复计入 `opaqueModels`/`models` 上限 |
+
+其余既有开关（`sparseHybridHandColor`、`sparseHostColor`、`reuseWaterPassDepth`、`reuseWaterWithClearGlass`、`reuseGlassPassDepth`、`partialOpticsDepth`、`reachableLights`）默认状态均未改变；任务 B（`reuseEntityDepth` 保持默认开启）、C、D、G、I 的安全与去重修复在各自路径内保持同帧回退。
+
+### 2027-01-02 · P0 第二批复审补充
+
+`dedupeDoubleChestHalves` 与 `cullOffFrustumStaticChests` 同开时，副箱可见而主箱未派发或已被剔除，保留宿主背景。天气切换帧缓冲时由对应宿主继续绘制。玩家皮肤对象被替换且未收到失效通知时，提前投影继续回退。以上改动均保留原有实验开关和默认值。
+
+比较跨版本日志时注意旧版 `passDepthReplays` 统计回退请求。复审版将该口径改名为 `passDepthFallbacks`，新的 `passDepthReplays` 只统计确有区段绘制的回退帧。不能把两版同名计数直接相减。

@@ -90,6 +90,12 @@ final class BlockEntityCandidates<T> {
         complete = stop == Stop.NONE;
     }
 
+    void rejectUnverified(T candidate) {
+        if (!complete) return;
+        complete = false;
+        stopAt(candidate, Stop.UNKNOWN);
+    }
+
     private boolean stopAt(T candidate, Stop reason) {
         stop = reason;
         blocker = candidate == null ? null : candidate.getClass();

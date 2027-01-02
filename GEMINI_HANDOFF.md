@@ -14,6 +14,23 @@ GTNH 2.9.3 实机 QA（`fix_vending_grass_v1`，9 场景 + 1:1 PNG ROI）全部�
 
 > [本地七轮优化记录](LOCAL_2555BBC3.md) · 历次交接和复核结果按日期记录。
 
+## 2027-01-02 · P0-3 机器区段替换与动态模型同帧局部深度修复（`gemini/p0-mixed-depth-repair`，基线 `8d84d67`）
+
+- **任务来源与范围**：承接 `review-411005e-20270102/ANTIGRAVITY_P0.md`，仅解决 `GeometryDepthMask.renderShapes` 在机器区段替换（`changedSections`）与动态模型变化（`!sameModels`）同帧发生时退回整张深度遮罩重画的问题。基于 `origin/codex/gtnh-rtx-remix` `8d84d67a4aaf424b3c1f4fd10c29a4ee1cfab7d9` 在独立工作树 `rtx-p0-mixed-depth-repair` 开发，未混入 `411005e` / `b455080`，未改动画质、灯光、反弹次数、分辨率或 `GOAL.md` 整体完成标记。
+- **核心改动**：
+  1. `GeometryDepthMask.java`：新增默认关闭的实验开关 `-Drtxremix.gtnh.mixedShapeDepthRepair=true` 及包级策略函数 `canRepairShapes(...)`（同时尊重 `partialShapeDepth`、`reuseSectionDepthMasks`、`reuseShapeDepthMasks`）；在 `renderShapes` 中将区段旧/新投影与模型旧/新投影合入同一 `ShapeDepthDamage`（分离变化保持多矩形清除，跨脏区遮挡者按序单次重放），绘制成功后同步更新 `recordSectionLayer` 与 `cachedShapes.replaceChanged`，失败或抛错时立即 `invalidateCache()`；在 `includeChanges`（`recycledStandaloneBuffer`）与 `ShapeBatch.collectPartial`（`ShapeDraw.recycledBuffer` + `ShapeDraw.same` 包围盒校验）对同槽与跨槽复用的独立 GL 缓冲编号保持保守整帧回退，同时允许 `SectionDepthBuffers.Page` 分页多绘制替换走局部修复；补充单帧 `lastSectionDrawCalls` / `lastShapeDrawCalls` / `lastDrawCalls` / `lastSubmittedSections` / `lastQueuedShapeParts` 与 `mixedShapeMasks` 计数。
+  2. `RemixSession.java`：`/rtxremix status` 在 `mixedShapeMasks() > 0` 时附加混合区段+模型深度修复计数。
+  3. `GeometryDepthMaskTest.java`：新增 4 项纯 JVM 回归测试，覆盖开关默认关闭与三项复用开关组合、独立复用 GL 缓冲拒绝与分页缓冲放行、区段+模型合并脏区（跨脏区模型仅重放一次、增删位移快照推进、同槽复用缓冲拒绝）及跨槽复用模型 GL 缓冲拒绝。
+  4. `tools/fixtures/RenderOwnershipProbe.java`：完整保留全部既有断言（包括 `verifyMovingShapeOverSections` 第 5 帧 65 图元保守回退），在 OpenGL 4.5 Core 与 Compatibility 两条路径新增永久回归 `verifyMixedSectionAndModelDepthRepair(false/true)`，覆盖分离/重叠混合变化及静止帧零绘制、前景区段移除露出后方同网格模型与跨脏区静止模型单次重放、模型增删/索引位移（含 `1→0` / `0→1`）、同网格不同姿态、独立区段/模型复用 GL 缓冲编号保守回退、分页 `DepthStorage` 混合修复、变化无界/非有限矩阵回退、非标准 `GL_DEPTH_CLAMP` 与宿主 scissor 恢复，以及绘制后 `recordSectionLayer` 抛错失效缓存与下一帧完整恢复。
+- **验证结果与干净构件**：
+  - **发布包**：`build/libs/rtxremixgtnh-0.1.0-alpha.1.jar`，SHA-256 `CF3C56EA00C0AFBBB9FE66CD0D5060B0CC6747F365C6167915AAC323460C5011`，JAR 内容扫描确认零测试/QA/夹具/日志类。
+  - **离线单元测试**（JDK 25，`.\gradlew.bat --offline --no-daemon :renderer-core:test :test :reobfJar`）：`658/658` 全通过（`renderer-core`: 48 类 228 项；root `:test`: 69 类 430 项；0 失败/错误/跳过）。
+  - **RTX 5070 离屏验证**（`4.5.0 NVIDIA 621.24`，详表见 [BENCHMARKS.md](BENCHMARKS.md#2027-01-02-p0-3-机器区段与动态模型同帧局部深度修复离屏验证)）：
+    - `MixedDepthBaseline`（`Forge=false` & `Forge=true` 一致，全帧 `mismatch=-1`）：开启 `mixedShapeDepthRepair=true` 后 `mixed-apart` 硬件图元 `65 → 9`（−86.2%，独立缓冲 GL 绘制 `33 → 5`，提交区段 `32 → 4`，分页路径 GL 绘制 `2`，`splitTotal=1`），`mixed-overlap` `65 → 7`（−89.2%，独立缓冲 GL 绘制 `33 → 4`，提交区段 `32 → 3`），随后静止帧 `0` 图元/`0` 绘制，额外缓冲上传 `0`；默认 `mixed=false` 与 `partial=false` / `reuseShape=false` / `reuseSection=false` 均严格回退 `65` 图元。
+    - 全量 `RenderOwnershipProbe`（Core 4.5 + Compatibility 4.5）：在默认 (`mixed=false`)、`mixed=true`、`partial=false + mixed=true` 三组条件下全部 `RC=0`。
+- **尚未验证项（诚实边界）**：
+  - 未启动游戏，尚未在 RTX 5070 实机 GTNH 2.9.3 基地（含活跃 GregTech 机器、箱子、实体、Angelica 与纯 Forge 实机路径）验证视觉表现、运行期 GPU/CPU 计时或游戏 FPS/P95/P99；因此 `rtxremix.gtnh.mixedShapeDepthRepair` 维持默认 `false`，待 Codex 审查及实机测试后再决定是否调整默认值。
+
 ## 2027-01-01 · P0 与视觉工具复核
 
 `gemini/visual-opt-tools-pack` 的 `68c8b9d` 已包含 `codex/p0-jan01-render-reuse` 的 `b951770`。按 `2fe3346` 与主线 `7a405c2` 的共同历史合并，两边提交都保留。唯一文本冲突为 `GtswnWirelessPass`。
@@ -1038,3 +1055,33 @@ P0-1 · 请核对区段功率上界、合并灯边缘、静音和滞回。实机
 2. 检查局部清深度后前景移除、背景重现、同名 GL 缓冲复用、镜头移动和未知边界。机器与模型同时变化仍要全量回退。水和玻璃的分类更新默认关闭。
 3. 检查纯雪、混合雨雪、手部和世界深度的生命周期。混合帧颜色分块不得授予直出，切换区块表和临时颜色时不得留下旧内容。镂空玻璃边缘重新入镜必须恢复原判定。
 4. 对照 NVIDIA 的提交、网格管理和最终输出，确认这些宿主层适配仍有必要。后续按[验收记录](BENCHMARKS.md) 补同帧图像、交错帧时间和异常回退。
+
+## 2027-01-02 · P0 第二批（A–J）隔离集成交接给 Codex
+
+- **集成分支**：`gemini/p0-r2-integration`（基线 `2890643e1cd719b1bd63da85d55917b6067dfb3f`，祖先校验 `411005e` 通过，各主题 `--no-ff` 独立可回退）。
+- **产物校验**：`rtxremixgtnh-0.1.0-alpha.1.jar` SHA-256 = `1FE9F841056E9234C8BE963F80F75942EEABDCC767E02BC4735E9255C4E8F08C`（863 条目，无测试/探针/QA 类）。
+- **测试汇总**：JVM `784/784`（`renderer-core` 245 + root 539）；Python 3.12.14 `9/9`；离屏 GPU 探针 `34/34` 全通过（0 失败）。详见 `BENCHMARKS.md` 与 `docs/p0/20270102-r2-A.md` 至 `docs/p0/20270102-r2-J.md`。
+- **留待后续排期的跨任务改进建议**（本轮未越界修改）：
+  1. **B 提示**：`interleavedAB N=32` 去重到 2 个实例后会低于 `GeometryDepthMask.MIN_SHAPE_INSTANCES=3`，以减少 30 个图元/实例换取 +1 次 GL 调用；是否评估降至 2 留待后续决定。
+  2. **G 建议 1**：在 `ChestScene` 增加只读 `hasOffFrustumChest(...)` 检查（不触发 `checkForAdjacentChests()`、纹理绑定或网格上传），进一步省去提前玩家投影中无阻塞实体但仅有视锥外箱子时的无效捕获。
+  3. **G 建议 2**：将 `RemixSession.compositeOpaque` 中的 `shadowPublished()` 移至 `earlyProbe.published(...)` 与 `composite.drawPass0(...)` 成功之后，避免发布失败时误计数。
+  4. **G 建议 3**：在 `WorldEntityCapture` 暴露纹理代际或校验 `AbstractTexture` 对象身份，强化跳过 `invalidateTexture` 的模组换肤防护。
+- **操作边界**：未推送远端、未合入正式主线、未启动游戏、未修改正式 293 目录。等待 Codex 审核与用户决定下一步合并或实机验收。
+
+## 2027-01-02 · Codex 复审结论
+
+已核对 `gemini/p0-r2-integration` 的 `35e7d3b7842cf78e37416432e31b194dcc18ff88` 和全部十个主题。各合并树与从父提交重新合并的结果一致，保留 `411005e` 和 `c03ba82`。复审未发现仍阻止合入的问题。
+
+| 范围 | 修复提交 | 回归验证 |
+| --- | --- | --- |
+| E 天气 | `7ddedde` | 换目标保留宿主绘制，嵌套异常恢复外层采集 |
+| H 双箱 | `d91d6d9` | 主箱缺席、被剔除或重复时保留背景，反序及零模型预算路径单测通过 |
+| G 投影 | `d57f228` | 收到皮肤失效后允许同名重传，提前绘制成功后才记发布 |
+| F 透明遮罩 | `6b64dfc` | 分开计回退、实际重放帧、调用和缓存命中。新旧口径见 [兼容性说明](COMPATIBILITY.md) |
+| J 采样工具 | `a595c94`、`6b64dfc`、`b498227` | 一组完整对照成功，11 组冲突、缺失、重复或乱序的反例均返回 2 |
+
+复审版使用 JDK 25 重新执行 `:renderer-core:test`、`:test` 和 `:reobfJar`。245 + 542 项 JVM 测试和 13 项 Python 测试通过，无失败、错误或跳过。发布包 SHA-256 为 `DCF1EA135A1A7FC8A438F02E7CAB0019392918E55F58092C040D240FDC403799`，863 个条目，CRC 检查通过，无测试、QA、探针和日志文件。
+
+默认和多开关两组 `RenderOwnershipProbe` 在中间包 `178FDF971C99366819838970CBE7F33DD756FA0AB80763D78C083AD2F52BE3A9` 上均通过。最终包与中间包逐条解压比较，仅 `BlockEntityCandidates`、`EarlyEntityProbe` 及其内部类共 5 项发生变化。最终源码通过双箱专项单测和 43 组离屏检查，其中 42 组从发布包加载，玩家投影探针需用 MCP 名称，从同次构建的类目录加载。
+
+未启动游戏或更换正式 293 的模组。跨模组未通知换肤、视锥外箱子只读预判、实体实例化阈值和实机画面仍待后续验证。保留原画质、灯光预算和实验开关默认值。
