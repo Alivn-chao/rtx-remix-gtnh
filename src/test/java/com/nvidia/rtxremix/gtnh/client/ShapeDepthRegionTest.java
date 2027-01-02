@@ -116,6 +116,21 @@ class ShapeDepthRegionTest {
             scratch.top = scratch.right = i * 20 + 1;
             dirty.include(scratch);
         }
+        assertTrue(dirty.finish(100, 100, true));
+        assertTrue(dirty.count() <= 4);
+        long area = 0;
+        for (int i = 0; i < dirty.count(); i++) area += dirty.get(i).area();
+        assertTrue(area <= 100L * 100 / 4);
+        assertTrue(area < dirty.bounds().area());
+        assertFalse(dirty.finish(100, 100, false));
+        assertEquals(1, dirty.count());
+
+        dirty.reset(100, 100);
+        for (int i = 0; i < 5; ++i) {
+            scratch.left = scratch.bottom = i * 20;
+            scratch.right = scratch.top = i * 20 + 19;
+            dirty.include(scratch);
+        }
         assertFalse(dirty.finish(100, 100, true));
     }
 }

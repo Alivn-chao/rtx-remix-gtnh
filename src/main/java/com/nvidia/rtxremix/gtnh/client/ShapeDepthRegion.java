@@ -17,10 +17,18 @@ final class ShapeDepthRegion {
     int width() { return right - left; }
     int height() { return top - bottom; }
 
-    long area() { return (long) width() * height(); }
+    long area() {
+        long w = (long) right - left;
+        long h = (long) top - bottom;
+        return w > 0 && h > 0 ? w * h : 0L;
+    }
+
+    boolean isEmpty() {
+        return left >= right || bottom >= top;
+    }
 
     boolean small(int width, int height) {
-        return left < right && bottom < top && area() <= (long) width * height / 4;
+        return width > 0 && height > 0 && !isEmpty() && area() <= (long) width * height / 4;
     }
 
     void set(ShapeDepthRegion other) {
@@ -32,6 +40,16 @@ final class ShapeDepthRegion {
 
     boolean overlaps(ShapeDepthRegion other) {
         return left < other.right && other.left < right && bottom < other.top && other.bottom < top;
+    }
+
+    boolean touchesExact(ShapeDepthRegion other) {
+        if (isEmpty() || other.isEmpty()) return false;
+        return (bottom == other.bottom && top == other.top && (right == other.left || other.right == left))
+                || (left == other.left && right == other.right && (top == other.bottom || other.top == bottom));
+    }
+
+    boolean canCoalesceZeroWaste(ShapeDepthRegion other) {
+        return overlaps(other) || touchesExact(other);
     }
 
     void include(ShapeDepthRegion other) {
