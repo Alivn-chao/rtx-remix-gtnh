@@ -60,6 +60,11 @@ final class EarlyEntityProbe {
     private static final boolean EXTENDED = Boolean.getBoolean("rtxremix.gtnh.pass0ExtendedOwners");
     private static final boolean HOST_OPAQUE_BACKGROUND =
             RemixClient.booleanProperty("rtxremix.gtnh.hostOpaqueTileBackground", true);
+    // Opt-in experiments (default OFF): keep baseline 2890643 classification unchanged unless enabled.
+    private static final boolean CULL_OFF_FRUSTUM_STATIC_CHESTS =
+            Boolean.getBoolean("rtxremix.gtnh.cullOffFrustumStaticChests");
+    private static final boolean DEDUPE_DOUBLE_CHESTS =
+            Boolean.getBoolean("rtxremix.gtnh.dedupeDoubleChestHalves");
 
     private static final class Batch {
         final ResourceLocation texture;
@@ -125,12 +130,15 @@ final class EarlyEntityProbe {
     private final IdentityHashMap<Object, Batch> verified = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, TileEntityChest> verifiedPartners = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, Boolean> halves = new IdentityHashMap<>();
+    private final IdentityHashMap<TileEntityChest, TileEntityChest> dedupedSecondaries = new IdentityHashMap<>();
+    private final IdentityHashMap<TileEntityChest, Boolean> matchedDedupedOwners = new IdentityHashMap<>();
     private final BlockEntityCandidates<TileEntity> tiles = new BlockEntityCandidates<>();
     private final BasicMachinePass machines = RemixClient.booleanProperty("rtxremix.gtnh.pass0BasicMachines", true)
             ? new BasicMachinePass(EXTENDED) : null;
     private boolean complete;
     private boolean unexpectedCallback;
     private int animals, expectedParts, boxes, frames, dispatched, unresolved;
+    private int culledStaticChests, dedupedDoubleChestHalves, specialRendererLookups;
     private final Samples animalSamples = new Samples(), chestSamples = new Samples();
 
     boolean separateAnimal(Object owner) {
@@ -200,9 +208,12 @@ final class EarlyEntityProbe {
         owners.clear();
         tiles.reset();
         halves.clear();
+        dedupedSecondaries.clear();
+        matchedDedupedOwners.clear();
         complete = false;
         unexpectedCallback = false;
         animals = expectedParts = boxes = 0;
+        culledStaticChests = dedupedDoubleChestHalves = specialRendererLookups = 0;
         for (Batch b : batches) {
             b.count = b.armed = 0;
             b.layer.beginFrame();
@@ -239,40 +250,183 @@ final class EarlyEntityProbe {
         return (MathHelper.sin(phase) + 1) * amplitude;
     }
 
-    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit,
-            boolean classifyBackground, boolean allowCachedChest, FramePathStats stats) {
-        var renderer = CeleritasWorldRenderer.getInstanceOrNull();
-        if (renderer == null || renderer.getWorld() != world) return false;
-        tiles.collect(candidates, modelLimit, MAX_INSPECT, tile -> {
-            if (tile.isInvalid() || tile.getWorldObj() != world) return BlockEntityCandidates.Kind.UNKNOWN;
-            double distance = tile.getDistanceFrom(camera.renderX(), camera.renderY(), camera.renderZ());
-            if (BlockEntityCandidates.outsideDispatchRange(distance, tile.getMaxRenderDistanceSquared())) {
+    /** Minimal host seam so JVM matrix tests execute the exact same tile classification logic. */
+    interface TileClassifierHost {
+        boolean isSectionBuilt(TileEntity tile);
+        Object specialRenderer(TileEntity tile);
+        boolean isTesrMeshProvider(Object renderer);
+        boolean isStockChest(World world, TileEntity tile);
+        boolean isStockSign(World world, TileEntity tile);
+        boolean isTerrainOnlyMachine(World world, TileEntity tile, boolean backgroundOnly);
+        boolean isOutsideStaticBounds(TileEntity tile);
+        boolean isTileInWorld(World world, TileEntity tile);
+        boolean isValidDoubleChest(TileEntityChest chest, World world);
+    }
+
+    static final class TileScanCounters {
+        int culledStaticChests;
+        int dedupedDoubleChestHalves;
+        int specialRendererLookups;
+        int worldTileLookups;
+
+        void reset() {
+            culledStaticChests = dedupedDoubleChestHalves = specialRendererLookups = worldTileLookups = 0;
+        }
+    }
+
+    private static TileEntityChest negativeHalf(TileEntityChest c) {
+        return c.adjacentChestXNeg != null ? c.adjacentChestXNeg : c.adjacentChestZNeg;
+    }
+
+    static BlockEntityCandidates.Kind classifyTile(
+            TileEntity tile,
+            World world,
+            double camX,
+            double camY,
+            double camZ,
+            int modelLimit,
+            boolean classifyBackground,
+            boolean allowCachedChest,
+            boolean chestCacheEnabled,
+            boolean hostOpaqueEnabled,
+            boolean cullOffFrustumStaticChests,
+            boolean dedupeDoubleChests,
+            TileClassifierHost host,
+            IdentityHashMap<TileEntityChest, TileEntityChest> dedupedSecondaries,
+            TileScanCounters counters) {
+        if (world == null || tile.isInvalid() || tile.getWorldObj() != world) return BlockEntityCandidates.Kind.UNKNOWN;
+        double distance = tile.getDistanceFrom(camX, camY, camZ);
+        if (BlockEntityCandidates.outsideDispatchRange(distance, tile.getMaxRenderDistanceSquared())) {
+            return BlockEntityCandidates.Kind.CULLED;
+        }
+        if (host.isSectionBuilt(tile)) return BlockEntityCandidates.Kind.UNKNOWN;
+        Class<?> tileClass = tile.getClass();
+        if (tileClass == TileEntityChest.class || tileClass == TileEntityEnderChest.class) {
+            if (cullOffFrustumStaticChests && host.isOutsideStaticBounds(tile)) {
+                counters.culledStaticChests++;
                 return BlockEntityCandidates.Kind.CULLED;
             }
-            if (tile instanceof SectionBuiltBlockEntity) return BlockEntityCandidates.Kind.UNKNOWN;
-            if (tile.getClass() == TileEntityChest.class || tile.getClass() == TileEntityEnderChest.class) {
-                var actual = TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
-                var expected = tile.getClass() == TileEntityChest.class
-                        ? TileEntityChestRenderer.class : TileEntityEnderChestRenderer.class;
-                if (actual == null || actual.getClass() != expected || actual instanceof TesrMeshProvider) {
-                    return BlockEntityCandidates.Kind.UNKNOWN;
+            counters.specialRendererLookups++;
+            var actual = host.specialRenderer(tile);
+            var expected = tileClass == TileEntityChest.class
+                    ? TileEntityChestRenderer.class : TileEntityEnderChestRenderer.class;
+            if (actual == null || actual.getClass() != expected || host.isTesrMeshProvider(actual)) {
+                return BlockEntityCandidates.Kind.UNKNOWN;
+            }
+            boolean checkedStock = false;
+            boolean isStock = false;
+            if (dedupeDoubleChests && tileClass == TileEntityChest.class) {
+                TileEntityChest chest = (TileEntityChest) tile;
+                if (chest.adjacentChestChecked && neighborCount(chest) == 1
+                        && (chest.adjacentChestXNeg != null || chest.adjacentChestZNeg != null)) {
+                    if (dedupedSecondaries.containsKey(chest)) {
+                        return BlockEntityCandidates.Kind.UNKNOWN;
+                    }
+                    counters.worldTileLookups++;
+                    if (host.isValidDoubleChest(chest, world)) {
+                        counters.worldTileLookups++;
+                        checkedStock = true;
+                        isStock = host.isStockChest(world, chest);
+                        if (isStock) {
+                            TileEntityChest owner = negativeHalf(chest);
+                            if (owner != null) {
+                                dedupedSecondaries.put(chest, owner);
+                                counters.dedupedDoubleChestHalves++;
+                                return BlockEntityCandidates.Kind.CULLED;
+                            }
+                        }
+                    }
                 }
-                if (allowCachedChest && AngelicaConfig.enableTESRChestCache && stockChest(world, tile)) {
+            }
+            if (allowCachedChest && chestCacheEnabled) {
+                if (!checkedStock) {
+                    counters.worldTileLookups++;
+                    isStock = host.isStockChest(world, tile);
+                }
+                if (isStock) {
                     // VanillaModelMeshes only uses WHITE (OPAQUE, depth writes) for the base,
                     // lid and knob. The normal dispatcher still captures and draws each part.
                     return BlockEntityCandidates.Kind.OPAQUE_MODEL;
                 }
-                return BlockEntityCandidates.Kind.MODEL;
+                if (!host.isTileInWorld(world, tile)) {
+                    return BlockEntityCandidates.Kind.UNKNOWN;
+                }
             }
-            if (machines != null && machines.terrainOnly(world, tile, classifyBackground && modelLimit == 0)) {
-                return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+            return BlockEntityCandidates.Kind.MODEL;
+        }
+        if (host.isTerrainOnlyMachine(world, tile, classifyBackground && modelLimit == 0)) {
+            return BlockEntityCandidates.Kind.TERRAIN_ONLY;
+        }
+        if (hostOpaqueEnabled && classifyBackground && tileClass == TileEntitySign.class
+                && host.isStockSign(world, tile)) {
+            return BlockEntityCandidates.Kind.HOST_OPAQUE;
+        }
+        return host.isOutsideStaticBounds(tile) ? BlockEntityCandidates.Kind.CULLED : BlockEntityCandidates.Kind.UNKNOWN;
+    }
+
+    boolean inspectTiles(World world, SceneCamera camera, Consumer<Predicate<TileEntity>> candidates, int modelLimit,
+            boolean classifyBackground, boolean allowCachedChest, FramePathStats stats) {
+        var renderer = CeleritasWorldRenderer.getInstanceOrNull();
+        if (renderer == null || renderer.getWorld() != world) return false;
+        dedupedSecondaries.clear();
+        matchedDedupedOwners.clear();
+        culledStaticChests = dedupedDoubleChestHalves = specialRendererLookups = 0;
+        final TileScanCounters counters = new TileScanCounters();
+        final TileClassifierHost host = new TileClassifierHost() {
+            @Override
+            public boolean isSectionBuilt(TileEntity tile) {
+                return tile instanceof SectionBuiltBlockEntity;
             }
-            if (HOST_OPAQUE_BACKGROUND && classifyBackground && tile.getClass() == TileEntitySign.class
-                    && stockSign(world, tile)) {
-                return BlockEntityCandidates.Kind.HOST_OPAQUE;
+
+            @Override
+            public Object specialRenderer(TileEntity tile) {
+                return TileEntityRendererDispatcher.instance.getSpecialRenderer(tile);
             }
-            return outsideStaticBounds(renderer, tile) ? BlockEntityCandidates.Kind.CULLED : BlockEntityCandidates.Kind.UNKNOWN;
-        });
+
+            @Override
+            public boolean isTesrMeshProvider(Object tesr) {
+                return tesr instanceof TesrMeshProvider;
+            }
+
+            @Override
+            public boolean isStockChest(World w, TileEntity tile) {
+                return stockChest(w, tile);
+            }
+
+            @Override
+            public boolean isStockSign(World w, TileEntity tile) {
+                return stockSign(w, tile);
+            }
+
+            @Override
+            public boolean isTerrainOnlyMachine(World w, TileEntity tile, boolean backgroundOnly) {
+                return machines != null && machines.terrainOnly(w, tile, backgroundOnly);
+            }
+
+            @Override
+            public boolean isOutsideStaticBounds(TileEntity tile) {
+                return outsideStaticBounds(renderer, tile);
+            }
+
+            @Override
+            public boolean isTileInWorld(World w, TileEntity tile) {
+                return w.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord) == tile;
+            }
+
+            @Override
+            public boolean isValidDoubleChest(TileEntityChest chest, World w) {
+                return validDoubleChest(chest, w);
+            }
+        };
+        double camX = camera.renderX(), camY = camera.renderY(), camZ = camera.renderZ();
+        boolean chestCacheEnabled = AngelicaConfig.enableTESRChestCache;
+        tiles.collect(candidates, modelLimit, MAX_INSPECT, tile -> classifyTile(
+                tile, world, camX, camY, camZ, modelLimit, classifyBackground, allowCachedChest,
+                chestCacheEnabled, HOST_OPAQUE_BACKGROUND, CULL_OFF_FRUSTUM_STATIC_CHESTS, DEDUPE_DOUBLE_CHESTS,
+                host, dedupedSecondaries, counters));
+        culledStaticChests = counters.culledStaticChests;
+        dedupedDoubleChestHalves = counters.dedupedDoubleChestHalves;
+        specialRendererLookups = counters.specialRendererLookups;
         if (stats != null) stats.tiles(tiles);
         return tiles.complete();
     }
@@ -308,6 +462,9 @@ final class EarlyEntityProbe {
                 && !inView(renderer, box);
     }
 
+    int culledStaticChests() { return culledStaticChests; }
+    int dedupedDoubleChestHalves() { return dedupedDoubleChestHalves; }
+    int specialRendererLookups() { return specialRendererLookups; }
     boolean hasOpaqueTileModels() { return tiles.opaqueModels() != 0; }
     boolean hasHostOpaqueTiles() { return tiles.hostOpaque() != 0; }
     // Large lists may exceed the later capture budget as well. Even a submitted
@@ -375,12 +532,10 @@ final class EarlyEntityProbe {
                     if (!EXTENDED || neighbors != 1 || !validDoubleChest(c, world)) return;
                     // Only the negative-axis owner draws. Match both halves by identity in either list order.
                     boolean secondary = c.adjacentChestXNeg != null || c.adjacentChestZNeg != null;
-                    TileEntityChest key = secondary ? c : positiveHalf(c);
-                    Boolean previous = halves.remove(key);
-                    if (previous == null) halves.put(key, secondary);
-                    else if (previous == secondary) return;
-                    if (secondary) continue;
                     partner = positiveHalf(c);
+                    if (!matchDoubleChestHalf(c, partner, secondary, halves, dedupedSecondaries,
+                            matchedDedupedOwners)) return;
+                    if (secondary) continue;
                 }
                 if (c.getBlockType() == Blocks.chest) batch = neighbors == 0 ? normal : largeNormal;
                 else if (c.getBlockType() == Blocks.trapped_chest) batch = neighbors == 0 ? trapped : largeTrapped;
@@ -418,12 +573,31 @@ final class EarlyEntityProbe {
         complete = halves.isEmpty() && owners.size() == animals + boxes && (tiles.machines() || !owners.isEmpty());
     }
 
+    static boolean matchDoubleChestHalf(
+            TileEntityChest c,
+            TileEntityChest positivePartner,
+            boolean secondary,
+            IdentityHashMap<TileEntityChest, Boolean> halves,
+            IdentityHashMap<TileEntityChest, TileEntityChest> dedupedSecondaries,
+            IdentityHashMap<TileEntityChest, Boolean> matchedDedupedOwners) {
+        TileEntityChest key = secondary ? c : positivePartner;
+        if (!secondary && dedupedSecondaries.get(key) == c) {
+            return !halves.containsKey(key) && matchedDedupedOwners.put(c, Boolean.TRUE) == null;
+        }
+        Boolean previous = halves.remove(key);
+        if (previous == null) {
+            halves.put(key, secondary);
+            return true;
+        }
+        return previous != secondary;
+    }
+
     private static int neighborCount(TileEntityChest c) {
         return (c.adjacentChestXNeg == null ? 0 : 1) + (c.adjacentChestXPos == null ? 0 : 1)
                 + (c.adjacentChestZNeg == null ? 0 : 1) + (c.adjacentChestZPos == null ? 0 : 1);
     }
 
-    private static boolean validDoubleChest(TileEntityChest c, World world) {
+    static boolean validDoubleChest(TileEntityChest c, World world) {
         int dx = c.adjacentChestXNeg != null ? -1 : c.adjacentChestXPos != null ? 1 : 0;
         int dz = c.adjacentChestZNeg != null ? -1 : c.adjacentChestZPos != null ? 1 : 0;
         TileEntityChest other = dx < 0 ? c.adjacentChestXNeg : dx > 0 ? c.adjacentChestXPos
