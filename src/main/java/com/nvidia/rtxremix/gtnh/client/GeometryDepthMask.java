@@ -115,8 +115,12 @@ final class GeometryDepthMask implements AutoCloseable {
     private final ShapeDepthRegion projected = new ShapeDepthRegion();
     private static final boolean PARTIAL_SHAPE_DEPTH = Boolean.parseBoolean(
             System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
-    private long partialShapeMasks, splitShapeMasks, skippedShapeParts, skippedMachineSections;
+    private static final boolean MIXED_SHAPE_DEPTH_REPAIR =
+            Boolean.getBoolean("rtxremix.gtnh.mixedShapeDepthRepair");
+    private long partialShapeMasks, mixedShapeMasks, splitShapeMasks, skippedShapeParts, skippedMachineSections;
+    private int lastSectionDrawCalls, lastShapeDrawCalls, lastSubmittedSections, lastQueuedShapeParts;
     private final List<TerrainScene.DepthGeometry> partialSections = new ArrayList<>();
+    private final int[] changedSectionSlots = new int[16];
     private final SectionMask cachedSections = new SectionMask();
     private static final boolean PARTIAL_OPTICS = Boolean.getBoolean("rtxremix.gtnh.partialOpticsDepth");
     private final List<TerrainScene.DepthGeometry> partialGlass = new ArrayList<>(), partialClear = new ArrayList<>();
@@ -154,6 +158,10 @@ final class GeometryDepthMask implements AutoCloseable {
 
     int renderShapes(int frameWidth, int frameHeight, SceneCamera camera,
             List<TerrainScene.DepthGeometry> sections, boolean forgeExpansion, ShapeBatch models) {
+        lastSectionDrawCalls = 0;
+        lastShapeDrawCalls = 0;
+        lastSubmittedSections = 0;
+        lastQueuedShapeParts = 0;
         boolean hasSections = sections != null && !sections.isEmpty();
         var projection = hasSections ? camera.rasterProjection() : null;
         if (hasSections) {
@@ -184,9 +192,10 @@ final class GeometryDepthMask implements AutoCloseable {
                 return depth;
             }
             int commands = models.count + (hasSections ? sections.size() : 0);
-            // One changed source at a time. A section rebuild plus a moving model still takes the full path.
-            boolean canRepair = changedSections ? sameModels : sameSections || !cachedShapes.isEmpty();
-            if (PARTIAL_SHAPE_DEPTH && commands >= 32 && canRepair) {
+            boolean mixedChange = changedSections && !sameModels;
+            boolean canRepair = canRepairShapes(PARTIAL_SHAPE_DEPTH, MIXED_SHAPE_DEPTH_REPAIR,
+                    REUSE_SHAPE_MASKS, changedSections, sameSections, sameModels, !cachedShapes.isEmpty());
+            if (commands >= 32 && canRepair) {
                 try {
                     dirtyRegion.reset(width, height);
                     if ((!changedSections || includeChanges(camera, cachedSections.primary, sections))
@@ -201,10 +210,12 @@ final class GeometryDepthMask implements AutoCloseable {
                             if (rendered != 0) {
                                 if (changedSections) {
                                     recordSectionLayer(camera, Layer.MACHINES, sections, forgeExpansion, true);
-                                } else {
+                                }
+                                if (!sameModels) {
                                     cachedShapes.replaceChanged(models, partialShapes);
                                 }
                                 partialShapeMasks++;
+                                if (mixedChange) mixedShapeMasks++;
                                 if (dirtyRegion.count() > 1) splitShapeMasks++;
                                 skippedShapeParts += models.count - partialShapes.count;
                                 skippedMachineSections += visible - partialSections.size();
@@ -230,6 +241,19 @@ final class GeometryDepthMask implements AutoCloseable {
             if (cacheModels || cacheSections) cachedShapes.copyFrom(models);
         }
         return rendered;
+    }
+
+    static boolean canRepairShapes(boolean partialEnabled, boolean mixedEnabled, boolean reuseShapes,
+            boolean changedSections, boolean sameSections, boolean sameModels, boolean hasCachedShapes) {
+        if (!partialEnabled) return false;
+        if (changedSections) {
+            return sameModels || (mixedEnabled && reuseShapes);
+        }
+        return sameSections || hasCachedShapes;
+    }
+
+    static boolean recycledStandaloneBuffer(TerrainScene.DepthGeometry old, TerrainScene.DepthGeometry next) {
+        return old != next && old.storage() == null && next.storage() == null && old.buffer() == next.buffer();
     }
 
     // Removed geometry may uncover any unchanged occluder in the cleared area.
@@ -270,13 +294,20 @@ final class GeometryDepthMask implements AutoCloseable {
     long skippedMachineSections() { return skippedMachineSections; }
     long reusedShapeMasks() { return reusedShapeMasks; }
     long partialShapeMasks() { return partialShapeMasks; }
+    long mixedShapeMasks() { return mixedShapeMasks; }
     long splitShapeMasks() { return splitShapeMasks; }
     long skippedShapeParts() { return skippedShapeParts; }
     long reusedSectionMasks() { return reusedSectionMasks; }
+    int lastSectionDrawCalls() { return lastSectionDrawCalls; }
+    int lastShapeDrawCalls() { return lastShapeDrawCalls; }
+    int lastDrawCalls() { return lastSectionDrawCalls + lastShapeDrawCalls; }
+    int lastSubmittedSections() { return lastSubmittedSections; }
+    int lastQueuedShapeParts() { return lastQueuedShapeParts; }
 
     long savedShapeDraws() { return savedShapeDraws; }
 
     private void drawShapeModels(ShapeBatch models) {
+        lastQueuedShapeParts += models.count;
         for (int first = 0; first < models.count;) {
             var shape = models.draws.get(first);
             int end = first + 1;
@@ -288,6 +319,7 @@ final class GeometryDepthMask implements AutoCloseable {
             if (instances < MIN_SHAPE_INSTANCES) {
                 setTransform(shape.transform);
                 draw(shape.buffer, shape.vertices);
+                lastShapeDrawCalls++;
                 end = first + 1;
             } else {
                 if (shapeMatrixBuffer == null) {
@@ -303,6 +335,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 glUniform1i(instancedShapes, 1);
                 try {
                     glDrawArraysInstanced(GL_TRIANGLES, 0, shape.vertices, instances);
+                    lastShapeDrawCalls++;
                 } finally {
                     glUniform1i(instancedShapes, 0);
                 }
@@ -345,6 +378,7 @@ final class GeometryDepthMask implements AutoCloseable {
         private int changes;
 
         boolean isEmpty() { return count == 0; }
+        int count() { return count; }
 
         void clear() {
             for (int i = 0; i < count; i++) {
@@ -444,12 +478,26 @@ final class GeometryDepthMask implements AutoCloseable {
             replay.changes = 0;
             if (shifted) {
                 if (Math.max(end, oldEnd) - first > Math.min(commands / 4, replay.changed.length)) return false;
+                for (int i = first; i < oldEnd; i++) {
+                    var previous = old.draws.get(i);
+                    for (int j = first; j < end; j++) {
+                        if (previous.recycledBuffer(draws.get(j))) return false;
+                    }
+                }
             } else {
                 // Sorting by geometry separates the lid and knob of a single animated chest.
                 for (int i = first; i < end; i++) {
-                    if (draws.get(i).same(old.draws.get(i))) continue;
+                    var current = draws.get(i);
+                    var previous = old.draws.get(i);
+                    if (current.same(previous)) continue;
                     if (replay.changes >= Math.min(commands / 4, replay.changed.length)) return false;
                     replay.changed[replay.changes++] = i;
+                }
+                for (int a = 0; a < replay.changes; a++) {
+                    var previous = old.draws.get(replay.changed[a]);
+                    for (int b = 0; b < replay.changes; b++) {
+                        if (previous.recycledBuffer(draws.get(replay.changed[b]))) return false;
+                    }
                 }
             }
             // The caller may already have included changed machine sections.
@@ -512,7 +560,12 @@ final class GeometryDepthMask implements AutoCloseable {
             }
 
             private boolean same(ShapeDraw other) {
-                return mesh == other.mesh && sharesGeometry(other) && transform.equals(other.transform);
+                return mesh == other.mesh && sharesGeometry(other) && transform.equals(other.transform)
+                        && (bounds == other.bounds || (bounds != null && bounds.equals(other.bounds)));
+            }
+
+            private boolean recycledBuffer(ShapeDraw other) {
+                return mesh != other.mesh && buffer == other.buffer;
             }
 
             private boolean project(ShapeDepthRegion region, int width, int height) {
@@ -658,9 +711,27 @@ final class GeometryDepthMask implements AutoCloseable {
         int changes = 0;
         for (int i = first; i < end; i++) {
             if (a == b && old.get(i) == next.get(i)) continue;
-            if (++changes > 16) return false;
+            if (changes >= changedSectionSlots.length) return false;
+            changedSectionSlots[changes++] = i;
             if (i < a && !includeSection(camera, old.get(i))) return false;
             if (i < b && !includeSection(camera, next.get(i))) return false;
+        }
+        if (a == b) {
+            for (int x = 0; x < changes; x++) {
+                var removed = old.get(changedSectionSlots[x]);
+                if (removed.storage() != null) continue;
+                for (int y = 0; y < changes; y++) {
+                    if (recycledStandaloneBuffer(removed, next.get(changedSectionSlots[y]))) return false;
+                }
+            }
+        } else {
+            for (int i = first; i < a; i++) {
+                var removed = old.get(i);
+                if (removed.storage() != null) continue;
+                for (int j = first; j < b; j++) {
+                    if (recycledStandaloneBuffer(removed, next.get(j))) return false;
+                }
+            }
         }
         return true;
     }
@@ -1087,7 +1158,10 @@ final class GeometryDepthMask implements AutoCloseable {
         bindPositionBuffer(draws.buffer);
         glUniform3fv(drawOffsets, draws.offsets.flip());
         if (bounds) glDrawArraysInstanced(GL_TRIANGLES, 0, BOX_TRIANGLES.length, count);
-        else glMultiDrawArrays(GL_TRIANGLES, draws.first.flip(), draws.vertices.flip());
+        else {
+            glMultiDrawArrays(GL_TRIANGLES, draws.first.flip(), draws.vertices.flip());
+            lastSectionDrawCalls++;
+        }
         savedSectionDraws += count - 1;
         draws.reset(draws.buffer);
     }
@@ -1105,6 +1179,7 @@ final class GeometryDepthMask implements AutoCloseable {
                 } else {
                     camera.rasterOffset(mesh.x(), mesh.y(), mesh.z(), rasterOffset);
                 }
+                lastSubmittedSections++;
                 if (!batch || mesh.storage() == null) {
                     if (multi) {
                         glUniform1i(sectionBatch, 0);
@@ -1113,6 +1188,7 @@ final class GeometryDepthMask implements AutoCloseable {
                     glUniform3f(sectionOffset, rasterOffset.x, rasterOffset.y, rasterOffset.z);
                     bindPositionBuffer(mesh.buffer());
                     glDrawArrays(GL_TRIANGLES, mesh.first(), mesh.vertices());
+                    lastSectionDrawCalls++;
                     continue;
                 }
                 var draws = buffers.get(mesh.storage());

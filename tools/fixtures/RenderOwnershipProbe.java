@@ -129,6 +129,8 @@ final class RenderOwnershipProbe {
                 verifyMovingShapeDepth(true);
                 verifyMovingShapeOverSections(false);
                 verifyMovingShapeOverSections(true);
+                verifyMixedSectionAndModelDepthRepair(false);
+                verifyMixedSectionAndModelDepthRepair(true);
                 verifyPendingBoundsReuse();
                 verifyShapeMaskReuse();
                 verifyBatchedShapeDepth();
@@ -173,6 +175,8 @@ final class RenderOwnershipProbe {
             verifyMovingShapeDepth(true);
             verifyMovingShapeOverSections(false);
             verifyMovingShapeOverSections(true);
+            verifyMixedSectionAndModelDepthRepair(false);
+            verifyMixedSectionAndModelDepthRepair(true);
             verifyPendingBoundsReuse();
             GL11.glEnable(GL11.GL_ALPHA_TEST);
             GL11.glAlphaFunc(GL11.GL_GREATER, 0.1f);
@@ -3265,6 +3269,357 @@ final class RenderOwnershipProbe {
         }
         System.out.println("PASS moving, removed and returning model over 32 sections, partial=" + partial
                 + " Forge=" + forgeExpansion);
+    }
+
+    private static void verifyMixedSectionAndModelDepthRepair(boolean forgeExpansion) {
+        boolean reuse = REUSE_SHAPES && Boolean.parseBoolean(
+                System.getProperty("rtxremix.gtnh.reuseSectionDepthMasks", "true"));
+        boolean partial = reuse && Boolean.parseBoolean(
+                System.getProperty("rtxremix.gtnh.partialShapeDepth", "true"));
+        boolean mixed = partial && Boolean.getBoolean("rtxremix.gtnh.mixedShapeDepthRepair");
+        int width = 321, height = 137;
+        int original = glCreateBuffers(), near = glCreateBuffers(), far = glCreateBuffers();
+        int paged = glCreateBuffers(), part = glCreateBuffers(), partAlt = glCreateBuffers();
+        float[] z6 = {3, 3, 6, 13, 3, 6, 13, 13, 6, 3, 3, 6, 13, 13, 6, 3, 13, 6};
+        float[] z9 = {3, 3, 9, 13, 3, 9, 13, 13, 9, 3, 3, 9, 13, 13, 9, 3, 13, 9};
+        float[] z3 = {3, 3, 3, 13, 3, 3, 13, 13, 3, 3, 3, 3, 13, 13, 3, 3, 13, 3};
+        glNamedBufferStorage(original, z6, 0);
+        glNamedBufferStorage(near, z9, 0);
+        glNamedBufferStorage(far, z3, 0);
+        float[] pagedData = new float[z6.length + z9.length];
+        System.arraycopy(z6, 0, pagedData, 0, z6.length);
+        System.arraycopy(z9, 0, pagedData, z6.length, z9.length);
+        glNamedBufferStorage(paged, pagedData, 0);
+        glNamedBufferStorage(part, new float[]{-1, -1, 0, 1, -1, 0, 0, 1, 0}, 0);
+        glNamedBufferStorage(partAlt, new float[]{-1, -1, 0, 1, -1, 0, 0, 1, 0}, 0);
+
+        var unit = new DepthBounds(-1, -1, 0, 1, 1, 0);
+        var b6 = new DepthBounds(3, 3, 6, 13, 13, 6);
+        var b9 = new DepthBounds(3, 3, 9, 13, 13, 9);
+        var b3 = new DepthBounds(3, 3, 3, 13, 13, 3);
+        var camera = new SceneCamera();
+        var view = new Matrix4f();
+        var projection = new Matrix4f().ortho(-64, 64, -32, 32, 1, 32);
+        camera.update(view, projection, 64, 32, 0);
+        var expected = new float[width * height];
+        var actual = new float[width * height];
+        var models = new GeometryDepthMask.ShapeBatch();
+        var mesh = new Object();
+        var meshSpan = new Object();
+        var meshAlt = new Object();
+        int[] savedScissor = new int[4];
+        glGetIntegeri_v(GL_SCISSOR_BOX, 0, savedScissor);
+        boolean savedScissorEnabled = glIsEnabledi(GL_SCISSOR_TEST, 0);
+
+        try (var mask = new GeometryDepthMask(); var reference = new GeometryDepthMask()) {
+            glEnablei(GL_SCISSOR_TEST, 0);
+            glScissorIndexed(0, 3, 5, 11, 9);
+
+            // Phase A: Disjoint + overlapping simultaneous section and model changes, each followed by a stationary frame.
+            var sections = new ArrayList<TerrainScene.DepthGeometry>();
+            for (int i = 0; i < 32; i++) {
+                sections.add(new TerrainScene.DepthGeometry(original, 6, 16 * (i % 8), 16 * (i / 8), -16, 0, null,
+                        i == 31 ? DepthBounds.UNBOUNDED : b6));
+            }
+            int[] cells = {0, 1, 1, 2, 2, 3, 3, 4, 4};
+            int apartDraws = -1, overlapDraws = -1;
+            for (int frame = 0; frame < cells.length; frame++) {
+                models.clear();
+                var pose = new Matrix4f().translation(-0.875f + 0.25f * cells[frame], -0.75f, -0.8f)
+                        .scale(0.055f, 0.12f, 1f);
+                models.add(mesh, part, 3, pose, unit);
+                if (frame == 2) sections.set(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
+                if (frame == 3) sections.set(22, new TerrainScene.DepthGeometry(far, 6, 16 * 6, 16 * 2, -16, 0, null, b3));
+                if (frame == 5) sections.set(2, new TerrainScene.DepthGeometry(near, 6, 16 * 2, 0, -16, 0, null, b9));
+                reference.invalidateCache();
+                int control = countPrimitives(() -> reference.renderShapes(width, height, camera, sections,
+                        forgeExpansion, models), 65, "mixed reference frame " + frame);
+                glGetTextureImage(control, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+                int expectedPrims = switch (frame) {
+                    case 1, 7 -> partial ? 7 : 65;
+                    case 2 -> partial ? 4 : 65;
+                    case 3 -> mixed ? 9 : 65; // section 22 + cell 1 + cell 2 + unbounded 31 + 1 model
+                    case 5 -> mixed ? 7 : 65; // section 2 + cell 3 + unbounded 31 + 1 model
+                    case 4, 6, 8 -> reuse ? 0 : 65;
+                    default -> 65;
+                };
+                int out = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                        forgeExpansion, models), expectedPrims, "mixed phase A frame " + frame);
+                glGetTextureImage(out, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "mixed phase A pixel mismatch at frame " + frame);
+                int[] restored = new int[4];
+                glGetIntegeri_v(GL_SCISSOR_BOX, 0, restored);
+                require(glIsEnabledi(GL_SCISSOR_TEST, 0) && Arrays.equals(restored, new int[]{3, 5, 11, 9}),
+                        "restore host scissor after mixed repair");
+                if (frame == 3) {
+                    apartDraws = mask.lastDrawCalls();
+                    require(apartDraws == (mixed ? 5 : 33), "mixed-apart GL draw calls: " + apartDraws);
+                    require(mask.lastSubmittedSections() == (mixed ? 4 : 32) && mask.lastQueuedShapeParts() == 1,
+                            "mixed-apart queued counts");
+                } else if (frame == 5) {
+                    overlapDraws = mask.lastDrawCalls();
+                    require(overlapDraws == (mixed ? 4 : 33), "mixed-overlap GL draw calls: " + overlapDraws);
+                    require(mask.lastSubmittedSections() == (mixed ? 3 : 32) && mask.lastQueuedShapeParts() == 1,
+                            "mixed-overlap queued counts");
+                } else if (frame == 4 || frame == 6 || frame == 8) {
+                    require(mask.lastDrawCalls() == (reuse ? 0 : 33), "stationary after mixed must emit 0 draws");
+                }
+            }
+            require(mask.mixedShapeMasks() == (mixed ? 2 : 0), "mixed update counter");
+            require(mask.splitShapeMasks() == (mixed ? 1 : 0), "split multi-region counter on mixed-apart");
+
+            // Phase B1: Remove foreground section 22 (uncovering stationary same-mesh model behind it)
+            // + move a second copy of the same mesh (same shape, different pose) + unchanged spanning model replayed ONCE.
+            mask.invalidateCache();
+            sections.clear();
+            for (int i = 0; i < 32; i++) {
+                sections.add(new TerrainScene.DepthGeometry(i == 22 ? near : original, 6, 16 * (i % 8), 16 * (i / 8),
+                        -16, 0, null, i == 31 ? DepthBounds.UNBOUNDED : (i == 22 ? b9 : b6)));
+            }
+            // Stationary model behind section 22 (z in NDC = 0.0 -> depth 0.5 vs section near z=9 -> ~0.226).
+            var behindSec22 = new Matrix4f().translation(0.625f, 0.25f, 0.0f).scale(0.055f, 0.12f, 1f);
+            // Wide stationary model spanning BOTH bottom-left (cell 0..1) and cell 22; must be submitted ONCE.
+            var spanningPose = new Matrix4f().translation(-0.1f, -0.25f, 0.4f).scale(0.85f, 0.65f, 1f);
+            var moving0 = new Matrix4f().translation(-0.875f, -0.75f, -0.8f).scale(0.055f, 0.12f, 1f);
+            var moving1 = new Matrix4f().translation(-0.625f, -0.75f, -0.8f).scale(0.055f, 0.12f, 1f);
+            models.clear();
+            models.add(mesh, part, 3, behindSec22, unit);
+            models.add(meshSpan, partAlt, 3, spanningPose, unit);
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    67, "phase B1 warm");
+
+            // Remove section 22 AND move moving0 -> moving1 simultaneously!
+            sections.remove(22);
+            models.clear();
+            models.add(mesh, part, 3, behindSec22, unit);
+            models.add(meshSpan, partAlt, 3, spanningPose, unit);
+            models.add(mesh, part, 3, moving1, unit);
+            reference.invalidateCache();
+            int b1Ctrl = countPrimitives(() -> reference.renderShapes(width, height, camera, sections,
+                    forgeExpansion, models), 65, "phase B1 ref");
+            glGetTextureImage(b1Ctrl, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            int b1Out = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                    forgeExpansion, models), mixed ? 9 : 65, "phase B1 remove occluder + move same-mesh");
+            glGetTextureImage(b1Out, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B1 uncovered model + spanning model must match");
+            if (mixed) {
+                // Spanning model spans 2 disjoint rects yet must be queued exactly once (3 models total, not 4!).
+                require(mask.lastQueuedShapeParts() == 3 && mask.lastSubmittedSections() == 3,
+                        "phase B1 no duplicate replay for spanning model");
+            }
+            // Subsequent stationary frame must reuse cleanly with zero primitives.
+            int b1Stable = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                    forgeExpansion, models), reuse ? 0 : 65, "phase B1 stationary");
+            glGetTextureImage(b1Stable, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B1 stationary match");
+
+            // Phase B2: Re-insert section 22 + shift model indices (insert at index 0, remove at tail).
+            sections.add(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
+            var insertedPose = new Matrix4f().translation(-0.375f, -0.75f, -0.8f).scale(0.055f, 0.12f, 1f);
+            models.clear();
+            models.add(meshAlt, partAlt, 3, insertedPose, unit);
+            models.add(mesh, part, 3, behindSec22, unit);
+            models.add(meshSpan, partAlt, 3, spanningPose, unit);
+            reference.invalidateCache();
+            int b2Ctrl = reference.renderShapes(width, height, camera, sections, forgeExpansion, models);
+            glGetTextureImage(b2Ctrl, 0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            int b2Out = mask.renderShapes(width, height, camera, sections, forgeExpansion, models);
+            glGetTextureImage(b2Out, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B2 shifted models + inserted section must match");
+            int b2Stable = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                    forgeExpansion, models), reuse ? 0 : 67, "phase B2 stationary after index shift");
+            glGetTextureImage(b2Stable, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B2 stationary match");
+
+            // Phase B3: 1 -> 0 model removal + section change, then 0 -> 1 model addition + section change.
+            mask.invalidateCache();
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase B3 warm");
+            sections.set(22, new TerrainScene.DepthGeometry(far, 6, 16 * 6, 16 * 2, -16, 0, null, b3));
+            models.clear(); // 1 -> 0
+            reference.invalidateCache();
+            glGetTextureImage(reference.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            int b3Drop = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                    forgeExpansion, models), mixed ? 6 : 64, "phase B3 1->0 model + section change");
+            glGetTextureImage(b3Drop, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B3 1->0 match");
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    reuse ? 0 : 64, "phase B3 0-model stationary");
+            sections.set(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
+            models.add(mesh, part, 3, moving1, unit); // 0 -> 1
+            reference.invalidateCache();
+            glGetTextureImage(reference.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            int b3Add = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                    forgeExpansion, models), mixed ? 7 : 65, "phase B3 0->1 model + section change");
+            glGetTextureImage(b3Add, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase B3 0->1 match");
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    reuse ? 0 : 65, "phase B3 1-model stationary");
+
+            // Phase C1: Recycled standalone section GL buffer name + moving model -> conservative full redraw.
+            sections.set(5, new TerrainScene.DepthGeometry(original, 6, 16 * 5, 0, -16, 0, null, b6));
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C1 recycled standalone section GL buffer falls back to full");
+
+            // Phase C2: Recycled model GL buffer name (new mesh object, same buffer) + section change -> full redraw.
+            sections.set(22, new TerrainScene.DepthGeometry(far, 6, 16 * 6, 16 * 2, -16, 0, null, b3));
+            models.clear();
+            models.add(new Object(), part, 3, moving1, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C2 recycled model GL buffer falls back to full");
+
+            // Phase C3: Paged DepthStorage section replacement + moving model repairs cleanly (multi-draw path).
+            mask.invalidateCache();
+            TerrainScene.DepthStorage page = (first, count) -> {};
+            var pagedSections = new ArrayList<TerrainScene.DepthGeometry>();
+            for (int i = 0; i < 32; i++) {
+                pagedSections.add(new TerrainScene.DepthGeometry(paged, 6, 16 * (i % 8), 16 * (i / 8), -16, 0, page,
+                        i == 31 ? DepthBounds.UNBOUNDED : b6));
+            }
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, pagedSections, forgeExpansion, models),
+                    65, "phase C3 paged warm");
+            pagedSections.set(22, new TerrainScene.DepthGeometry(paged, 6, 16 * 6, 16 * 2, -16, 6, page, b9));
+            models.clear();
+            models.add(mesh, part, 3, moving1, unit);
+            reference.invalidateCache();
+            glGetTextureImage(reference.renderShapes(width, height, camera, pagedSections, forgeExpansion, models),
+                    0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+            int c3Out = countPrimitives(() -> mask.renderShapes(width, height, camera, pagedSections,
+                    forgeExpansion, models), mixed ? 9 : 65, "phase C3 paged mixed repair");
+            glGetTextureImage(c3Out, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+            require(Arrays.equals(expected, actual), "phase C3 paged mixed depth match");
+            if (mixed) {
+                require(mask.lastSubmittedSections() == 4 && mask.lastQueuedShapeParts() == 1
+                        && mask.lastDrawCalls() == 2,
+                        "phase C3 paged submitted counts and multi-draw call count");
+            }
+            countPrimitives(() -> mask.renderShapes(width, height, camera, pagedSections, forgeExpansion, models),
+                    reuse ? 0 : 65, "phase C3 paged stationary");
+
+            // Phase C4: Changed unbounded section or NaN/unbounded model forces conservative full redraw.
+            sections.set(10, new TerrainScene.DepthGeometry(near, 6, 16 * 2, 16, -16, 0, null, DepthBounds.UNBOUNDED));
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C4 warm");
+            sections.set(11, new TerrainScene.DepthGeometry(near, 6, 16 * 3, 16, -16, 0, null, DepthBounds.UNBOUNDED));
+            models.clear();
+            models.add(mesh, part, 3, moving1, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C4 changed unbounded section forces full redraw");
+            sections.set(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
+            models.clear();
+            models.add(mesh, part, 3, moving0, DepthBounds.UNBOUNDED);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C4 changed unbounded model forces full redraw");
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C4 restore bounded warm");
+            sections.set(22, new TerrainScene.DepthGeometry(far, 6, 16 * 6, 16 * 2, -16, 0, null, b3));
+            models.clear();
+            models.add(mesh, part, 3, new Matrix4f(moving1).m30(Float.NaN), unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C4 non-finite changed model matrix forces full redraw");
+
+            // Phase C5: Non-standard GL state (GL_DEPTH_CLAMP) forces full redraw and never caches.
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C5 warm");
+            glEnable(GL_DEPTH_CLAMP);
+            try {
+                sections.set(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
+                models.clear();
+                models.add(mesh, part, 3, moving1, unit);
+                countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                        65, "phase C5 nonstandard GL_DEPTH_CLAMP forces full redraw");
+            } finally {
+                glDisable(GL_DEPTH_CLAMP);
+            }
+
+            // Phase C6: Mid-mixed-repair exception invalidates both snapshots; next frame recovers with full redraw.
+            mask.invalidateCache();
+            sections.clear();
+            for (int i = 0; i < 32; i++) {
+                sections.add(new TerrainScene.DepthGeometry(original, 6, 16 * (i % 8), 16 * (i / 8), -16, 0, null,
+                        i == 31 ? DepthBounds.UNBOUNDED : b6));
+            }
+            models.clear();
+            models.add(mesh, part, 3, moving0, unit);
+            countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                    65, "phase C6 warm");
+            sections.set(22, new TerrainScene.DepthGeometry(near, 6, 16 * 6, 16 * 2, -16, 0, null, b9));
+            models.clear();
+            models.add(mesh, part, 3, moving1, unit);
+            int[] iterCalls = {0};
+            var failingSections = new java.util.AbstractList<TerrainScene.DepthGeometry>() {
+                @Override public TerrainScene.DepthGeometry get(int index) { return sections.get(index); }
+                @Override public int size() { return sections.size(); }
+                @Override public java.util.Iterator<TerrainScene.DepthGeometry> iterator() {
+                    int call = ++iterCalls[0];
+                    var base = sections.iterator();
+                    // Call 1: hasVisibleSection, Call 2: collectPartialSections, Call 3: recordSectionLayer (post-draw!).
+                    if (mixed && call == 3) {
+                        return new java.util.Iterator<>() {
+                            int seen;
+                            @Override public boolean hasNext() { return base.hasNext(); }
+                            @Override public TerrainScene.DepthGeometry next() {
+                                if (++seen == 5) throw new IllegalStateException("Injected post-draw snapshot failure");
+                                return base.next();
+                            }
+                        };
+                    }
+                    return base;
+                }
+            };
+            if (mixed) {
+                boolean threw = false;
+                try {
+                    mask.renderShapes(width, height, camera, failingSections, forgeExpansion, models);
+                } catch (IllegalStateException expectedFailure) {
+                    threw = expectedFailure.getMessage().contains("Injected post-draw snapshot failure");
+                }
+                require(threw, "phase C6 must propagate snapshot failure");
+                // Half-updated cache must be invalidated: next frame MUST perform a full 65-primitive redraw!
+                reference.invalidateCache();
+                glGetTextureImage(reference.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                        0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+                int recovered = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                        forgeExpansion, models), 65, "phase C6 full recovery after failure");
+                glGetTextureImage(recovered, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "phase C6 recovered depth must match");
+                // Subsequent stationary + mixed frames must work normally again.
+                countPrimitives(() -> mask.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                        reuse ? 0 : 65, "phase C6 stationary after recovery");
+                sections.set(22, new TerrainScene.DepthGeometry(far, 6, 16 * 6, 16 * 2, -16, 0, null, b3));
+                models.clear();
+                models.add(mesh, part, 3, moving0, unit);
+                reference.invalidateCache();
+                glGetTextureImage(reference.renderShapes(width, height, camera, sections, forgeExpansion, models),
+                        0, GL_DEPTH_COMPONENT, GL_FLOAT, expected);
+                int postRecover = countPrimitives(() -> mask.renderShapes(width, height, camera, sections,
+                        forgeExpansion, models), 9, "phase C6 mixed repair resumed after recovery");
+                glGetTextureImage(postRecover, 0, GL_DEPTH_COMPONENT, GL_FLOAT, actual);
+                require(Arrays.equals(expected, actual), "phase C6 post-recovery mixed depth match");
+            }
+            require(glGetError() == GL_NO_ERROR, "mixed section+model depth repair GL state");
+            System.out.println("PASS mixed section+model depth repair (mixed=" + mixed + ", partial=" + partial
+                    + ", Forge=" + forgeExpansion + ", apartCalls=" + apartDraws + ", overlapCalls=" + overlapDraws + ")");
+        } finally {
+            glScissorIndexed(0, savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3]);
+            if (savedScissorEnabled) glEnablei(GL_SCISSOR_TEST, 0); else glDisablei(GL_SCISSOR_TEST, 0);
+            for (int b : new int[]{original, near, far, paged, part, partAlt}) glDeleteBuffers(b);
+        }
     }
 
     private static void verifySectionMaskReuse() {
