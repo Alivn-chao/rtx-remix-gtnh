@@ -235,6 +235,7 @@ class P0HTileBackgroundMatrixTest {
                 te, WORLD, 0, 64, 0, modelLimit, classifyBackground, allowCachedChest,
                 chestCacheEnabled, true, cullStaticChests, dedupeDoubleChests,
                 host, deduped, counters));
+        counters.verifyOwners(tiles, deduped);
         return new ScanResult(tiles, counters, host.rendererCalls, host.stockChestCalls);
     }
 
@@ -463,6 +464,39 @@ class P0HTileBackgroundMatrixTest {
         assertFalse(capRes.tiles.complete());
         assertTrue(capRes.tiles.needsBackground());
         assertEquals(Stop.INSPECT_LIMIT, capRes.tiles.stop());
+    }
+
+    @Test
+    void unseenOrCulledDoubleChestOwnerCannotAuthorizeTheOtherHalf() {
+        var host = new FakeHost();
+        var pair = doubleChest(host, 15, 64, 0, true);
+        var unrelated = chest(host, 8, 64, 0, true);
+        // The owning half exists in the world, but is absent from this frame's dispatch.
+        var missing = runScan(List.of(unrelated, pair[1]), host, EarlyEntityProbe.LIMIT,
+                true, true, true, false, true);
+        assertFalse(missing.tiles.complete());
+        assertTrue(missing.tiles.needsBackground());
+        assertEquals(Stop.UNKNOWN, missing.tiles.stop());
+        var background = runScan(List.of(unrelated, pair[1]), host, 0, true, true, true, false, true);
+        assertFalse(background.tiles.complete());
+        assertTrue(background.tiles.needsBackground());
+        var duplicate = runScan(List.of(pair[0], pair[1], pair[0]), host, 0, true, true, true, false, true);
+        assertFalse(duplicate.tiles.complete());
+        var both = runScan(List.of(pair[1], pair[0]), host, 0, true, true, true, false, true);
+        assertTrue(both.tiles.complete());
+        assertFalse(both.tiles.needsBackground());
+        host.outsideStatic.add(pair[0]);
+        var culled = runScan(List.of(pair[1], unrelated, pair[0]), host, EarlyEntityProbe.LIMIT,
+                true, true, true, true, true);
+        assertFalse(culled.tiles.complete());
+        assertTrue(culled.tiles.needsBackground());
+
+        host.outsideStatic.clear();
+        var reversed = runScan(List.of(pair[1], unrelated, pair[0]), host, EarlyEntityProbe.LIMIT,
+                true, true, true, true, true);
+        assertTrue(reversed.tiles.complete());
+        assertEquals(2, reversed.tiles.opaqueModels());
+        assertEquals(1, reversed.counters.dedupedDoubleChestHalves);
     }
 
     @Test

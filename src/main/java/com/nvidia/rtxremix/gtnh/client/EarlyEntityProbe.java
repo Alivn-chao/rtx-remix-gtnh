@@ -130,6 +130,7 @@ final class EarlyEntityProbe {
     private final IdentityHashMap<Object, Batch> verified = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, TileEntityChest> verifiedPartners = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, Boolean> halves = new IdentityHashMap<>();
+    private final TileScanCounters scanCounters = new TileScanCounters();
     private final IdentityHashMap<TileEntityChest, TileEntityChest> dedupedSecondaries = new IdentityHashMap<>();
     private final IdentityHashMap<TileEntityChest, Boolean> matchedDedupedOwners = new IdentityHashMap<>();
     private final BlockEntityCandidates<TileEntity> tiles = new BlockEntityCandidates<>();
@@ -210,6 +211,7 @@ final class EarlyEntityProbe {
         halves.clear();
         dedupedSecondaries.clear();
         matchedDedupedOwners.clear();
+        scanCounters.reset();
         complete = false;
         unexpectedCallback = false;
         animals = expectedParts = boxes = 0;
@@ -268,8 +270,28 @@ final class EarlyEntityProbe {
         int dedupedDoubleChestHalves;
         int specialRendererLookups;
         int worldTileLookups;
+        private IdentityHashMap<TileEntityChest, TileEntityChest> dispatchedOwners;
+
+        boolean recordOwner(TileEntityChest secondary, TileEntityChest owner) {
+            if (dispatchedOwners == null) dispatchedOwners = new IdentityHashMap<>();
+            return dispatchedOwners.put(secondary, owner) == null;
+        }
+
+        // A linked neighbour in the world may be missing from this frame's dispatch list or culled.
+        // Require the matching primary even when the model budget forced a background-only scan.
+        void verifyOwners(BlockEntityCandidates<TileEntity> tiles,
+                IdentityHashMap<TileEntityChest, TileEntityChest> secondaries) {
+            if (!tiles.complete() || secondaries.isEmpty()) return;
+            for (var pair : secondaries.entrySet()) {
+                if (dispatchedOwners == null || dispatchedOwners.get(pair.getKey()) != pair.getValue()) {
+                    tiles.rejectUnverified(pair.getKey());
+                    return;
+                }
+            }
+        }
 
         void reset() {
+            if (dispatchedOwners != null) dispatchedOwners.clear();
             culledStaticChests = dedupedDoubleChestHalves = specialRendererLookups = worldTileLookups = 0;
         }
     }
@@ -317,8 +339,11 @@ final class EarlyEntityProbe {
             boolean isStock = false;
             if (dedupeDoubleChests && tileClass == TileEntityChest.class) {
                 TileEntityChest chest = (TileEntityChest) tile;
-                if (chest.adjacentChestChecked && neighborCount(chest) == 1
-                        && (chest.adjacentChestXNeg != null || chest.adjacentChestZNeg != null)) {
+                boolean paired = chest.adjacentChestChecked && neighborCount(chest) == 1;
+                TileEntityChest partner = paired ? positiveHalf(chest) : null;
+                if (partner != null) {
+                    if (!counters.recordOwner(partner, chest)) return BlockEntityCandidates.Kind.UNKNOWN;
+                } else if (paired) {
                     if (dedupedSecondaries.containsKey(chest)) {
                         return BlockEntityCandidates.Kind.UNKNOWN;
                     }
@@ -370,8 +395,9 @@ final class EarlyEntityProbe {
         if (renderer == null || renderer.getWorld() != world) return false;
         dedupedSecondaries.clear();
         matchedDedupedOwners.clear();
+        scanCounters.reset();
         culledStaticChests = dedupedDoubleChestHalves = specialRendererLookups = 0;
-        final TileScanCounters counters = new TileScanCounters();
+        final TileScanCounters counters = scanCounters;
         final TileClassifierHost host = new TileClassifierHost() {
             @Override
             public boolean isSectionBuilt(TileEntity tile) {
@@ -424,6 +450,7 @@ final class EarlyEntityProbe {
                 tile, world, camX, camY, camZ, modelLimit, classifyBackground, allowCachedChest,
                 chestCacheEnabled, HOST_OPAQUE_BACKGROUND, CULL_OFF_FRUSTUM_STATIC_CHESTS, DEDUPE_DOUBLE_CHESTS,
                 host, dedupedSecondaries, counters));
+        counters.verifyOwners(tiles, dedupedSecondaries);
         culledStaticChests = counters.culledStaticChests;
         dedupedDoubleChestHalves = counters.dedupedDoubleChestHalves;
         specialRendererLookups = counters.specialRendererLookups;
@@ -570,7 +597,8 @@ final class EarlyEntityProbe {
             e.meshes[1] = cache.modelGeometry(e.chest.chestLid, SCALE);
             e.meshes[2] = cache.modelGeometry(e.chest.chestKnob, SCALE);
         }
-        complete = halves.isEmpty() && owners.size() == animals + boxes && (tiles.machines() || !owners.isEmpty());
+        complete = halves.isEmpty() && matchedDedupedOwners.size() == dedupedSecondaries.size()
+                && owners.size() == animals + boxes && (tiles.machines() || !owners.isEmpty());
     }
 
     static boolean matchDoubleChestHalf(
