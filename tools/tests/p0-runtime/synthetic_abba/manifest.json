@@ -1,0 +1,45 @@
+{
+  "fixture_notice": "SYNTHETIC_FIXTURE — fabricated offline test data, not a real RTX 5070 capture.",
+  "runs": {
+    "A1": {
+      "variant": "A",
+      "round_index": 1,
+      "scene": "factory_606_synth",
+      "dh_enabled": false,
+      "lights_budget": 128,
+      "warmup_frames": 210,
+      "queue_drained": true,
+      "synthetic_fixture": true
+    },
+    "B1": {
+      "variant": "B",
+      "round_index": 2,
+      "scene": "factory_606_synth",
+      "dh_enabled": false,
+      "lights_budget": 128,
+      "warmup_frames": 210,
+      "queue_drained": true,
+      "synthetic_fixture": true
+    },
+    "B2": {
+      "variant": "B",
+      "round_index": 3,
+      "scene": "factory_606_synth",
+      "dh_enabled": false,
+      "lights_budget": 128,
+      "warmup_frames": 210,
+      "queue_drained": true,
+      "synthetic_fixture": true
+    },
+    "A2": {
+      "variant": "A",
+      "round_index": 4,
+      "scene": "factory_606_synth",
+      "dh_enabled": false,
+      "lights_budget": 128,
+      "warmup_frames": 210,
+      "queue_drained": true,
+      "synthetic_fixture": true
+    }
+  }
+}
