@@ -91,6 +91,7 @@ RE_PROCESS_START = re.compile(
     re.IGNORECASE,
 )
 RE_CASE = re.compile(r"^CASE\[(\d+)\]=([\w.-]+)\s*\|(.*)")
+RE_SCENE = re.compile(r"(?<![\w.])scene=([\w.-]+)")
 RE_STATUS_COLOR_DEPTH = re.compile(
     r"RTX color (\d+)x(\d+),\s*primary depth (\d+)x(\d+)"
 )
@@ -634,7 +635,18 @@ def summarize_frame_csv(
                 "P95_ms": None,
                 "P99_ms": None,
             }
+        last_frame = None
         for row in reader:
+            if "frame" in reader.fieldnames:
+                try:
+                    frame = int(row["frame"] or "")
+                except ValueError:
+                    bad_rows += 1
+                    continue
+                if frame < 0 or (last_frame is not None and frame <= last_frame):
+                    bad_rows += 1
+                    continue
+                last_frame = frame
             raw_ns = (row.get("ns") or "").strip()
             if not raw_ns:
                 bad_rows += 1
@@ -649,7 +661,7 @@ def summarize_frame_csv(
                 continue
             frames_ms.append(ns / 1e6)
 
-    if bad_rows > 0 or not frames_ms or len(frames_ms) != expected_frames:
+    if end_ms <= start_ms or bad_rows > 0 or not frames_ms or len(frames_ms) != expected_frames:
         return {
             "tag": tag,
             "source_ref": source_ref,
@@ -838,9 +850,10 @@ def parse_input(label: str, path: Path, meta: dict[str, Any] | None = None) -> d
                     start_segment("resource_reload", src_ref)
 
             m_case = RE_CASE.match(stripped)
-            if m_case:
-                case_name = m_case.group(2)
-                if current.line_count > 0 and current.scene != case_name:
+            m_scene = RE_SCENE.search(stripped)
+            if m_case or m_scene:
+                case_name = m_case.group(2) if m_case else m_scene.group(1)
+                if current.line_count > 0 and current.scene not in ("unspecified", case_name):
                     start_segment("scene_change", src_ref, scene=case_name)
                 else:
                     current.scene = case_name
@@ -1057,17 +1070,9 @@ def parse_input(label: str, path: Path, meta: dict[str, Any] | None = None) -> d
             if m_meas:
                 tag = m_meas.group(1)
                 start_ms, end_ms, count = int(m_meas.group(2)), int(m_meas.group(3)), int(m_meas.group(4))
-                measured_runs.append(
-                    summarize_frame_csv(
-                        csvs.get(tag),
-                        tag,
-                        start_ms,
-                        end_ms,
-                        count,
-                        gpu_samples,
-                        src_ref,
-                    )
-                )
+                sample = summarize_frame_csv(csvs.get(tag), tag, start_ms, end_ms, count, gpu_samples, src_ref)
+                sample["segment_index"] = current.index
+                measured_runs.append(sample)
 
     # Apply manifest metadata explicitly labeled as authored_config (never overwriting runtime_observed).
     if segments:
@@ -1162,91 +1167,89 @@ def evaluate_comparability(runs: list[dict[str, Any]]) -> dict[str, Any]:
     else:
         reasons.append("missing_or_invalid_ab_variant_labels")
 
-    def collect_distinct(extractor) -> set[Any]:
-        vals = set()
-        for r in runs:
-            v = extractor(r)
-            if v is not None:
-                vals.add(v)
-        return vals
+    # Compare each measurement against its own segment. A later status dump or
+    # manifest declaration must never overwrite evidence from the captured run.
+    fields = {
+        "output_size": "output_size",
+        "primary_depth_size": "primary_depth_size",
+        "scene": "scene",
+        "dh_enabled": "dh",
+        "lights_budget": "lights_budget",
+        "path_min_bounces": "path_min_bounces",
+        "path_max_bounces": "path_max_bounces",
+        "upscaler": "upscaler",
+        "dlss_quality": "dlss_quality",
+        "ray_reconstruction": "ray_reconstruction",
+        "frame_generation": "frame_generation",
+        "gbuffer_raytrace_mode": "gbuffer_raytrace_mode",
+        "warmup_frames": "warmup_frames",
+    }
+    values: dict[str, set[str]] = {key: set() for key in fields}
+    if len({run["label"] for run in runs}) != len(runs):
+        reasons.append("duplicate_run_labels")
 
-    def last_seg(r: dict[str, Any]) -> dict[str, Any] | None:
-        segs = r.get("segments", [])
-        return segs[-1] if segs else None
-
-    out_sizes = collect_distinct(
-        lambda r: r["metadata"].get("output_size") or (last_seg(r) or {}).get("output_size")
-    )
-    depth_sizes = collect_distinct(
-        lambda r: r["metadata"].get("primary_depth_size") or (last_seg(r) or {}).get("primary_depth_size")
-    )
-    if len(out_sizes) > 1:
-        reasons.append(f"output_size_mismatch:{sorted(out_sizes)}")
-    elif not out_sizes:
-        reasons.append("missing_output_size")
-
-    if len(depth_sizes) > 1:
-        reasons.append(f"primary_depth_size_mismatch:{sorted(depth_sizes)}")
-    elif not depth_sizes:
-        reasons.append("missing_primary_depth_size")
-
-    for field_name, reason_key in (
-        ("dh_enabled", "dh_mismatch"),
-        ("path_min_bounces", "path_min_bounces_mismatch"),
-        ("path_max_bounces", "path_max_bounces_mismatch"),
-        ("lights_budget", "lights_budget_mismatch"),
-        ("upscaler", "upscaler_mismatch"),
-        ("dlss_quality", "dlss_quality_mismatch"),
-        ("ray_reconstruction", "ray_reconstruction_mismatch"),
-        ("frame_generation", "frame_generation_mismatch"),
-        ("gbuffer_raytrace_mode", "gbuffer_raytrace_mode_mismatch"),
-    ):
-        vals = collect_distinct(
-            lambda r, f=field_name: (
-                r["metadata"].get(f)
-                if r["metadata"].get(f) is not None
-                else (
-                    latest_value(
-                        last_seg(r) or {},
-                        f,
-                        ("runtime_observed", "api_resolved", "authored_config"),
-                    )
-                )
-            )
-        )
-        if len(vals) > 1:
-            reasons.append(f"{reason_key}:{sorted(str(x) for x in vals)}")
-
-    scenes = collect_distinct(
-        lambda r: r["metadata"].get("scene")
-        or ((last_seg(r) or {}).get("scene") if (last_seg(r) or {}).get("scene") != "unspecified" else None)
-    )
-    if len(scenes) > 1:
-        reasons.append(f"scene_mismatch:{sorted(scenes)}")
-
-    for r in runs:
-        seg = last_seg(r)
-        if seg is None:
-            reasons.append(f"no_segments:{r['label']}")
+    for run in runs:
+        label = run["label"]
+        meta = run["metadata"]
+        segments = run["segments"]
+        measurements = run["measured_frames"]
+        if not segments:
+            reasons.append(f"no_segments:{label}")
             continue
-        if seg.get("has_pending_apply"):
-            reasons.append(f"pending_apply_settings:{r['label']}")
-        warmup = r["metadata"].get("warmup_frames")
-        if warmup is None:
-            warmup = latest_value(seg, "warmup_frames", ("runtime_observed", "authored_config"))
-        if warmup is None:
-            reasons.append(f"missing_warmup_evidence:{r['label']}")
-        elif int(warmup) <= 0:
-            reasons.append(f"zero_warmup:{r['label']}")
-        drained = r["metadata"].get("queue_drained")
-        if drained is None:
-            drained = seg.get("queue", {}).get("drained")
-        if drained is False:
-            reasons.append(f"queue_not_drained:{r['label']}")
-        elif drained is None:
-            reasons.append(f"queue_drain_unknown:{r['label']}")
-        if seg.get("counter_resets", 0) > 0:
-            reasons.append(f"counter_reset_detected:{r['label']}")
+        if not measurements:
+            reasons.append(f"missing_measurement:{label}")
+        elif any(not m.get("valid") for m in measurements):
+            reasons.append(f"invalid_measurement:{label}")
+        indices = {m["segment_index"] for m in measurements}
+        if len(indices) > 1:
+            reasons.append(f"multiple_measurement_segments:{label}")
+        # Keep diagnostics useful for runs without samples. They cannot pass.
+        seg = segments[max(indices)] if indices else segments[-1]
+        if seg["has_pending_apply"]:
+            reasons.append(f"pending_apply_settings:{label}")
+        if seg["counter_resets"] or seg["reason"] in ("counter_restart", "clock_reset_or_restart"):
+            reasons.append(f"counter_reset_detected:{label}")
+
+        observed = {key: latest_value(seg, key, ("runtime_observed", "api_resolved", "authored_config"))
+                    for key in fields}
+        observed["output_size"] = seg["output_size"]
+        observed["primary_depth_size"] = seg["primary_depth_size"]
+        observed["scene"] = None if seg["scene"] == "unspecified" else seg["scene"]
+        for key, value in observed.items():
+            declared = meta.get(key)
+            if value is not None and declared is not None and value != declared:
+                reasons.append(f"manifest_conflict:{label}:{key}")
+            if value is None and key in ("scene", "dh_enabled", "lights_budget", "warmup_frames"):
+                value = declared
+            if key == "dlss_quality" and observed["upscaler"] != "1":
+                continue
+            if value is None or value == "":
+                reasons.append(f"missing_{key}:{label}")
+                continue
+            if key in ("output_size", "primary_depth_size") and not re.fullmatch(
+                r"[1-9]\d*x[1-9]\d*", str(value)
+            ):
+                reasons.append(f"invalid_{key}:{label}")
+            if key == "warmup_frames" and (type(value) is not int or value <= 0):
+                reasons.append(f"zero_warmup:{label}")
+            if key == "lights_budget" and (type(value) is not int or value <= 0):
+                reasons.append(f"invalid_lights_budget:{label}")
+            if key == "dh_enabled" and type(value) is not bool:
+                reasons.append(f"invalid_dh_enabled:{label}")
+            values[key].add(str(value))
+
+        queue = seg["queue"]["drained"]
+        declared_queue = meta.get("queue_drained")
+        if queue is not None and declared_queue is not None and queue is not declared_queue:
+            reasons.append(f"manifest_conflict:{label}:queue_drained")
+        if queue is False or declared_queue is False:
+            reasons.append(f"queue_not_drained:{label}")
+        elif queue is not True and declared_queue is not True:
+            reasons.append(f"queue_drain_unknown:{label}")
+
+    for key, distinct in values.items():
+        if len(distinct) > 1:
+            reasons.append(f"{fields[key]}_mismatch:{sorted(distinct)}")
 
     return {
         "comparable": len(reasons) == 0,

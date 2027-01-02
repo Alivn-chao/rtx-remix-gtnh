@@ -245,6 +245,68 @@ class CompareP0RuntimeTest(unittest.TestCase):
             for expected in ("dh_mismatch", "path_max_bounces_mismatch", "lights_budget_mismatch", "zero_warmup:B1", "queue_not_drained:B1"):
                 self.assertIn(expected, reasons)
 
+    def test_manifest_cannot_hide_mismatched_or_incomplete_rounds(self) -> None:
+        manifest = FIXTURES / "synthetic_abba" / "manifest.json"
+        faults = (
+            ({"dh": "on"}, "dh_mismatch"),
+            ({"queued_end": 4}, "queue_not_drained:B2"),
+            ({"budget": 256}, "lights_budget_mismatch"),
+            ({"warmup": 0}, "zero_warmup:B2"),
+            ({"warmup": 99}, "warmup_frames_mismatch"),
+            ({"frames": None}, "missing_measurement:B2"),
+            ({"include_reset": True}, "counter_reset_detected:B2"),
+            ({"depth_size": "960x540"}, "primary_depth_size_mismatch"),
+        )
+        for changes, reason in faults:
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                meta = json.loads(manifest.read_text(encoding="utf-8"))
+                inputs = []
+                for label in ("A1", "B1", "B2", "A2"):
+                    meta["runs"][label]["primary_depth_size"] = "1707x960"
+                    opts = {"frames": [10_000_000, 15_000_000]}
+                    if label == "B2":
+                        opts.update(changes)
+                    inputs.append((label, write_synthetic_run(root / label, tag=label, **opts)))
+                config = root / "manifest.json"
+                config.write_text(json.dumps(meta), encoding="utf-8")
+                comparison = MOD.build_report(inputs, config)["comparability"]
+                self.assertFalse(comparison["comparable"], reason)
+                self.assertIn(reason, " ".join(comparison["reasons"]))
+
+    def test_each_measured_round_must_have_its_own_complete_evidence(self) -> None:
+        manifest = FIXTURES / "synthetic_abba" / "manifest.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inputs = [
+                (label, write_synthetic_run(root / label, tag=label, frames=[10_000_000, 15_000_000]))
+                for label in ("A1", "B1", "B2", "A2")
+            ]
+            log = root / "B2" / "fml-client-latest.log"
+            original = log.read_text(encoding="utf-8-sig")
+            absent = "\n".join(line for line in original.splitlines() if "primary depth" not in line)
+            for text, reason in (
+                (absent, "missing_primary_depth_size:B2"),
+                (original.replace("scene=factory_606_synth", "scene=night_forest"), "scene_mismatch"),
+                (original.replace("frames=2", "frames=3"), "invalid_measurement:B2"),
+                (original.replace("MEASURED B2", "MEASURED nonexistent"), "invalid_measurement:B2"),
+                (original.replace("from=1767326400000", "from=1767326406000"), "invalid_measurement:B2"),
+                (original.replace("qualityDLSS=3", "qualityDLSS=n/a"), "missing_dlss_quality:B2"),
+                (original.replace("MEASURED B2", "Reloading ResourceManager: changed\nMEASURED B2"),
+                 "missing_primary_depth_size:B2"),
+            ):
+                with self.subTest(reason=reason):
+                    log.write_text(text, encoding="utf-8")
+                    report = MOD.build_report(inputs, manifest)
+                    self.assertFalse(report["comparability"]["comparable"])
+                    self.assertIn(reason, " ".join(report["comparability"]["reasons"]))
+            log.write_text(original, encoding="utf-8")
+            self.assertTrue(MOD.build_report(inputs, manifest)["comparability"]["comparable"])
+            (root / "B2/B2.csv").write_text("frame,ns\n0,15000000\n0,10000000\n", encoding="utf-8")
+            bad = MOD.build_report(inputs, manifest)
+            self.assertFalse(bad["comparability"]["comparable"])
+            self.assertFalse(bad["runs"][2]["measured_frames"][0]["valid"])
+
     def test_corrupt_csv_omits_fps_and_percentiles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
